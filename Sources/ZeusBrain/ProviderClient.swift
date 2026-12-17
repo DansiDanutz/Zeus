@@ -121,6 +121,7 @@ public struct PlannerRequest: Sendable {
     public let recoveryHint: String?
     public let activeAnnotations: [ScreenAnnotation]
     public let learnedMemorySection: String?
+    public let reviewMode: ReviewMode
 
     public init(
         goal: String,
@@ -135,7 +136,8 @@ public struct PlannerRequest: Sendable {
         correctionFeedback: String?,
         recoveryHint: String? = nil,
         activeAnnotations: [ScreenAnnotation] = [],
-        learnedMemorySection: String? = nil
+        learnedMemorySection: String? = nil,
+        reviewMode: ReviewMode = .safe
     ) {
         self.goal = goal
         self.step = step
@@ -150,6 +152,7 @@ public struct PlannerRequest: Sendable {
         self.recoveryHint = recoveryHint
         self.activeAnnotations = activeAnnotations
         self.learnedMemorySection = learnedMemorySection
+        self.reviewMode = reviewMode
     }
 }
 
@@ -372,7 +375,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             correctionFeedback: request.correctionFeedback,
             recoveryHint: request.recoveryHint,
             activeAnnotations: request.activeAnnotations,
-            learnedMemorySection: request.learnedMemorySection
+            learnedMemorySection: request.learnedMemorySection,
+            reviewMode: request.reviewMode
         )
 
         let base64Image = request.frame.imageData.base64EncodedString()
@@ -508,7 +512,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             correctionFeedback: request.correctionFeedback,
             recoveryHint: request.recoveryHint,
             activeAnnotations: request.activeAnnotations,
-            learnedMemorySection: request.learnedMemorySection
+            learnedMemorySection: request.learnedMemorySection,
+            reviewMode: request.reviewMode
         )
 
         let body: [String: Any] = [

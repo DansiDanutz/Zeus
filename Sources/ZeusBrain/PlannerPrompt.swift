@@ -48,6 +48,10 @@ public enum PlannerPrompt {
         "You have already drawn \(activeCount) annotation(s) on the user's screen (overlays are intentionally excluded from screenshots). Do NOT annotate or clear again—call done(summary: ...) now."
     }
 
+    public static func dryRunFinishHint(previewedActionSummary: String, previewCount: Int) -> String {
+        "DRY RUN PREVIEW MODE: You just previewed \"\(previewedActionSummary)\" on screen (\(previewCount) preview(s) recorded). Because Dry Run is enabled, actions are simulated only and the desktop intentionally did NOT change. Do NOT repeat the same action—either preview the next distinct step if needed, or call done(summary: ...) now."
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -61,7 +65,8 @@ public enum PlannerPrompt {
         correctionFeedback: String?,
         recoveryHint: String? = nil,
         activeAnnotations: [ScreenAnnotation] = [],
-        learnedMemorySection: String? = nil
+        learnedMemorySection: String? = nil,
+        reviewMode: ReviewMode = .safe
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
@@ -84,6 +89,9 @@ public enum PlannerPrompt {
         let bundleDisplay = windowContext.frontmostBundleID.isEmpty ? "unknown" : windowContext.frontmostBundleID
         lines.append("frontmost_app: \(appDisplay) (\(bundleDisplay)) | window: \"\(windowContext.windowTitle)\"")
         lines.append("privacy_shield_excluded_apps: \(excludedBlackoutApps)")
+        if reviewMode == .dryRun {
+            lines.append("review_mode: dry-run (PREVIEW ONLY — actions are simulated as visual overlays and will NOT execute or change the screen; preview planned actions once and call done(summary: ...) without repeating unchanged steps)")
+        }
         lines.append("coordinate_system: Use 0..1000 normalized grid (0,0 = top-left, 1000,1000 = bottom-right), element_id, or query.")
 
         if let learnedMemorySection, !learnedMemorySection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

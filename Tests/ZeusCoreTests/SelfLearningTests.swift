@@ -193,4 +193,156 @@ struct SelfLearningTests {
         #expect(decoded.provider == .deepseek)
         #expect(decoded.selfLearningEnabled == true)
     }
+
+    @Test("Dry-run mode injects preview guidance, stops duplicate repeats cleanly, and never pollutes SelfLearningStore")
+    func dryRunPreventsRepeatLoopsAndMemoryPollution() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-dryrun-guard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        let sessionsDir = tempDir.appendingPathComponent("sessions")
+
+        actor AlwaysClickPlanner: VisionPlannerClient {
+            var observedReviewModes: [ReviewMode] = []
+            var observedRecoveryHints: [String?] = []
+            var callCount = 0
+
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                callCount += 1
+                observedReviewModes.append(request.reviewMode)
+                observedRecoveryHints.append(request.recoveryHint)
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"element_id\":1}}")],
+                    assistantText: nil,
+                    modelUsed: "mock-deepseek",
+                    latencyMs: 15
+                )
+            }
+
+            func ping() async throws -> PingResult {
+                PingResult(ok: true, provider: .deepseek, model: "deepseek-flash", latencyMs: 1, message: "OK")
+            }
+        }
+
+        var config = ZeusConfig()
+        config.provider = .deepseek
+        config.interactionMode = .act
+        config.reviewMode = .dryRun
+        config.maxSteps = 10
+        config.selfLearningEnabled = true
+
+        let calcContext = WindowContextSnapshot(
+            frontmostAppName: "Calculator",
+            frontmostBundleID: "com.apple.calculator",
+            windowTitle: "Calculator"
+        )
+        let calcElements = [
+            UIElementSummary(
+                elementID: 1,
+                role: "AXButton",
+                title: "7",
+                frameX: 580,
+                frameY: 720,
+                frameWidth: 50,
+                frameHeight: 50,
+                normalizedCenterX: 500,
+                normalizedCenterY: 500
+            )
+        ]
+
+        let planner = AlwaysClickPlanner()
+        let session = AgentSession(
+            goal: "Click the 7 button in Calculator",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: calcContext, elements: calcElements) },
+            sessionsDirectory: sessionsDir,
+            learningStore: store
+        )
+
+        let result = await session.run(autoDenyConfirmations: true)
+        let summary = try result.get()
+        #expect(summary.contains("Dry run previewed:"))
+
+        let calls = await planner.callCount
+        let modes = await planner.observedReviewModes
+        let hints = await planner.observedRecoveryHints
+        #expect(calls == 2)
+        #expect(modes == [.dryRun, .dryRun])
+        #expect(hints.count == 2)
+        #expect(hints[0] == nil)
+        #expect(hints[1]?.contains("DRY RUN PREVIEW MODE") == true)
+
+        let transcriptFiles = try FileManager.default.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)
+        #expect(transcriptFiles.count == 1)
+        let transcriptData = try String(contentsOf: transcriptFiles[0], encoding: .utf8)
+        #expect(transcriptData.contains("\"verdict\" : \"dry_run\"") || transcriptData.contains("\"verdict\":\"dry_run\""))
+
+        let mem = store.load()
+        #expect(mem.playbooks.isEmpty)
+        #expect(mem.totalSessionsLearned == 0)
+    }
+
+    @Test("Max-step exhaustion never records a junk playbook into SelfLearningStore")
+    func maxStepExhaustionSkipsPlaybookRecording() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-maxstep-guard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        let sessionsDir = tempDir.appendingPathComponent("sessions")
+
+        actor NeverDonePlanner: VisionPlannerClient {
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"x\":500,\"y\":500}}")],
+                    assistantText: nil,
+                    modelUsed: "mock-deepseek",
+                    latencyMs: 10
+                )
+            }
+
+            func ping() async throws -> PingResult {
+                PingResult(ok: true, provider: .deepseek, model: "deepseek-flash", latencyMs: 1, message: "OK")
+            }
+        }
+
+        var config = ZeusConfig()
+        config.provider = .deepseek
+        config.interactionMode = .act
+        config.reviewMode = .safe
+        config.maxSteps = 2
+        config.selfLearningEnabled = true
+        config.includeAccessibilityContext = false
+
+        let session = AgentSession(
+            goal: "Click twice and never call done",
+            config: config,
+            planner: NeverDonePlanner(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Calculator",
+                        frontmostBundleID: "com.apple.calculator",
+                        windowTitle: "Calculator"
+                    ),
+                    elements: []
+                )
+            },
+            sessionsDirectory: sessionsDir,
+            learningStore: store
+        )
+
+        let result = await session.run(autoDenyConfirmations: true)
+        #expect((try? result.get()) == "Reached max steps (2).")
+        let mem = store.load()
+        #expect(mem.playbooks.isEmpty)
+    }
 }

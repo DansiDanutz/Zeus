@@ -213,6 +213,9 @@ public actor AgentSession {
             eventContinuation.finish()
         }
 
+        completedExplicitly = false
+        hadStuckLoopRecovery = false
+
         var transcript = SessionTranscript(
             sessionID: sessionID,
             goal: goal,
@@ -229,15 +232,10 @@ public actor AgentSession {
         transcript.finalize(with: result)
         _ = try? transcript.save(to: sessionsDirectory)
 
-        if shouldRecordLearning {
-            let isSuccess: Bool
-            if case .success = result {
-                isSuccess = true
-            } else {
-                isSuccess = false
-            }
+        if shouldRecordLearning && reviewMode != .dryRun {
+            let isSuccess = completedExplicitly
             let executedSteps = transcript.steps.filter {
-                $0.verdict == "executed" || $0.verdict == "dry_run"
+                $0.verdict == "executed"
             }
             let avgLatency = executedSteps.isEmpty
                 ? 0
@@ -264,6 +262,7 @@ public actor AgentSession {
     private var lastObservedBundleID: String = ""
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
+    private var completedExplicitly: Bool = false
 
     private func runSessionLoop(
         transcript: inout SessionTranscript,
@@ -276,6 +275,8 @@ public actor AgentSession {
         var consecutiveUnchangedSimilarCount = 0
         var activeAnnotations: [ScreenAnnotation] = []
         var consecutiveGuideAnnotationSteps = 0
+        var dryRunPreviewedSummaries: [String] = []
+        var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
 
         for step in 1...max(1, config.maxSteps) {
@@ -326,6 +327,11 @@ public actor AgentSession {
             let recoveryHint: String?
             if interactionMode == .guide && consecutiveGuideAnnotationSteps >= 2 {
                 recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
+            } else if reviewMode == .dryRun, let lastPreview = dryRunPreviewedSummaries.last {
+                recoveryHint = PlannerPrompt.dryRunFinishHint(
+                    previewedActionSummary: lastPreview,
+                    previewCount: dryRunPreviewedSummaries.count
+                )
             } else if consecutiveUnchangedSimilarCount >= 2 {
                 hadStuckLoopRecovery = true
                 recoveryHint = PlannerPrompt.stuckLoopRecoveryHint(
@@ -346,7 +352,7 @@ public actor AgentSession {
             }
 
             if let anchor = pendingAnchor {
-                if shouldRecordLearning {
+                if shouldRecordLearning && reviewMode != .dryRun {
                     learningStore.recordUIAnchor(
                         appBundleID: anchor.bundleID,
                         label: anchor.label,
@@ -396,7 +402,8 @@ public actor AgentSession {
                         correctionFeedback: correctionFeedback,
                         recoveryHint: recoveryHint,
                         activeAnnotations: activeAnnotations,
-                        learnedMemorySection: guidanceSection
+                        learnedMemorySection: guidanceSection,
+                        reviewMode: reviewMode
                     )
                     let response = try await planner.planNextStep(request: request)
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
@@ -441,6 +448,7 @@ public actor AgentSession {
                 eventContinuation.yield(.planned(step: step, action: action, thought: turn.thought))
 
                 if case let .done(summary) = action {
+                    completedExplicitly = true
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
@@ -562,6 +570,11 @@ public actor AgentSession {
                     return .failure(AgentSessionError.blocked(reason))
 
                 case let .dryRunPreview(reason):
+                    if reviewMode == .dryRun, actionSteering.isEmpty, let prev = lastDryRunAction, prev == action {
+                        let summary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
+                        eventContinuation.yield(.completed(summary: summary))
+                        return .success(summary)
+                    }
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
@@ -590,8 +603,11 @@ public actor AgentSession {
                         logicalY: logicalY,
                         reason: reason
                     ))
+                    lastDryRunAction = action
+                    dryRunPreviewedSummaries.append(action.summary)
                     history.append("Step \(step): [DRY RUN] \(action.summary)")
                     eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(action.summary)", frameChanged: false, durationMs: duration))
+                    previousFrame = frame
                     continue
 
                 case let .confirm(reason):
