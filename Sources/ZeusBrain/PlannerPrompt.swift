@@ -1,0 +1,273 @@
+import Foundation
+import ZeusCore
+
+public enum PlannerPrompt {
+    public static func systemPrompt(interactionMode: InteractionMode) -> String {
+        let modeDirective: String
+        switch interactionMode {
+        case .act:
+            modeDirective = """
+            MODE: ACT (Autonomous Desktop Control)
+            You can click, double-click, right-click, drag, scroll, type, press hotkeys, open apps, or draw visual annotations (`annotate`).
+            Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
+            """
+        case .guide:
+            modeDirective = """
+            MODE: GUIDE (Visual Tutor & Screen Annotations Only)
+            Do NOT click, type, drag, or modify applications unless the user switches to Act mode.
+            Use `annotate` (styles: circle, box, arrow, callout) to highlight exact UI controls and explain where the user should look or click, then call `done` with a concise answer.
+            """
+        }
+
+        return """
+        You are Zeus, a fast, accurate macOS desktop agent.
+
+        \(modeDirective)
+
+        TARGETING & COORDINATE RULES:
+        1. Each frame includes [ZEUS FRAME METADATA] with exact `submitted_image_px` and `logical_display_pt`.
+        2. Prefer `target` as:
+           - `{"point": {"x": 500, "y": 300}}` using the 0..1000 normalized grid (0,0 top-left, 1000,1000 bottom-right), OR
+           - `{"element_id": 12}` matching an indexed [#12] UI element from the Accessibility table, OR
+           - `{"query": "Exact button text"}` when targeting visible labeled controls.
+        3. Never emit negative coordinates. Never invent off-screen locations.
+        4. If a user steering directive arrives mid-task, prioritize the new steering instruction immediately.
+        """
+    }
+
+    public static func frameUserMessage(
+        goal: String,
+        step: Int,
+        maxSteps: Int,
+        geometry: DisplayGeometry,
+        windowContext: WindowContextSnapshot,
+        elements: [UIElementSummary],
+        excludedBlackoutApps: Int,
+        recentHistory: [String],
+        steeringDirectives: [String],
+        correctionFeedback: String?
+    ) -> String {
+        var lines: [String] = []
+        lines.append("USER GOAL: \(goal)")
+        if !steeringDirectives.isEmpty {
+            lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
+        }
+        lines.append("STEP: \(step) of \(maxSteps)")
+        lines.append("")
+        lines.append("[ZEUS FRAME METADATA]")
+        lines.append("submitted_image_px: \(geometry.imageWidth)x\(geometry.imageHeight)")
+        lines.append(String(
+            format: "logical_display_pt: %.0fx%.0f (origin: %.0f,%.0f, scale: %.1fx)",
+            geometry.logicalWidth,
+            geometry.logicalHeight,
+            geometry.logicalOriginX,
+            geometry.logicalOriginY,
+            geometry.backingScaleFactor
+        ))
+        let appDisplay = windowContext.frontmostAppName.isEmpty ? "Unknown" : windowContext.frontmostAppName
+        let bundleDisplay = windowContext.frontmostBundleID.isEmpty ? "unknown" : windowContext.frontmostBundleID
+        lines.append("frontmost_app: \(appDisplay) (\(bundleDisplay)) | window: \"\(windowContext.windowTitle)\"")
+        lines.append("privacy_shield_excluded_apps: \(excludedBlackoutApps)")
+        lines.append("coordinate_system: Use 0..1000 normalized grid (0,0 = top-left, 1000,1000 = bottom-right), element_id, or query.")
+
+        if !elements.isEmpty {
+            lines.append("")
+            lines.append("[ACCESSIBILITY ELEMENTS (Set-of-Marks)]")
+            for el in elements.prefix(40) {
+                let label = el.bestLabel.replacingOccurrences(of: "\n", with: " ")
+                lines.append("[#\(el.elementID)] \(el.role) \"\(label)\" @(\(Int(el.normalizedCenterX)), \(Int(el.normalizedCenterY)))")
+            }
+        }
+
+        if !recentHistory.isEmpty {
+            lines.append("")
+            lines.append("[RECENT STEPS]")
+            for item in recentHistory.suffix(6) {
+                lines.append("- \(item)")
+            }
+        }
+
+        if let correctionFeedback, !correctionFeedback.isEmpty {
+            lines.append("")
+            lines.append("[ACTION PARSE CORRECTION — FIX THIS OUTPUT]")
+            lines.append(correctionFeedback)
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    public static var toolSpecs: [(name: String, description: String, parameters: [String: Any])] {
+        let targetSchema: [String: Any] = [
+            "type": "object",
+            "description": "Target location: {\"point\": {\"x\": 0..1000, \"y\": 0..1000}}, {\"element_id\": N}, or {\"query\": \"label\"}.",
+            "properties": [
+                "point": [
+                    "type": "object",
+                    "properties": [
+                        "x": ["type": "number"],
+                        "y": ["type": "number"],
+                    ],
+                    "required": ["x", "y"],
+                ],
+                "element_id": ["type": "integer"],
+                "query": ["type": "string"],
+                "box_2d": [
+                    "type": "array",
+                    "items": ["type": "number"],
+                ],
+            ],
+        ]
+
+        return [
+            (
+                "click",
+                "Click at a target location on screen.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "target": targetSchema,
+                        "button": ["type": "string", "enum": ["left", "right"]],
+                        "clicks": ["type": "integer", "minimum": 1, "maximum": 3],
+                    ],
+                    "required": ["target"],
+                ]
+            ),
+            (
+                "double_click",
+                "Double-click at a target location.",
+                ["type": "object", "properties": ["target": targetSchema], "required": ["target"]]
+            ),
+            (
+                "right_click",
+                "Right-click (context menu) at a target location.",
+                ["type": "object", "properties": ["target": targetSchema], "required": ["target"]]
+            ),
+            (
+                "move",
+                "Move cursor to a target location without clicking.",
+                ["type": "object", "properties": ["target": targetSchema], "required": ["target"]]
+            ),
+            (
+                "drag",
+                "Drag pointer from `from` target to `to` target.",
+                [
+                    "type": "object",
+                    "properties": ["from": targetSchema, "to": targetSchema],
+                    "required": ["from", "to"],
+                ]
+            ),
+            (
+                "type_text",
+                "Type text into the currently focused field.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string"],
+                        "submit": ["type": "boolean"],
+                    ],
+                    "required": ["text"],
+                ]
+            ),
+            (
+                "hotkey",
+                "Press a keyboard shortcut such as [\"cmd\", \"l\"] or [\"enter\"].",
+                [
+                    "type": "object",
+                    "properties": [
+                        "keys": ["type": "array", "items": ["type": "string"]],
+                    ],
+                    "required": ["keys"],
+                ]
+            ),
+            (
+                "scroll",
+                "Scroll horizontally/vertically at an optional target.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "target": targetSchema,
+                        "delta_x": ["type": "number"],
+                        "delta_y": ["type": "number"],
+                    ],
+                ]
+            ),
+            (
+                "open_app",
+                "Launch or bring a macOS application to the foreground.",
+                [
+                    "type": "object",
+                    "properties": ["name": ["type": "string"]],
+                    "required": ["name"],
+                ]
+            ),
+            (
+                "wait",
+                "Wait briefly for UI animations or page loads.",
+                [
+                    "type": "object",
+                    "properties": ["seconds": ["type": "number"]],
+                ]
+            ),
+            (
+                "annotate",
+                "Draw a visual click-through Skydive annotation (circle, box, arrow, or callout) on screen to highlight or explain a UI element.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "target": targetSchema,
+                        "style": ["type": "string", "enum": ["circle", "box", "arrow", "callout"]],
+                        "label": ["type": "string"],
+                        "duration_seconds": ["type": "number"],
+                    ],
+                    "required": ["target", "label"],
+                ]
+            ),
+            (
+                "clear_annotations",
+                "Remove active on-screen visual annotations.",
+                ["type": "object", "properties": [:]]
+            ),
+            (
+                "done",
+                "Finish the task and report the final summary to the user.",
+                [
+                    "type": "object",
+                    "properties": ["summary": ["type": "string"]],
+                    "required": ["summary"],
+                ]
+            ),
+            (
+                "ask_user",
+                "Pause and ask the user a clarifying question.",
+                [
+                    "type": "object",
+                    "properties": ["question": ["type": "string"]],
+                    "required": ["question"],
+                ]
+            ),
+        ]
+    }
+
+    public static func openAIToolsPayload() -> [[String: Any]] {
+        toolSpecs.map { spec in
+            [
+                "type": "function",
+                "function": [
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                ],
+            ]
+        }
+    }
+
+    public static func anthropicToolsPayload() -> [[String: Any]] {
+        toolSpecs.map { spec in
+            [
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema": spec.parameters,
+            ]
+        }
+    }
+}

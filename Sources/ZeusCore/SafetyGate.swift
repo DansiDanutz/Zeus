@@ -1,0 +1,163 @@
+import Foundation
+
+public enum PreFlightStability: Sendable, Equatable {
+    case unchanged
+    case appChanged(from: String, to: String)
+}
+
+/// Evaluates action risk, enforces ReviewMode & GuideMode policies, and performs hover-safe
+/// pre-flight window stability checks BEFORE moving the cursor (preventing Opensky #291).
+public enum SafetyGate {
+    private static let destructiveTextPatterns: [String] = [
+        "rm -rf", "rm -fr", "sudo ", "mkfs", "dd if=", "git push --force", "git push -f",
+        "drop table", "drop database", "delete from", "truncate table", "shutdown", "reboot",
+        "diskutil erase", "csrutil ", "format ",
+    ]
+
+    private static let destructiveHotkeyChords: Set<String> = [
+        "cmd+q",
+        "cmd+opt+esc",
+        "cmd+option+esc",
+        "cmd+shift+delete",
+        "cmd+shift+backspace",
+    ]
+
+    private static let destructiveUILabels: [String] = [
+        "delete", "remove", "erase", "empty trash", "purchase", "buy now", "pay ",
+        "place order", "send money", "transfer", "confirm payment", "format",
+        "factory reset", "reset all", "uninstall", "authorize", "grant access",
+        "submit order", "wire ", "checkout",
+    ]
+
+    public static func classifyRisk(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        resolvedTargetLabel: String? = nil
+    ) -> RiskLevel {
+        switch action {
+        case .wait, .inspect, .annotate, .clearAnnotations, .done, .askUser, .move, .scroll:
+            return .low
+
+        case .openApp:
+            return .elevated
+
+        case let .typeText(text, _):
+            if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+                return .destructive
+            }
+            let lower = text.lowercased()
+            if destructiveTextPatterns.contains(where: { lower.contains($0) }) ||
+                (lower.contains("curl ") && lower.contains("| sh")) ||
+                (lower.contains("curl ") && lower.contains("| bash")) {
+                return .destructive
+            }
+            return .low
+
+        case let .hotkey(keys):
+            let normalized = normalizeChord(keys)
+            if destructiveHotkeyChords.contains(normalized) {
+                return .destructive
+            }
+            if normalized == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
+                return .destructive
+            }
+            return .low
+
+        case let .click(target, _, _),
+             let .doubleClick(target),
+             let .tripleClick(target),
+             let .rightClick(target):
+            let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
+            if !candidate.isEmpty && destructiveUILabels.contains(where: { candidate.contains($0) }) {
+                return .destructive
+            }
+            return .low
+
+        case .drag:
+            return .elevated
+        }
+    }
+
+    public static func evaluate(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        interactionMode: InteractionMode = .act,
+        reviewMode: ReviewMode,
+        resolvedTargetLabel: String? = nil,
+        sessionApprovedElevated: Bool = false,
+        allowDestructiveInNeverMode: Bool = false
+    ) -> SafetyVerdict {
+        if !action.isMutating {
+            return .allow
+        }
+
+        // In Guide mode, Zeus tutors/annotates on screen and never executes mutating OS events.
+        if interactionMode == .guide {
+            return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
+        }
+
+        if reviewMode == .dryRun {
+            return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
+        }
+
+        let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
+
+        switch reviewMode {
+        case .dryRun:
+            return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
+
+        case .always:
+            if risk == .destructive {
+                return .confirm(reason: "Destructive action requires explicit confirmation: \(action.summary)")
+            }
+            if !sessionApprovedElevated {
+                return .confirm(reason: "Confirm desktop action: \(action.summary)")
+            }
+            return .allow
+
+        case .safe:
+            switch risk {
+            case .destructive:
+                return .confirm(reason: "Potentially destructive action requires confirmation: \(action.summary)")
+            case .elevated, .low:
+                return .allow
+            }
+
+        case .never:
+            if risk == .destructive && !allowDestructiveInNeverMode {
+                return .confirm(reason: "Destructive safeguard triggered despite Never mode: \(action.summary)")
+            }
+            return .allow
+        }
+    }
+
+    /// Hover-safe pre-flight stability check: inspects frontmost app identity BEFORE moving
+    /// the cursor (avoiding post-hover pixel false positives like Opensky #291).
+    public static func checkPreFlightStability(
+        expected: WindowContextSnapshot,
+        current: WindowContextSnapshot
+    ) -> PreFlightStability {
+        guard !expected.frontmostBundleID.isEmpty, !current.frontmostBundleID.isEmpty else {
+            return .unchanged
+        }
+        if expected.frontmostBundleID != current.frontmostBundleID {
+            return .appChanged(from: expected.frontmostBundleID, to: current.frontmostBundleID)
+        }
+        return .unchanged
+    }
+
+    private static func normalizeChord(_ keys: [String]) -> String {
+        keys.map { key -> String in
+            switch key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "command", "meta", "super", "⌘": "cmd"
+            case "option", "alt", "⌥": "opt"
+            case "control", "⌃": "ctrl"
+            case "⇧": "shift"
+            case "escape": "esc"
+            case "delete": "backspace"
+            default: key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        }
+        .joined(separator: "+")
+    }
+}

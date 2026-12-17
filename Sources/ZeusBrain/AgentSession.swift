@@ -1,0 +1,573 @@
+import CoreGraphics
+import Foundation
+import ZeusCore
+import ZeusDesktop
+
+public enum ConfirmationChoice: Sendable {
+    case allowOnce
+    case allowSession
+    case deny
+}
+
+public enum SessionEvent: Sendable {
+    case started(sessionID: String, goal: String, mode: InteractionMode)
+    case observing(step: Int, geometry: DisplayGeometry)
+    case setOfMarksUpdated([UIElementSummary])
+    case planned(step: Int, action: DesktopAction, thought: String)
+    case resolvedTarget(step: Int, logicalX: Double, logicalY: Double, label: String)
+    case annotated(ScreenAnnotation)
+    case annotationsCleared
+    case steered(String)
+    case awaitingConfirmation(step: Int, action: DesktopAction, reason: String)
+    case dryRunPreview(step: Int, action: DesktopAction, logicalX: Double?, logicalY: Double?, reason: String)
+    case executing(step: Int, action: DesktopAction)
+    case stepCompleted(step: Int, summary: String, frameChanged: Bool, durationMs: Int)
+    case paused(reason: String)
+    case resumed
+    case stopped(reason: String)
+    case completed(summary: String)
+    case failed(error: String)
+}
+
+public actor AgentSession {
+    public let sessionID: String
+    public let goal: String
+    private let config: ZeusConfig
+    private let planner: VisionPlannerClient
+    private let capturer: ScreenCapturing
+    private let inputDriver: DesktopInputDriver
+    private let auditLogger: AuditLogger
+    private let contextProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
+    private let ocrProvider: @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem]
+    private let eventContinuation: AsyncStream<SessionEvent>.Continuation
+
+    public nonisolated let events: AsyncStream<SessionEvent>
+
+    private var interactionMode: InteractionMode
+    private var reviewMode: ReviewMode
+    private var isPaused: Bool = false
+    private var stopReason: String?
+    private var sessionApprovedElevated: Bool = false
+    private var pendingSteering: [String] = []
+    private var history: [String] = []
+
+    private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
+
+    public init(
+        sessionID: String = UUID().uuidString,
+        goal: String,
+        config: ZeusConfig,
+        planner: VisionPlannerClient,
+        capturer: ScreenCapturing,
+        inputDriver: DesktopInputDriver,
+        auditLogger: AuditLogger = AuditLogger(),
+        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
+        ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) }
+    ) {
+        self.sessionID = sessionID
+        self.goal = goal
+        self.config = config
+        self.interactionMode = config.interactionMode
+        self.reviewMode = config.reviewMode
+        self.planner = planner
+        self.capturer = capturer
+        self.inputDriver = inputDriver
+        self.auditLogger = auditLogger
+        self.contextProvider = contextProvider
+        self.ocrProvider = ocrProvider
+
+        var continuation: AsyncStream<SessionEvent>.Continuation!
+        self.events = AsyncStream<SessionEvent> { cont in
+            continuation = cont
+        }
+        self.eventContinuation = continuation
+    }
+
+    public func steer(_ directive: String) {
+        let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pendingSteering.append(trimmed)
+        eventContinuation.yield(.steered(trimmed))
+    }
+
+    public func setInteractionMode(_ mode: InteractionMode) {
+        interactionMode = mode
+        pendingSteering.append("Switched interaction mode to \(mode.displayName).")
+        eventContinuation.yield(.steered("Mode -> \(mode.displayName)"))
+    }
+
+    public func pause(reason: String = "Paused by user") {
+        guard !isPaused else { return }
+        isPaused = true
+        eventContinuation.yield(.paused(reason: reason))
+    }
+
+    public func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        eventContinuation.yield(.resumed)
+    }
+
+    public func emergencyStop(reason: String = "Stopped by user") {
+        stopReason = reason
+        isPaused = false
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        if let confirm = confirmationContinuation {
+            confirmationContinuation = nil
+            confirm.resume(returning: .deny)
+        }
+        eventContinuation.yield(.stopped(reason: reason))
+    }
+
+    public func resolveConfirmation(_ choice: ConfirmationChoice) {
+        guard let cont = confirmationContinuation else { return }
+        confirmationContinuation = nil
+        cont.resume(returning: choice)
+    }
+
+    public func run(autoDenyConfirmations: Bool = false) async -> Result<String, Error> {
+        defer {
+            eventContinuation.finish()
+        }
+
+        eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
+        var previousFrame: CapturedFrame?
+
+        for step in 1...max(1, config.maxSteps) {
+            await waitIfPaused()
+            if let reason = stopReason {
+                return .failure(AgentSessionError.stopped(reason))
+            }
+
+            let stepStart = ContinuousClock.now
+            let frame: CapturedFrame
+            do {
+                frame = try await capturer.capture(
+                    maxDimension: 1440,
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                )
+            } catch {
+                eventContinuation.yield(.failed(error: error.localizedDescription))
+                return .failure(error)
+            }
+
+            eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
+
+            let axSnapshot = config.includeAccessibilityContext
+                ? contextProvider(frame.geometry)
+                : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+
+            if !axSnapshot.elements.isEmpty {
+                eventContinuation.yield(.setOfMarksUpdated(axSnapshot.elements))
+            }
+
+            let steeringNow = pendingSteering
+            pendingSteering.removeAll()
+
+            // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
+            var correctionFeedback: String?
+            var parsedTurn: ParsedPlannerTurn?
+            for attempt in 0..<3 {
+                do {
+                    let request = PlannerRequest(
+                        goal: goal,
+                        step: step,
+                        maxSteps: config.maxSteps,
+                        interactionMode: interactionMode,
+                        frame: frame,
+                        windowContext: axSnapshot.windowContext,
+                        elements: axSnapshot.elements,
+                        history: history,
+                        steeringDirectives: attempt == 0 ? steeringNow : [],
+                        correctionFeedback: correctionFeedback
+                    )
+                    let response = try await planner.planNextStep(request: request)
+                    parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
+                    break
+                } catch let parseErr as ActionParseError where attempt < 2 {
+                    correctionFeedback = "\(parseErr.localizedDescription) Return valid JSON matching one of the declared tools."
+                } catch {
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+            }
+
+            guard let turn = parsedTurn, !turn.actions.isEmpty else {
+                let err = AgentSessionError.noValidAction
+                eventContinuation.yield(.failed(error: err.localizedDescription))
+                return .failure(err)
+            }
+
+            for action in turn.actions {
+                if let reason = stopReason {
+                    return .failure(AgentSessionError.stopped(reason))
+                }
+                eventContinuation.yield(.planned(step: step, action: action, thought: turn.thought))
+
+                if case let .done(summary) = action {
+                    await auditLogger.append(
+                        sessionID: sessionID,
+                        step: step,
+                        action: action.summary,
+                        risk: .low,
+                        verdict: "done",
+                        durationMs: elapsedMs(since: stepStart)
+                    )
+                    eventContinuation.yield(.completed(summary: summary))
+                    return .success(summary)
+                }
+
+                if case let .askUser(question) = action {
+                    await auditLogger.append(
+                        sessionID: sessionID,
+                        step: step,
+                        action: action.summary,
+                        risk: .low,
+                        verdict: "ask_user",
+                        durationMs: elapsedMs(since: stepStart)
+                    )
+                    eventContinuation.yield(.paused(reason: question))
+                    return .success(question)
+                }
+
+                // Resolve target coordinates/labels before safety evaluation & execution.
+                let resolution: ResolvedTargets
+                do {
+                    resolution = try await resolveActionTargets(
+                        action: action,
+                        frame: frame,
+                        axElements: axSnapshot.elements
+                    )
+                } catch {
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+
+                if let primary = resolution.primaryPoint {
+                    eventContinuation.yield(.resolvedTarget(
+                        step: step,
+                        logicalX: Double(primary.x),
+                        logicalY: Double(primary.y),
+                        label: resolution.resolvedLabel ?? action.summary
+                    ))
+                }
+
+                let risk = SafetyGate.classifyRisk(
+                    action: action,
+                    context: axSnapshot.windowContext,
+                    resolvedTargetLabel: resolution.resolvedLabel
+                )
+                let verdict = SafetyGate.evaluate(
+                    action: action,
+                    context: axSnapshot.windowContext,
+                    interactionMode: interactionMode,
+                    reviewMode: reviewMode,
+                    resolvedTargetLabel: resolution.resolvedLabel,
+                    sessionApprovedElevated: sessionApprovedElevated,
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                )
+
+                switch verdict {
+                case let .block(reason):
+                    await auditLogger.append(
+                        sessionID: sessionID,
+                        step: step,
+                        action: action.summary,
+                        risk: risk,
+                        verdict: "blocked",
+                        durationMs: elapsedMs(since: stepStart),
+                        note: reason
+                    )
+                    eventContinuation.yield(.stopped(reason: reason))
+                    return .failure(AgentSessionError.blocked(reason))
+
+                case let .dryRunPreview(reason):
+                    await auditLogger.append(
+                        sessionID: sessionID,
+                        step: step,
+                        action: action.summary,
+                        risk: risk,
+                        verdict: "dry_run",
+                        durationMs: elapsedMs(since: stepStart),
+                        note: reason
+                    )
+                    eventContinuation.yield(.dryRunPreview(
+                        step: step,
+                        action: action,
+                        logicalX: resolution.primaryPoint.map { Double($0.x) },
+                        logicalY: resolution.primaryPoint.map { Double($0.y) },
+                        reason: reason
+                    ))
+                    history.append("Step \(step): [DRY RUN] \(action.summary)")
+                    eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(action.summary)", frameChanged: false, durationMs: elapsedMs(since: stepStart)))
+                    continue
+
+                case let .confirm(reason):
+                    eventContinuation.yield(.awaitingConfirmation(step: step, action: action, reason: reason))
+                    let choice: ConfirmationChoice
+                    if autoDenyConfirmations {
+                        choice = .deny
+                    } else {
+                        choice = await awaitUserConfirmation()
+                    }
+                    switch choice {
+                    case .deny:
+                        await auditLogger.append(
+                            sessionID: sessionID,
+                            step: step,
+                            action: action.summary,
+                            risk: risk,
+                            verdict: "denied",
+                            durationMs: elapsedMs(since: stepStart)
+                        )
+                        eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                        return .failure(AgentSessionError.stopped("Action denied by user."))
+                    case .allowSession:
+                        sessionApprovedElevated = true
+                    case .allowOnce:
+                        break
+                    }
+
+                case .allow:
+                    break
+                }
+
+                // Hover-safe pre-flight stability check BEFORE moving pointer.
+                if action.isMutating {
+                    let liveSnapshot = contextProvider(frame.geometry)
+                    if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
+                        expected: axSnapshot.windowContext,
+                        current: liveSnapshot.windowContext
+                    ) {
+                        let reason = "Active app switched from \(fromApp) to \(toApp) before acting; paused for safety."
+                        eventContinuation.yield(.paused(reason: reason))
+                        pause(reason: reason)
+                        await waitIfPaused()
+                        if let stopped = stopReason {
+                            return .failure(AgentSessionError.stopped(stopped))
+                        }
+                    }
+                }
+
+                eventContinuation.yield(.executing(step: step, action: action))
+                do {
+                    try await executeResolvedAction(action: action, resolution: resolution)
+                } catch {
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+
+                await auditLogger.append(
+                    sessionID: sessionID,
+                    step: step,
+                    action: action.summary,
+                    risk: risk,
+                    verdict: "executed",
+                    durationMs: elapsedMs(since: stepStart)
+                )
+                history.append("Step \(step): \(action.summary)")
+
+                let postDiff = previousFrame.map { frame.normalizedDifference(from: $0) } ?? 0.0
+                let changed = postDiff > 0.015
+                eventContinuation.yield(.stepCompleted(
+                    step: step,
+                    summary: action.summary,
+                    frameChanged: changed,
+                    durationMs: elapsedMs(since: stepStart)
+                ))
+            }
+
+            previousFrame = frame
+            try? await Task.sleep(for: .milliseconds(160))
+        }
+
+        let msg = "Reached max steps (\(config.maxSteps))."
+        eventContinuation.yield(.completed(summary: msg))
+        return .success(msg)
+    }
+
+    // MARK: - Private Resolution & Execution
+
+    private struct ResolvedTargets {
+        let primaryPoint: CGPoint?
+        let secondaryPoint: CGPoint?
+        let boxRect: ResolvedRect?
+        let resolvedLabel: String?
+    }
+
+    private func resolveActionTargets(
+        action: DesktopAction,
+        frame: CapturedFrame,
+        axElements: [UIElementSummary]
+    ) async throws -> ResolvedTargets {
+        switch action {
+        case let .click(target, _, _),
+             let .doubleClick(target),
+             let .tripleClick(target),
+             let .rightClick(target),
+             let .move(target):
+            let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
+            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
+
+        case let .annotate(target, _, _, _):
+            let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
+            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
+
+        case let .drag(from, to):
+            let resFrom = try await resolveSingleTarget(from, frame: frame, axElements: axElements)
+            let resTo = try await resolveSingleTarget(to, frame: frame, axElements: axElements)
+            return ResolvedTargets(primaryPoint: resFrom.point, secondaryPoint: resTo.point, boxRect: nil, resolvedLabel: resFrom.label)
+
+        case let .scroll(target, _, _):
+            if let target {
+                let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
+                return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
+            }
+            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
+
+        default:
+            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
+        }
+    }
+
+    private func resolveSingleTarget(
+        _ target: ActionTarget,
+        frame: CapturedFrame,
+        axElements: [UIElementSummary]
+    ) async throws -> (point: CGPoint, rect: ResolvedRect?, label: String?) {
+        switch target {
+        case let .point(spec):
+            let resolved = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
+            let nearestLabel = nearestElementLabel(x: resolved.logicalX, y: resolved.logicalY, in: axElements)
+            return (CGPoint(x: resolved.logicalX, y: resolved.logicalY), nil, nearestLabel)
+
+        case let .box(box):
+            let rect = try CoordinateNormalizer.resolveBoxRect(box, geometry: frame.geometry)
+            let nearestLabel = nearestElementLabel(x: rect.centerLogicalX, y: rect.centerLogicalY, in: axElements)
+            return (CGPoint(x: rect.centerLogicalX, y: rect.centerLogicalY), rect, nearestLabel)
+
+        case let .elementID(id):
+            guard let el = AccessibilityInspector.resolveElementID(id, in: axElements) else {
+                throw AgentSessionError.targetNotFound("Accessibility element #\(id) not found on screen.")
+            }
+            return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
+
+        case let .query(query):
+            if let el = AccessibilityInspector.resolveSemanticQuery(query, in: axElements) {
+                return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
+            }
+            if let cgImage = frame.cgImage {
+                let ocrItems = try await ocrProvider(cgImage, frame.geometry)
+                if let hit = VisionOCREngine.findBestMatch(query: query, in: ocrItems) {
+                    return (CGPoint(x: hit.logicalCenterX, y: hit.logicalCenterY), nil, hit.text)
+                }
+            }
+            throw AgentSessionError.targetNotFound("Could not find UI element or visible text matching \"\(query)\".")
+        }
+    }
+
+    private func nearestElementLabel(x: Double, y: Double, in elements: [UIElementSummary]) -> String? {
+        for el in elements {
+            if x >= el.frameX && x <= el.frameX + el.frameWidth &&
+                y >= el.frameY && y <= el.frameY + el.frameHeight {
+                return el.bestLabel
+            }
+        }
+        return nil
+    }
+
+    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws {
+        switch action {
+        case let .click(_, button, clicks):
+            guard let pt = resolution.primaryPoint else { return }
+            try await inputDriver.click(at: pt, button: button, clicks: clicks)
+        case .doubleClick:
+            guard let pt = resolution.primaryPoint else { return }
+            try await inputDriver.click(at: pt, button: .left, clicks: 2)
+        case .tripleClick:
+            guard let pt = resolution.primaryPoint else { return }
+            try await inputDriver.click(at: pt, button: .left, clicks: 3)
+        case .rightClick:
+            guard let pt = resolution.primaryPoint else { return }
+            try await inputDriver.click(at: pt, button: .right, clicks: 1)
+        case .move:
+            guard let pt = resolution.primaryPoint else { return }
+            try await inputDriver.move(to: pt)
+        case .drag:
+            guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return }
+            try await inputDriver.drag(from: fromPt, to: toPt)
+        case let .typeText(text, submit):
+            try await inputDriver.typeText(text, submit: submit)
+        case let .hotkey(keys):
+            try await inputDriver.hotkey(keys)
+        case let .scroll(_, dx, dy):
+            try await inputDriver.scroll(at: resolution.primaryPoint, deltaX: dx, deltaY: dy)
+        case let .openApp(name):
+            try await inputDriver.openApp(name)
+        case let .wait(seconds):
+            try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+        case .inspect:
+            break
+        case let .annotate(_, style, label, duration):
+            guard let pt = resolution.primaryPoint else { return }
+            let annotation = ScreenAnnotation(
+                style: style,
+                logicalX: pt.x,
+                logicalY: pt.y,
+                width: resolution.boxRect?.logicalWidth ?? 160,
+                height: resolution.boxRect?.logicalHeight ?? 52,
+                label: label,
+                ttlSeconds: duration ?? 12.0
+            )
+            eventContinuation.yield(.annotated(annotation))
+        case .clearAnnotations:
+            eventContinuation.yield(.annotationsCleared)
+        case .done, .askUser:
+            break
+        }
+    }
+
+    private func waitIfPaused() async {
+        guard isPaused && stopReason == nil else { return }
+        await withCheckedContinuation { continuation in
+            pauseWaiters.append(continuation)
+        }
+    }
+
+    private func awaitUserConfirmation() async -> ConfirmationChoice {
+        await withCheckedContinuation { continuation in
+            confirmationContinuation = continuation
+        }
+    }
+
+    private func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let dur = start.duration(to: .now)
+        return max(1, Int(dur.components.seconds * 1000) + Int(dur.components.attoseconds / 1_000_000_000_000_000))
+    }
+}
+
+public enum AgentSessionError: Error, LocalizedError, Sendable {
+    case stopped(String)
+    case blocked(String)
+    case noValidAction
+    case targetNotFound(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .stopped(reason): reason
+        case let .blocked(reason): "Blocked by safety policy: \(reason)"
+        case .noValidAction: "Model produced no valid action."
+        case let .targetNotFound(msg): msg
+        }
+    }
+}

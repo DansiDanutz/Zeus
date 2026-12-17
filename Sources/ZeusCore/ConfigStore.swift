@@ -1,0 +1,164 @@
+import Foundation
+
+public enum ZeusPaths {
+    public static var appSupportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Zeus", isDirectory: true)
+    }
+
+    public static var configURL: URL {
+        appSupportDirectory.appendingPathComponent("config.json")
+    }
+
+    public static var readinessURL: URL {
+        appSupportDirectory.appendingPathComponent("readiness.json")
+    }
+
+    public static var auditLogURL: URL {
+        appSupportDirectory.appendingPathComponent("audit.jsonl")
+    }
+
+    public static func ensureAppSupportDirectory() throws {
+        let dir = appSupportDirectory
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+    }
+}
+
+public final class ConfigStore: @unchecked Sendable {
+    private let configURL: URL
+
+    public init(configURL: URL = ZeusPaths.configURL) {
+        self.configURL = configURL
+    }
+
+    public func load() -> ZeusConfig {
+        guard FileManager.default.fileExists(atPath: configURL.path),
+              let data = try? Data(contentsOf: configURL),
+              let decoded = try? JSONDecoder().decode(ZeusConfig.self, from: data) else {
+            return ZeusConfig()
+        }
+        return decoded
+    }
+
+    public func save(_ config: ZeusConfig) throws {
+        let dir = configURL.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(config)
+        try data.write(to: configURL, options: .atomic)
+    }
+}
+
+public enum ReadinessStore {
+    public static func write(_ report: ReadinessReport, to url: URL = ZeusPaths.readinessURL) throws {
+        let dir = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(report)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+public struct AuditEntry: Codable, Sendable {
+    public let timestampISO8601: String
+    public let sessionID: String
+    public let step: Int
+    public let action: String
+    public let risk: String
+    public let verdict: String
+    public let durationMs: Int
+    public let note: String
+}
+
+public actor AuditLogger {
+    private let logURL: URL
+    private let maxBytes: Int = 5 * 1024 * 1024
+
+    public init(logURL: URL = ZeusPaths.auditLogURL) {
+        self.logURL = logURL
+    }
+
+    public func append(
+        sessionID: String,
+        step: Int,
+        action: String,
+        risk: RiskLevel,
+        verdict: String,
+        durationMs: Int,
+        note: String = ""
+    ) {
+        do {
+            let dir = logURL.deletingLastPathComponent()
+            if !FileManager.default.fileExists(atPath: dir.path) {
+                try FileManager.default.createDirectory(
+                    at: dir,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            }
+
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+               let size = attrs[.size] as? Int,
+               size >= maxBytes {
+                let rotated = logURL.deletingLastPathComponent().appendingPathComponent("audit.prev.jsonl")
+                try? FileManager.default.removeItem(at: rotated)
+                try? FileManager.default.moveItem(at: logURL, to: rotated)
+            }
+
+            let entry = AuditEntry(
+                timestampISO8601: ISO8601DateFormatter().string(from: Date()),
+                sessionID: sessionID,
+                step: step,
+                action: action,
+                risk: risk.rawValue,
+                verdict: verdict,
+                durationMs: durationMs,
+                note: note
+            )
+            var data = try JSONEncoder().encode(entry)
+            data.append(0x0A)
+
+            if FileManager.default.fileExists(atPath: logURL.path) {
+                let handle = try FileHandle(forWritingTo: logURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } else {
+                try data.write(to: logURL, options: .atomic)
+            }
+        } catch {
+            // Audit logging must never crash desktop execution.
+        }
+    }
+
+    public func recentEntries(limit: Int = 50) -> [AuditEntry] {
+        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return [] }
+        let lines = text.split(separator: "\n").suffix(limit)
+        let decoder = JSONDecoder()
+        return lines.compactMap { line in
+            guard let data = line.data(using: .utf8) else { return nil }
+            return try? decoder.decode(AuditEntry.self, from: data)
+        }
+    }
+}

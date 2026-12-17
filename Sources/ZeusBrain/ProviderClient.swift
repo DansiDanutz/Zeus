@@ -1,0 +1,557 @@
+import Foundation
+import ZeusCore
+import ZeusDesktop
+
+public enum ProviderClientError: Error, LocalizedError, Sendable {
+    case missingAPIKey(ProviderKind)
+    case invalidEndpoint(String)
+    case httpError(statusCode: Int, message: String)
+    case malformedResponse(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .missingAPIKey(provider):
+            "\(provider.displayName) API key is not configured. Save one in Keychain or set \(provider.envVarName ?? "API_KEY")."
+        case let .invalidEndpoint(url):
+            "Invalid provider endpoint URL: \(url)"
+        case let .httpError(code, msg):
+            "Provider HTTP \(code): \(msg)"
+        case let .malformedResponse(msg):
+            "Malformed response from model provider: \(msg)"
+        }
+    }
+}
+
+public struct PlannerRequest: Sendable {
+    public let goal: String
+    public let step: Int
+    public let maxSteps: Int
+    public let interactionMode: InteractionMode
+    public let frame: CapturedFrame
+    public let windowContext: WindowContextSnapshot
+    public let elements: [UIElementSummary]
+    public let history: [String]
+    public let steeringDirectives: [String]
+    public let correctionFeedback: String?
+
+    public init(
+        goal: String,
+        step: Int,
+        maxSteps: Int,
+        interactionMode: InteractionMode,
+        frame: CapturedFrame,
+        windowContext: WindowContextSnapshot,
+        elements: [UIElementSummary],
+        history: [String],
+        steeringDirectives: [String],
+        correctionFeedback: String?
+    ) {
+        self.goal = goal
+        self.step = step
+        self.maxSteps = maxSteps
+        self.interactionMode = interactionMode
+        self.frame = frame
+        self.windowContext = windowContext
+        self.elements = elements
+        self.history = history
+        self.steeringDirectives = steeringDirectives
+        self.correctionFeedback = correctionFeedback
+    }
+}
+
+public struct PlannerResponse: Sendable {
+    public let toolCalls: [ToolCallPayload]
+    public let assistantText: String?
+    public let modelUsed: String
+    public let latencyMs: Int
+
+    public init(toolCalls: [ToolCallPayload], assistantText: String?, modelUsed: String, latencyMs: Int) {
+        self.toolCalls = toolCalls
+        self.assistantText = assistantText
+        self.modelUsed = modelUsed
+        self.latencyMs = latencyMs
+    }
+}
+
+public struct PingResult: Sendable {
+    public let ok: Bool
+    public let provider: ProviderKind
+    public let model: String
+    public let latencyMs: Int
+    public let message: String
+
+    public init(ok: Bool, provider: ProviderKind, model: String, latencyMs: Int, message: String) {
+        self.ok = ok
+        self.provider = provider
+        self.model = model
+        self.latencyMs = latencyMs
+        self.message = message
+    }
+}
+
+public protocol VisionPlannerClient: Sendable {
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse
+    func ping() async throws -> PingResult
+}
+
+public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
+    private let provider: ProviderKind
+    private let baseURL: String
+    private let model: String
+    private let apiKey: String?
+    private let session: URLSession
+
+    public init(
+        provider: ProviderKind,
+        baseURL: String,
+        model: String,
+        apiKey: String?,
+        session: URLSession = .shared
+    ) {
+        self.provider = provider
+        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.model = model
+        self.apiKey = apiKey
+        self.session = session
+    }
+
+    public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
+            throw ProviderClientError.missingAPIKey(provider)
+        }
+        let start = ContinuousClock.now
+        do {
+            return try await sendChatCompletion(request: request, includeTools: true, start: start)
+        } catch let ProviderClientError.httpError(code, msg) where code == 400 && provider == .ollama && msg.lowercased().contains("tool") {
+            // Some local Ollama vision models reject OpenAI `tools` parameter; automatically retry
+            // with strict JSON-output prompting so offline vision works cleanly.
+            return try await sendChatCompletion(request: request, includeTools: false, start: start)
+        }
+    }
+
+    public func ping() async throws -> PingResult {
+        if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
+            throw ProviderClientError.missingAPIKey(provider)
+        }
+        guard let url = URL(string: "\(baseURL)/chat/completions") else {
+            throw ProviderClientError.invalidEndpoint(baseURL)
+        }
+
+        let start = ContinuousClock.now
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 20
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let apiKey, !apiKey.isEmpty {
+            urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 16,
+            "temperature": 0,
+            "messages": [
+                ["role": "user", "content": "Reply with exactly OK"],
+            ],
+        ]
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: urlRequest)
+        let elapsedMs = Int(start.duration(to: .now).components.seconds * 1000) +
+            Int(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000)
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderClientError.malformedResponse("Non-HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(240)))
+        }
+
+        return PingResult(
+            ok: true,
+            provider: provider,
+            model: model,
+            latencyMs: max(1, elapsedMs),
+            message: "\(provider.displayName) (\(model)) responded in \(max(1, elapsedMs)) ms."
+        )
+    }
+
+    private func sendChatCompletion(
+        request: PlannerRequest,
+        includeTools: Bool,
+        start: ContinuousClock.Instant
+    ) async throws -> PlannerResponse {
+        guard let url = URL(string: "\(baseURL)/chat/completions") else {
+            throw ProviderClientError.invalidEndpoint(baseURL)
+        }
+
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 60
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let apiKey, !apiKey.isEmpty {
+            urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        if provider == .openrouter {
+            urlRequest.setValue("Zeus Desktop Agent", forHTTPHeaderField: "X-Title")
+        }
+
+        var systemPrompt = PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+        if !includeTools {
+            systemPrompt += "\nRespond ONLY with a JSON object: {\"action\": \"...\", \"target\": {\"point\": {\"x\": 500, \"y\": 300}}, \"thought\": \"...\"}."
+        }
+
+        let userText = PlannerPrompt.frameUserMessage(
+            goal: request.goal,
+            step: request.step,
+            maxSteps: request.maxSteps,
+            geometry: request.frame.geometry,
+            windowContext: request.windowContext,
+            elements: request.elements,
+            excludedBlackoutApps: request.frame.excludedAppCount,
+            recentHistory: request.history,
+            steeringDirectives: request.steeringDirectives,
+            correctionFeedback: request.correctionFeedback
+        )
+
+        let base64Image = request.frame.imageData.base64EncodedString()
+        let dataURL = "data:\(request.frame.mimeType);base64,\(base64Image)"
+
+        var payload: [String: Any] = [
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 800,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                [
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": userText],
+                        ["type": "image_url", "image_url": ["url": dataURL]],
+                    ],
+                ],
+            ],
+        ]
+        if includeTools {
+            payload["tools"] = PlannerPrompt.openAIToolDefinitionsPayload
+            payload["tool_choice"] = "auto"
+        }
+
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await session.data(for: urlRequest)
+
+        let elapsed = start.duration(to: .now)
+        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderClientError.malformedResponse("Non-HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(320)))
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let firstChoice = choices.first,
+              let message = firstChoice["message"] as? [String: Any] else {
+            throw ProviderClientError.malformedResponse("Missing choices[0].message")
+        }
+
+        let assistantText = message["content"] as? String
+        var toolCalls: [ToolCallPayload] = []
+        if let rawCalls = message["tool_calls"] as? [[String: Any]] {
+            for call in rawCalls {
+                if let fn = call["function"] as? [String: Any],
+                   let name = fn["name"] as? String {
+                    let argsStr = (fn["arguments"] as? String) ?? "{}"
+                    toolCalls.append(ToolCallPayload(name: name, argumentsJSON: argsStr))
+                }
+            }
+        }
+
+        return PlannerResponse(
+            toolCalls: toolCalls,
+            assistantText: assistantText,
+            modelUsed: (json["model"] as? String) ?? model,
+            latencyMs: latencyMs
+        )
+    }
+}
+
+private extension PlannerPrompt {
+    static var openAIToolDefinitionsPayload: [[String: Any]] {
+        openAIToolsPayload()
+    }
+}
+
+public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
+    private let baseURL: String
+    private let model: String
+    private let apiKey: String?
+    private let session: URLSession
+
+    public init(baseURL: String, model: String, apiKey: String?, session: URLSession = .shared) {
+        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.model = model
+        self.apiKey = apiKey
+        self.session = session
+    }
+
+    public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        guard let apiKey, !apiKey.isEmpty else {
+            throw ProviderClientError.missingAPIKey(.anthropic)
+        }
+        guard let url = URL(string: "\(baseURL)/messages") else {
+            throw ProviderClientError.invalidEndpoint(baseURL)
+        }
+
+        let start = ContinuousClock.now
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 60
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+
+        let userText = PlannerPrompt.frameUserMessage(
+            goal: request.goal,
+            step: request.step,
+            maxSteps: request.maxSteps,
+            geometry: request.frame.geometry,
+            windowContext: request.windowContext,
+            elements: request.elements,
+            excludedBlackoutApps: request.frame.excludedAppCount,
+            recentHistory: request.history,
+            steeringDirectives: request.steeringDirectives,
+            correctionFeedback: request.correctionFeedback
+        )
+
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 1024,
+            "system": PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
+            "tools": PlannerPrompt.anthropicToolsPayload(),
+            "messages": [
+                [
+                    "role": "user",
+                    "content": [
+                        [
+                            "type": "image",
+                            "source": [
+                                "type": "base64",
+                                "media_type": request.frame.mimeType,
+                                "data": request.frame.imageData.base64EncodedString(),
+                            ],
+                        ],
+                        ["type": "text", "text": userText],
+                    ],
+                ],
+            ],
+        ]
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: urlRequest)
+        let elapsed = start.duration(to: .now)
+        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderClientError.malformedResponse("Non-HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(320)))
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let blocks = json["content"] as? [[String: Any]] else {
+            throw ProviderClientError.malformedResponse("Missing content blocks")
+        }
+
+        var texts: [String] = []
+        var toolCalls: [ToolCallPayload] = []
+        for block in blocks {
+            let type = block["type"] as? String
+            if type == "text", let text = block["text"] as? String {
+                texts.append(text)
+            } else if type == "tool_use", let name = block["name"] as? String {
+                let inputObj = block["input"] ?? [:]
+                let argsData = (try? JSONSerialization.data(withJSONObject: inputObj)) ?? Data("{}".utf8)
+                let argsStr = String(data: argsData, encoding: .utf8) ?? "{}"
+                toolCalls.append(ToolCallPayload(name: name, argumentsJSON: argsStr))
+            }
+        }
+
+        return PlannerResponse(
+            toolCalls: toolCalls,
+            assistantText: texts.joined(separator: "\n"),
+            modelUsed: (json["model"] as? String) ?? model,
+            latencyMs: latencyMs
+        )
+    }
+
+    public func ping() async throws -> PingResult {
+        guard let apiKey, !apiKey.isEmpty else {
+            throw ProviderClientError.missingAPIKey(.anthropic)
+        }
+        guard let url = URL(string: "\(baseURL)/messages") else {
+            throw ProviderClientError.invalidEndpoint(baseURL)
+        }
+        let start = ContinuousClock.now
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 20
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model,
+            "max_tokens": 12,
+            "messages": [["role": "user", "content": "Reply OK"]],
+        ])
+
+        let (data, response) = try await session.data(for: urlRequest)
+        let elapsed = start.duration(to: .now)
+        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderClientError.malformedResponse("Non-HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(240)))
+        }
+        return PingResult(
+            ok: true,
+            provider: .anthropic,
+            model: model,
+            latencyMs: latencyMs,
+            message: "Anthropic (\(model)) responded in \(latencyMs) ms."
+        )
+    }
+}
+
+/// Offline zero-key scripted planner supporting both Act dry-run and Guide annotation demonstrations.
+public final class DemoScriptedClient: VisionPlannerClient, @unchecked Sendable {
+    public init() {}
+
+    public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        try await Task.sleep(for: .milliseconds(90))
+        let steeredNote = request.steeringDirectives.isEmpty
+            ? ""
+            : " (honoring live steering: \(request.steeringDirectives.joined(separator: "; ")))"
+
+        if request.step == 1 {
+            if request.interactionMode == .guide {
+                let args = """
+                {"target":{"x":500,"y":360},"style":"callout","label":"Demo highlight — Zeus Guide Mode\(steeredNote)","duration_seconds":8}
+                """
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "annotate", argumentsJSON: args)],
+                    assistantText: "Highlighting the target control with a non-intrusive Skydive callout.",
+                    modelUsed: "demo-scripted",
+                    latencyMs: 90
+                )
+            } else {
+                // Uses flattened {x, y} format intentionally to demonstrate DeskDive PR #103 tolerance.
+                let args = """
+                {"target":{"x":500,"y":360}}
+                """
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "click", argumentsJSON: args)],
+                    assistantText: "Planning safe demo click at center of target region\(steeredNote).",
+                    modelUsed: "demo-scripted",
+                    latencyMs: 90
+                )
+            }
+        }
+
+        let summary = request.interactionMode == .guide
+            ? "Guide demo complete: annotated the target control without clicking\(steeredNote)."
+            : "Act demo complete: previewed safe click at (500, 360)\(steeredNote)."
+        let doneArgsData = try JSONSerialization.data(withJSONObject: ["summary": summary])
+        let doneArgs = String(data: doneArgsData, encoding: .utf8) ?? "{\"summary\":\"Done\"}"
+        return PlannerResponse(
+            toolCalls: [ToolCallPayload(name: "done", argumentsJSON: doneArgs)],
+            assistantText: summary,
+            modelUsed: "demo-scripted",
+            latencyMs: 90
+        )
+    }
+
+    public func ping() async throws -> PingResult {
+        PingResult(
+            ok: true,
+            provider: .demo,
+            model: "demo-scripted",
+            latencyMs: 1,
+            message: "Offline Demo mode ready (no API key or network required)."
+        )
+    }
+}
+
+public enum ProviderFactory {
+    public static func makeClient(
+        config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> VisionPlannerClient {
+        switch config.provider {
+        case .demo:
+            return DemoScriptedClient()
+        case .anthropic:
+            let cred = keychain.resolveCredential(for: .anthropic)
+            return AnthropicClient(
+                baseURL: config.resolvedBaseURL(),
+                model: config.model,
+                apiKey: cred.apiKey
+            )
+        case .ollama:
+            // Never fall back from local Ollama to cloud.
+            return OpenAICompatibleClient(
+                provider: .ollama,
+                baseURL: config.resolvedBaseURL(),
+                model: config.model,
+                apiKey: nil
+            )
+        case .deepseek, .openai, .gemini, .openrouter, .custom:
+            let cred = keychain.resolveCredential(for: config.provider)
+            return OpenAICompatibleClient(
+                provider: config.provider,
+                baseURL: config.resolvedBaseURL(),
+                model: config.model,
+                apiKey: cred.apiKey
+            )
+        }
+    }
+}
+
+public enum OllamaDiscovery {
+    public static func discover(baseURL: String = "http://127.0.0.1:11434") async -> (reachable: Bool, models: [OllamaModelInfo]) {
+        guard let url = URL(string: "\(baseURL)/api/tags") else {
+            return (false, [])
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.5
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawModels = json["models"] as? [[String: Any]] else {
+                return (false, [])
+            }
+            let models: [OllamaModelInfo] = rawModels.compactMap { item in
+                guard let name = item["name"] as? String else { return nil }
+                let size = (item["size"] as? NSNumber)?.int64Value ?? 0
+                return OllamaModelInfo(
+                    name: name,
+                    sizeBytes: size,
+                    supportsVision: ModelCatalog.isLikelyVisionModel(name: name)
+                )
+            }
+            return (true, models)
+        } catch {
+            return (false, [])
+        }
+    }
+}
