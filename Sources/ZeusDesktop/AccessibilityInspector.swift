@@ -65,6 +65,96 @@ public enum AccessibilityInspector {
         return AccessibilitySnapshot(windowContext: context, elements: elements)
     }
 
+    /// Sorts collected UI elements into deterministic top-to-bottom, left-to-right reading order
+    /// (clustering controls aligned on the same horizontal row within `rowTolerance` points)
+    /// and assigns 1-based Set-of-Marks `elementID` indices (`1...N`).
+    public static func sortAndIndexReadingOrder(
+        _ elements: [UIElementSummary],
+        rowTolerance: Double = 8.0
+    ) -> [UIElementSummary] {
+        guard !elements.isEmpty else { return [] }
+
+        let verticallyOrdered = elements.sorted { lhs, rhs in
+            if lhs.logicalCenterY != rhs.logicalCenterY {
+                return lhs.logicalCenterY < rhs.logicalCenterY
+            }
+            if lhs.frameY != rhs.frameY {
+                return lhs.frameY < rhs.frameY
+            }
+            if lhs.frameX != rhs.frameX {
+                return lhs.frameX < rhs.frameX
+            }
+            if lhs.logicalCenterX != rhs.logicalCenterX {
+                return lhs.logicalCenterX < rhs.logicalCenterX
+            }
+            return tieBreakLessThan(lhs, rhs)
+        }
+
+        let tolerance = max(0.0, rowTolerance)
+        var rows: [[UIElementSummary]] = []
+        var currentRow: [UIElementSummary] = []
+        var rowAnchorY = 0.0
+
+        for element in verticallyOrdered {
+            if currentRow.isEmpty {
+                currentRow = [element]
+                rowAnchorY = element.logicalCenterY
+            } else if abs(element.logicalCenterY - rowAnchorY) <= tolerance {
+                currentRow.append(element)
+            } else {
+                rows.append(currentRow)
+                currentRow = [element]
+                rowAnchorY = element.logicalCenterY
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        let readingOrdered = rows.flatMap { row in
+            row.sorted { lhs, rhs in
+                if lhs.frameX != rhs.frameX {
+                    return lhs.frameX < rhs.frameX
+                }
+                if lhs.logicalCenterX != rhs.logicalCenterX {
+                    return lhs.logicalCenterX < rhs.logicalCenterX
+                }
+                if lhs.frameY != rhs.frameY {
+                    return lhs.frameY < rhs.frameY
+                }
+                if lhs.logicalCenterY != rhs.logicalCenterY {
+                    return lhs.logicalCenterY < rhs.logicalCenterY
+                }
+                return tieBreakLessThan(lhs, rhs)
+            }
+        }
+
+        return readingOrdered.enumerated().map { index, el in
+            UIElementSummary(
+                elementID: index + 1,
+                role: el.role,
+                title: el.title,
+                label: el.label,
+                value: el.value,
+                frameX: el.frameX,
+                frameY: el.frameY,
+                frameWidth: el.frameWidth,
+                frameHeight: el.frameHeight,
+                normalizedCenterX: el.normalizedCenterX,
+                normalizedCenterY: el.normalizedCenterY
+            )
+        }
+    }
+
+    private static func tieBreakLessThan(_ lhs: UIElementSummary, _ rhs: UIElementSummary) -> Bool {
+        if lhs.frameWidth != rhs.frameWidth { return lhs.frameWidth < rhs.frameWidth }
+        if lhs.frameHeight != rhs.frameHeight { return lhs.frameHeight < rhs.frameHeight }
+        if lhs.role != rhs.role { return lhs.role < rhs.role }
+        if lhs.title != rhs.title { return lhs.title < rhs.title }
+        if lhs.label != rhs.label { return lhs.label < rhs.label }
+        return lhs.value < rhs.value
+    }
+
     public static func resolveElementID(_ id: Int, in elements: [UIElementSummary]) -> UIElementSummary? {
         elements.first { $0.elementID == id }
     }
@@ -95,12 +185,15 @@ public enum AccessibilityInspector {
         geometry: DisplayGeometry,
         maxElements: Int
     ) -> [UIElementSummary] {
-        var results: [UIElementSummary] = []
+        guard maxElements > 0 else { return [] }
+
+        var collected: [UIElementSummary] = []
         var queue: [AXUIElement] = [root]
         var visited = 0
         let visitBudget = 320
+        let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
-        while !queue.isEmpty && results.count < maxElements && visited < visitBudget {
+        while !queue.isEmpty && collected.count < collectionCap && visited < visitBudget {
             let current = queue.removeFirst()
             visited += 1
 
@@ -118,9 +211,9 @@ public enum AccessibilityInspector {
                     let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
                     let normY = (((cy - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
 
-                    results.append(
+                    collected.append(
                         UIElementSummary(
-                            elementID: results.count + 1,
+                            elementID: 0,
                             role: role,
                             title: String(title.prefix(80)),
                             label: String(label.prefix(80)),
@@ -141,7 +234,7 @@ public enum AccessibilityInspector {
             }
         }
 
-        return results
+        return Array(sortAndIndexReadingOrder(collected).prefix(maxElements))
     }
 
     private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
