@@ -742,6 +742,91 @@ struct BrainSwarmTests {
         }
         #expect(FileManager.default.fileExists(atPath: keepNoteURL.path))
     }
+
+    @Test("Guide mode reports active annotations to planner and injects finish hint after repeated annotate calls")
+    func guideModeActiveAnnotationsAndFinishHint() async throws {
+        let geom = DisplayGeometry(logicalWidth: 1440, logicalHeight: 900)
+        let ann = ScreenAnnotation(style: .callout, logicalX: 600, logicalY: 320, label: "New thread button")
+        let renderedPrompt = PlannerPrompt.frameUserMessage(
+            goal: "Highlight New thread",
+            step: 2,
+            maxSteps: 10,
+            geometry: geom,
+            windowContext: WindowContextSnapshot(frontmostAppName: "T3 Code", frontmostBundleID: "com.t3"),
+            elements: [],
+            excludedBlackoutApps: 0,
+            recentHistory: ["Step 1: annotate[callout]"],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            recoveryHint: nil,
+            activeAnnotations: [ann]
+        )
+        #expect(renderedPrompt.contains("[ACTIVE ANNOTATIONS ON SCREEN"))
+        #expect(renderedPrompt.contains("New thread button"))
+
+        actor RepeatingAnnotatePlanner: VisionPlannerClient {
+            var observedStep2Annotations: [ScreenAnnotation] = []
+            var observedStep3RecoveryHint: String?
+
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                if request.step == 1 {
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "annotate", argumentsJSON: "{\"target\":{\"x\":500,\"y\":300},\"style\":\"callout\",\"label\":\"First highlight\"}")],
+                        assistantText: nil,
+                        modelUsed: "mock-guide",
+                        latencyMs: 5
+                    )
+                }
+                if request.step == 2 {
+                    observedStep2Annotations = request.activeAnnotations
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "annotate", argumentsJSON: "{\"target\":{\"x\":520,\"y\":320},\"style\":\"circle\",\"label\":\"Second highlight\"}")],
+                        assistantText: nil,
+                        modelUsed: "mock-guide",
+                        latencyMs: 5
+                    )
+                }
+                observedStep3RecoveryHint = request.recoveryHint
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Highlighted UI cleanly.\"}")],
+                    assistantText: "Done",
+                    modelUsed: "mock-guide",
+                    latencyMs: 5
+                )
+            }
+
+            func ping() async throws -> PingResult {
+                PingResult(ok: true, provider: .deepseek, model: "deepseek-flash", latencyMs: 1, message: "OK")
+            }
+        }
+
+        let planner = RepeatingAnnotatePlanner()
+        var config = ZeusConfig()
+        config.interactionMode = .guide
+        config.reviewMode = .safe
+        config.includeAccessibilityContext = false
+        config.maxSteps = 5
+
+        let tempSessionsDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-guide-test-\(UUID().uuidString)")
+        let session = AgentSession(
+            goal: "Highlight New thread",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempSessionsDir
+        )
+
+        let res = await session.run(autoDenyConfirmations: true)
+        #expect((try? res.get()) == "Highlighted UI cleanly.")
+        let step2Anns = await planner.observedStep2Annotations
+        let step3Hint = await planner.observedStep3RecoveryHint
+        #expect(step2Anns.count == 1)
+        #expect(step2Anns.first?.label == "First highlight")
+        #expect(step3Hint?.contains("Do NOT annotate or clear again") == true)
+    }
 }
 
 private final class NSLockProtectedInt: @unchecked Sendable {

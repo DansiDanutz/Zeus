@@ -119,6 +119,7 @@ public struct PlannerRequest: Sendable {
     public let steeringDirectives: [String]
     public let correctionFeedback: String?
     public let recoveryHint: String?
+    public let activeAnnotations: [ScreenAnnotation]
 
     public init(
         goal: String,
@@ -131,7 +132,8 @@ public struct PlannerRequest: Sendable {
         history: [String],
         steeringDirectives: [String],
         correctionFeedback: String?,
-        recoveryHint: String? = nil
+        recoveryHint: String? = nil,
+        activeAnnotations: [ScreenAnnotation] = []
     ) {
         self.goal = goal
         self.step = step
@@ -144,6 +146,7 @@ public struct PlannerRequest: Sendable {
         self.steeringDirectives = steeringDirectives
         self.correctionFeedback = correctionFeedback
         self.recoveryHint = recoveryHint
+        self.activeAnnotations = activeAnnotations
     }
 }
 
@@ -364,7 +367,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             recentHistory: request.history,
             steeringDirectives: request.steeringDirectives,
             correctionFeedback: request.correctionFeedback,
-            recoveryHint: request.recoveryHint
+            recoveryHint: request.recoveryHint,
+            activeAnnotations: request.activeAnnotations
         )
 
         let base64Image = request.frame.imageData.base64EncodedString()
@@ -490,7 +494,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             recentHistory: request.history,
             steeringDirectives: request.steeringDirectives,
             correctionFeedback: request.correctionFeedback,
-            recoveryHint: request.recoveryHint
+            recoveryHint: request.recoveryHint,
+            activeAnnotations: request.activeAnnotations
         )
 
         let body: [String: Any] = [

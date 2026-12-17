@@ -234,6 +234,8 @@ public actor AgentSession {
         var lastExecutedMutatingAction: ExecutedMutatingRecord?
         var stuckActionBaseline: ExecutedMutatingRecord?
         var consecutiveUnchangedSimilarCount = 0
+        var activeAnnotations: [ScreenAnnotation] = []
+        var consecutiveGuideAnnotationSteps = 0
 
         for step in 1...max(1, config.maxSteps) {
             await waitIfPaused()
@@ -280,12 +282,17 @@ public actor AgentSession {
             }
             lastExecutedMutatingAction = nil
 
-            let recoveryHint: String? = consecutiveUnchangedSimilarCount >= 2
-                ? PlannerPrompt.stuckLoopRecoveryHint(
+            let recoveryHint: String?
+            if interactionMode == .guide && consecutiveGuideAnnotationSteps >= 2 {
+                recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
+            } else if consecutiveUnchangedSimilarCount >= 2 {
+                recoveryHint = PlannerPrompt.stuckLoopRecoveryHint(
                     repeatedActionSummary: stuckActionBaseline?.action.summary ?? "previous action",
                     repeatCount: consecutiveUnchangedSimilarCount
                 )
-                : nil
+            } else {
+                recoveryHint = nil
+            }
 
             let axSnapshot = config.includeAccessibilityContext
                 ? contextProvider(frame.geometry)
@@ -314,7 +321,8 @@ public actor AgentSession {
                         history: history,
                         steeringDirectives: attempt == 0 ? steeringNow : [],
                         correctionFeedback: correctionFeedback,
-                        recoveryHint: recoveryHint
+                        recoveryHint: recoveryHint,
+                        activeAnnotations: activeAnnotations
                     )
                     let response = try await planner.planNextStep(request: request)
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
@@ -573,7 +581,23 @@ public actor AgentSession {
 
                 eventContinuation.yield(.executing(step: step, action: action))
                 do {
-                    try await executeResolvedAction(action: action, resolution: resolution)
+                    let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
+                    if let emittedAnnotation {
+                        activeAnnotations.append(emittedAnnotation)
+                    }
+                    switch action {
+                    case .clearAnnotations:
+                        activeAnnotations.removeAll()
+                        if interactionMode == .guide {
+                            consecutiveGuideAnnotationSteps += 1
+                        }
+                    case .annotate:
+                        if interactionMode == .guide {
+                            consecutiveGuideAnnotationSteps += 1
+                        }
+                    default:
+                        consecutiveGuideAnnotationSteps = 0
+                    }
                 } catch {
                     transcript.append(TranscriptStep(
                         step: step,
@@ -805,25 +829,26 @@ public actor AgentSession {
         return nil
     }
 
-    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws {
+    @discardableResult
+    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws -> ScreenAnnotation? {
         switch action {
         case let .click(_, button, clicks):
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             try await inputDriver.click(at: pt, button: button, clicks: clicks)
         case .doubleClick:
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             try await inputDriver.click(at: pt, button: .left, clicks: 2)
         case .tripleClick:
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             try await inputDriver.click(at: pt, button: .left, clicks: 3)
         case .rightClick:
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             try await inputDriver.click(at: pt, button: .right, clicks: 1)
         case .move:
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             try await inputDriver.move(to: pt)
         case .drag:
-            guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return }
+            guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return nil }
             try await inputDriver.drag(from: fromPt, to: toPt)
         case let .typeText(text, submit):
             try await inputDriver.typeText(text, submit: submit)
@@ -838,7 +863,7 @@ public actor AgentSession {
         case .inspect:
             break
         case let .annotate(_, style, label, duration):
-            guard let pt = resolution.primaryPoint else { return }
+            guard let pt = resolution.primaryPoint else { return nil }
             let annotation = ScreenAnnotation(
                 style: style,
                 logicalX: pt.x,
@@ -849,11 +874,13 @@ public actor AgentSession {
                 ttlSeconds: duration ?? 12.0
             )
             eventContinuation.yield(.annotated(annotation))
+            return annotation
         case .clearAnnotations:
             eventContinuation.yield(.annotationsCleared)
         case .done, .askUser:
             break
         }
+        return nil
     }
 
     private func waitIfPaused() async {

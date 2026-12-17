@@ -9,13 +9,15 @@ public enum PlannerPrompt {
             modeDirective = """
             MODE: ACT (Autonomous Desktop Control)
             You can click, double-click, right-click, drag, scroll, type, press hotkeys, open apps, or draw visual annotations (`annotate`).
+            Zeus's own HUD and annotation overlays are excluded from screenshots by design (`sharingType = .none`).
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
             """
         case .guide:
             modeDirective = """
             MODE: GUIDE (Visual Tutor & Screen Annotations Only)
             Do NOT click, type, drag, or modify applications unless the user switches to Act mode.
-            Use `annotate` (styles: circle, box, arrow, callout) to highlight exact UI controls and explain where the user should look or click, then call `done` with a concise answer.
+            Use `annotate` (styles: circle, box, arrow, callout) to highlight exact UI controls and explain where the user should look or click.
+            IMPORTANT: Zeus's HUD and `annotate` overlays are intentionally excluded from screenshots (`sharingType = .none`), so you will NOT see your own annotations in the next screenshot. Trust `[ACTIVE ANNOTATIONS ON SCREEN]` and `[RECENT STEPS]`, do NOT redraw or clear unnecessarily, and call `done` immediately once the requested annotation(s) are placed.
             """
         }
 
@@ -42,6 +44,10 @@ public enum PlannerPrompt {
         "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
     }
 
+    public static func guideFinishHint(activeCount: Int) -> String {
+        "You have already drawn \(activeCount) annotation(s) on the user's screen (overlays are intentionally excluded from screenshots). Do NOT annotate or clear again—call done(summary: ...) now."
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -53,7 +59,8 @@ public enum PlannerPrompt {
         recentHistory: [String],
         steeringDirectives: [String],
         correctionFeedback: String?,
-        recoveryHint: String? = nil
+        recoveryHint: String? = nil,
+        activeAnnotations: [ScreenAnnotation] = []
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
@@ -92,6 +99,14 @@ public enum PlannerPrompt {
             lines.append("[RECENT STEPS]")
             for item in recentHistory.suffix(6) {
                 lines.append("- \(item)")
+            }
+        }
+
+        if !activeAnnotations.isEmpty {
+            lines.append("")
+            lines.append("[ACTIVE ANNOTATIONS ON SCREEN (already visible to user; excluded from screenshots by design)]")
+            for ann in activeAnnotations {
+                lines.append("- [\(ann.style.rawValue)] @(\(Int(ann.logicalX)), \(Int(ann.logicalY))): \"\(ann.label)\"")
             }
         }
 
