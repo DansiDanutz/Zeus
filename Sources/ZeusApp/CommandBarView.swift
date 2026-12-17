@@ -6,8 +6,6 @@ public struct CommandBarView: View {
     let onOpenSettings: () -> Void
     let onOpenOnboarding: () -> Void
 
-    private let goldAccent = Color(red: 0.96, green: 0.72, blue: 0.18)
-
     public init(
         controller: AppController,
         onOpenSettings: @escaping () -> Void,
@@ -19,7 +17,11 @@ public struct CommandBarView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let borderColor = controller.isListeningVoice
+            ? ZeusTheme.warning.opacity(0.68)
+            : (controller.config.reviewMode == .dryRun ? ZeusTheme.dryRun.opacity(0.50) : ZeusTheme.goldBorder)
+
+        VStack(alignment: .leading, spacing: 8) {
             topStatusStrip
             inputRow
             if let confirmation = controller.pendingConfirmation {
@@ -27,30 +29,32 @@ public struct CommandBarView: View {
             }
             workflowsRow
             if !controller.stepLogs.isEmpty {
-                recentLogsStrip
+                activityTraceSection
             }
         }
-        .padding(14)
+        .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(red: 0.08, green: 0.10, blue: 0.15).opacity(0.94))
+                .fill(ZeusTheme.obsidianGlass)
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(goldAccent.opacity(0.32), lineWidth: 1)
+                        .stroke(borderColor, lineWidth: 1.2)
                 )
         )
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
-        .padding(8)
+        .shadow(color: .black.opacity(0.50), radius: 24, y: 10)
+        .padding(6)
     }
+
+    // MARK: - Top Status Strip
 
     private var topStatusStrip: some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill")
-                    .foregroundStyle(goldAccent)
+                    .foregroundStyle(ZeusTheme.electricGold)
                 Text("Zeus")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ZeusTheme.textPrimary)
             }
 
             Text(controller.statusLabel)
@@ -75,7 +79,7 @@ public struct CommandBarView: View {
 
             Text("\(controller.config.provider.displayName) · \(controller.config.model)")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(ZeusTheme.textSecondary)
                 .lineLimit(1)
 
             Spacer()
@@ -83,7 +87,7 @@ public struct CommandBarView: View {
             if !controller.config.privacyBlackoutBundleIDs.isEmpty {
                 Label("\(controller.config.privacyBlackoutBundleIDs.count)", systemImage: "shield.lefthalf.filled")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.mint)
+                    .foregroundStyle(ZeusTheme.shield)
                     .help("Privacy Blackout Shield active for \(controller.config.privacyBlackoutBundleIDs.count) apps")
             }
 
@@ -91,12 +95,13 @@ public struct CommandBarView: View {
                 controller.config.reviewMode = (controller.config.reviewMode == .dryRun) ? .safe : .dryRun
                 controller.saveConfig()
             } label: {
-                Text(controller.config.reviewMode == .dryRun ? "Dry Run" : "Live")
+                let isDry = controller.config.reviewMode == .dryRun
+                Text(isDry ? "Dry Run" : "Live")
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(controller.config.reviewMode == .dryRun ? goldAccent.opacity(0.24) : Color.white.opacity(0.1)))
-                    .foregroundStyle(controller.config.reviewMode == .dryRun ? goldAccent : .white.opacity(0.8))
+                    .background(Capsule().fill(isDry ? ZeusTheme.dryRun.opacity(0.24) : Color.white.opacity(0.10)))
+                    .foregroundStyle(isDry ? ZeusTheme.dryRun : ZeusTheme.textSecondary)
             }
             .buttonStyle(.plain)
 
@@ -104,12 +109,13 @@ public struct CommandBarView: View {
                 controller.config.showSetOfMarksOverlay.toggle()
                 controller.saveConfig()
             } label: {
+                let enabled = controller.config.showSetOfMarksOverlay
                 Text("#")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(controller.config.showSetOfMarksOverlay ? goldAccent.opacity(0.25) : Color.white.opacity(0.08)))
-                    .foregroundStyle(controller.config.showSetOfMarksOverlay ? goldAccent : .white.opacity(0.75))
+                    .background(Capsule().fill(enabled ? ZeusTheme.electricGold.opacity(0.25) : Color.white.opacity(0.08)))
+                    .foregroundStyle(enabled ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
             }
             .buttonStyle(.plain)
             .help("Toggle Set-of-Marks element numbers")
@@ -119,14 +125,14 @@ public struct CommandBarView: View {
                     controller.clearAnnotations()
                 }
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(goldAccent)
+                .foregroundStyle(ZeusTheme.guide)
                 .buttonStyle(.plain)
             }
 
             Button(action: onOpenOnboarding) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(ZeusTheme.textSecondary)
             }
             .buttonStyle(.plain)
             .help("Setup & Readiness")
@@ -134,30 +140,38 @@ public struct CommandBarView: View {
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(ZeusTheme.textSecondary)
             }
             .buttonStyle(.plain)
             .help("Zeus Settings")
         }
     }
 
+    // MARK: - Input Row + Multi-Bar Voice Level Meter
+
     private var inputRow: some View {
         HStack(spacing: 8) {
             Button {
                 controller.toggleVoiceRecording()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Image(systemName: controller.isListeningVoice ? "mic.fill" : "mic")
-                        .foregroundStyle(controller.isListeningVoice ? .red : goldAccent)
+                        .foregroundStyle(controller.isListeningVoice ? ZeusTheme.warning : ZeusTheme.electricGold)
+
                     if controller.isListeningVoice {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(.red)
-                            .frame(width: max(4, CGFloat(controller.micLevel) * 26), height: 6)
+                        voiceLevelMeter(level: controller.micLevel)
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.09)))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(controller.isListeningVoice ? ZeusTheme.warning.opacity(0.18) : Color.white.opacity(0.09))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(controller.isListeningVoice ? ZeusTheme.warning.opacity(0.55) : Color.clear, lineWidth: 1)
+                )
             }
             .buttonStyle(.plain)
             .help("Hold or toggle voice command (⌃Space)")
@@ -170,10 +184,10 @@ public struct CommandBarView: View {
             )
             .textFieldStyle(.plain)
             .font(.system(size: 14))
-            .foregroundStyle(.white)
+            .foregroundStyle(ZeusTheme.textPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.07)))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.07)))
             .onSubmit {
                 controller.submitOrSteer()
             }
@@ -186,8 +200,8 @@ public struct CommandBarView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(goldAccent))
-                        .foregroundStyle(.black)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ZeusTheme.electricGold))
+                        .foregroundStyle(ZeusTheme.obsidianNight)
                 }
                 .buttonStyle(.plain)
                 .disabled(controller.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -198,8 +212,8 @@ public struct CommandBarView: View {
                     Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 12))
                         .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.12)))
-                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.12)))
+                        .foregroundStyle(ZeusTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
 
@@ -210,8 +224,8 @@ public struct CommandBarView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.85)))
-                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ZeusTheme.warning.opacity(0.90)))
+                        .foregroundStyle(ZeusTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
                 .help("Emergency stop (or press Esc twice)")
@@ -221,7 +235,7 @@ public struct CommandBarView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 24))
-                        .foregroundStyle(goldAccent)
+                        .foregroundStyle(ZeusTheme.electricGold)
                 }
                 .buttonStyle(.plain)
                 .disabled(controller.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -229,70 +243,217 @@ public struct CommandBarView: View {
         }
     }
 
+    @ViewBuilder
+    private func voiceLevelMeter(level: Float) -> some View {
+        let clamped = min(1.0, max(0.0, CGFloat(level)))
+        let weights: [CGFloat] = [0.44, 0.76, 1.0, 0.84, 0.50]
+        HStack(alignment: .center, spacing: 2.5) {
+            ForEach(Array(weights.enumerated()), id: \.offset) { idx, weight in
+                let barHeight = 4.0 + (12.0 * clamped * weight)
+                let isHot = clamped * weight > 0.65
+                Capsule()
+                    .fill(isHot ? ZeusTheme.warning : ZeusTheme.electricGold)
+                    .frame(width: 3, height: barHeight)
+                    .animation(ZeusTheme.animation(.easeOut(duration: 0.08)), value: clamped)
+                    .accessibilityHidden(idx > 0)
+            }
+        }
+        .frame(height: 16)
+    }
+
+    // MARK: - Confirmation Card
+
     private func confirmationCard(_ conf: (step: Int, action: DesktopAction, reason: String)) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(goldAccent)
+                .font(.system(size: 16))
+                .foregroundStyle(ZeusTheme.dryRun)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text("Step \(conf.step): \(conf.action.summary)")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                    .lineLimit(1)
                 Text(conf.reason)
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+                    .lineLimit(2)
             }
-            Spacer()
-            Button("Allow") { controller.approveConfirmation(sessionWide: false) }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                Button("Allow Once") {
+                    controller.approveConfirmation(sessionWide: false)
+                }
                 .buttonStyle(.borderedProminent)
-                .tint(goldAccent)
-            Button("Deny") { controller.denyConfirmation() }
+                .tint(ZeusTheme.electricGold)
+                .controlSize(.small)
+
+                Button("Allow Session") {
+                    controller.approveConfirmation(sessionWide: true)
+                }
                 .buttonStyle(.bordered)
+                .tint(ZeusTheme.actCyan)
+                .controlSize(.small)
+
+                Button("Deny") {
+                    controller.denyConfirmation()
+                }
+                .buttonStyle(.bordered)
+                .tint(ZeusTheme.warning)
+                .controlSize(.small)
+            }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.14)))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ZeusTheme.dryRun.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(ZeusTheme.dryRun.opacity(0.45), lineWidth: 1)
+                )
+        )
     }
+
+    // MARK: - Workflows Row
 
     private var workflowsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(controller.config.workflows.prefix(4)) { wf in
+                ForEach(controller.config.workflows) { wf in
                     Button {
                         controller.runWorkflow(wf)
                     } label: {
-                        Text(wf.name)
-                            .font(.system(size: 11, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
-                            .foregroundStyle(.white.opacity(0.82))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act)
+                                .frame(width: 5, height: 5)
+                            Text(wf.name)
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                        .foregroundStyle(ZeusTheme.textSecondary)
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 4)
                 Text("Esc×2 stop · move mouse pauses")
                     .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(ZeusTheme.textMuted)
             }
         }
     }
 
-    private var recentLogsStrip: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(controller.stepLogs.suffix(3).enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
+    // MARK: - Expandable Step Activity Trace
+
+    private var activityTraceSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Button {
+                    if let anim = ZeusTheme.animation(.easeInOut(duration: 0.16)) {
+                        withAnimation(anim) {
+                            controller.isActivityExpanded.toggle()
+                        }
+                    } else {
+                        controller.isActivityExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: controller.isActivityExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(ZeusTheme.electricGold)
+
+                        Text("Activity")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+
+                        Text("\(controller.stepLogs.count)")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                            .foregroundStyle(ZeusTheme.electricGold)
+
+                        if !controller.isActivityExpanded, let latest = controller.stepLogs.last {
+                            Text(latest)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(logColor(for: latest))
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if controller.isActivityExpanded {
+                    Button("Clear Trace") {
+                        controller.clearStepLogs()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(ZeusTheme.textMuted)
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if controller.isActivityExpanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(controller.stepLogs.enumerated()), id: \.offset) { index, line in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(String(format: "%02d", index + 1))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(ZeusTheme.textMuted)
+                                Text(line)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(logColor(for: line))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(7)
+                }
+                .frame(maxHeight: controller.pendingConfirmation == nil ? 72 : 52)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ZeusTheme.obsidianNight.opacity(0.75))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                        )
+                )
             }
         }
         .padding(.top, 2)
     }
 
+    private func logColor(for line: String) -> Color {
+        if line.hasPrefix("✗") || line.localizedCaseInsensitiveContains("error") {
+            return ZeusTheme.warning
+        }
+        if line.hasPrefix("✓") || line.hasPrefix("Highlight:") {
+            return ZeusTheme.guide
+        }
+        if line.hasPrefix("Dry Run:") || line.hasPrefix("Paused:") {
+            return ZeusTheme.dryRun
+        }
+        if line.hasPrefix("Steered:") {
+            return ZeusTheme.actCyan
+        }
+        return ZeusTheme.textSecondary
+    }
+
     private var statusTint: Color {
-        if controller.pendingConfirmation != nil { return .orange }
-        if controller.isListeningVoice { return .red }
-        if controller.isPaused { return .yellow }
-        if controller.isRunning { return goldAccent }
-        return .green
+        if controller.pendingConfirmation != nil { return ZeusTheme.dryRun }
+        if controller.isListeningVoice { return ZeusTheme.warning }
+        if controller.isPaused { return ZeusTheme.dryRun }
+        if controller.isRunning {
+            return controller.config.interactionMode == .guide ? ZeusTheme.guide : ZeusTheme.act
+        }
+        return ZeusTheme.guide
     }
 }

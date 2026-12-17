@@ -9,7 +9,62 @@ public final class SettingsUIState: ObservableObject {
     @Published public var newBlackoutBundleID: String = ""
     @Published public var copiedMCP: Bool = false
 
+    @Published public var editingWorkflowID: String? = nil
+    @Published public var newWorkflowName: String = ""
+    @Published public var newWorkflowPrompt: String = ""
+    @Published public var newWorkflowMode: InteractionMode = .act
+    @Published public var newWorkflowDryRun: Bool = false
+
+    @Published public var auditEntries: [AuditEntry] = []
+    @Published public var isLoadingAudit: Bool = false
+
     public init() {}
+
+    public func beginEditingWorkflow(_ wf: SavedWorkflow) {
+        editingWorkflowID = wf.id
+        newWorkflowName = wf.name
+        newWorkflowPrompt = wf.prompt
+        newWorkflowMode = wf.mode
+        newWorkflowDryRun = (wf.reviewMode == .dryRun)
+    }
+
+    public func resetWorkflowDraft() {
+        editingWorkflowID = nil
+        newWorkflowName = ""
+        newWorkflowPrompt = ""
+        newWorkflowMode = .act
+        newWorkflowDryRun = false
+    }
+
+    public func refreshAuditLog() async {
+        isLoadingAudit = true
+        defer { isLoadingAudit = false }
+        let entries = await AuditLogger().recentEntries(limit: 20)
+        auditEntries = entries.reversed()
+    }
+
+    public static func sanitizeAuditText(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+
+        let patterns = [
+            "sk-[A-Za-z0-9_-]{8,}",
+            "xai-[A-Za-z0-9_-]{8,}",
+            "AIza[A-Za-z0-9_-]{10,}",
+            "Bearer\\s+[A-Za-z0-9._-]+",
+            "(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+",
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(text.startIndex..., in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "[REDACTED]")
+            }
+        }
+        if text.count > 180 {
+            text = String(text.prefix(177)) + "…"
+        }
+        return text
+    }
 }
 
 public struct SettingsView: View {
@@ -30,15 +85,19 @@ public struct SettingsView: View {
             voiceWorkflowsTab
                 .tabItem { Label("Voice & Workflows", systemImage: "mic") }
             mcpDiagnosticsTab
-                .tabItem { Label("MCP & Doctor", systemImage: "terminal") }
+                .tabItem { Label("MCP & Diagnostics", systemImage: "terminal") }
         }
+        .tint(ZeusTheme.electricGold)
         .padding(16)
         .frame(width: 660, height: 520)
         .task {
             await controller.refreshReadiness()
             uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
+            await uiState.refreshAuditLog()
         }
     }
+
+    // MARK: - Models & Keys
 
     private var modelsTab: some View {
         Form {
@@ -91,10 +150,13 @@ public struct SettingsView: View {
                 Button("Test Connection") {
                     Task { await controller.testProviderPing() }
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(ZeusTheme.electricGold)
+
                 if let msg = controller.lastPingMessage {
                     Text(msg)
                         .font(.system(size: 12))
-                        .foregroundStyle(msg.hasPrefix("Error:") ? .red : .green)
+                        .foregroundStyle(msg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
                 }
             }
 
@@ -103,6 +165,8 @@ public struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
     }
+
+    // MARK: - Safety & Privacy Shield
 
     private var safetyPrivacyTab: some View {
         Form {
@@ -140,10 +204,18 @@ public struct SettingsView: View {
                             uiState.newBlackoutBundleID = ""
                         }
                     }
+                    Button("Restore Defaults") {
+                        controller.restoreDefaultPrivacyBlackoutBundleIDs()
+                    }
+                    .disabled(controller.config.privacyBlackoutBundleIDs == defaultPrivacyBlackoutBundleIDs)
                 }
+
                 List {
                     ForEach(controller.config.privacyBlackoutBundleIDs, id: \.self) { bundleID in
                         HStack {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 11))
+                                .foregroundStyle(ZeusTheme.shield)
                             Text(bundleID)
                                 .font(.system(size: 12, design: .monospaced))
                             Spacer()
@@ -160,6 +232,8 @@ public struct SettingsView: View {
         }
     }
 
+    // MARK: - Voice & Workflows CRUD
+
     private var voiceWorkflowsTab: some View {
         Form {
             Section("Local Voice Pipeline") {
@@ -171,63 +245,289 @@ public struct SettingsView: View {
             }
 
             Section("Saved Workflows") {
-                List(controller.config.workflows) { wf in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(wf.name).font(.system(size: 13, weight: .semibold))
-                            Spacer()
-                            Text(wf.mode.displayName)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        TextField("Workflow name", text: $uiState.newWorkflowName)
+                            .frame(width: 170)
+                        Picker("Mode", selection: $uiState.newWorkflowMode) {
+                            ForEach(InteractionMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
                         }
-                        Text(wf.prompt)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        .labelsHidden()
+                        .frame(width: 90)
+                        Toggle("Dry Run", isOn: $uiState.newWorkflowDryRun)
+                            .toggleStyle(.checkbox)
+                        Spacer()
+                        Button("Restore Defaults") {
+                            uiState.resetWorkflowDraft()
+                            controller.restoreDefaultWorkflows()
+                        }
+                        .disabled(controller.config.workflows == SavedWorkflow.defaults)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Prompt for Zeus when triggered…", text: $uiState.newWorkflowPrompt)
+                        if uiState.editingWorkflowID != nil {
+                            Button("Cancel") {
+                                uiState.resetWorkflowDraft()
+                            }
+                        }
+                        Button(uiState.editingWorkflowID == nil ? "Add Workflow" : "Save") {
+                            let review: ReviewMode? = uiState.newWorkflowDryRun ? .dryRun : nil
+                            if let editID = uiState.editingWorkflowID {
+                                controller.updateWorkflow(
+                                    id: editID,
+                                    name: uiState.newWorkflowName,
+                                    prompt: uiState.newWorkflowPrompt,
+                                    mode: uiState.newWorkflowMode,
+                                    reviewMode: review
+                                )
+                            } else {
+                                controller.addWorkflow(
+                                    name: uiState.newWorkflowName,
+                                    prompt: uiState.newWorkflowPrompt,
+                                    mode: uiState.newWorkflowMode,
+                                    reviewMode: review
+                                )
+                            }
+                            uiState.resetWorkflowDraft()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZeusTheme.electricGold)
+                        .disabled(
+                            uiState.newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                            uiState.newWorkflowPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
                     }
                 }
+
+                List {
+                    ForEach(controller.config.workflows) { wf in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(wf.name)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(wf.mode.displayName)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill((wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act).opacity(0.18)))
+                                        .foregroundStyle(wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act)
+                                    if wf.reviewMode == .dryRun {
+                                        Text("Dry Run")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(ZeusTheme.dryRun.opacity(0.18)))
+                                            .foregroundStyle(ZeusTheme.dryRun)
+                                    }
+                                }
+                                Text(wf.prompt)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button {
+                                uiState.beginEditingWorkflow(wf)
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .foregroundStyle(ZeusTheme.electricGold)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Edit workflow")
+
+                            Button(role: .destructive) {
+                                if uiState.editingWorkflowID == wf.id {
+                                    uiState.resetWorkflowDraft()
+                                }
+                                controller.deleteWorkflow(id: wf.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(ZeusTheme.warning)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Delete workflow")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                .frame(height: 150)
             }
         }
     }
 
+    // MARK: - MCP & Diagnostics + Audit Log
+
     private var mcpDiagnosticsTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Stdio MCP Configuration (Claude Code, Codex, Cursor, OpenCode, T3 Code)")
-                .font(.headline)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Stdio MCP Configuration (Claude Code, Codex, Cursor, OpenCode, T3 Code)")
+                    .font(.headline)
 
-            let binaryPath = Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Helpers/zeus").path
-            let mcpJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
+                let binaryPath = Bundle.main.bundleURL
+                    .appendingPathComponent("Contents/Helpers/zeus").path
+                let mcpJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
 
-            ScrollView {
-                Text(mcpJSON)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .frame(height: 140)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
-
-            HStack {
-                Button(uiState.copiedMCP ? "Copied!" : "Copy MCP JSON") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(mcpJSON, forType: .string)
-                    uiState.copiedMCP = true
+                ScrollView {
+                    Text(mcpJSON)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
                 }
-                Button("Refresh Doctor") {
-                    Task { await controller.refreshReadiness() }
+                .frame(height: 108)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ZeusTheme.obsidianSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                        )
+                )
+
+                HStack(spacing: 8) {
+                    Button(uiState.copiedMCP ? "Copied!" : "Copy MCP JSON") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(mcpJSON, forType: .string)
+                        uiState.copiedMCP = true
+                    }
+                    Button("Refresh Doctor") {
+                        Task { await controller.refreshReadiness() }
+                    }
                 }
+
+                if let readiness = controller.readiness {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
+                            .frame(width: 8, height: 8)
+                        Text("Doctor Status: \(readiness.ready ? "READY" : "\(readiness.problems.count) problem(s)") — macOS \(readiness.permissions.macOSVersion)")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    ForEach(readiness.problems, id: \.self) { problem in
+                        Text("• \(problem)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.dryRun)
+                    }
+                }
+
+                Divider()
+
+                HStack {
+                    Text("Live Sanitized Audit Log (Recent 20)")
+                        .font(.headline)
+                    Spacer()
+                    if uiState.isLoadingAudit {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("Refresh") {
+                        Task { await uiState.refreshAuditLog() }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if uiState.auditEntries.isEmpty {
+                        Text("No sanitized audit entries recorded yet.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ZeusTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    } else {
+                        ForEach(Array(uiState.auditEntries.enumerated()), id: \.offset) { _, entry in
+                            auditEntryRow(entry)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(ZeusTheme.obsidianSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                        )
+                )
+            }
+            .padding(.trailing, 4)
+        }
+        .onAppear {
+            Task { await uiState.refreshAuditLog() }
+        }
+    }
+
+    private func auditEntryRow(_ entry: AuditEntry) -> some View {
+        let verdictTint = auditVerdictColor(entry.verdict)
+        let riskTint = auditRiskColor(entry.risk)
+        let cleanAction = SettingsUIState.sanitizeAuditText(entry.action)
+        let cleanNote = SettingsUIState.sanitizeAuditText(entry.note)
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("#\(entry.step)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(ZeusTheme.electricGold)
+
+                Text(entry.verdict.uppercased())
+                    .font(.system(size: 9, weight: .heavy))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(verdictTint.opacity(0.20)))
+                    .foregroundStyle(verdictTint)
+
+                Text(entry.risk)
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(riskTint.opacity(0.18)))
+                    .foregroundStyle(riskTint)
+
+                Text("\(entry.durationMs)ms")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ZeusTheme.textMuted)
+
+                Spacer()
+
+                Text(entry.timestampISO8601)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ZeusTheme.textMuted)
             }
 
-            if let readiness = controller.readiness {
-                Text("Doctor Status: \(readiness.ready ? "READY" : "\(readiness.problems.count) problem(s)") — macOS \(readiness.permissions.macOSVersion)")
-                    .font(.system(size: 12, weight: .semibold))
-                ForEach(readiness.problems, id: \.self) { problem in
-                    Text("• \(problem)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                }
+            Text(cleanAction)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(ZeusTheme.textPrimary)
+                .lineLimit(2)
+
+            if !cleanNote.isEmpty {
+                Text(cleanNote)
+                    .font(.system(size: 10))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+                    .lineLimit(2)
             }
-            Spacer()
+        }
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(ZeusTheme.obsidianNight.opacity(0.70))
+        )
+    }
+
+    private func auditVerdictColor(_ verdict: String) -> Color {
+        switch verdict.lowercased() {
+        case "executed", "done": ZeusTheme.guide
+        case "dry_run": ZeusTheme.dryRun
+        case "blocked", "denied": ZeusTheme.warning
+        default: ZeusTheme.actCyan
+        }
+    }
+
+    private func auditRiskColor(_ risk: String) -> Color {
+        switch risk.lowercased() {
+        case "destructive": ZeusTheme.warning
+        case "elevated": ZeusTheme.dryRun
+        default: ZeusTheme.shield
         }
     }
 }

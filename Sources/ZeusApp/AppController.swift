@@ -11,7 +11,22 @@ public struct ReticleHighlight: Identifiable, Sendable {
     public let logicalY: Double
     public let label: String
     public let isDryRun: Bool
+    public let mode: InteractionMode
     public let createdAt = Date()
+
+    public init(
+        logicalX: Double,
+        logicalY: Double,
+        label: String,
+        isDryRun: Bool,
+        mode: InteractionMode = .act
+    ) {
+        self.logicalX = logicalX
+        self.logicalY = logicalY
+        self.label = label
+        self.isDryRun = isDryRun
+        self.mode = mode
+    }
 }
 
 @MainActor
@@ -34,6 +49,7 @@ public final class AppController: ObservableObject {
     @Published public var isListeningVoice: Bool = false
     @Published public var micLevel: Float = 0.0
     @Published public var stepLogs: [String] = []
+    @Published public var isActivityExpanded: Bool = false
     @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)?
     @Published public var reticleHighlight: ReticleHighlight?
     @Published public var annotations: [ScreenAnnotation] = []
@@ -51,6 +67,10 @@ public final class AppController: ObservableObject {
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
     private var reticleClearTask: Task<Void, Never>?
+    private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
+    private var activeRunMode: InteractionMode = .act
+    private var activeRunReview: ReviewMode = .safe
+    private var lastPlannedIsAnnotation: Bool = false
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -163,15 +183,90 @@ public final class AppController: ObservableObject {
     }
 
     public func runSafeDemoPreview() {
+        runGuideAnnotationPreview()
+    }
+
+    public func runGuideAnnotationPreview() {
         if isRunning {
             emergencyStop()
         }
         startSession(
-            goal: "Highlight target control safely (Dry-Run Preview)",
+            goal: "Highlight target control safely (Guide Preview)",
             useFakeDemo: true,
             forcedMode: .guide,
             forcedReview: .dryRun
         )
+    }
+
+    public func runActDryRunPreview() {
+        if isRunning {
+            emergencyStop()
+        }
+        startSession(
+            goal: "Preview desktop action safely (Act Dry-Run)",
+            useFakeDemo: true,
+            forcedMode: .act,
+            forcedReview: .dryRun
+        )
+    }
+
+    public func addWorkflow(
+        name: String,
+        prompt: String,
+        mode: InteractionMode,
+        reviewMode: ReviewMode? = nil
+    ) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanPrompt.isEmpty else { return }
+        config.workflows.append(
+            SavedWorkflow(
+                name: cleanName,
+                prompt: cleanPrompt,
+                mode: mode,
+                reviewMode: reviewMode
+            )
+        )
+        saveConfig()
+    }
+
+    public func updateWorkflow(
+        id: String,
+        name: String,
+        prompt: String,
+        mode: InteractionMode,
+        reviewMode: ReviewMode? = nil
+    ) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanPrompt.isEmpty,
+              let index = config.workflows.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        config.workflows[index].name = cleanName
+        config.workflows[index].prompt = cleanPrompt
+        config.workflows[index].mode = mode
+        config.workflows[index].reviewMode = reviewMode
+        saveConfig()
+    }
+
+    public func deleteWorkflow(id: String) {
+        config.workflows.removeAll { $0.id == id }
+        saveConfig()
+    }
+
+    public func restoreDefaultWorkflows() {
+        config.workflows = SavedWorkflow.defaults
+        saveConfig()
+    }
+
+    public func restoreDefaultPrivacyBlackoutBundleIDs() {
+        config.privacyBlackoutBundleIDs = defaultPrivacyBlackoutBundleIDs
+        saveConfig()
+    }
+
+    public func clearStepLogs() {
+        stepLogs.removeAll()
     }
 
     public func startSession(
@@ -184,12 +279,15 @@ public final class AppController: ObservableObject {
         pendingConfirmation = nil
         isRunning = true
         isPaused = false
+        lastPlannedIsAnnotation = false
         statusLabel = "Starting…"
         appendLog("Goal: \(goal)")
 
         var runConfig = config
         if let forcedMode { runConfig.interactionMode = forcedMode }
         if let forcedReview { runConfig.reviewMode = forcedReview }
+        activeRunMode = runConfig.interactionMode
+        activeRunReview = runConfig.reviewMode
 
         let planner: VisionPlannerClient = useFakeDemo
             ? DemoScriptedClient()
@@ -336,8 +434,20 @@ public final class AppController: ObservableObject {
     }
 
     public func clearAnnotations() {
+        for task in annotationExpirationTasks.values {
+            task.cancel()
+        }
+        annotationExpirationTasks.removeAll()
         annotations.removeAll()
+        reticleClearTask?.cancel()
+        reticleClearTask = nil
         reticleHighlight = nil
+    }
+
+    public func removeAnnotation(id: String) {
+        annotationExpirationTasks[id]?.cancel()
+        annotationExpirationTasks.removeValue(forKey: id)
+        annotations.removeAll { $0.id == id }
     }
 
     public func smokeSummaryJSON() async -> String {
@@ -365,6 +475,7 @@ public final class AppController: ObservableObject {
     private func handle(event: SessionEvent) {
         switch event {
         case let .started(_, _, mode):
+            activeRunMode = mode
             statusLabel = mode == .guide ? "Guiding" : "Running"
 
         case let .observing(step, _):
@@ -378,22 +489,33 @@ public final class AppController: ObservableObject {
             }
 
         case let .planned(step, action, _):
+            lastPlannedIsAnnotation = (action.toolName == "annotate")
             statusLabel = "Step #\(step): \(action.toolName)"
 
         case let .resolvedTarget(_, lx, ly, label):
-            showReticle(x: lx, y: ly, label: label, isDryRun: config.reviewMode == .dryRun)
+            guard !lastPlannedIsAnnotation else { break }
+            let isDry = (activeRunReview == .dryRun) || (activeRunMode == .guide)
+            showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
         case let .annotated(annotation):
-            annotations.append(annotation)
-            if annotations.count > 8 {
-                annotations.removeFirst(annotations.count - 8)
-            }
+            addAnnotation(annotation)
             appendLog("Highlight: \(annotation.label)")
 
         case .annotationsCleared:
+            for task in annotationExpirationTasks.values {
+                task.cancel()
+            }
+            annotationExpirationTasks.removeAll()
             annotations.removeAll()
 
         case let .steered(directive):
+            if directive.localizedCaseInsensitiveContains("Mode -> Guide")
+                || directive.localizedCaseInsensitiveContains("interaction mode to Guide") {
+                activeRunMode = .guide
+            } else if directive.localizedCaseInsensitiveContains("Mode -> Act")
+                || directive.localizedCaseInsensitiveContains("interaction mode to Act") {
+                activeRunMode = .act
+            }
             appendLog("Steered: \(directive)")
 
         case let .awaitingConfirmation(step, action, reason):
@@ -403,7 +525,7 @@ public final class AppController: ObservableObject {
         case let .dryRunPreview(_, action, lx, ly, _):
             statusLabel = "Dry Run"
             if let lx, let ly {
-                showReticle(x: lx, y: ly, label: "DRY RUN · \(action.summary)", isDryRun: true)
+                showReticle(x: lx, y: ly, label: action.summary, isDryRun: true, mode: activeRunMode)
             }
             appendLog("Dry Run: \(action.summary)")
 
@@ -443,11 +565,46 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func showReticle(x: Double, y: Double, label: String, isDryRun: Bool) {
-        reticleHighlight = ReticleHighlight(logicalX: x, logicalY: y, label: label, isDryRun: isDryRun)
+    private func addAnnotation(_ annotation: ScreenAnnotation) {
+        annotationExpirationTasks[annotation.id]?.cancel()
+        annotations.removeAll { $0.id == annotation.id }
+        annotations.append(annotation)
+        if annotations.count > 8 {
+            let overflow = annotations.count - 8
+            for evicted in annotations.prefix(overflow) {
+                annotationExpirationTasks[evicted.id]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: evicted.id)
+            }
+            annotations.removeFirst(overflow)
+        }
+        guard annotation.ttlSeconds > 0 else { return }
+        let id = annotation.id
+        let delayMs = max(250, Int((annotation.ttlSeconds * 1000.0).rounded()))
+        annotationExpirationTasks[id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            self?.removeAnnotation(id: id)
+        }
+    }
+
+    private func showReticle(
+        x: Double,
+        y: Double,
+        label: String,
+        isDryRun: Bool,
+        mode: InteractionMode = .act
+    ) {
+        reticleHighlight = ReticleHighlight(
+            logicalX: x,
+            logicalY: y,
+            label: label,
+            isDryRun: isDryRun,
+            mode: mode
+        )
         reticleClearTask?.cancel()
+        let clearDelayMs = isDryRun ? 2400 : 1600
         reticleClearTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1600))
+            try? await Task.sleep(for: .milliseconds(clearDelayMs))
             guard !Task.isCancelled else { return }
             self?.reticleHighlight = nil
         }
@@ -455,8 +612,8 @@ public final class AppController: ObservableObject {
 
     private func appendLog(_ text: String) {
         stepLogs.append(text)
-        if stepLogs.count > 12 {
-            stepLogs.removeFirst(stepLogs.count - 12)
+        if stepLogs.count > 40 {
+            stepLogs.removeFirst(stepLogs.count - 40)
         }
     }
 }
