@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "0.2.0"
+public let zeusVersion = "0.3.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -938,6 +938,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var privacyBlackoutBundleIDs: [String]
     public var workflows: [SavedWorkflow]
     public var onboardingCompleted: Bool
+    public var selfLearningEnabled: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -955,7 +956,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         showNonVisionModels: Bool = false,
         privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         workflows: [SavedWorkflow] = SavedWorkflow.defaults,
-        onboardingCompleted: Bool = false
+        onboardingCompleted: Bool = false,
+        selfLearningEnabled: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -973,6 +975,28 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.privacyBlackoutBundleIDs = privacyBlackoutBundleIDs
         self.workflows = workflows
         self.onboardingCompleted = onboardingCompleted
+        self.selfLearningEnabled = selfLearningEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try container.decodeIfPresent(ProviderKind.self, forKey: .provider) ?? .deepseek
+        model = try container.decodeIfPresent(String.self, forKey: .model) ?? "deepseek-flash"
+        customBaseURL = try container.decodeIfPresent(String.self, forKey: .customBaseURL) ?? ""
+        interactionMode = try container.decodeIfPresent(InteractionMode.self, forKey: .interactionMode) ?? .act
+        reviewMode = try container.decodeIfPresent(ReviewMode.self, forKey: .reviewMode) ?? .safe
+        allowDestructiveInNeverMode = try container.decodeIfPresent(Bool.self, forKey: .allowDestructiveInNeverMode) ?? false
+        voiceHotkey = try container.decodeIfPresent(String.self, forKey: .voiceHotkey) ?? "ctrl+space"
+        commandHotkey = try container.decodeIfPresent(String.self, forKey: .commandHotkey) ?? "opt+space"
+        maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 20
+        includeAccessibilityContext = try container.decodeIfPresent(Bool.self, forKey: .includeAccessibilityContext) ?? true
+        includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
+        showSetOfMarksOverlay = try container.decodeIfPresent(Bool.self, forKey: .showSetOfMarksOverlay) ?? false
+        showNonVisionModels = try container.decodeIfPresent(Bool.self, forKey: .showNonVisionModels) ?? false
+        privacyBlackoutBundleIDs = try container.decodeIfPresent([String].self, forKey: .privacyBlackoutBundleIDs) ?? defaultPrivacyBlackoutBundleIDs
+        workflows = try container.decodeIfPresent([SavedWorkflow].self, forKey: .workflows) ?? SavedWorkflow.defaults
+        onboardingCompleted = try container.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
+        selfLearningEnabled = try container.decodeIfPresent(Bool.self, forKey: .selfLearningEnabled) ?? true
     }
 
     public func resolvedBaseURL() -> String {

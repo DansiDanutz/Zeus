@@ -62,6 +62,7 @@ public final class AppController: ObservableObject {
 
     public let configStore: ConfigStore
     public let keychainStore: KeychainStore
+    public let learningStore: SelfLearningStore
     private let audioRecorder = AudioRecorder()
 
     private var activeSession: AgentSession?
@@ -74,10 +75,12 @@ public final class AppController: ObservableObject {
 
     public init(
         configStore: ConfigStore = ConfigStore(),
-        keychainStore: KeychainStore = KeychainStore()
+        keychainStore: KeychainStore = KeychainStore(),
+        learningStore: SelfLearningStore = SelfLearningStore()
     ) {
         self.configStore = configStore
         self.keychainStore = keychainStore
+        self.learningStore = learningStore
         self.config = configStore.load()
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
@@ -304,7 +307,8 @@ public final class AppController: ObservableObject {
             config: runConfig,
             planner: planner,
             capturer: capturer,
-            inputDriver: driver
+            inputDriver: driver,
+            learningStore: learningStore
         )
         activeSession = session
 
@@ -550,6 +554,9 @@ public final class AppController: ObservableObject {
             isPaused = false
             statusLabel = "Stopped"
             appendLog("Stopped: \(reason)")
+
+        case let .learned(summary):
+            appendLog("🧠 \(summary)")
 
         case let .completed(summary):
             isRunning = false

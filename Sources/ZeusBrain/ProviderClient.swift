@@ -120,6 +120,7 @@ public struct PlannerRequest: Sendable {
     public let correctionFeedback: String?
     public let recoveryHint: String?
     public let activeAnnotations: [ScreenAnnotation]
+    public let learnedMemorySection: String?
 
     public init(
         goal: String,
@@ -133,7 +134,8 @@ public struct PlannerRequest: Sendable {
         steeringDirectives: [String],
         correctionFeedback: String?,
         recoveryHint: String? = nil,
-        activeAnnotations: [ScreenAnnotation] = []
+        activeAnnotations: [ScreenAnnotation] = [],
+        learnedMemorySection: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -147,6 +149,7 @@ public struct PlannerRequest: Sendable {
         self.correctionFeedback = correctionFeedback
         self.recoveryHint = recoveryHint
         self.activeAnnotations = activeAnnotations
+        self.learnedMemorySection = learnedMemorySection
     }
 }
 
@@ -368,7 +371,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             steeringDirectives: request.steeringDirectives,
             correctionFeedback: request.correctionFeedback,
             recoveryHint: request.recoveryHint,
-            activeAnnotations: request.activeAnnotations
+            activeAnnotations: request.activeAnnotations,
+            learnedMemorySection: request.learnedMemorySection
         )
 
         let base64Image = request.frame.imageData.base64EncodedString()
@@ -377,7 +381,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 800,
+            "max_tokens": 4096,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 [
@@ -413,7 +417,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             throw ProviderClientError.malformedResponse("Missing choices[0].message")
         }
 
-        let assistantText = message["content"] as? String
+        var assistantText = message["content"] as? String
         var toolCalls: [ToolCallPayload] = []
         if let rawCalls = message["tool_calls"] as? [[String: Any]] {
             for call in rawCalls {
@@ -423,6 +427,14 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
                     toolCalls.append(ToolCallPayload(name: name, argumentsJSON: argsStr))
                 }
             }
+        }
+        // Reasoning-capable models (e.g. DeepSeek-V4.1-Flash) may emit `reasoning_content` alongside
+        // empty `content`; never execute raw thoughts as actions—leave nil so bounded retry prompts clean JSON.
+        if toolCalls.isEmpty,
+           (assistantText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let reasoning = message["reasoning_content"] as? String,
+           !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            assistantText = nil
         }
 
         return PlannerResponse(
@@ -495,12 +507,13 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             steeringDirectives: request.steeringDirectives,
             correctionFeedback: request.correctionFeedback,
             recoveryHint: request.recoveryHint,
-            activeAnnotations: request.activeAnnotations
+            activeAnnotations: request.activeAnnotations,
+            learnedMemorySection: request.learnedMemorySection
         )
 
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": 4096,
             "system": PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
             "tools": PlannerPrompt.anthropicToolsPayload(),
             "messages": [

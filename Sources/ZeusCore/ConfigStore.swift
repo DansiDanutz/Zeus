@@ -19,6 +19,10 @@ public enum ZeusPaths {
         appSupportDirectory.appendingPathComponent("audit.jsonl")
     }
 
+    public static var memoryURL: URL {
+        appSupportDirectory.appendingPathComponent("memory.json")
+    }
+
     public static func ensureAppSupportDirectory() throws {
         let dir = appSupportDirectory
         if !FileManager.default.fileExists(atPath: dir.path) {

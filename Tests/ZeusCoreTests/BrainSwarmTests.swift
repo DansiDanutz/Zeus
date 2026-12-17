@@ -242,7 +242,8 @@ struct BrainSwarmTests {
             inputDriver: driver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true)
+            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
 
         let result = await session.run(autoDenyConfirmations: true)
@@ -307,7 +308,8 @@ struct BrainSwarmTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true)
+            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
 
         let result = await session.run(autoDenyConfirmations: true)
@@ -384,7 +386,8 @@ struct BrainSwarmTests {
             inputDriver: driver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true)
+            sessionsDirectory: tempDir.appendingPathComponent("sessions", isDirectory: true),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
         await box.set(session)
 
@@ -690,7 +693,8 @@ struct BrainSwarmTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in secureCtx },
-            sessionsDirectory: agentSessionsDir
+            sessionsDirectory: agentSessionsDir,
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
         await session.steer("Focus password input")
         let runResult = await session.run(autoDenyConfirmations: true)
@@ -807,16 +811,19 @@ struct BrainSwarmTests {
         config.includeAccessibilityContext = false
         config.maxSteps = 5
 
-        let tempSessionsDir = FileManager.default.temporaryDirectory
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-guide-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
         let session = AgentSession(
             goal: "Highlight New thread",
             config: config,
             planner: planner,
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: tempSessionsDir
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
 
         let res = await session.run(autoDenyConfirmations: true)

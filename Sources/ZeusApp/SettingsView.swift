@@ -18,6 +18,10 @@ public final class SettingsUIState: ObservableObject {
     @Published public var auditEntries: [AuditEntry] = []
     @Published public var isLoadingAudit: Bool = false
 
+    @Published public var learningMemory: SelfLearningMemory = SelfLearningMemory()
+    @Published public var newLessonRule: String = ""
+    @Published public var newLessonAppBundleID: String = ""
+
     public init() {}
 
     public func beginEditingWorkflow(_ wf: SavedWorkflow) {
@@ -41,6 +45,10 @@ public final class SettingsUIState: ObservableObject {
         defer { isLoadingAudit = false }
         let entries = await AuditLogger().recentEntries(limit: 20)
         auditEntries = entries.reversed()
+    }
+
+    public func refreshLearningMemory(using store: SelfLearningStore) {
+        learningMemory = store.load()
     }
 
     public static func sanitizeAuditText(_ raw: String) -> String {
@@ -94,6 +102,7 @@ public struct SettingsView: View {
             await controller.refreshReadiness()
             uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
             await uiState.refreshAuditLog()
+            uiState.refreshLearningMemory(using: controller.learningStore)
         }
     }
 
@@ -192,6 +201,63 @@ public struct SettingsView: View {
 
             Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
                 .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
+
+            Toggle("Enable Self-Learning Memory (Playbooks, UI Anchors, Corrections)", isOn: $controller.config.selfLearningEnabled)
+                .onChange(of: controller.config.selfLearningEnabled) { _, _ in controller.saveConfig() }
+
+            Section("Self-Learning Memory (\(uiState.learningMemory.playbooks.count) playbooks · \(uiState.learningMemory.uiAnchors.count) anchors · \(uiState.learningMemory.lessons.count) rules)") {
+                HStack {
+                    TextField("Teach Zeus a rule (e.g. Always press C first in Calculator)", text: $uiState.newLessonRule)
+                    TextField("Bundle ID (optional)", text: $uiState.newLessonAppBundleID)
+                        .frame(width: 150)
+                    Button("Teach") {
+                        let rule = uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !rule.isEmpty else { return }
+                        _ = try? controller.learningStore.teachLesson(rule, appBundleID: uiState.newLessonAppBundleID)
+                        uiState.newLessonRule = ""
+                        uiState.newLessonAppBundleID = ""
+                        uiState.refreshLearningMemory(using: controller.learningStore)
+                    }
+                    .disabled(uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Reset") {
+                        try? controller.learningStore.reset()
+                        uiState.refreshLearningMemory(using: controller.learningStore)
+                    }
+                    .disabled(uiState.learningMemory.playbooks.isEmpty && uiState.learningMemory.uiAnchors.isEmpty && uiState.learningMemory.lessons.isEmpty)
+                }
+
+                if !uiState.learningMemory.lessons.isEmpty || !uiState.learningMemory.playbooks.isEmpty {
+                    List {
+                        ForEach(uiState.learningMemory.lessons.prefix(6)) { lesson in
+                            HStack {
+                                Text("[\(lesson.appBundleID ?? "global")] \(lesson.rule)")
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("Remove") {
+                                    try? controller.learningStore.deleteLesson(id: lesson.id)
+                                    uiState.refreshLearningMemory(using: controller.learningStore)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        ForEach(uiState.learningMemory.playbooks.prefix(6)) { pb in
+                            HStack {
+                                Text("[\(pb.appName) · \(pb.successCount)x] \(pb.goalPattern)")
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("Remove") {
+                                    try? controller.learningStore.deletePlaybook(id: pb.id)
+                                    uiState.refreshLearningMemory(using: controller.learningStore)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    .frame(height: 110)
+                }
+            }
 
             Section("Privacy Blackout Shield (Excluded at ScreenCaptureKit Compositor)") {
                 HStack {

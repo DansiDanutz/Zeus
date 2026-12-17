@@ -21,19 +21,21 @@ struct MCPProtocolTests {
         return decodeJSON(firstText)
     }
 
-    @Test("Handles initialize, 14 tools, displays, clear_annotations, dry-run click, and destructive blocking")
+    @Test("Handles initialize, 15 tools, displays, clear_annotations, memory, dry-run click, and destructive blocking")
     func handlesJSONRPCWorkflow() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
         let audit = AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl"))
+        let memory = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
 
         let server = MCPServer(
             configStore: store,
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
             auditLogger: audit,
+            learningStore: memory,
             dryRunByDefault: true
         )
 
@@ -45,13 +47,14 @@ struct MCPProtocolTests {
         let listResult = listJSON?["result"] as? [String: Any]
         let tools = listResult?["tools"] as? [[String: Any]] ?? []
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
-        #expect(MCPServer.toolDefinitions.count == 14)
-        #expect(tools.count == 14)
+        #expect(MCPServer.toolDefinitions.count == 15)
+        #expect(tools.count == 15)
         #expect(toolNames.contains("zeus_status"))
         #expect(toolNames.contains("zeus_annotate"))
         #expect(toolNames.contains("zeus_screenshot"))
         #expect(toolNames.contains("zeus_list_displays"))
         #expect(toolNames.contains("zeus_clear_annotations"))
+        #expect(toolNames.contains("zeus_memory"))
 
         // Flattened target inside zeus_click (DeskDive PR #103 tolerance over MCP)
         let clickReq = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_click\",\"arguments\":{\"x\":500,\"y\":350,\"dry_run\":true}}}"
@@ -106,6 +109,16 @@ struct MCPProtocolTests {
 
         let auditEntries = await audit.recentEntries(limit: 10)
         #expect(auditEntries.contains { $0.verdict == "blocked" })
+
+        // Verify zeus_memory teach + query + stats
+        let teachReq = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_memory\",\"arguments\":{\"action\":\"teach\",\"rule\":\"Always clear Calculator before computing\",\"app_bundle_id\":\"com.apple.calculator\"}}}"
+        let teachResp = await server.handleLine(teachReq)
+        #expect(teachResp?.contains("Always clear Calculator") == true)
+
+        let queryReq = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_memory\",\"arguments\":{\"action\":\"query\",\"goal\":\"compute in Calculator\",\"app_bundle_id\":\"com.apple.calculator\"}}}"
+        let queryResp = await server.handleLine(queryReq)
+        let queryPayload = decodeToolPayloadText(queryResp)
+        #expect((queryPayload?["lessons"] as? Int ?? 0) >= 1)
     }
 
     @Test("Handles JSON-RPC parse errors, missing tool names, unknown methods, and notifications")

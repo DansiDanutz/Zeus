@@ -25,6 +25,7 @@ public enum SessionEvent: Sendable {
     case paused(reason: String)
     case resumed
     case stopped(reason: String)
+    case learned(String)
     case completed(summary: String)
     case failed(error: String)
 }
@@ -40,6 +41,8 @@ public actor AgentSession {
     private let contextProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private let ocrProvider: @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem]
     private let sessionsDirectory: URL
+    private let learningStore: SelfLearningStore
+    private let shouldRecordLearning: Bool
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -65,7 +68,8 @@ public actor AgentSession {
         auditLogger: AuditLogger = AuditLogger(),
         contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
         ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) },
-        sessionsDirectory: URL = SessionTranscript.defaultDirectory
+        sessionsDirectory: URL = SessionTranscript.defaultDirectory,
+        learningStore: SelfLearningStore? = nil
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -79,6 +83,8 @@ public actor AgentSession {
         self.contextProvider = contextProvider
         self.ocrProvider = ocrProvider
         self.sessionsDirectory = sessionsDirectory
+        self.learningStore = learningStore ?? SelfLearningStore()
+        self.shouldRecordLearning = config.selfLearningEnabled && (learningStore != nil || config.provider != .demo)
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -222,8 +228,42 @@ public actor AgentSession {
         )
         transcript.finalize(with: result)
         _ = try? transcript.save(to: sessionsDirectory)
+
+        if shouldRecordLearning {
+            let isSuccess: Bool
+            if case .success = result {
+                isSuccess = true
+            } else {
+                isSuccess = false
+            }
+            let executedSteps = transcript.steps.filter {
+                $0.verdict == "executed" || $0.verdict == "dry_run"
+            }
+            let avgLatency = executedSteps.isEmpty
+                ? 0
+                : executedSteps.map(\.latencyMs).reduce(0, +) / executedSteps.count
+            let allSteering = transcript.steps
+                .flatMap(\.steeringDirectives)
+                .filter { !$0.hasPrefix("Switched interaction mode to ") }
+            if let learnedSummary = learningStore.recordSessionOutcome(
+                goal: goal,
+                appBundleID: lastObservedBundleID,
+                appName: lastObservedAppName,
+                succeeded: isSuccess,
+                steps: executedSteps.map(\.actionSummary),
+                avgLatencyMs: avgLatency,
+                steeringDirectives: allSteering,
+                recoveredFromStuckLoop: hadStuckLoopRecovery
+            ) {
+                eventContinuation.yield(.learned(learnedSummary))
+            }
+        }
         return result
     }
+
+    private var lastObservedBundleID: String = ""
+    private var lastObservedAppName: String = ""
+    private var hadStuckLoopRecovery: Bool = false
 
     private func runSessionLoop(
         transcript: inout SessionTranscript,
@@ -236,6 +276,7 @@ public actor AgentSession {
         var consecutiveUnchangedSimilarCount = 0
         var activeAnnotations: [ScreenAnnotation] = []
         var consecutiveGuideAnnotationSteps = 0
+        var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
 
         for step in 1...max(1, config.maxSteps) {
             await waitIfPaused()
@@ -286,6 +327,7 @@ public actor AgentSession {
             if interactionMode == .guide && consecutiveGuideAnnotationSteps >= 2 {
                 recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
             } else if consecutiveUnchangedSimilarCount >= 2 {
+                hadStuckLoopRecovery = true
                 recoveryHint = PlannerPrompt.stuckLoopRecoveryHint(
                     repeatedActionSummary: stuckActionBaseline?.action.summary ?? "previous action",
                     repeatCount: consecutiveUnchangedSimilarCount
@@ -297,6 +339,37 @@ public actor AgentSession {
             let axSnapshot = config.includeAccessibilityContext
                 ? contextProvider(frame.geometry)
                 : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+
+            if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
+                lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
+                lastObservedAppName = axSnapshot.windowContext.frontmostAppName
+            }
+
+            if let anchor = pendingAnchor {
+                if shouldRecordLearning {
+                    learningStore.recordUIAnchor(
+                        appBundleID: anchor.bundleID,
+                        label: anchor.label,
+                        normalizedX: anchor.normX,
+                        normalizedY: anchor.normY,
+                        strategy: anchor.strategy,
+                        succeeded: frameChangedSincePreviousCapture
+                    )
+                }
+                pendingAnchor = nil
+            }
+
+            let guidanceSection: String?
+            if config.selfLearningEnabled {
+                let guidance = learningStore.retrieveGuidance(
+                    goal: goal,
+                    appBundleID: axSnapshot.windowContext.frontmostBundleID,
+                    windowTitle: axSnapshot.windowContext.windowTitle
+                )
+                guidanceSection = guidance.isEmpty ? nil : guidance.formattedPromptSection()
+            } else {
+                guidanceSection = nil
+            }
 
             if !axSnapshot.elements.isEmpty {
                 eventContinuation.yield(.setOfMarksUpdated(axSnapshot.elements))
@@ -322,7 +395,8 @@ public actor AgentSession {
                         steeringDirectives: attempt == 0 ? steeringNow : [],
                         correctionFeedback: correctionFeedback,
                         recoveryHint: recoveryHint,
-                        activeAnnotations: activeAnnotations
+                        activeAnnotations: activeAnnotations,
+                        learnedMemorySection: guidanceSection
                     )
                     let response = try await planner.planNextStep(request: request)
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
@@ -630,6 +704,25 @@ public actor AgentSession {
                         action: action,
                         resolvedPoint: resolution.primaryPoint
                     )
+                    if let pt = resolution.primaryPoint,
+                       !axSnapshot.windowContext.frontmostBundleID.isEmpty,
+                       let label = resolution.resolvedLabel ?? action.primaryTarget?.queryText {
+                        let normX = ((Double(pt.x) - frame.geometry.logicalOriginX) / max(1.0, frame.geometry.logicalWidth)) * 1000.0
+                        let normY = ((Double(pt.y) - frame.geometry.logicalOriginY) / max(1.0, frame.geometry.logicalHeight)) * 1000.0
+                        let strategy: String
+                        switch action.primaryTarget {
+                        case .elementID: strategy = "element_id"
+                        case .query: strategy = "query"
+                        default: strategy = "point"
+                        }
+                        pendingAnchor = (
+                            bundleID: axSnapshot.windowContext.frontmostBundleID,
+                            label: label,
+                            normX: normX,
+                            normY: normY,
+                            strategy: strategy
+                        )
+                    }
                 }
 
                 let changed = frameChangedSincePreviousCapture

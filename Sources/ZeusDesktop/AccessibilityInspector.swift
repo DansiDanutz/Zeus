@@ -24,12 +24,12 @@ public enum AccessibilityInspector {
         geometry: DisplayGeometry,
         maxElements: Int = 80
     ) -> AccessibilitySnapshot {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
         }
 
-        let appName = frontApp.localizedName ?? ""
-        let bundleID = frontApp.bundleIdentifier ?? ""
+        let appName = targetApp.localizedName ?? ""
+        let bundleID = targetApp.bundleIdentifier ?? ""
 
         guard AXIsProcessTrusted() else {
             return AccessibilitySnapshot(
@@ -41,8 +41,10 @@ public enum AccessibilityInspector {
             )
         }
 
-        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
         let focusedWindow = copyElement(appElement, attribute: "AXFocusedWindow")
+            ?? copyElement(appElement, attribute: "AXMainWindow")
+            ?? copyElementArray(appElement, attribute: "AXWindows")?.first
         let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
         let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
         let focusedRole = focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? ""
@@ -63,6 +65,52 @@ public enum AccessibilityInspector {
         )
 
         return AccessibilitySnapshot(windowContext: context, elements: elements)
+    }
+
+    private static func resolveTargetApplication() -> NSRunningApplication? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontBundle = front?.bundleIdentifier?.lowercased()
+        let isFrontZeus = front == nil ||
+            front?.processIdentifier == ownPID ||
+            frontBundle == zeusBundleIdentifier.lowercased() ||
+            frontBundle == Bundle.main.bundleIdentifier?.lowercased()
+
+        if !isFrontZeus {
+            return front
+        }
+
+        // Zeus's HUD often takes temporary key focus when a user clicks Submit.
+        // Fall back to the topmost non-Zeus layer-0 application window underneath.
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return front
+        }
+
+        for info in windowList {
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? -1
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            let ownerPID = (info[kCGWindowOwnerPID as String] as? pid_t) ?? 0
+            guard layer == 0, alpha > 0.05, ownerPID > 0, ownerPID != ownPID else {
+                continue
+            }
+            if let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+               let width = (boundsDict["Width"] as? NSNumber)?.doubleValue,
+               let height = (boundsDict["Height"] as? NSNumber)?.doubleValue,
+               width < 80 || height < 60 {
+                continue
+            }
+            if let runningApp = NSRunningApplication(processIdentifier: ownerPID) {
+                let bID = runningApp.bundleIdentifier?.lowercased()
+                if bID != zeusBundleIdentifier.lowercased() && bID != Bundle.main.bundleIdentifier?.lowercased() {
+                    return runningApp
+                }
+            }
+        }
+
+        return front
     }
 
     /// Sorts collected UI elements into deterministic top-to-bottom, left-to-right reading order

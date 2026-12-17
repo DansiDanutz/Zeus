@@ -11,6 +11,7 @@ public final class MCPServer: @unchecked Sendable {
     private let capturer: ScreenCapturing
     private let inputDriver: DesktopInputDriver
     private let auditLogger: AuditLogger
+    private let learningStore: SelfLearningStore
     private let dryRunByDefault: Bool
 
     public init(
@@ -19,6 +20,7 @@ public final class MCPServer: @unchecked Sendable {
         capturer: ScreenCapturing = ScreenCaptureKitDriver(),
         inputDriver: DesktopInputDriver = CoreGraphicsInputDriver(),
         auditLogger: AuditLogger = AuditLogger(),
+        learningStore: SelfLearningStore = SelfLearningStore(),
         dryRunByDefault: Bool = false
     ) {
         self.configStore = configStore
@@ -26,6 +28,7 @@ public final class MCPServer: @unchecked Sendable {
         self.capturer = capturer
         self.inputDriver = inputDriver
         self.auditLogger = auditLogger
+        self.learningStore = learningStore
         self.dryRunByDefault = dryRunByDefault
     }
 
@@ -232,6 +235,19 @@ public final class MCPServer: @unchecked Sendable {
                 "inputSchema": ["type": "object", "properties": [:]],
             ],
             [
+                "name": "zeus_memory",
+                "description": "Inspect, query, teach, or reset Zeus's local self-learning memory (playbooks, UI anchors, and rules).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["stats", "query", "teach", "reset"]],
+                        "goal": ["type": "string"],
+                        "app_bundle_id": ["type": "string"],
+                        "rule": ["type": "string"],
+                    ],
+                ],
+            ],
+            [
                 "name": "zeus_run_task",
                 "description": "Run Zeus's full autonomous vision loop to complete or visually guide a desktop task.",
                 "inputSchema": [
@@ -411,6 +427,9 @@ public final class MCPServer: @unchecked Sendable {
             case "zeus_list_displays":
                 return textResult(encodePrettyJSON(listActiveDisplaysPayload()))
 
+            case "zeus_memory":
+                return handleMemoryTool(args: args)
+
             case "zeus_run_task":
                 guard let goal = args["goal"] as? String, !goal.isEmpty else {
                     return errorResult("Missing required argument `goal`.")
@@ -439,7 +458,9 @@ public final class MCPServer: @unchecked Sendable {
                     config: config,
                     planner: client,
                     capturer: capturer,
-                    inputDriver: dryRun ? DryRunInputDriver() : inputDriver
+                    inputDriver: dryRun ? DryRunInputDriver() : inputDriver,
+                    auditLogger: auditLogger,
+                    learningStore: learningStore
                 )
                 let res = await session.run(autoDenyConfirmations: true)
                 switch res {
@@ -651,6 +672,51 @@ public final class MCPServer: @unchecked Sendable {
                 }
             }
             throw AgentSessionError.targetNotFound("No UI element or OCR match for \"\(query)\".")
+        }
+    }
+
+    private func handleMemoryTool(args: [String: Any]) -> [String: Any] {
+        let action = ((args["action"] as? String) ?? "stats").lowercased()
+        switch action {
+        case "reset":
+            try? learningStore.reset()
+            return textResult(encodePrettyJSON(["ok": true, "reset": true]))
+        case "teach":
+            guard let rule = args["rule"] as? String, !rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return errorResult("Missing required argument `rule` for teach.")
+            }
+            let appID = args["app_bundle_id"] as? String
+            do {
+                let lesson = try learningStore.teachLesson(rule, appBundleID: appID)
+                return textResult(encodePrettyJSON([
+                    "ok": true,
+                    "lessonID": lesson.id,
+                    "rule": lesson.rule,
+                    "scope": lesson.appBundleID ?? "global",
+                ]))
+            } catch {
+                return errorResult(error.localizedDescription)
+            }
+        case "query":
+            let goal = (args["goal"] as? String) ?? ""
+            let appID = (args["app_bundle_id"] as? String) ?? ""
+            let guidance = learningStore.retrieveGuidance(goal: goal, appBundleID: appID)
+            return textResult(encodePrettyJSON([
+                "ok": true,
+                "playbooks": guidance.playbooks.count,
+                "anchors": guidance.anchors.count,
+                "lessons": guidance.lessons.count,
+                "promptSection": guidance.formattedPromptSection(),
+            ]))
+        default:
+            let mem = learningStore.load()
+            return textResult(encodePrettyJSON([
+                "ok": true,
+                "totalSessionsLearned": mem.totalSessionsLearned,
+                "playbooks": mem.playbooks.count,
+                "uiAnchors": mem.uiAnchors.count,
+                "lessons": mem.lessons.count,
+            ]))
         }
     }
 

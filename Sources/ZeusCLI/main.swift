@@ -29,6 +29,8 @@ struct ZeusCLI {
             runSetupMCP(args: rest)
         case "audit":
             await runAudit(args: rest)
+        case "memory":
+            runMemory(args: rest)
         case "bench":
             await runBench()
         case "models":
@@ -132,10 +134,12 @@ struct ZeusCLI {
             return
         }
 
+        let memSummary = SelfLearningStore().load()
         print("Zeus Doctor v\(zeusVersion) — macOS \(perms.macOSVersion)")
         print("  Provider:          \(config.provider.displayName) (\(config.model))")
         print("  Credential:        \(cred.isPresent ? "present (\(cred.source))" : "missing")")
         print("  Mode / Safety:     \(config.interactionMode.displayName) / \(config.reviewMode.rawValue)")
+        print("  Self-Learning:     \(config.selfLearningEnabled ? "enabled" : "disabled") (\(memSummary.playbooks.count) playbooks, \(memSummary.uiAnchors.count) anchors, \(memSummary.lessons.count) rules)")
         print("  Privacy Shield:    \(config.privacyBlackoutBundleIDs.count) blackout apps configured")
         print("  Screen Recording:  \(perms.screenRecording.rawValue) (\(perms.screenRecordingSettingsLabel))")
         print("  Accessibility:     \(perms.accessibility.rawValue) (\(perms.accessibilitySettingsLabel))")
@@ -582,6 +586,72 @@ struct ZeusCLI {
         }
     }
 
+    private static func runMemory(args: [String]) {
+        let store = SelfLearningStore()
+        let action = args.first(where: { !$0.hasPrefix("--") }) ?? "stats"
+        let jsonOutput = hasFlag("--json", in: args)
+
+        switch action {
+        case "reset":
+            try? store.reset()
+            print(jsonOutput ? "{\"ok\":true,\"reset\":true}" : "Zeus self-learning memory reset.")
+
+        case "teach":
+            let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+            guard positional.count >= 2 else {
+                fputs("Usage: zeus memory teach \"<rule>\" [--app <bundleID>]\n", stderr)
+                exit(2)
+            }
+            let rule = positional[1]
+            let appScope = flagValue("--app", in: args)
+            if let lesson = try? store.teachLesson(rule, appBundleID: appScope) {
+                print("Learned rule [\(lesson.appBundleID ?? "global")]: \(lesson.rule)")
+            }
+
+        case "list":
+            let mem = store.load()
+            if jsonOutput {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(mem), let str = String(data: data, encoding: .utf8) {
+                    print(str)
+                }
+                return
+            }
+            print("Zeus Self-Learning Memory (\(mem.totalSessionsLearned) session(s) learned):")
+            print("  Playbooks (\(mem.playbooks.count)):")
+            for pb in mem.playbooks.prefix(15) {
+                print("    • [\(pb.appName) | \(pb.successCount)ok/\(pb.failureCount)fail] \(pb.goalPattern)")
+            }
+            print("  UI Anchors (\(mem.uiAnchors.count)):")
+            for a in mem.uiAnchors.prefix(15) {
+                print("    • [\(a.appBundleID)] \"\(a.label)\" @(\(Int(a.normalizedX)),\(Int(a.normalizedY))) conf=\(Int((a.confidence * 100).rounded()))%")
+            }
+            print("  Lessons (\(mem.lessons.count)):")
+            for l in mem.lessons.prefix(15) {
+                print("    • [\(l.appBundleID ?? "global")] \(l.rule)")
+            }
+
+        default:
+            let mem = store.load()
+            if jsonOutput {
+                let payload: [String: Any] = [
+                    "totalSessionsLearned": mem.totalSessionsLearned,
+                    "playbooks": mem.playbooks.count,
+                    "uiAnchors": mem.uiAnchors.count,
+                    "lessons": mem.lessons.count,
+                    "updatedAtISO8601": mem.updatedAtISO8601,
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    print(str)
+                }
+                return
+            }
+            print("Zeus Memory Stats: \(mem.totalSessionsLearned) sessions learned | \(mem.playbooks.count) playbooks | \(mem.uiAnchors.count) UI anchors | \(mem.lessons.count) rules")
+        }
+    }
+
     private static func durationMs(since start: ContinuousClock.Instant) -> Double {
         let d = start.duration(to: .now)
         return Double(d.components.seconds) * 1000.0 + Double(d.components.attoseconds) / 1_000_000_000_000_000.0
@@ -603,7 +673,7 @@ struct ZeusCLI {
     }
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
-        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps", "--limit", "--client", "--binary"]
+        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps", "--limit", "--client", "--binary", "--app"]
         guard let idx = args.firstIndex(of: value), idx > 0 else { return false }
         return valuedFlags.contains(args[idx - 1])
     }
@@ -619,6 +689,7 @@ struct ZeusCLI {
           zeus mcp [--print-config] [--dry-run]
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
           zeus audit [--limit N] [--json]
+          zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
           zeus bench
           zeus models [--provider <p>] [--all]
           zeus version

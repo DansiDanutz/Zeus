@@ -60,7 +60,8 @@ public enum PlannerPrompt {
         steeringDirectives: [String],
         correctionFeedback: String?,
         recoveryHint: String? = nil,
-        activeAnnotations: [ScreenAnnotation] = []
+        activeAnnotations: [ScreenAnnotation] = [],
+        learnedMemorySection: String? = nil
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
@@ -84,6 +85,11 @@ public enum PlannerPrompt {
         lines.append("frontmost_app: \(appDisplay) (\(bundleDisplay)) | window: \"\(windowContext.windowTitle)\"")
         lines.append("privacy_shield_excluded_apps: \(excludedBlackoutApps)")
         lines.append("coordinate_system: Use 0..1000 normalized grid (0,0 = top-left, 1000,1000 = bottom-right), element_id, or query.")
+
+        if let learnedMemorySection, !learnedMemorySection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("")
+            lines.append(learnedMemorySection)
+        }
 
         if !elements.isEmpty {
             lines.append("")

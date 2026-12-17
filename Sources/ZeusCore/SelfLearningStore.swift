@@ -1,0 +1,547 @@
+import Foundation
+
+public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public var appBundleID: String
+    public var appName: String
+    public var goalPattern: String
+    public var keywords: [String]
+    public var steps: [String]
+    public var successCount: Int
+    public var failureCount: Int
+    public var avgLatencyMs: Int
+    public var lastUsedISO8601: String
+
+    public var successRate: Double {
+        let total = successCount + failureCount
+        guard total > 0 else { return 0.5 }
+        return Double(successCount) / Double(total)
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        appBundleID: String,
+        appName: String,
+        goalPattern: String,
+        keywords: [String],
+        steps: [String],
+        successCount: Int = 1,
+        failureCount: Int = 0,
+        avgLatencyMs: Int = 0,
+        lastUsedISO8601: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.appBundleID = appBundleID
+        self.appName = appName
+        self.goalPattern = goalPattern
+        self.keywords = keywords
+        self.steps = steps
+        self.successCount = successCount
+        self.failureCount = failureCount
+        self.avgLatencyMs = avgLatencyMs
+        self.lastUsedISO8601 = lastUsedISO8601
+    }
+}
+
+public struct LearnedUIAnchor: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public var appBundleID: String
+    public var label: String
+    public var normalizedX: Double
+    public var normalizedY: Double
+    public var preferredStrategy: String
+    public var hitCount: Int
+    public var missCount: Int
+    public var lastUsedISO8601: String
+
+    public var confidence: Double {
+        Double(hitCount + 1) / Double(hitCount + missCount + 2)
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        appBundleID: String,
+        label: String,
+        normalizedX: Double,
+        normalizedY: Double,
+        preferredStrategy: String,
+        hitCount: Int = 1,
+        missCount: Int = 0,
+        lastUsedISO8601: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.appBundleID = appBundleID
+        self.label = label
+        self.normalizedX = normalizedX
+        self.normalizedY = normalizedY
+        self.preferredStrategy = preferredStrategy
+        self.hitCount = hitCount
+        self.missCount = missCount
+        self.lastUsedISO8601 = lastUsedISO8601
+    }
+}
+
+public struct LearnedLesson: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public var appBundleID: String?
+    public var rule: String
+    public var source: String
+    public var confidence: Double
+    public var createdAtISO8601: String
+
+    public init(
+        id: String = UUID().uuidString,
+        appBundleID: String? = nil,
+        rule: String,
+        source: String,
+        confidence: Double = 0.85,
+        createdAtISO8601: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.appBundleID = appBundleID
+        self.rule = rule
+        self.source = source
+        self.confidence = confidence
+        self.createdAtISO8601 = createdAtISO8601
+    }
+}
+
+public struct SelfLearningMemory: Codable, Sendable, Equatable {
+    public var version: Int
+    public var totalSessionsLearned: Int
+    public var playbooks: [LearnedPlaybook]
+    public var uiAnchors: [LearnedUIAnchor]
+    public var lessons: [LearnedLesson]
+    public var updatedAtISO8601: String
+
+    public init(
+        version: Int = 1,
+        totalSessionsLearned: Int = 0,
+        playbooks: [LearnedPlaybook] = [],
+        uiAnchors: [LearnedUIAnchor] = [],
+        lessons: [LearnedLesson] = [],
+        updatedAtISO8601: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.version = version
+        self.totalSessionsLearned = totalSessionsLearned
+        self.playbooks = playbooks
+        self.uiAnchors = uiAnchors
+        self.lessons = lessons
+        self.updatedAtISO8601 = updatedAtISO8601
+    }
+}
+
+public struct MemoryGuidance: Sendable, Equatable {
+    public let playbooks: [LearnedPlaybook]
+    public let anchors: [LearnedUIAnchor]
+    public let lessons: [LearnedLesson]
+
+    public var isEmpty: Bool {
+        playbooks.isEmpty && anchors.isEmpty && lessons.isEmpty
+    }
+
+    public func formattedPromptSection() -> String {
+        guard !isEmpty else { return "" }
+        var lines: [String] = []
+        lines.append("[LEARNED SELF-MEMORY & USER PREFERENCES]")
+
+        if !lessons.isEmpty {
+            lines.append("Learned rules & user corrections:")
+            for lesson in lessons {
+                let scope = lesson.appBundleID ?? "global"
+                lines.append("- [\(scope)] \(lesson.rule)")
+            }
+        }
+
+        if !playbooks.isEmpty {
+            lines.append("Successful past playbooks for similar goals:")
+            for pb in playbooks {
+                let rate = Int((pb.successRate * 100).rounded())
+                let stepSummary = pb.steps.prefix(8).joined(separator: " -> ")
+                lines.append("- Goal \"\(pb.goalPattern)\" (\(pb.appName), \(pb.successCount)x ok, \(rate)%): \(stepSummary)")
+            }
+        }
+
+        if !anchors.isEmpty {
+            lines.append("Reliable UI anchors for this app (0..1000 normalized):")
+            for anchor in anchors {
+                let conf = Int((anchor.confidence * 100).rounded())
+                lines.append("- \"\(anchor.label)\" @(\(Int(anchor.normalizedX)), \(Int(anchor.normalizedY))) [via \(anchor.preferredStrategy), \(conf)% conf]")
+            }
+        }
+
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Privacy-safe local episodic & semantic self-learning engine persisted atomically to disk.
+public final class SelfLearningStore: @unchecked Sendable {
+    public static let maxPlaybooks = 200
+    public static let maxAnchors = 300
+    public static let maxLessons = 100
+
+    private let memoryURL: URL
+    private let lock = NSLock()
+
+    public init(memoryURL: URL = ZeusPaths.memoryURL) {
+        self.memoryURL = memoryURL
+    }
+
+    public func load() -> SelfLearningMemory {
+        lock.withLock {
+            loadUnlocked()
+        }
+    }
+
+    public func save(_ memory: SelfLearningMemory) throws {
+        try lock.withLock {
+            try saveUnlocked(memory)
+        }
+    }
+
+    public func reset() throws {
+        try lock.withLock {
+            try saveUnlocked(SelfLearningMemory())
+        }
+    }
+
+    public func retrieveGuidance(
+        goal: String,
+        appBundleID: String,
+        windowTitle: String = ""
+    ) -> MemoryGuidance {
+        lock.withLock {
+            let memory = loadUnlocked()
+            let goalTokens = Self.tokenize(goal + " " + windowTitle)
+            let normalizedBundle = appBundleID.lowercased()
+
+            let scoredPlaybooks: [(LearnedPlaybook, Double)] = memory.playbooks.compactMap { pb in
+                let pbTokens = Set(pb.keywords)
+                let overlap = Self.jaccardSimilarity(goalTokens, pbTokens)
+                let sameApp = !normalizedBundle.isEmpty && pb.appBundleID.lowercased() == normalizedBundle
+                let score = (sameApp ? 0.65 : 0.0) + overlap * 1.4 + pb.successRate * 0.35
+                guard sameApp || overlap >= 0.25 else { return nil }
+                return (pb, score)
+            }
+            .sorted { $0.1 > $1.1 }
+
+            let matchingAnchors = memory.uiAnchors
+                .filter { anchor in
+                    !normalizedBundle.isEmpty &&
+                        anchor.appBundleID.lowercased() == normalizedBundle &&
+                        anchor.confidence >= 0.5
+                }
+                .sorted { lhs, rhs in
+                    if lhs.confidence != rhs.confidence {
+                        return lhs.confidence > rhs.confidence
+                    }
+                    return lhs.hitCount > rhs.hitCount
+                }
+
+            let matchingLessons = memory.lessons
+                .filter { lesson in
+                    if let scope = lesson.appBundleID, !scope.isEmpty {
+                        return scope.lowercased() == normalizedBundle
+                    }
+                    return true
+                }
+                .sorted { lhs, rhs in
+                    let lhsAppBoost = lhs.appBundleID != nil ? 0.2 : 0.0
+                    let rhsAppBoost = rhs.appBundleID != nil ? 0.2 : 0.0
+                    return (lhs.confidence + lhsAppBoost) > (rhs.confidence + rhsAppBoost)
+                }
+
+            return MemoryGuidance(
+                playbooks: Array(scoredPlaybooks.prefix(3).map(\.0)),
+                anchors: Array(matchingAnchors.prefix(8)),
+                lessons: Array(matchingLessons.prefix(5))
+            )
+        }
+    }
+
+    @discardableResult
+    public func recordSessionOutcome(
+        goal: String,
+        appBundleID: String,
+        appName: String,
+        succeeded: Bool,
+        steps: [String],
+        avgLatencyMs: Int,
+        steeringDirectives: [String] = [],
+        recoveredFromStuckLoop: Bool = false
+    ) -> String? {
+        let cleanGoal = Self.sanitizeText(goal)
+        let cleanSteps = steps.map { Self.sanitizeText($0) }.filter { !$0.isEmpty }
+        guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
+            return nil
+        }
+
+        return lock.withLock {
+            var memory = loadUnlocked()
+            let nowISO = ISO8601DateFormatter().string(from: Date())
+            let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
+            let goalTokens = Array(Self.tokenize(cleanGoal)).sorted()
+
+            if let idx = memory.playbooks.firstIndex(where: {
+                $0.appBundleID.lowercased() == bundle.lowercased() &&
+                    Self.jaccardSimilarity(Set($0.keywords), Set(goalTokens)) >= 0.72
+            }) {
+                var existing = memory.playbooks[idx]
+                if succeeded {
+                    existing.successCount += 1
+                    existing.steps = Array(cleanSteps.prefix(16))
+                    let total = existing.successCount + existing.failureCount
+                    existing.avgLatencyMs = ((existing.avgLatencyMs * max(1, total - 1)) + avgLatencyMs) / max(1, total)
+                } else {
+                    existing.failureCount += 1
+                }
+                existing.lastUsedISO8601 = nowISO
+                memory.playbooks[idx] = existing
+            } else if succeeded {
+                let playbook = LearnedPlaybook(
+                    appBundleID: bundle,
+                    appName: displayApp,
+                    goalPattern: String(cleanGoal.prefix(140)),
+                    keywords: goalTokens,
+                    steps: Array(cleanSteps.prefix(16)),
+                    successCount: 1,
+                    failureCount: 0,
+                    avgLatencyMs: avgLatencyMs,
+                    lastUsedISO8601: nowISO
+                )
+                memory.playbooks.append(playbook)
+            }
+
+            // Capture user steering corrections as high-value lessons.
+            for rawDirective in steeringDirectives {
+                let cleanRule = Self.sanitizeText(rawDirective)
+                guard cleanRule.count >= 6 else { continue }
+                let duplicate = memory.lessons.contains {
+                    $0.rule.caseInsensitiveCompare(cleanRule) == .orderedSame &&
+                        ($0.appBundleID ?? "") == bundle
+                }
+                if !duplicate {
+                    memory.lessons.append(
+                        LearnedLesson(
+                            appBundleID: bundle.isEmpty ? nil : bundle,
+                            rule: "User preference: \(cleanRule)",
+                            source: "steering",
+                            confidence: 0.90,
+                            createdAtISO8601: nowISO
+                        )
+                    )
+                }
+            }
+
+            if recoveredFromStuckLoop && succeeded {
+                let rule = "If repeated coordinate clicks cause no visual change in \(displayApp), use element_id, query, or keyboard shortcut."
+                if !memory.lessons.contains(where: { $0.rule == rule }) {
+                    memory.lessons.append(
+                        LearnedLesson(
+                            appBundleID: bundle.isEmpty ? nil : bundle,
+                            rule: rule,
+                            source: "recovery",
+                            confidence: 0.85,
+                            createdAtISO8601: nowISO
+                        )
+                    )
+                }
+            }
+
+            memory.totalSessionsLearned += 1
+            memory.updatedAtISO8601 = nowISO
+            prune(&memory)
+            try? saveUnlocked(memory)
+
+            if succeeded {
+                return "Learned playbook for \(displayApp) (\(cleanSteps.count) step(s))"
+            }
+            return steeringDirectives.isEmpty ? nil : "Recorded \(steeringDirectives.count) steering lesson(s)"
+        }
+    }
+
+    public func recordUIAnchor(
+        appBundleID: String,
+        label: String,
+        normalizedX: Double,
+        normalizedY: Double,
+        strategy: String,
+        succeeded: Bool
+    ) {
+        let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = Self.sanitizeText(label)
+        guard !bundle.isEmpty, !cleanLabel.isEmpty else { return }
+
+        let clampedX = min(max(normalizedX, 0), 1000)
+        let clampedY = min(max(normalizedY, 0), 1000)
+
+        lock.withLock {
+            var memory = loadUnlocked()
+            let nowISO = ISO8601DateFormatter().string(from: Date())
+            if let idx = memory.uiAnchors.firstIndex(where: {
+                $0.appBundleID.caseInsensitiveCompare(bundle) == .orderedSame &&
+                    $0.label.caseInsensitiveCompare(cleanLabel) == .orderedSame
+            }) {
+                var existing = memory.uiAnchors[idx]
+                if succeeded {
+                    existing.hitCount += 1
+                    existing.normalizedX = (existing.normalizedX + clampedX) / 2.0
+                    existing.normalizedY = (existing.normalizedY + clampedY) / 2.0
+                    existing.preferredStrategy = strategy
+                } else {
+                    existing.missCount += 1
+                }
+                existing.lastUsedISO8601 = nowISO
+                memory.uiAnchors[idx] = existing
+            } else {
+                memory.uiAnchors.append(
+                    LearnedUIAnchor(
+                        appBundleID: bundle,
+                        label: String(cleanLabel.prefix(80)),
+                        normalizedX: clampedX,
+                        normalizedY: clampedY,
+                        preferredStrategy: strategy,
+                        hitCount: succeeded ? 1 : 0,
+                        missCount: succeeded ? 0 : 1,
+                        lastUsedISO8601: nowISO
+                    )
+                )
+            }
+            memory.updatedAtISO8601 = nowISO
+            prune(&memory)
+            try? saveUnlocked(memory)
+        }
+    }
+
+    @discardableResult
+    public func teachLesson(_ rule: String, appBundleID: String? = nil) throws -> LearnedLesson {
+        let cleanRule = Self.sanitizeText(rule)
+        let scopedBundle = appBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalScope = (scopedBundle?.isEmpty == false) ? scopedBundle : nil
+
+        return try lock.withLock {
+            var memory = loadUnlocked()
+            let lesson = LearnedLesson(
+                appBundleID: finalScope,
+                rule: cleanRule,
+                source: "user",
+                confidence: 0.95
+            )
+            memory.lessons.append(lesson)
+            memory.updatedAtISO8601 = ISO8601DateFormatter().string(from: Date())
+            prune(&memory)
+            try saveUnlocked(memory)
+            return lesson
+        }
+    }
+
+    public func deletePlaybook(id: String) throws {
+        try lock.withLock {
+            var memory = loadUnlocked()
+            memory.playbooks.removeAll { $0.id == id }
+            memory.updatedAtISO8601 = ISO8601DateFormatter().string(from: Date())
+            try saveUnlocked(memory)
+        }
+    }
+
+    public func deleteLesson(id: String) throws {
+        try lock.withLock {
+            var memory = loadUnlocked()
+            memory.lessons.removeAll { $0.id == id }
+            memory.updatedAtISO8601 = ISO8601DateFormatter().string(from: Date())
+            try saveUnlocked(memory)
+        }
+    }
+
+    // MARK: - Sanitization & Helpers
+
+    public static func sanitizeText(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+
+        let patterns = [
+            "sk-[A-Za-z0-9_-]{8,}",
+            "xai-[A-Za-z0-9_-]{8,}",
+            "AIza[A-Za-z0-9_-]{10,}",
+            "Bearer\\s+[A-Za-z0-9._-]+",
+            "(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+",
+            "\\b[A-Za-z0-9+/]{36,}={0,2}\\b",
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "[REDACTED]")
+            }
+        }
+        return String(text.prefix(240))
+    }
+
+    public static func tokenize(_ text: String) -> Set<String> {
+        let stopWords: Set<String> = [
+            "a", "an", "and", "at", "by", "for", "from", "in", "into", "is", "it",
+            "me", "my", "of", "on", "once", "or", "please", "stop", "the", "this", "to", "with",
+        ]
+        let tokens = text
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 && !stopWords.contains($0) }
+        return Set(tokens)
+    }
+
+    private static func jaccardSimilarity(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
+        guard !lhs.isEmpty && !rhs.isEmpty else { return 0 }
+        let intersection = lhs.intersection(rhs).count
+        let union = lhs.union(rhs).count
+        guard union > 0 else { return 0 }
+        return Double(intersection) / Double(union)
+    }
+
+    private func prune(_ memory: inout SelfLearningMemory) {
+        if memory.playbooks.count > Self.maxPlaybooks {
+            memory.playbooks.sort {
+                ($0.successRate, $0.lastUsedISO8601) > ($1.successRate, $1.lastUsedISO8601)
+            }
+            memory.playbooks = Array(memory.playbooks.prefix(Self.maxPlaybooks))
+        }
+        if memory.uiAnchors.count > Self.maxAnchors {
+            memory.uiAnchors.sort {
+                ($0.confidence, $0.lastUsedISO8601) > ($1.confidence, $1.lastUsedISO8601)
+            }
+            memory.uiAnchors = Array(memory.uiAnchors.prefix(Self.maxAnchors))
+        }
+        if memory.lessons.count > Self.maxLessons {
+            memory.lessons.sort {
+                ($0.confidence, $0.createdAtISO8601) > ($1.confidence, $1.createdAtISO8601)
+            }
+            memory.lessons = Array(memory.lessons.prefix(Self.maxLessons))
+        }
+    }
+
+    private func loadUnlocked() -> SelfLearningMemory {
+        guard FileManager.default.fileExists(atPath: memoryURL.path),
+              let data = try? Data(contentsOf: memoryURL),
+              let decoded = try? JSONDecoder().decode(SelfLearningMemory.self, from: data) else {
+            return SelfLearningMemory()
+        }
+        return decoded
+    }
+
+    private func saveUnlocked(_ memory: SelfLearningMemory) throws {
+        let dir = memoryURL.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(memory)
+        try data.write(to: memoryURL, options: .atomic)
+    }
+}

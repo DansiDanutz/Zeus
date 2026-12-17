@@ -95,6 +95,9 @@ struct ProviderAndSessionTests {
         config.reviewMode = .dryRun
         config.includeAccessibilityContext = false
 
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-pas-1-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let driver = DryRunInputDriver()
         let session = AgentSession(
             goal: "Show me where the button is",
@@ -102,7 +105,10 @@ struct ProviderAndSessionTests {
             planner: DemoScriptedClient(),
             capturer: SyntheticScreenCapture(),
             inputDriver: driver,
-            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) }
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
 
         await session.steer("Circle the center panel")
@@ -132,6 +138,9 @@ struct ProviderAndSessionTests {
         config.reviewMode = .safe
         config.includeAccessibilityContext = false
 
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-pas-2-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let driver = DryRunInputDriver()
         let session = AgentSession(
             goal: "Click center",
@@ -139,7 +148,10 @@ struct ProviderAndSessionTests {
             planner: FlakyMockPlanner(),
             capturer: SyntheticScreenCapture(),
             inputDriver: driver,
-            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) }
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
 
         let result = await session.run(autoDenyConfirmations: true)
