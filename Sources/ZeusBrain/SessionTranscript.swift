@@ -1,0 +1,253 @@
+import Foundation
+import ZeusCore
+
+public struct TranscriptStep: Codable, Sendable, Equatable {
+    public let step: Int
+    public let timestamp: String
+    public let actionSummary: String
+    public let risk: String
+    public let verdict: String
+    public let logicalX: Double?
+    public let logicalY: Double?
+    public let frameChanged: Bool
+    public let latencyMs: Int
+    public let steeringDirectives: [String]
+
+    public init(
+        step: Int,
+        timestamp: String = SessionTranscript.iso8601String(from: Date()),
+        actionSummary: String,
+        risk: String,
+        verdict: String,
+        logicalX: Double? = nil,
+        logicalY: Double? = nil,
+        frameChanged: Bool = false,
+        latencyMs: Int = 0,
+        steeringDirectives: [String] = []
+    ) {
+        self.step = step
+        self.timestamp = timestamp
+        self.actionSummary = SessionTranscript.sanitize(actionSummary)
+        self.risk = risk
+        self.verdict = verdict
+        self.logicalX = logicalX
+        self.logicalY = logicalY
+        self.frameChanged = frameChanged
+        self.latencyMs = max(0, latencyMs)
+        self.steeringDirectives = steeringDirectives.map { SessionTranscript.sanitize($0) }
+    }
+}
+
+public struct SessionTranscript: Codable, Sendable, Equatable {
+    public static let maxRetainedFiles: Int = 30
+
+    public static var defaultDirectory: URL {
+        ZeusPaths.appSupportDirectory.appendingPathComponent("sessions", isDirectory: true)
+    }
+
+    public let sessionID: String
+    public let goal: String
+    public let provider: ProviderKind
+    public let model: String
+    public let interactionMode: InteractionMode
+    public let reviewMode: ReviewMode
+    public let startedAt: String
+    public var endedAt: String?
+    public var outcome: String
+    public var finalSummary: String?
+    public var steps: [TranscriptStep]
+
+    public init(
+        sessionID: String,
+        goal: String,
+        provider: ProviderKind,
+        model: String,
+        interactionMode: InteractionMode,
+        reviewMode: ReviewMode,
+        startedAt: String = SessionTranscript.iso8601String(from: Date()),
+        endedAt: String? = nil,
+        outcome: String = "running",
+        finalSummary: String? = nil,
+        steps: [TranscriptStep] = []
+    ) {
+        self.sessionID = Self.sanitizedIdentifier(sessionID)
+        self.goal = Self.sanitize(goal)
+        self.provider = provider
+        self.model = Self.sanitize(model)
+        self.interactionMode = interactionMode
+        self.reviewMode = reviewMode
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.outcome = outcome
+        self.finalSummary = finalSummary.map { Self.sanitize($0) }
+        self.steps = steps
+    }
+
+    public mutating func append(_ step: TranscriptStep) {
+        steps.append(step)
+    }
+
+    public mutating func finalize(outcome: String, summary: String? = nil, endedAt: Date = Date()) {
+        self.outcome = outcome
+        self.finalSummary = summary.map { Self.sanitize($0) }
+        self.endedAt = Self.iso8601String(from: endedAt)
+    }
+
+    public mutating func finalize(with result: Result<String, Error>, endedAt: Date = Date()) {
+        switch result {
+        case let .success(summary):
+            finalize(outcome: "completed", summary: summary, endedAt: endedAt)
+        case let .failure(error):
+            let resolvedOutcome: String
+            if let sessionError = error as? AgentSessionError {
+                switch sessionError {
+                case .stopped:
+                    resolvedOutcome = "stopped"
+                case .blocked:
+                    resolvedOutcome = "blocked"
+                case .noValidAction, .targetNotFound:
+                    resolvedOutcome = "failed"
+                }
+            } else {
+                resolvedOutcome = "failed"
+            }
+            finalize(outcome: resolvedOutcome, summary: error.localizedDescription, endedAt: endedAt)
+        }
+    }
+
+    @discardableResult
+    public func save(
+        to directory: URL = SessionTranscript.defaultDirectory,
+        maxRetainedFiles: Int = SessionTranscript.maxRetainedFiles
+    ) throws -> URL {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+
+        let fileURL = Self.fileURL(for: sessionID, in: directory)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(self)
+        try data.write(to: fileURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+
+        try Self.pruneOldFiles(in: directory, maxRetainedFiles: maxRetainedFiles)
+        return fileURL
+    }
+
+    public static func load(
+        sessionID: String,
+        from directory: URL = SessionTranscript.defaultDirectory
+    ) throws -> SessionTranscript {
+        let url = fileURL(for: sessionID, in: directory)
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(SessionTranscript.self, from: data)
+    }
+
+    public static func listTranscriptURLs(
+        in directory: URL = SessionTranscript.defaultDirectory
+    ) -> [URL] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let jsonFiles = entries.filter { url in
+            guard url.pathExtension.lowercased() == "json" else { return false }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            return values?.isRegularFile ?? true
+        }
+
+        return jsonFiles.sorted { lhs, rhs in
+            let lDate = modificationDate(for: lhs)
+            let rDate = modificationDate(for: rhs)
+            if lDate != rDate {
+                return lDate > rDate
+            }
+            return lhs.lastPathComponent > rhs.lastPathComponent
+        }
+    }
+
+    public static func pruneOldFiles(
+        in directory: URL = SessionTranscript.defaultDirectory,
+        maxRetainedFiles: Int = SessionTranscript.maxRetainedFiles
+    ) throws {
+        let limit = max(0, maxRetainedFiles)
+        let sorted = listTranscriptURLs(in: directory)
+        guard sorted.count > limit else { return }
+
+        let fm = FileManager.default
+        for oldURL in sorted.dropFirst(limit) {
+            try fm.removeItem(at: oldURL)
+        }
+    }
+
+    public static func fileURL(for sessionID: String, in directory: URL = SessionTranscript.defaultDirectory) -> URL {
+        let safeID = sanitizedIdentifier(sessionID)
+        return directory.appendingPathComponent("\(safeID).json", isDirectory: false)
+    }
+
+    public static func sanitizedIdentifier(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let cleaned = raw.unicodeScalars.map { scalar -> Character in
+            allowed.contains(scalar) ? Character(scalar) : "_"
+        }
+        let collapsed = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if collapsed.isEmpty || collapsed == "." || collapsed == ".." {
+            return "session"
+        }
+        return String(collapsed.prefix(120))
+    }
+
+    public static func iso8601String(from date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    /// Redacts embedded base64 screenshots, data URLs, Bearer tokens, and API key patterns
+    /// so persisted session transcripts never contain image payloads or credentials.
+    public static func sanitize(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var output = text
+
+        let replacements: [(pattern: String, template: String)] = [
+            // Base64 image data URLs and generic base64 data URLs
+            (#"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+"#, "[REDACTED_IMAGE]"),
+            (#"data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]{24,}"#, "[REDACTED_DATA_URL]"),
+            // Bearer tokens
+            (#"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}"#, "Bearer [REDACTED_KEY]"),
+            // OpenAI / DeepSeek / Anthropic / OpenRouter API keys
+            (#"\bsk-(?:ant-|proj-|svcacct-|or-v1-)?[A-Za-z0-9_-]{12,}"#, "[REDACTED_KEY]"),
+            // Google Gemini API keys
+            (#"\bAIza[0-9A-Za-z\-_]{20,}"#, "[REDACTED_KEY]"),
+            // Common token prefixes
+            (#"\b(?:ghp|gho|ghu|ghs|ghr|hf)_[A-Za-z0-9]{16,}"#, "[REDACTED_KEY]"),
+            // Explicit header / key-value credential pairs
+            (#"(?i)(x-api-key|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password)"?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)"#, "$1=[REDACTED_KEY]"),
+        ]
+
+        for item in replacements {
+            if let regex = try? NSRegularExpression(pattern: item.pattern) {
+                let range = NSRange(output.startIndex..<output.endIndex, in: output)
+                output = regex.stringByReplacingMatches(in: output, range: range, withTemplate: item.template)
+            }
+        }
+
+        return output
+    }
+
+    private static func modificationDate(for url: URL) -> Date {
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+        return values?.contentModificationDate ?? values?.creationDate ?? .distantPast
+    }
+}

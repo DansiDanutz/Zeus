@@ -39,6 +39,7 @@ public actor AgentSession {
     private let auditLogger: AuditLogger
     private let contextProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private let ocrProvider: @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem]
+    private let sessionsDirectory: URL
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -63,7 +64,8 @@ public actor AgentSession {
         inputDriver: DesktopInputDriver,
         auditLogger: AuditLogger = AuditLogger(),
         contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
-        ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) }
+        ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) },
+        sessionsDirectory: URL = SessionTranscript.defaultDirectory
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -76,6 +78,7 @@ public actor AgentSession {
         self.auditLogger = auditLogger
         self.contextProvider = contextProvider
         self.ocrProvider = ocrProvider
+        self.sessionsDirectory = sessionsDirectory
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -84,11 +87,75 @@ public actor AgentSession {
         self.eventContinuation = continuation
     }
 
+    public func currentInteractionMode() -> InteractionMode {
+        interactionMode
+    }
+
     public func steer(_ directive: String) {
         let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        if let requestedMode = Self.detectModeSwitch(in: trimmed), requestedMode != interactionMode {
+            interactionMode = requestedMode
+            pendingSteering.append(trimmed)
+            pendingSteering.append("Switched interaction mode to \(requestedMode.displayName).")
+            eventContinuation.yield(.steered("Mode -> \(requestedMode.displayName): \(trimmed)"))
+            return
+        }
+
         pendingSteering.append(trimmed)
         eventContinuation.yield(.steered(trimmed))
+    }
+
+    public static func detectModeSwitch(in directive: String) -> InteractionMode? {
+        let normalized = directive
+            .lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !normalized.isEmpty else { return nil }
+
+        let guidePatterns = [
+            #"\bjust show me\b"#,
+            #"\bguide mode\b"#,
+            #"\bonly annotate\b"#,
+            #"\bannotate only\b"#,
+            #"\bswitch to guide\b"#,
+            #"\bgo to guide\b"#,
+            #"\bstop acting\b"#,
+            #"\bdon't click\b"#,
+            #"\bdo not click\b"#,
+        ]
+        if matchesAnyPattern(guidePatterns, in: normalized) {
+            return .guide
+        }
+
+        let actPatterns = [
+            #"\bdo it for me\b"#,
+            #"\btake over\b"#,
+            #"\bact mode\b"#,
+            #"\bswitch to act\b"#,
+            #"\bgo to act\b"#,
+            #"\byou do it\b"#,
+        ]
+        let hasNegation = matchesAnyPattern([#"\bdon't\b"#, #"\bdo not\b"#, #"\bnever\b"#], in: normalized)
+        if !hasNegation && matchesAnyPattern(actPatterns, in: normalized) {
+            return .act
+        }
+
+        return nil
+    }
+
+    private static func matchesAnyPattern(_ patterns: [String], in text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               regex.firstMatch(in: text, range: range) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     public func setInteractionMode(_ mode: InteractionMode) {
@@ -140,8 +207,33 @@ public actor AgentSession {
             eventContinuation.finish()
         }
 
+        var transcript = SessionTranscript(
+            sessionID: sessionID,
+            goal: goal,
+            provider: config.provider,
+            model: config.model,
+            interactionMode: interactionMode,
+            reviewMode: reviewMode
+        )
+
+        let result = await runSessionLoop(
+            transcript: &transcript,
+            autoDenyConfirmations: autoDenyConfirmations
+        )
+        transcript.finalize(with: result)
+        _ = try? transcript.save(to: sessionsDirectory)
+        return result
+    }
+
+    private func runSessionLoop(
+        transcript: inout SessionTranscript,
+        autoDenyConfirmations: Bool
+    ) async -> Result<String, Error> {
         eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
         var previousFrame: CapturedFrame?
+        var lastExecutedMutatingAction: ExecutedMutatingRecord?
+        var stuckActionBaseline: ExecutedMutatingRecord?
+        var consecutiveUnchangedSimilarCount = 0
 
         for step in 1...max(1, config.maxSteps) {
             await waitIfPaused()
@@ -157,11 +249,43 @@ public actor AgentSession {
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs
                 )
             } catch {
+                transcript.append(TranscriptStep(
+                    step: step,
+                    actionSummary: "capture failed: \(error.localizedDescription)",
+                    risk: RiskLevel.low.rawValue,
+                    verdict: "failed",
+                    frameChanged: false,
+                    latencyMs: elapsedMs(since: stepStart)
+                ))
                 eventContinuation.yield(.failed(error: error.localizedDescription))
                 return .failure(error)
             }
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
+
+            let frameChangedSincePreviousCapture = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
+            if frameChangedSincePreviousCapture {
+                consecutiveUnchangedSimilarCount = 0
+                stuckActionBaseline = nil
+            } else if let lastMutating = lastExecutedMutatingAction {
+                if let baseline = stuckActionBaseline, Self.areSimilarMutatingActions(lastMutating, baseline) {
+                    consecutiveUnchangedSimilarCount += 1
+                } else {
+                    stuckActionBaseline = lastMutating
+                    consecutiveUnchangedSimilarCount = 1
+                }
+            } else if previousFrame != nil {
+                consecutiveUnchangedSimilarCount = 0
+                stuckActionBaseline = nil
+            }
+            lastExecutedMutatingAction = nil
+
+            let recoveryHint: String? = consecutiveUnchangedSimilarCount >= 2
+                ? PlannerPrompt.stuckLoopRecoveryHint(
+                    repeatedActionSummary: stuckActionBaseline?.action.summary ?? "previous action",
+                    repeatCount: consecutiveUnchangedSimilarCount
+                )
+                : nil
 
             let axSnapshot = config.includeAccessibilityContext
                 ? contextProvider(frame.geometry)
@@ -189,7 +313,8 @@ public actor AgentSession {
                         elements: axSnapshot.elements,
                         history: history,
                         steeringDirectives: attempt == 0 ? steeringNow : [],
-                        correctionFeedback: correctionFeedback
+                        correctionFeedback: correctionFeedback,
+                        recoveryHint: recoveryHint
                     )
                     let response = try await planner.planNextStep(request: request)
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
@@ -197,6 +322,15 @@ public actor AgentSession {
                 } catch let parseErr as ActionParseError where attempt < 2 {
                     correctionFeedback = "\(parseErr.localizedDescription) Return valid JSON matching one of the declared tools."
                 } catch {
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: "planner failed: \(error.localizedDescription)",
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "failed",
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: elapsedMs(since: stepStart),
+                        steeringDirectives: steeringNow
+                    ))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
@@ -204,38 +338,68 @@ public actor AgentSession {
 
             guard let turn = parsedTurn, !turn.actions.isEmpty else {
                 let err = AgentSessionError.noValidAction
+                transcript.append(TranscriptStep(
+                    step: step,
+                    actionSummary: err.localizedDescription,
+                    risk: RiskLevel.low.rawValue,
+                    verdict: "failed",
+                    frameChanged: frameChangedSincePreviousCapture,
+                    latencyMs: elapsedMs(since: stepStart),
+                    steeringDirectives: steeringNow
+                ))
                 eventContinuation.yield(.failed(error: err.localizedDescription))
                 return .failure(err)
             }
 
-            for action in turn.actions {
+            for (actionIndex, action) in turn.actions.enumerated() {
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
                 }
+                let actionSteering = actionIndex == 0 ? steeringNow : []
                 eventContinuation.yield(.planned(step: step, action: action, thought: turn.thought))
 
                 if case let .done(summary) = action {
+                    let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
                         action: action.summary,
                         risk: .low,
                         verdict: "done",
-                        durationMs: elapsedMs(since: stepStart)
+                        durationMs: duration
                     )
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: action.summary,
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "done",
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: duration,
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
                 }
 
                 if case let .askUser(question) = action {
+                    let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
                         action: action.summary,
                         risk: .low,
                         verdict: "ask_user",
-                        durationMs: elapsedMs(since: stepStart)
+                        durationMs: duration
                     )
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: action.summary,
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "ask_user",
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: duration,
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.paused(reason: question))
                     return .success(question)
                 }
@@ -249,19 +413,31 @@ public actor AgentSession {
                         axElements: axSnapshot.elements
                     )
                 } catch {
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: "\(action.summary) [error: \(error.localizedDescription)]",
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "failed",
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: elapsedMs(since: stepStart),
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
-                if let primary = resolution.primaryPoint {
+                let logicalX = resolution.primaryPoint.map { Double($0.x) }
+                let logicalY = resolution.primaryPoint.map { Double($0.y) }
+                if let logicalX, let logicalY {
                     eventContinuation.yield(.resolvedTarget(
                         step: step,
-                        logicalX: Double(primary.x),
-                        logicalY: Double(primary.y),
+                        logicalX: logicalX,
+                        logicalY: logicalY,
                         label: resolution.resolvedLabel ?? action.summary
                     ))
                 }
 
+                let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: axSnapshot.windowContext)
                 let risk = SafetyGate.classifyRisk(
                     action: action,
                     context: axSnapshot.windowContext,
@@ -279,37 +455,61 @@ public actor AgentSession {
 
                 switch verdict {
                 case let .block(reason):
+                    let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
                         action: action.summary,
                         risk: risk,
                         verdict: "blocked",
-                        durationMs: elapsedMs(since: stepStart),
+                        durationMs: duration,
                         note: reason
                     )
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: safeSummary,
+                        risk: risk.rawValue,
+                        verdict: "blocked",
+                        logicalX: logicalX,
+                        logicalY: logicalY,
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: duration,
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.stopped(reason: reason))
                     return .failure(AgentSessionError.blocked(reason))
 
                 case let .dryRunPreview(reason):
+                    let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
                         action: action.summary,
                         risk: risk,
                         verdict: "dry_run",
-                        durationMs: elapsedMs(since: stepStart),
+                        durationMs: duration,
                         note: reason
                     )
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: safeSummary,
+                        risk: risk.rawValue,
+                        verdict: "dry_run",
+                        logicalX: logicalX,
+                        logicalY: logicalY,
+                        frameChanged: false,
+                        latencyMs: duration,
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.dryRunPreview(
                         step: step,
                         action: action,
-                        logicalX: resolution.primaryPoint.map { Double($0.x) },
-                        logicalY: resolution.primaryPoint.map { Double($0.y) },
+                        logicalX: logicalX,
+                        logicalY: logicalY,
                         reason: reason
                     ))
                     history.append("Step \(step): [DRY RUN] \(action.summary)")
-                    eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(action.summary)", frameChanged: false, durationMs: elapsedMs(since: stepStart)))
+                    eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(action.summary)", frameChanged: false, durationMs: duration))
                     continue
 
                 case let .confirm(reason):
@@ -322,14 +522,26 @@ public actor AgentSession {
                     }
                     switch choice {
                     case .deny:
+                        let duration = elapsedMs(since: stepStart)
                         await auditLogger.append(
                             sessionID: sessionID,
                             step: step,
                             action: action.summary,
                             risk: risk,
                             verdict: "denied",
-                            durationMs: elapsedMs(since: stepStart)
+                            durationMs: duration
                         )
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: safeSummary,
+                            risk: risk.rawValue,
+                            verdict: "denied",
+                            logicalX: logicalX,
+                            logicalY: logicalY,
+                            frameChanged: false,
+                            latencyMs: duration,
+                            steeringDirectives: actionSteering
+                        ))
                         eventContinuation.yield(.stopped(reason: "Action denied by user."))
                         return .failure(AgentSessionError.stopped("Action denied by user."))
                     case .allowSession:
@@ -363,27 +575,56 @@ public actor AgentSession {
                 do {
                     try await executeResolvedAction(action: action, resolution: resolution)
                 } catch {
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: "\(safeSummary) [error: \(error.localizedDescription)]",
+                        risk: risk.rawValue,
+                        verdict: "failed",
+                        logicalX: logicalX,
+                        logicalY: logicalY,
+                        frameChanged: false,
+                        latencyMs: elapsedMs(since: stepStart),
+                        steeringDirectives: actionSteering
+                    ))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
+                let duration = elapsedMs(since: stepStart)
                 await auditLogger.append(
                     sessionID: sessionID,
                     step: step,
                     action: action.summary,
                     risk: risk,
                     verdict: "executed",
-                    durationMs: elapsedMs(since: stepStart)
+                    durationMs: duration
                 )
                 history.append("Step \(step): \(action.summary)")
 
-                let postDiff = previousFrame.map { frame.normalizedDifference(from: $0) } ?? 0.0
-                let changed = postDiff > 0.015
+                if action.isMutating {
+                    lastExecutedMutatingAction = ExecutedMutatingRecord(
+                        action: action,
+                        resolvedPoint: resolution.primaryPoint
+                    )
+                }
+
+                let changed = frameChangedSincePreviousCapture
+                transcript.append(TranscriptStep(
+                    step: step,
+                    actionSummary: safeSummary,
+                    risk: risk.rawValue,
+                    verdict: "executed",
+                    logicalX: logicalX,
+                    logicalY: logicalY,
+                    frameChanged: changed,
+                    latencyMs: duration,
+                    steeringDirectives: actionSteering
+                ))
                 eventContinuation.yield(.stepCompleted(
                     step: step,
                     summary: action.summary,
                     frameChanged: changed,
-                    durationMs: elapsedMs(since: stepStart)
+                    durationMs: duration
                 ))
             }
 
@@ -397,6 +638,84 @@ public actor AgentSession {
     }
 
     // MARK: - Private Resolution & Execution
+
+    private struct ExecutedMutatingRecord {
+        let action: DesktopAction
+        let resolvedPoint: CGPoint?
+    }
+
+    private static func sanitizedTranscriptSummary(
+        for action: DesktopAction,
+        context: WindowContextSnapshot
+    ) -> String {
+        if case let .typeText(_, submit) = action,
+           context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+            return "type \"[REDACTED_SECRET]\"\(submit ? " + Enter" : "")"
+        }
+        return SessionTranscript.sanitize(action.summary)
+    }
+
+    private static func areSimilarMutatingActions(
+        _ lhs: ExecutedMutatingRecord,
+        _ rhs: ExecutedMutatingRecord
+    ) -> Bool {
+        if lhs.action == rhs.action {
+            return true
+        }
+
+        switch (lhs.action, rhs.action) {
+        case (.click, .click), (.click, .doubleClick), (.doubleClick, .click),
+             (.doubleClick, .doubleClick), (.tripleClick, .tripleClick),
+             (.rightClick, .rightClick), (.move, .move):
+            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint)
+
+        case let (.drag(_, to1), .drag(_, to2)):
+            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint) && to1 == to2
+
+        case let (.typeText(t1, _), .typeText(t2, _)):
+            return t1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                t2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        case let (.hotkey(k1), .hotkey(k2)):
+            let norm1 = k1.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            let norm2 = k2.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            return norm1 == norm2
+
+        case let (.scroll(_, dx1, dy1), .scroll(_, dx2, dy2)):
+            return (dx1 == 0 && dx2 == 0 || (dx1 * dx2 > 0)) &&
+                (dy1 == 0 && dy2 == 0 || (dy1 * dy2 > 0))
+
+        case let (.openApp(n1), .openApp(n2)):
+            return n1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                n2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        default:
+            return false
+        }
+    }
+
+    private static func targetsAreSimilar(
+        _ lhsTarget: ActionTarget?,
+        _ lhsPoint: CGPoint?,
+        _ rhsTarget: ActionTarget?,
+        _ rhsPoint: CGPoint?
+    ) -> Bool {
+        if let lhsTarget, let rhsTarget {
+            switch (lhsTarget, rhsTarget) {
+            case let (.elementID(a), .elementID(b)):
+                return a == b
+            case let (.query(a), .query(b)):
+                return a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                    b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            default:
+                break
+            }
+        }
+        if let pt1 = lhsPoint, let pt2 = rhsPoint {
+            return hypot(pt1.x - pt2.x, pt1.y - pt2.y) <= 24.0
+        }
+        return lhsTarget == rhsTarget
+    }
 
     private struct ResolvedTargets {
         let primaryPoint: CGPoint?

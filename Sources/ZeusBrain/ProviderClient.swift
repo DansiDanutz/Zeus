@@ -11,14 +11,99 @@ public enum ProviderClientError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case let .missingAPIKey(provider):
-            "\(provider.displayName) API key is not configured. Save one in Keychain or set \(provider.envVarName ?? "API_KEY")."
+            return "\(provider.displayName) API key is not configured. Save one in Keychain or set \(provider.envVarName ?? "API_KEY")."
         case let .invalidEndpoint(url):
-            "Invalid provider endpoint URL: \(url)"
+            return "Invalid provider endpoint URL: \(url)"
         case let .httpError(code, msg):
-            "Provider HTTP \(code): \(msg)"
+            if msg.contains("(HTTP \(code))") {
+                return msg
+            }
+            return "Provider HTTP \(code): \(msg)"
         case let .malformedResponse(msg):
-            "Malformed response from model provider: \(msg)"
+            return "Malformed response from model provider: \(msg)"
         }
+    }
+
+    public static func plainLanguageHTTPError(
+        provider: ProviderKind,
+        model: String? = nil,
+        statusCode: Int,
+        responseBody: String
+    ) -> ProviderClientError {
+        .httpError(
+            statusCode: statusCode,
+            message: friendlyHTTPMessage(
+                provider: provider,
+                model: model,
+                statusCode: statusCode,
+                responseBody: responseBody
+            )
+        )
+    }
+
+    public static func friendlyHTTPMessage(
+        provider: ProviderKind,
+        model: String? = nil,
+        statusCode: Int,
+        responseBody: String
+    ) -> String {
+        let name = provider.displayName
+        let detail = extractErrorDetail(from: responseBody)
+        let detailSuffix = detail.isEmpty ? "" : ": \(detail)"
+
+        switch statusCode {
+        case 401:
+            return "\(name) rejected your API key (HTTP 401). Check it in Zeus Settings."
+        case 403:
+            return "\(name) denied access (HTTP 403). Check your API key permissions or billing status in Zeus Settings."
+        case 404:
+            if let model, !model.isEmpty {
+                return "\(name) could not find model \"\(model)\" or endpoint (HTTP 404). Check your model name and base URL in Zeus Settings."
+            }
+            return "\(name) endpoint or model was not found (HTTP 404). Check your model name and base URL in Zeus Settings."
+        case 400, 422:
+            let lower = detail.lowercased()
+            if lower.contains("image") || lower.contains("vision") || lower.contains("multimodal") {
+                return "\(name) rejected the image input (HTTP \(statusCode))\(detailSuffix). Select a vision-capable model in Zeus Settings."
+            }
+            return "\(name) rejected the request (HTTP \(statusCode))\(detailSuffix)."
+        case 429:
+            return "\(name) rate limit or quota reached (HTTP 429). Wait a moment and retry, or check your quota."
+        case 500:
+            return "\(name) encountered an internal server error (HTTP 500)\(detailSuffix). Try again shortly."
+        case 502, 503, 504:
+            return "\(name) is temporarily unavailable (HTTP \(statusCode)). Please retry in a moment."
+        default:
+            return "\(name) returned an unexpected error (HTTP \(statusCode))\(detailSuffix)."
+        }
+    }
+
+    private static func extractErrorDetail(from responseBody: String) -> String {
+        let trimmed = responseBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        var rawDetail = trimmed
+        if let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let errObj = json["error"] as? [String: Any],
+               let message = errObj["message"] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                rawDetail = message
+            } else if let errStr = json["error"] as? String,
+                      !errStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                rawDetail = errStr
+            } else if let msg = json["message"] as? String,
+                      !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                rawDetail = msg
+            }
+        }
+
+        let singleLine = rawDetail
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitized = SessionTranscript.sanitize(singleLine)
+        return String(sanitized.prefix(240))
     }
 }
 
@@ -33,6 +118,7 @@ public struct PlannerRequest: Sendable {
     public let history: [String]
     public let steeringDirectives: [String]
     public let correctionFeedback: String?
+    public let recoveryHint: String?
 
     public init(
         goal: String,
@@ -44,7 +130,8 @@ public struct PlannerRequest: Sendable {
         elements: [UIElementSummary],
         history: [String],
         steeringDirectives: [String],
-        correctionFeedback: String?
+        correctionFeedback: String?,
+        recoveryHint: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -56,6 +143,7 @@ public struct PlannerRequest: Sendable {
         self.history = history
         self.steeringDirectives = steeringDirectives
         self.correctionFeedback = correctionFeedback
+        self.recoveryHint = recoveryHint
     }
 }
 
@@ -94,25 +182,89 @@ public protocol VisionPlannerClient: Sendable {
     func ping() async throws -> PingResult
 }
 
+private enum HTTPTransportHelper {
+    static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
+
+    static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let elapsed = start.duration(to: .now)
+        return max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+    }
+
+    static func sendWithRetry(
+        urlRequest: URLRequest,
+        session: URLSession,
+        provider: ProviderKind,
+        model: String,
+        maxRetries: Int,
+        retryBaseDelay: Duration,
+        sleepHandler: @Sendable (Duration) async throws -> Void
+    ) async throws -> Data {
+        let boundedRetries = max(0, min(maxRetries, 2))
+        for attempt in 0...boundedRetries {
+            let (data, response) = try await session.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw ProviderClientError.malformedResponse("Non-HTTP response")
+            }
+            if (200...299).contains(http.statusCode) {
+                return data
+            }
+
+            if retryableStatusCodes.contains(http.statusCode), attempt < boundedRetries {
+                let multiplier = 1 << attempt
+                var delay = retryBaseDelay * multiplier
+                if let retryAfterHeader = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let retryAfterSeconds = Double(retryAfterHeader),
+                   retryAfterSeconds > 0 {
+                    let boundedMs = min(5_000, max(0, Int((retryAfterSeconds * 1000).rounded())))
+                    let headerDelay = Duration.milliseconds(boundedMs)
+                    if headerDelay > delay {
+                        delay = headerDelay
+                    }
+                }
+                try await sleepHandler(delay)
+                continue
+            }
+
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderClientError.plainLanguageHTTPError(
+                provider: provider,
+                model: model,
+                statusCode: http.statusCode,
+                responseBody: errText
+            )
+        }
+        throw ProviderClientError.malformedResponse("Exhausted HTTP retry loop unexpectedly.")
+    }
+}
+
 public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
     private let provider: ProviderKind
     private let baseURL: String
     private let model: String
     private let apiKey: String?
     private let session: URLSession
+    private let maxRetries: Int
+    private let retryBaseDelay: Duration
+    private let sleepHandler: @Sendable (Duration) async throws -> Void
 
     public init(
         provider: ProviderKind,
         baseURL: String,
         model: String,
         apiKey: String?,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        maxRetries: Int = 2,
+        retryBaseDelay: Duration = .milliseconds(350),
+        sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.provider = provider
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.model = model
         self.apiKey = apiKey
         self.session = session
+        self.maxRetries = maxRetries
+        self.retryBaseDelay = retryBaseDelay
+        self.sleepHandler = sleepHandler
     }
 
     public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
@@ -156,24 +308,23 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         ]
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: urlRequest)
-        let elapsedMs = Int(start.duration(to: .now).components.seconds * 1000) +
-            Int(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000)
-
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderClientError.malformedResponse("Non-HTTP response")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? ""
-            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(240)))
-        }
+        _ = try await HTTPTransportHelper.sendWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: provider,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        let elapsedMs = HTTPTransportHelper.elapsedMs(since: start)
 
         return PingResult(
             ok: true,
             provider: provider,
             model: model,
-            latencyMs: max(1, elapsedMs),
-            message: "\(provider.displayName) (\(model)) responded in \(max(1, elapsedMs)) ms."
+            latencyMs: elapsedMs,
+            message: "\(provider.displayName) (\(model)) responded in \(elapsedMs) ms."
         )
     }
 
@@ -212,7 +363,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             excludedBlackoutApps: request.frame.excludedAppCount,
             recentHistory: request.history,
             steeringDirectives: request.steeringDirectives,
-            correctionFeedback: request.correctionFeedback
+            correctionFeedback: request.correctionFeedback,
+            recoveryHint: request.recoveryHint
         )
 
         let base64Image = request.frame.imageData.base64EncodedString()
@@ -239,18 +391,16 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         }
 
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await session.data(for: urlRequest)
-
-        let elapsed = start.duration(to: .now)
-        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
-
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderClientError.malformedResponse("Non-HTTP response")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? ""
-            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(320)))
-        }
+        let data = try await HTTPTransportHelper.sendWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: provider,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        let latencyMs = HTTPTransportHelper.elapsedMs(since: start)
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
@@ -291,12 +441,26 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
     private let model: String
     private let apiKey: String?
     private let session: URLSession
+    private let maxRetries: Int
+    private let retryBaseDelay: Duration
+    private let sleepHandler: @Sendable (Duration) async throws -> Void
 
-    public init(baseURL: String, model: String, apiKey: String?, session: URLSession = .shared) {
+    public init(
+        baseURL: String,
+        model: String,
+        apiKey: String?,
+        session: URLSession = .shared,
+        maxRetries: Int = 2,
+        retryBaseDelay: Duration = .milliseconds(350),
+        sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.model = model
         self.apiKey = apiKey
         self.session = session
+        self.maxRetries = maxRetries
+        self.retryBaseDelay = retryBaseDelay
+        self.sleepHandler = sleepHandler
     }
 
     public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
@@ -325,7 +489,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             excludedBlackoutApps: request.frame.excludedAppCount,
             recentHistory: request.history,
             steeringDirectives: request.steeringDirectives,
-            correctionFeedback: request.correctionFeedback
+            correctionFeedback: request.correctionFeedback,
+            recoveryHint: request.recoveryHint
         )
 
         let body: [String: Any] = [
@@ -352,17 +517,16 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         ]
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: urlRequest)
-        let elapsed = start.duration(to: .now)
-        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
-
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderClientError.malformedResponse("Non-HTTP response")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? ""
-            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(320)))
-        }
+        let data = try await HTTPTransportHelper.sendWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: .anthropic,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        let latencyMs = HTTPTransportHelper.elapsedMs(since: start)
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let blocks = json["content"] as? [[String: Any]] else {
@@ -411,16 +575,17 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             "messages": [["role": "user", "content": "Reply OK"]],
         ])
 
-        let (data, response) = try await session.data(for: urlRequest)
-        let elapsed = start.duration(to: .now)
-        let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderClientError.malformedResponse("Non-HTTP response")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errText = String(data: data, encoding: .utf8) ?? ""
-            throw ProviderClientError.httpError(statusCode: http.statusCode, message: String(errText.prefix(240)))
-        }
+        _ = try await HTTPTransportHelper.sendWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: .anthropic,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        let latencyMs = HTTPTransportHelper.elapsedMs(since: start)
+
         return PingResult(
             ok: true,
             provider: .anthropic,

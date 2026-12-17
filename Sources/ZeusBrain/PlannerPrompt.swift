@@ -35,6 +35,13 @@ public enum PlannerPrompt {
         """
     }
 
+    public static func stuckLoopRecoveryHint(
+        repeatedActionSummary: String,
+        repeatCount: Int
+    ) -> String {
+        "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -45,7 +52,8 @@ public enum PlannerPrompt {
         excludedBlackoutApps: Int,
         recentHistory: [String],
         steeringDirectives: [String],
-        correctionFeedback: String?
+        correctionFeedback: String?,
+        recoveryHint: String? = nil
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
@@ -85,6 +93,12 @@ public enum PlannerPrompt {
             for item in recentHistory.suffix(6) {
                 lines.append("- \(item)")
             }
+        }
+
+        if let recoveryHint, !recoveryHint.isEmpty {
+            lines.append("")
+            lines.append("[STUCK-LOOP RECOVERY HINT]")
+            lines.append(recoveryHint)
         }
 
         if let correctionFeedback, !correctionFeedback.isEmpty {
