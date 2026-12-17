@@ -11,16 +11,77 @@ public final class CanvasOverlayPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
 }
 
+/// Custom `NSHostingView` subclass allowing borderless HUD dragging via AppKit.
+private final class DraggableHostingView<Content: View>: NSHostingView<Content> {
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+/// Explicit drag-handle `NSView` so SwiftUI overlays never block window repositioning.
+public struct WindowDragArea: NSViewRepresentable {
+    public let showsOpenHandCursor: Bool
+
+    public init(showsOpenHandCursor: Bool = false) {
+        self.showsOpenHandCursor = showsOpenHandCursor
+    }
+
+    public func makeNSView(context: Context) -> DragHandleNSView {
+        let view = DragHandleNSView()
+        view.showsOpenHandCursor = showsOpenHandCursor
+        return view
+    }
+
+    public func updateNSView(_ nsView: DragHandleNSView, context: Context) {
+        nsView.showsOpenHandCursor = showsOpenHandCursor
+    }
+}
+
+public final class DragHandleNSView: NSView {
+    public var showsOpenHandCursor: Bool = false {
+        didSet {
+            if oldValue != showsOpenHandCursor {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+
+    public override var mouseDownCanMoveWindow: Bool { true }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if showsOpenHandCursor {
+            addCursorRect(bounds, cursor: .openHand)
+        }
+    }
+}
+
 @MainActor
 public final class OverlayWindowController {
+    nonisolated private static let originXKey = "zeus.hud.originX"
+    nonisolated private static let originYKey = "zeus.hud.originY"
+
     private let controller: AppController
     private var hudPanel: KeyableHUDPanel?
     private var canvasPanel: CanvasOverlayPanel?
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
 
     public init(controller: AppController) {
         self.controller = controller
+    }
+
+    deinit {
+        if let moveObserver {
+            NotificationCenter.default.removeObserver(moveObserver)
+        }
     }
 
     public func ensureOverlaysCreated() {
@@ -45,14 +106,12 @@ public final class OverlayWindowController {
         }
 
         if hudPanel == nil {
-            let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let width: CGFloat = 680
-            let height: CGFloat = 220
-            let originX = screen.midX - width / 2.0
-            let originY = screen.minY + 34.0
+            let height: CGFloat = 232
+            let initialOrigin = restoredHUDOrigin(width: width, height: height)
 
             let panel = KeyableHUDPanel(
-                contentRect: NSRect(x: originX, y: originY, width: width, height: height),
+                contentRect: NSRect(x: initialOrigin.x, y: initialOrigin.y, width: width, height: height),
                 styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -61,18 +120,55 @@ public final class OverlayWindowController {
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = true
+            panel.isMovable = true
             panel.isMovableByWindowBackground = true
             panel.sharingType = .none // Invisible to all vision captures
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            panel.contentView = NSHostingView(
+            panel.contentView = DraggableHostingView(
                 rootView: CommandBarView(
                     controller: controller,
                     onOpenSettings: { [weak self] in self?.showSettings() },
-                    onOpenOnboarding: { [weak self] in self?.showOnboarding() }
+                    onOpenOnboarding: { [weak self] in self?.showOnboarding() },
+                    onHideCommandBar: { [weak self] in self?.hideCommandBar() }
                 )
             )
+            moveObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didMoveNotification,
+                object: panel,
+                queue: .main
+            ) { [weak panel] _ in
+                MainActor.assumeIsolated {
+                    guard let frame = panel?.frame else { return }
+                    UserDefaults.standard.set(Double(frame.origin.x), forKey: OverlayWindowController.originXKey)
+                    UserDefaults.standard.set(Double(frame.origin.y), forKey: OverlayWindowController.originYKey)
+                }
+            }
             hudPanel = panel
         }
+    }
+
+    private func restoredHUDOrigin(width: CGFloat, height: CGFloat) -> NSPoint {
+        let fallbackVisible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.originXKey) != nil,
+           defaults.object(forKey: Self.originYKey) != nil {
+            let savedX = defaults.double(forKey: Self.originXKey)
+            let savedY = defaults.double(forKey: Self.originYKey)
+            let midPoint = NSPoint(x: savedX + width / 2.0, y: savedY + height / 2.0)
+            let targetVisible = NSScreen.screens.first { $0.frame.contains(midPoint) }?.visibleFrame ?? fallbackVisible
+            let minX = targetVisible.minX
+            let maxX = max(minX, targetVisible.maxX - width)
+            let minY = targetVisible.minY
+            let maxY = max(minY, targetVisible.maxY - height)
+            return NSPoint(
+                x: min(max(CGFloat(savedX), minX), maxX),
+                y: min(max(CGFloat(savedY), minY), maxY)
+            )
+        }
+        return NSPoint(
+            x: fallbackVisible.midX - width / 2.0,
+            y: fallbackVisible.minY + 34.0
+        )
     }
 
     public func showCommandBar() {
@@ -80,6 +176,10 @@ public final class OverlayWindowController {
         guard let hudPanel else { return }
         hudPanel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func hideCommandBar() {
+        hudPanel?.orderOut(nil)
     }
 
     public func toggleCommandBar() {
@@ -126,7 +226,7 @@ public final class OverlayWindowController {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 575),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

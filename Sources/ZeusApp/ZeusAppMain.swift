@@ -138,6 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localHotkeyMonitor { NSEvent.removeMonitor(localHotkeyMonitor) }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        overlayController?.showCommandBar()
+        return true
+    }
+
     private func installGlobalHotkeys() {
         let handler: (NSEvent) -> Void = { [weak self] event in
             guard let self else { return }

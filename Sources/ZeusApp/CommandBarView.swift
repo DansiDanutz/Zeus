@@ -5,15 +5,18 @@ public struct CommandBarView: View {
     @ObservedObject var controller: AppController
     let onOpenSettings: () -> Void
     let onOpenOnboarding: () -> Void
+    let onHideCommandBar: () -> Void
 
     public init(
         controller: AppController,
         onOpenSettings: @escaping () -> Void,
-        onOpenOnboarding: @escaping () -> Void
+        onOpenOnboarding: @escaping () -> Void,
+        onHideCommandBar: @escaping () -> Void = {}
     ) {
         self.controller = controller
         self.onOpenSettings = onOpenSettings
         self.onOpenOnboarding = onOpenOnboarding
+        self.onHideCommandBar = onHideCommandBar
     }
 
     public var body: some View {
@@ -21,7 +24,8 @@ public struct CommandBarView: View {
             ? ZeusTheme.warning.opacity(0.68)
             : (controller.config.reviewMode == .dryRun ? ZeusTheme.dryRun.opacity(0.50) : ZeusTheme.goldBorder)
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
+            dragGripStrip
             topStatusStrip
             inputRow
             if let confirmation = controller.pendingConfirmation {
@@ -32,17 +36,35 @@ public struct CommandBarView: View {
                 activityTraceSection
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.top, 5)
+        .padding(.bottom, 12)
         .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(ZeusTheme.obsidianGlass)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(borderColor, lineWidth: 1.2)
-                )
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(ZeusTheme.obsidianGlass)
+                WindowDragArea(showsOpenHandCursor: false)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1.2)
+            )
         )
         .shadow(color: .black.opacity(0.50), radius: 24, y: 10)
         .padding(6)
+    }
+
+    private var dragGripStrip: some View {
+        ZStack {
+            WindowDragArea(showsOpenHandCursor: true)
+            Capsule()
+                .fill(Color.white.opacity(0.30))
+                .frame(width: 44, height: 4)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 12)
+        .help("Drag to move Zeus anywhere")
     }
 
     // MARK: - Top Status Strip
@@ -167,7 +189,17 @@ public struct CommandBarView: View {
             }
             .buttonStyle(.plain)
             .help("Zeus Settings")
+
+            Button(action: onHideCommandBar) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(ZeusTheme.textMuted)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .help("Hide Command Bar (⌥Space to reopen)")
         }
+        .background(WindowDragArea(showsOpenHandCursor: true))
     }
 
     // MARK: - Input Row + Multi-Bar Voice Level Meter
