@@ -22,7 +22,7 @@ Unified parity with **OpenAI Skydive** (*voice steering, dual Guide annotations 
 | **Live Mid-Task Steering** | Yes | Partial | Partial | No | No | **Yes (`steer`)** |
 | **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter`)** |
 | **Offline Local Vision + Whisper STT** | No | Yes | Yes | Yes | Yes | **Yes (Ollama + Whisper)** |
-| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **Developer ID `.app` + CLI + MCP** |
+| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **14-Tool MCP + Developer ID `.app`** |
 
 ---
 
@@ -49,10 +49,11 @@ flowchart LR
 
 ```sh
 swift test --enable-swift-testing --disable-xctest
-swift build -c release
-.build/release/zeus doctor
-.build/release/zeus demo
-.build/release/zeus demo --mode guide
+./scripts/build-app.sh
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus doctor --check-bundle
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus audit
 ```
 
 ### 2. Build & Install Signed `Zeus.app`
@@ -62,13 +63,13 @@ swift build -c release
 open /Volumes/XS1000/Applications/Zeus.app
 ```
 
-### 3. Attach Zeus via MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
+### 3. Attach Zeus via 14-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
-zeus mcp --print-config
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Or use directly in your MCP configuration:
+Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`):
 
 ```json
 {
