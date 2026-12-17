@@ -6,11 +6,34 @@ import ZeusMCP
 
 @Suite("MCPProtocol")
 struct MCPProtocolTests {
-    @Test("Handles initialize, tools/list, tools/call (status, click dry-run, annotate), and unknown method errors")
+    private func decodeJSON(_ text: String?) -> [String: Any]? {
+        guard let text, let data = text.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func decodeToolPayloadText(_ rpcText: String?) -> [String: Any]? {
+        guard let rpc = decodeJSON(rpcText),
+              let result = rpc["result"] as? [String: Any],
+              let content = result["content"] as? [[String: Any]],
+              let firstText = content.first?["text"] as? String else {
+            return nil
+        }
+        return decodeJSON(firstText)
+    }
+
+    @Test("Handles initialize, 14 tools, displays, clear_annotations, dry-run click, and destructive blocking")
     func handlesJSONRPCWorkflow() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+        let audit = AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl"))
+
         let server = MCPServer(
+            configStore: store,
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
+            auditLogger: audit,
             dryRunByDefault: true
         )
 
@@ -18,36 +41,111 @@ struct MCPProtocolTests {
         #expect(initResp?.contains("\"name\":\"zeus\"") == true)
 
         let listResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}")
-        #expect(listResp?.contains("zeus_status") == true)
-        #expect(listResp?.contains("zeus_annotate") == true)
-        #expect(listResp?.contains("zeus_screenshot") == true)
-        #expect(MCPServer.toolDefinitions.count == 12)
+        let listJSON = decodeJSON(listResp)
+        let listResult = listJSON?["result"] as? [String: Any]
+        let tools = listResult?["tools"] as? [[String: Any]] ?? []
+        let toolNames = Set(tools.compactMap { $0["name"] as? String })
+        #expect(MCPServer.toolDefinitions.count == 14)
+        #expect(tools.count == 14)
+        #expect(toolNames.contains("zeus_status"))
+        #expect(toolNames.contains("zeus_annotate"))
+        #expect(toolNames.contains("zeus_screenshot"))
+        #expect(toolNames.contains("zeus_list_displays"))
+        #expect(toolNames.contains("zeus_clear_annotations"))
 
         // Flattened target inside zeus_click (DeskDive PR #103 tolerance over MCP)
         let clickReq = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_click\",\"arguments\":{\"x\":500,\"y\":350,\"dry_run\":true}}}"
         let clickResp = await server.handleLine(clickReq)
-        #expect(clickResp?.contains("dryRun") == true)
+        let clickPayload = decodeToolPayloadText(clickResp)
+        #expect((clickPayload?["dryRun"] as? Bool) == true)
         #expect(clickResp?.contains("\"isError\":true") != true)
 
         let annotateReq = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_annotate\",\"arguments\":{\"x\":500,\"y\":350,\"style\":\"circle\",\"label\":\"Look here\"}}}"
         let annotateResp = await server.handleLine(annotateReq)
         #expect(annotateResp?.contains("Look here") == true)
 
-        let unknownResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"nonexistent/method\"}")
-        #expect(unknownResp?.contains("-32601") == true)
+        // zeus_clear_annotations returns {"ok": true, "cleared": true}
+        let clearReq = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_clear_annotations\",\"arguments\":{}}}"
+        let clearResp = await server.handleLine(clearReq)
+        #expect(clearResp?.contains("\"isError\":true") != true)
+        let clearPayload = decodeToolPayloadText(clearResp)
+        #expect((clearPayload?["ok"] as? Bool) == true)
+        #expect((clearPayload?["cleared"] as? Bool) == true)
+
+        // zeus_list_displays enumerates active CoreGraphics displays
+        let displaysReq = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_list_displays\",\"arguments\":{}}}"
+        let displaysResp = await server.handleLine(displaysReq)
+        #expect(displaysResp?.contains("\"isError\":true") != true)
+        let displaysPayload = decodeToolPayloadText(displaysResp)
+        let displays = displaysPayload?["displays"] as? [[String: Any]]
+        #expect(displays != nil)
+        #expect((displaysPayload?["count"] as? Int) == displays?.count)
+        if let firstDisplay = displays?.first {
+            #expect(firstDisplay["displayID"] != nil)
+            #expect(firstDisplay["logicalOriginX"] != nil)
+            #expect(firstDisplay["logicalOriginY"] != nil)
+            #expect(firstDisplay["logicalWidth"] != nil)
+            #expect(firstDisplay["logicalHeight"] != nil)
+            #expect(firstDisplay["pixelWidth"] != nil)
+            #expect(firstDisplay["pixelHeight"] != nil)
+            #expect(firstDisplay["backingScaleFactor"] != nil)
+        }
 
         // Verify live MCP server blocks destructive shell typing via SafetyGate
-        let tempConfigDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-test-\(UUID().uuidString)")
-        let store = ConfigStore(configURL: tempConfigDir.appendingPathComponent("config.json"))
         let liveGateServer = MCPServer(
             configStore: store,
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
+            auditLogger: audit,
             dryRunByDefault: false
         )
-        let destructiveReq = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_type\",\"arguments\":{\"text\":\"rm -rf /\"}}}"
+        let destructiveReq = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_type\",\"arguments\":{\"text\":\"rm -rf /\"}}}"
         let destructiveResp = await liveGateServer.handleLine(destructiveReq)
         #expect(destructiveResp?.contains("\"isError\":true") == true)
         #expect(destructiveResp?.contains("Confirmation required") == true)
+
+        let auditEntries = await audit.recentEntries(limit: 10)
+        #expect(auditEntries.contains { $0.verdict == "blocked" })
+    }
+
+    @Test("Handles JSON-RPC parse errors, missing tool names, unknown methods, and notifications")
+    func handlesJSONRPCErrorsAndNotifications() async {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-err-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = MCPServer(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            dryRunByDefault: true
+        )
+
+        // -32700 parse error
+        let parseErrResp = await server.handleLine("{not-valid-json")
+        let parseErr = decodeJSON(parseErrResp)?["error"] as? [String: Any]
+        #expect((parseErr?["code"] as? Int) == -32700)
+
+        // -32602 missing tool name
+        let missingNameResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}")
+        let missingNameErr = decodeJSON(missingNameResp)?["error"] as? [String: Any]
+        #expect((missingNameErr?["code"] as? Int) == -32602)
+
+        // -32602 empty tool name
+        let emptyNameResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"\",\"arguments\":{}}}")
+        let emptyNameErr = decodeJSON(emptyNameResp)?["error"] as? [String: Any]
+        #expect((emptyNameErr?["code"] as? Int) == -32602)
+
+        // -32601 unknown method
+        let unknownResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"nonexistent/method\"}")
+        let unknownErr = decodeJSON(unknownResp)?["error"] as? [String: Any]
+        #expect((unknownErr?["code"] as? Int) == -32601)
+
+        // Notifications must return nil (no response emitted)
+        let initializedNotif = await server.handleLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}")
+        #expect(initializedNotif == nil)
+
+        let genericNotif = await server.handleLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":50}}")
+        #expect(genericNotif == nil)
     }
 }

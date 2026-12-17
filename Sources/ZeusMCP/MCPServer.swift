@@ -81,7 +81,7 @@ public final class MCPServer: @unchecked Sendable {
             ])
 
         case "tools/call":
-            guard let name = params["name"] as? String else {
+            guard let name = params["name"] as? String, !name.isEmpty else {
                 return encodeJSONRPCError(id: responseID, code: -32602, message: "Missing tool name")
             }
             let args = (params["arguments"] as? [String: Any]) ?? [:]
@@ -222,6 +222,16 @@ public final class MCPServer: @unchecked Sendable {
                 ],
             ],
             [
+                "name": "zeus_clear_annotations",
+                "description": "Clear active Skydive visual annotations on screen and return structured acknowledgment.",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "zeus_list_displays",
+                "description": "Enumerate active macOS displays with displayID, logical origin/size, pixel size, and backing scale factor.",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
                 "name": "zeus_run_task",
                 "description": "Run Zeus's full autonomous vision loop to complete or visually guide a desktop task.",
                 "inputSchema": [
@@ -249,7 +259,10 @@ public final class MCPServer: @unchecked Sendable {
                 ],
             ],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+        guard let data = try? JSONSerialization.data(
+                  withJSONObject: obj,
+                  options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+              ),
               let str = String(data: data, encoding: .utf8) else {
             return "{}"
         }
@@ -388,6 +401,15 @@ public final class MCPServer: @unchecked Sendable {
                     "logicalX": pt.x,
                     "logicalY": pt.y,
                 ]))
+
+            case "zeus_clear_annotations":
+                return textResult(encodePrettyJSON([
+                    "ok": true,
+                    "cleared": true,
+                ]))
+
+            case "zeus_list_displays":
+                return textResult(encodePrettyJSON(listActiveDisplaysPayload()))
 
             case "zeus_run_task":
                 guard let goal = args["goal"] as? String, !goal.isEmpty else {
@@ -553,6 +575,43 @@ public final class MCPServer: @unchecked Sendable {
             "logicalX": resolvedPt?.x as Any,
             "logicalY": resolvedPt?.y as Any,
         ]))
+    }
+
+    private func listActiveDisplaysPayload() -> [String: Any] {
+        var count: UInt32 = 0
+        let countStatus = CGGetActiveDisplayList(0, nil, &count)
+        var displays: [[String: Any]] = []
+        if countStatus == .success, count > 0 {
+            var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+            var actualCount: UInt32 = 0
+            if CGGetActiveDisplayList(count, &ids, &actualCount) == .success {
+                let mainID = CGMainDisplayID()
+                for displayID in ids.prefix(Int(actualCount)) {
+                    let bounds = CGDisplayBounds(displayID)
+                    let mode = CGDisplayCopyDisplayMode(displayID)
+                    let logicalW = Double(bounds.width)
+                    let logicalH = Double(bounds.height)
+                    let pixelW = mode?.pixelWidth ?? Int(CGDisplayPixelsWide(displayID))
+                    let pixelH = mode?.pixelHeight ?? Int(CGDisplayPixelsHigh(displayID))
+                    let scale = max(1.0, Double(pixelW) / max(1.0, logicalW))
+                    displays.append([
+                        "displayID": Int(displayID),
+                        "isMain": displayID == mainID,
+                        "logicalOriginX": Double(bounds.origin.x),
+                        "logicalOriginY": Double(bounds.origin.y),
+                        "logicalWidth": logicalW,
+                        "logicalHeight": logicalH,
+                        "pixelWidth": pixelW,
+                        "pixelHeight": pixelH,
+                        "backingScaleFactor": scale,
+                    ])
+                }
+            }
+        }
+        return [
+            "count": displays.count,
+            "displays": displays,
+        ]
     }
 
     private func resolvePointOnly(target: ActionTarget, geometry: DisplayGeometry) async throws -> CGPoint {

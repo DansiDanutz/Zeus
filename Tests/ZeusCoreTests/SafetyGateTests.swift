@@ -80,6 +80,52 @@ struct SafetyGateTests {
         #expect(defaultPrivacyBlackoutBundleIDs.contains("com.1password.1password"))
     }
 
+    @Test("Enforces Always vs Never review modes and allowDestructiveInNeverMode flag")
+    func enforcesAlwaysAndNeverReviewModes() {
+        let lowClick = DesktopAction.click(target: .point(PointSpec(x: 400, y: 300)), button: .left, clicks: 1)
+        let elevatedOpen = DesktopAction.openApp(name: "Calculator")
+        let destructiveType = DesktopAction.typeText(text: "rm -rf /tmp/zeus-test", submit: true)
+        let nonMutatingWait = DesktopAction.wait(seconds: 1.0)
+
+        // Always mode: non-mutating allowed; low/elevated require confirmation unless session-approved;
+        // destructive always requires confirmation even when sessionApprovedElevated == true.
+        #expect(SafetyGate.evaluate(action: nonMutatingWait, context: normalContext, interactionMode: .act, reviewMode: .always) == .allow)
+
+        if case .confirm = SafetyGate.evaluate(action: lowClick, context: normalContext, interactionMode: .act, reviewMode: .always, sessionApprovedElevated: false) {
+            // expected
+        } else {
+            Issue.record("Expected confirm for lowClick in .always mode without session approval")
+        }
+
+        if case .confirm = SafetyGate.evaluate(action: elevatedOpen, context: normalContext, interactionMode: .act, reviewMode: .always, sessionApprovedElevated: false) {
+            // expected
+        } else {
+            Issue.record("Expected confirm for elevatedOpen in .always mode without session approval")
+        }
+
+        #expect(SafetyGate.evaluate(action: lowClick, context: normalContext, interactionMode: .act, reviewMode: .always, sessionApprovedElevated: true) == .allow)
+        #expect(SafetyGate.evaluate(action: elevatedOpen, context: normalContext, interactionMode: .act, reviewMode: .always, sessionApprovedElevated: true) == .allow)
+
+        if case .confirm = SafetyGate.evaluate(action: destructiveType, context: normalContext, interactionMode: .act, reviewMode: .always, sessionApprovedElevated: true) {
+            // expected
+        } else {
+            Issue.record("Expected destructive action in .always mode to still require confirmation")
+        }
+
+        // Never mode: low/elevated allowed without confirmation; destructive still requires confirmation
+        // unless allowDestructiveInNeverMode == true.
+        #expect(SafetyGate.evaluate(action: lowClick, context: normalContext, interactionMode: .act, reviewMode: .never) == .allow)
+        #expect(SafetyGate.evaluate(action: elevatedOpen, context: normalContext, interactionMode: .act, reviewMode: .never) == .allow)
+
+        if case .confirm = SafetyGate.evaluate(action: destructiveType, context: normalContext, interactionMode: .act, reviewMode: .never, allowDestructiveInNeverMode: false) {
+            // expected
+        } else {
+            Issue.record("Expected destructive safeguard confirmation in .never mode when allowDestructiveInNeverMode is false")
+        }
+
+        #expect(SafetyGate.evaluate(action: destructiveType, context: normalContext, interactionMode: .act, reviewMode: .never, allowDestructiveInNeverMode: true) == .allow)
+    }
+
     @Test("Rejects path-traversal app names in CoreGraphicsInputDriver.locateApplicationURL")
     func rejectsPathTraversalAppNames() {
         #expect(CoreGraphicsInputDriver.locateApplicationURL(named: "../../etc/passwd") == nil)

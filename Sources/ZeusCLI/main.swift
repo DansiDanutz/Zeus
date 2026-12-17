@@ -25,6 +25,10 @@ struct ZeusCLI {
             await runDemo(args: rest)
         case "mcp":
             await runMCP(args: rest)
+        case "setup-mcp":
+            runSetupMCP(args: rest)
+        case "audit":
+            await runAudit(args: rest)
         case "bench":
             await runBench()
         case "models":
@@ -42,9 +46,14 @@ struct ZeusCLI {
 
     // MARK: - Subcommands
 
+    private static let defaultInstalledBundlePath = "/Volumes/XS1000/Applications/Zeus.app"
+    private static let defaultInstalledGUIBinary = "\(defaultInstalledBundlePath)/Contents/MacOS/Zeus"
+    private static let defaultInstalledCLIBinary = "\(defaultInstalledBundlePath)/Contents/Helpers/zeus"
+
     private static func runDoctor(args: [String]) async {
         let jsonOutput = args.contains("--json")
         let shouldPing = args.contains("--ping")
+        let checkBundle = args.contains("--check-bundle")
 
         let configStore = ConfigStore()
         var config = configStore.load()
@@ -74,6 +83,11 @@ struct ZeusCLI {
         }
         if config.provider == .ollama && !ollama.reachable {
             problems.append("Local Ollama is not reachable at http://127.0.0.1:11434.")
+        }
+        var bundleProblems: [String] = []
+        if checkBundle {
+            bundleProblems = checkInstalledBundleProblems()
+            problems.append(contentsOf: bundleProblems)
         }
 
         let report = ReadinessReport(
@@ -131,6 +145,12 @@ struct ZeusCLI {
             print("    - \(m.name) [\(m.supportsVision ? "vision" : "text")]")
         }
         print("  Local Whisper:     \(whisper.cliPath ?? "not found") (\(whisper.modelPaths.count) models, Apple Speech: \(whisper.appleSpeechAvailable))")
+        if checkBundle {
+            let bundleStatus = bundleProblems.isEmpty
+                ? "ok (\(defaultInstalledBundlePath))"
+                : "issues (\(bundleProblems.count))"
+            print("  App Bundle:        \(bundleStatus)")
+        }
         if let pingStatus {
             print("  Live Ping:         \(pingStatus)")
         }
@@ -283,13 +303,215 @@ struct ZeusCLI {
 
     private static func runMCP(args: [String]) async {
         if args.contains("--print-config") {
-            let exe = CommandLine.arguments.first ?? "/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus"
+            let exe = CommandLine.arguments.first ?? defaultInstalledCLIBinary
             print(MCPServer.printClientConfigJSON(binaryPath: exe))
             return
         }
         let dryRun = args.contains("--dry-run")
         let server = MCPServer(dryRunByDefault: dryRun)
         await server.runStdioLoop()
+    }
+
+    private static func runSetupMCP(args: [String]) {
+        let binaryPath = optionalFlagValue(
+            "--binary",
+            in: args,
+            defaultValue: defaultInstalledCLIBinary,
+            missingError: "Missing value for --binary <path>."
+        )
+        let client = optionalFlagValue(
+            "--client",
+            in: args,
+            defaultValue: "generic",
+            missingError: "Missing value for --client (claude|codex|cursor|opencode|generic)."
+        ).lowercased()
+
+        let jsonConfig = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
+
+        switch client {
+        case "claude":
+            print("""
+            # Zeus MCP setup for Claude Code / Claude Desktop
+            # 1) Claude Code CLI (stdio):
+            claude mcp add --transport stdio zeus -- "\(binaryPath)" mcp
+
+            # 2) Or add to ~/.claude.json / Claude Desktop config:
+            \(jsonConfig)
+            """)
+        case "codex":
+            let escapedBinary = binaryPath
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            print("""
+            # Zeus MCP setup for OpenAI Codex CLI
+            # 1) Codex CLI one-liner:
+            codex mcp add zeus -- "\(binaryPath)" mcp
+
+            # 2) Or add to ~/.codex/config.toml:
+            [mcp_servers.zeus]
+            command = "\(escapedBinary)"
+            args = ["mcp"]
+            """)
+        case "cursor":
+            print("""
+            # Zeus MCP setup for Cursor
+            # Add to ~/.cursor/mcp.json (or .cursor/mcp.json in your project):
+            \(jsonConfig)
+            """)
+        case "opencode":
+            let openCodePayload: [String: Any] = [
+                "mcp": [
+                    "zeus": [
+                        "type": "local",
+                        "command": [binaryPath, "mcp"],
+                        "enabled": true,
+                    ],
+                ],
+            ]
+            let openCodeJSON: String
+            if let data = try? JSONSerialization.data(
+                   withJSONObject: openCodePayload,
+                   options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+               ),
+               let str = String(data: data, encoding: .utf8) {
+                openCodeJSON = str
+            } else {
+                openCodeJSON = jsonConfig
+            }
+            print("""
+            # Zeus MCP setup for OpenCode
+            # Add to ~/.config/opencode/opencode.json (or opencode.json):
+            \(openCodeJSON)
+            """)
+        case "generic":
+            print("""
+            # Zeus MCP stdio configuration (generic JSON)
+            # Optional dry-run mode: append "--dry-run" to args.
+            \(jsonConfig)
+            """)
+        default:
+            fputs("Unsupported MCP client '\(client)'. Supported: claude, codex, cursor, opencode, generic.\n", stderr)
+            exit(2)
+        }
+    }
+
+    private struct SanitizedAuditEntry: Encodable {
+        let timestampISO8601: String
+        let sessionID: String
+        let step: Int
+        let action: String
+        let risk: String
+        let verdict: String
+        let durationMs: Int
+        let note: String
+    }
+
+    private static func runAudit(args: [String]) async {
+        let jsonOutput = args.contains("--json")
+        let limit: Int
+        if hasFlag("--limit", in: args) {
+            guard let rawLimit = flagValue("--limit", in: args),
+                  let parsed = Int(rawLimit),
+                  parsed > 0 else {
+                fputs("Invalid --limit value. Expected a positive integer.\n", stderr)
+                exit(2)
+            }
+            limit = min(500, parsed)
+        } else {
+            limit = 20
+        }
+
+        let entries = await AuditLogger().recentEntries(limit: limit)
+        let sanitizedEntries = entries.map { entry in
+            SanitizedAuditEntry(
+                timestampISO8601: entry.timestampISO8601,
+                sessionID: sanitizeAuditField(entry.sessionID),
+                step: entry.step,
+                action: sanitizeAuditField(entry.action),
+                risk: sanitizeAuditField(entry.risk),
+                verdict: sanitizeAuditField(entry.verdict),
+                durationMs: entry.durationMs,
+                note: sanitizeAuditField(entry.note)
+            )
+        }
+
+        if jsonOutput {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(sanitizedEntries),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+            return
+        }
+
+        guard !sanitizedEntries.isEmpty else {
+            print("No audit entries found (\(ZeusPaths.auditLogURL.path)).")
+            return
+        }
+
+        print("Zeus Audit Log (showing \(sanitizedEntries.count) most recent):")
+        for entry in sanitizedEntries {
+            let notePart = entry.note.isEmpty ? "" : " — \(entry.note)"
+            print("  [\(entry.timestampISO8601)] \(entry.sessionID)#\(entry.step) [\(entry.risk)/\(entry.verdict)] (\(entry.durationMs)ms) \(entry.action)\(notePart)")
+        }
+    }
+
+    private static func checkInstalledBundleProblems() -> [String] {
+        let fm = FileManager.default
+        let targets: [(label: String, path: String)] = [
+            ("Zeus.app GUI binary", defaultInstalledGUIBinary),
+            ("Zeus.app CLI helper", defaultInstalledCLIBinary),
+        ]
+        var bundleProblems: [String] = []
+        for target in targets {
+            if !fm.fileExists(atPath: target.path) {
+                bundleProblems.append("Missing \(target.label) at \(target.path) (run ./scripts/build-app.sh).")
+            } else if !fm.isExecutableFile(atPath: target.path) {
+                bundleProblems.append("\(target.label) is not executable at \(target.path).")
+            }
+        }
+        return bundleProblems
+    }
+
+    private static let auditSecretRegexes: [NSRegularExpression] = [
+        "(?i)bearer\\s+[A-Za-z0-9._\\-]{8,}",
+        "sk-[A-Za-z0-9_\\-]{8,}",
+        "xai-[A-Za-z0-9_\\-]{8,}",
+        "AIza[A-Za-z0-9_\\-]{12,}",
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static func optionalFlagValue(
+        _ flag: String,
+        in args: [String],
+        defaultValue: String,
+        missingError: String
+    ) -> String {
+        guard hasFlag(flag, in: args) else { return defaultValue }
+        guard let raw = flagValue(flag, in: args) else {
+            fputs("\(missingError)\n", stderr)
+            exit(2)
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("--") else {
+            fputs("\(missingError)\n", stderr)
+            exit(2)
+        }
+        return trimmed
+    }
+
+    private static func sanitizeAuditField(_ raw: String) -> String {
+        var cleaned = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        for regex in auditSecretRegexes {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "[REDACTED]")
+        }
+        return cleaned
     }
 
     private static func runBench() async {
@@ -365,13 +587,23 @@ struct ZeusCLI {
         return Double(d.components.seconds) * 1000.0 + Double(d.components.attoseconds) / 1_000_000_000_000_000.0
     }
 
+    private static func hasFlag(_ flag: String, in args: [String]) -> Bool {
+        args.contains(flag) || args.contains { $0.hasPrefix("\(flag)=") }
+    }
+
     private static func flagValue(_ flag: String, in args: [String]) -> String? {
-        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
+        if let idx = args.firstIndex(of: flag), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        let prefix = "\(flag)="
+        if let match = args.first(where: { $0.hasPrefix(prefix) }) {
+            return String(match.dropFirst(prefix.count))
+        }
+        return nil
     }
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
-        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps"]
+        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps", "--limit", "--client", "--binary"]
         guard let idx = args.firstIndex(of: value), idx > 0 else { return false }
         return valuedFlags.contains(args[idx - 1])
     }
@@ -381,10 +613,12 @@ struct ZeusCLI {
         Zeus \(zeusVersion) — DeepSeek-first macOS Desktop Agent (CLI + MCP)
 
         USAGE:
-          zeus doctor [--json] [--ping] [--provider <p>] [--model <m>]
+          zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
           zeus run "<goal>" [--provider deepseek|ollama|openai|anthropic|gemini|openrouter|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
           zeus demo [--mode act|guide]
           zeus mcp [--print-config] [--dry-run]
+          zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
+          zeus audit [--limit N] [--json]
           zeus bench
           zeus models [--provider <p>] [--all]
           zeus version
