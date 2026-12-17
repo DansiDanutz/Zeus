@@ -62,7 +62,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeusCoreTests",
-            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusMCP"]
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP"]
         ),
     ]
 )

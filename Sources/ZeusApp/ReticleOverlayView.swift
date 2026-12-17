@@ -281,6 +281,13 @@ public struct ReticleOverlayView: View {
                 .frame(width: 8, height: 8)
                 .shadow(color: ZeusTheme.electricGold.opacity(0.9), radius: 4)
 
+            Image(systemName: "cursorarrow.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(ZeusTheme.electricGold)
+                .shadow(color: ZeusTheme.obsidianNight, radius: 2, x: 1, y: 1)
+                .shadow(color: ZeusTheme.actCyan.opacity(0.75), radius: 6)
+                .offset(x: 9, y: 10)
+
             HStack(spacing: 5) {
                 Circle()
                     .fill(ZeusTheme.actCyan)

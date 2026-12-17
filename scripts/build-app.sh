@@ -35,9 +35,15 @@ if [[ ! -x "$GUI_BIN" || ! -x "$CLI_BIN" ]]; then
 fi
 
 ICNS_PATH="$ROOT_DIR/assets/Zeus.icns"
-if [[ ! -f "$ICNS_PATH" ]]; then
+MASTER_ICON="$ROOT_DIR/assets/ZeusIcon-master.png"
+ICON_SCRIPT="$ROOT_DIR/scripts/generate-icon.swift"
+if [[ ! -f "$ICNS_PATH" || "$ICON_SCRIPT" -nt "$ICNS_PATH" || ( -f "$MASTER_ICON" && "$MASTER_ICON" -nt "$ICNS_PATH" ) ]]; then
   echo "==> Generating Zeus.icns..."
-  swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICNS_PATH"
+  if [[ -f "$MASTER_ICON" ]]; then
+    swift "$ICON_SCRIPT" "$ICNS_PATH" "$MASTER_ICON"
+  else
+    swift "$ICON_SCRIPT" "$ICNS_PATH"
+  fi
 fi
 
 echo "==> Assembling $APP_BUNDLE..."
@@ -71,9 +77,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -137,6 +143,9 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   rm -rf "$BACKUP_APP"
   trap - EXIT
   codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
+  mkdir -p "$HOME/Applications"
+  ln -sfn "$INSTALL_APP" "$HOME/Applications/Zeus.app"
+  touch "$INSTALL_APP"
   echo "Installed verified bundle at $INSTALL_APP"
 else
   echo "Built verified bundle at $APP_BUNDLE"

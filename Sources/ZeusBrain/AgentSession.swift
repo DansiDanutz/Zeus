@@ -43,6 +43,8 @@ public actor AgentSession {
     private let sessionsDirectory: URL
     private let learningStore: SelfLearningStore
     private let shouldRecordLearning: Bool
+    private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
+    private let appExistsProvider: @Sendable (String) -> Bool
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -69,7 +71,9 @@ public actor AgentSession {
         contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
         ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) },
         sessionsDirectory: URL = SessionTranscript.defaultDirectory,
-        learningStore: SelfLearningStore? = nil
+        learningStore: SelfLearningStore? = nil,
+        backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
+        appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) }
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -85,6 +89,8 @@ public actor AgentSession {
         self.sessionsDirectory = sessionsDirectory
         self.learningStore = learningStore ?? SelfLearningStore()
         self.shouldRecordLearning = config.selfLearningEnabled && (learningStore != nil || config.provider != .demo)
+        self.backgroundPressProvider = backgroundPressProvider
+        self.appExistsProvider = appExistsProvider
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -215,6 +221,7 @@ public actor AgentSession {
 
         completedExplicitly = false
         hadStuckLoopRecovery = false
+        usedFastPathOnly = false
 
         var transcript = SessionTranscript(
             sessionID: sessionID,
@@ -232,7 +239,7 @@ public actor AgentSession {
         transcript.finalize(with: result)
         _ = try? transcript.save(to: sessionsDirectory)
 
-        if shouldRecordLearning && reviewMode != .dryRun {
+        if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
             let isSuccess = completedExplicitly
             let executedSteps = transcript.steps.filter {
                 $0.verdict == "executed"
@@ -263,6 +270,7 @@ public actor AgentSession {
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
     private var completedExplicitly: Bool = false
+    private var usedFastPathOnly: Bool = false
 
     private func runSessionLoop(
         transcript: inout SessionTranscript,
@@ -278,6 +286,85 @@ public actor AgentSession {
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
+
+        if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
+           let fastAction = FastCommandRouter.match(
+               goal: goal,
+               interactionMode: interactionMode,
+               appExists: appExistsProvider
+           ) {
+            let fastStart = ContinuousClock.now
+            let emptyContext = WindowContextSnapshot()
+            eventContinuation.yield(.planned(step: 1, action: fastAction, thought: "Fast-path local command routing (0ms VLM overhead)"))
+            let risk = SafetyGate.classifyRisk(action: fastAction, context: emptyContext, resolvedTargetLabel: nil)
+            let verdict = SafetyGate.evaluate(
+                action: fastAction,
+                context: emptyContext,
+                interactionMode: interactionMode,
+                reviewMode: reviewMode,
+                resolvedTargetLabel: nil,
+                sessionApprovedElevated: sessionApprovedElevated,
+                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+            )
+
+            switch verdict {
+            case let .block(reason):
+                let duration = elapsedMs(since: fastStart)
+                await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "blocked", durationMs: duration, note: reason)
+                transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "blocked", frameChanged: false, latencyMs: duration))
+                eventContinuation.yield(.stopped(reason: reason))
+                return .failure(AgentSessionError.blocked(reason))
+
+            case let .dryRunPreview(reason):
+                let duration = elapsedMs(since: fastStart)
+                await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "dry_run", durationMs: duration, note: "fast-path: \(reason)")
+                transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "dry_run", frameChanged: false, latencyMs: duration))
+                eventContinuation.yield(.dryRunPreview(step: 1, action: fastAction, logicalX: nil, logicalY: nil, reason: reason))
+                let summary = "Dry run previewed (fast-path): \(fastAction.summary). No live actions were executed."
+                eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastAction.summary)", frameChanged: false, durationMs: duration))
+                eventContinuation.yield(.completed(summary: summary))
+                usedFastPathOnly = true
+                return .success(summary)
+
+            case let .confirm(reason):
+                eventContinuation.yield(.awaitingConfirmation(step: 1, action: fastAction, reason: reason))
+                let choice: ConfirmationChoice = autoDenyConfirmations ? .deny : await awaitUserConfirmation()
+                if case .deny = choice {
+                    let duration = elapsedMs(since: fastStart)
+                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "denied", durationMs: duration, note: "fast-path")
+                    transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "denied", frameChanged: false, latencyMs: duration))
+                    eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                    return .failure(AgentSessionError.stopped("Action denied by user."))
+                }
+                if case .allowSession = choice {
+                    sessionApprovedElevated = true
+                }
+                fallthrough
+
+            case .allow:
+                eventContinuation.yield(.executing(step: 1, action: fastAction))
+                do {
+                    _ = try await executeResolvedAction(
+                        action: fastAction,
+                        resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
+                    )
+                    let duration = elapsedMs(since: fastStart)
+                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "executed", durationMs: duration, note: "fast-path")
+                    transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "executed", frameChanged: true, latencyMs: duration))
+                    completedExplicitly = true
+                    usedFastPathOnly = true
+                    let summary = "Fast-path: \(fastAction.summary)"
+                    eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
+                    eventContinuation.yield(.completed(summary: summary))
+                    return .success(summary)
+                } catch {
+                    let duration = elapsedMs(since: fastStart)
+                    transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastAction.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+            }
+        }
 
         for step in 1...max(1, config.maxSteps) {
             await waitIfPaused()
@@ -352,7 +439,7 @@ public actor AgentSession {
             }
 
             if let anchor = pendingAnchor {
-                if shouldRecordLearning && reviewMode != .dryRun {
+                if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
                     learningStore.recordUIAnchor(
                         appBundleID: anchor.bundleID,
                         label: anchor.label,
@@ -943,6 +1030,11 @@ public actor AgentSession {
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return nil }
+            if config.preferBackgroundAXClicks && button == .left && clicks == 1 {
+                if backgroundPressProvider(pt, resolution.resolvedLabel) {
+                    return nil
+                }
+            }
             try await inputDriver.click(at: pt, button: button, clicks: clicks)
         case .doubleClick:
             guard let pt = resolution.primaryPoint else { return nil }

@@ -20,6 +20,77 @@ public enum AccessibilityInspector {
         "AXPopUpButton", "AXComboBox", "AXSlider", "AXSwitch", "AXDisclosureTriangle",
     ]
 
+    private static let pressableRoles: Set<String> = [
+        "AXButton", "AXRadioButton", "AXCheckBox", "AXMenuItem", "AXPopUpButton", "AXLink",
+    ]
+
+    /// Attempts a cursor-free Accessibility `AXPress` at a logical screen coordinate
+    /// (walking up to 3 parent levels to find the pressable control), returning `true` only if pressed.
+    public static func performBackgroundPress(
+        atLogicalPoint point: CGPoint,
+        preferredLabel: String? = nil
+    ) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let systemWide = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success,
+              var current = hit else {
+            return false
+        }
+
+        var candidates: [AXUIElement] = []
+        for _ in 0..<4 {
+            candidates.append(current)
+            guard let parent = copyElement(current, attribute: kAXParentAttribute as String) else {
+                break
+            }
+            current = parent
+        }
+
+        let normalizedPref = preferredLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Prefer a pressable ancestor/element whose label matches `preferredLabel` if provided.
+        if let normalizedPref, !normalizedPref.isEmpty {
+            for candidate in candidates where supportsPressAction(candidate) {
+                let title = (copyString(candidate, attribute: "AXTitle") ?? "").lowercased()
+                let label = (copyString(candidate, attribute: "AXDescription") ?? "").lowercased()
+                if title.contains(normalizedPref) || label.contains(normalizedPref) {
+                    if AXUIElementPerformAction(candidate, kAXPressAction as CFString) == .success {
+                        return true
+                    }
+                }
+            }
+        }
+
+        // Otherwise press the first standard interactive control that supports AXPress.
+        for candidate in candidates {
+            let role = copyString(candidate, attribute: "AXRole") ?? ""
+            if pressableRoles.contains(role) && supportsPressAction(candidate) {
+                if AXUIElementPerformAction(candidate, kAXPressAction as CFString) == .success {
+                    return true
+                }
+            }
+        }
+
+        // Last resort: any hit/parent supporting AXPress explicitly.
+        for candidate in candidates where supportsPressAction(candidate) {
+            if AXUIElementPerformAction(candidate, kAXPressAction as CFString) == .success {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func supportsPressAction(_ element: AXUIElement) -> Bool {
+        var namesRef: CFArray?
+        guard AXUIElementCopyActionNames(element, &namesRef) == .success,
+              let names = namesRef as? [String] else {
+            return false
+        }
+        return names.contains(kAXPressAction as String)
+    }
+
     public static func captureSnapshot(
         geometry: DisplayGeometry,
         maxElements: Int = 80

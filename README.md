@@ -2,9 +2,9 @@
 
 # ⚡ Zeus
 
-**Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + stdio MCP).**
+**Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 15-tool stdio MCP).**
 
-Unified parity with **OpenAI Skydive** (*voice steering, dual Guide annotations & Act take-over, double-Esc stop, mouse takeover pause*) plus **GPU-compositor App-Level Privacy Blackouts**, **Set-of-Marks (`#1`, `#2`) grounding**, and architectural fixes for every known DeepSeek bug in Opensky, Open Skydive, Freefall, and DeskDive.
+Unified parity with **OpenAI Skydive** (*live ScreenCaptureKit video feed, voice input & TTS speak-back, dual Guide annotations & Act dedicated cursor, fast-path local command routing, background AX clicks, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU-compositor App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, and architectural fixes for every known DeepSeek bug in Opensky, Open Skydive, Freefall, and DeskDive.
 
 </div>
 
@@ -12,17 +12,19 @@ Unified parity with **OpenAI Skydive** (*voice steering, dual Guide annotations 
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v0.4.0** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
 | **Image + Display Dimension Prompting** | Native | Partial | PR #52 | Yes | Partial | **Always Embedded** |
-| **Hover-Safe Click Execution (Zero Self-Pause)** | Native | Bug #291 | Experimental Mac | Good | Good | **ZEUS-Tagged CGEvent** |
-| **Dual Guide (On-Screen Annotations) + Act Modes** | Yes | Partial | Yes | No | No | **Yes (`annotate` + `act`)** |
-| **Live Mid-Task Steering** | Yes | Partial | Partial | No | No | **Yes (`steer`)** |
+| **Hover-Safe Click Execution (Zero Self-Pause)** | Native | Bug #291 | Experimental Mac | Good | Good | **ZEUS-Tagged CGEvent + Optional Background AX** |
+| **Dual Guide (Annotations) + Act + Live Steer** | Yes | Partial | Yes | Partial | No | **Yes (`annotate` + `act` + `steer`)** |
+| **Live Video Stream + Fast-Path Local Routing** | Live Video | Smart Router | No | Streaming + Router | Fast Capture | **`LiveScreenStream` + `FastCommandRouter` (0 ms)** |
+| **Voice Input + Local Whisper + TTS Speak-Back** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **`whisper-cli` + Apple Speech + `AVSpeechSynthesizer`** |
+| **Self-Learning Playbooks & UI Anchors** | No | No | No | No | No | **Yes (`SelfLearningStore` + `zeus_memory`)** |
 | **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter`)** |
-| **Offline Local Vision + Whisper STT** | No | Yes | Yes | Yes | Yes | **Yes (Ollama + Whisper)** |
-| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **14-Tool MCP + Developer ID `.app`** |
+| **Offline Local Vision (Ollama)** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` / Ollama)** |
+| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **15-Tool MCP + Developer ID `.app`** |
 
 ---
 
@@ -63,13 +65,13 @@ swift test --enable-swift-testing --disable-xctest
 open /Volumes/XS1000/Applications/Zeus.app
 ```
 
-### 3. Attach Zeus via 14-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
+### 3. Attach Zeus via 15-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`):
+Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
 
 ```json
 {

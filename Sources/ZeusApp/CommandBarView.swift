@@ -49,9 +49,17 @@ public struct CommandBarView: View {
 
     private var topStatusStrip: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Image(systemName: "bolt.fill")
-                    .foregroundStyle(ZeusTheme.electricGold)
+            HStack(spacing: 6) {
+                if let appIcon = NSApp.applicationIconImage {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                } else {
+                    Image(systemName: "bolt.fill")
+                        .foregroundStyle(ZeusTheme.electricGold)
+                }
                 Text("Zeus")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(ZeusTheme.textPrimary)
@@ -119,6 +127,21 @@ public struct CommandBarView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle Set-of-Marks element numbers")
+
+            Button {
+                controller.config.voiceSpeakBackEnabled.toggle()
+                controller.saveConfig()
+            } label: {
+                let speakEnabled = controller.config.voiceSpeakBackEnabled
+                Image(systemName: speakEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(speakEnabled ? ZeusTheme.guide.opacity(0.22) : Color.white.opacity(0.08)))
+                    .foregroundStyle(speakEnabled ? ZeusTheme.guide : ZeusTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Voice Speak-Back (TTS)")
 
             if !controller.annotations.isEmpty {
                 Button("Clear") {

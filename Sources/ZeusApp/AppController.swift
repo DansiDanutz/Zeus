@@ -64,6 +64,8 @@ public final class AppController: ObservableObject {
     public let keychainStore: KeychainStore
     public let learningStore: SelfLearningStore
     private let audioRecorder = AudioRecorder()
+    private let voiceSpeaker = VoiceSpeaker()
+    private let liveScreenStream = LiveScreenStream(ringCapacity: 4)
 
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
@@ -297,7 +299,7 @@ public final class AppController: ObservableObject {
             : ProviderFactory.makeClient(config: runConfig, keychain: keychainStore)
         let capturer: ScreenCapturing = useFakeDemo
             ? SyntheticScreenCapture()
-            : ScreenCaptureKitDriver()
+            : liveScreenStream
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver()
@@ -312,8 +314,16 @@ public final class AppController: ObservableObject {
         )
         activeSession = session
 
+        let useLiveStream = !useFakeDemo
         activeTask = Task { [weak self] in
             guard let self else { return }
+            if useLiveStream {
+                try? await self.liveScreenStream.start(
+                    maxDimension: 1440,
+                    blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
+                    frameRate: 10
+                )
+            }
             let consumer = Task {
                 for await event in session.events {
                     await MainActor.run {
@@ -323,6 +333,9 @@ public final class AppController: ObservableObject {
             }
             _ = await session.run(autoDenyConfirmations: false)
             _ = await consumer.value
+            if useLiveStream {
+                await self.liveScreenStream.stop()
+            }
             await MainActor.run {
                 self.isRunning = false
                 self.isPaused = false
@@ -342,6 +355,7 @@ public final class AppController: ObservableObject {
 
     public func startVoiceRecording() {
         guard !isListeningVoice else { return }
+        voiceSpeaker.stop()
         isListeningVoice = true
         statusLabel = "Listening…"
         Task { [weak self] in
@@ -419,6 +433,10 @@ public final class AppController: ObservableObject {
 
     public func emergencyStop() {
         pendingConfirmation = nil
+        voiceSpeaker.stop()
+        Task {
+            await liveScreenStream.stop()
+        }
         guard let session = activeSession else {
             isRunning = false
             isPaused = false
@@ -525,6 +543,9 @@ public final class AppController: ObservableObject {
         case let .awaitingConfirmation(step, action, reason):
             statusLabel = "Approval Needed"
             pendingConfirmation = (step, action, reason)
+            if config.voiceSpeakBackEnabled {
+                voiceSpeaker.speak("Approval needed for \(action.summary).")
+            }
 
         case let .dryRunPreview(_, action, lx, ly, _):
             statusLabel = "Dry Run"
@@ -543,6 +564,9 @@ public final class AppController: ObservableObject {
             isPaused = true
             statusLabel = "Paused"
             appendLog("Paused: \(reason)")
+            if config.voiceSpeakBackEnabled && !reason.localizedCaseInsensitiveContains("manual mouse") {
+                voiceSpeaker.speak(reason)
+            }
 
         case .resumed:
             isPaused = false
@@ -563,6 +587,9 @@ public final class AppController: ObservableObject {
             isPaused = false
             statusLabel = "Done"
             appendLog("✓ \(summary)")
+            if config.voiceSpeakBackEnabled {
+                voiceSpeaker.speak(summary)
+            }
 
         case let .failed(error):
             isRunning = false

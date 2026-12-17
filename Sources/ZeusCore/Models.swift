@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "0.3.0"
+public let zeusVersion = "0.4.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -939,6 +939,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var workflows: [SavedWorkflow]
     public var onboardingCompleted: Bool
     public var selfLearningEnabled: Bool
+    public var voiceSpeakBackEnabled: Bool
+    public var fastCommandRoutingEnabled: Bool
+    public var preferBackgroundAXClicks: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -957,7 +960,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         workflows: [SavedWorkflow] = SavedWorkflow.defaults,
         onboardingCompleted: Bool = false,
-        selfLearningEnabled: Bool = true
+        selfLearningEnabled: Bool = true,
+        voiceSpeakBackEnabled: Bool = false,
+        fastCommandRoutingEnabled: Bool = true,
+        preferBackgroundAXClicks: Bool = false
     ) {
         self.provider = provider
         self.model = model
@@ -976,6 +982,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.workflows = workflows
         self.onboardingCompleted = onboardingCompleted
         self.selfLearningEnabled = selfLearningEnabled
+        self.voiceSpeakBackEnabled = voiceSpeakBackEnabled
+        self.fastCommandRoutingEnabled = fastCommandRoutingEnabled
+        self.preferBackgroundAXClicks = preferBackgroundAXClicks
     }
 
     public init(from decoder: Decoder) throws {
@@ -997,6 +1006,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         workflows = try container.decodeIfPresent([SavedWorkflow].self, forKey: .workflows) ?? SavedWorkflow.defaults
         onboardingCompleted = try container.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
         selfLearningEnabled = try container.decodeIfPresent(Bool.self, forKey: .selfLearningEnabled) ?? true
+        voiceSpeakBackEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceSpeakBackEnabled) ?? false
+        fastCommandRoutingEnabled = try container.decodeIfPresent(Bool.self, forKey: .fastCommandRoutingEnabled) ?? true
+        preferBackgroundAXClicks = try container.decodeIfPresent(Bool.self, forKey: .preferBackgroundAXClicks) ?? false
     }
 
     public func resolvedBaseURL() -> String {

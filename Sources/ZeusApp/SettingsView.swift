@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ZeusBrain
 import ZeusCore
 import ZeusMCP
 
@@ -17,6 +18,7 @@ public final class SettingsUIState: ObservableObject {
 
     @Published public var auditEntries: [AuditEntry] = []
     @Published public var isLoadingAudit: Bool = false
+    @Published public var recentSessions: [SessionTranscript] = []
 
     @Published public var learningMemory: SelfLearningMemory = SelfLearningMemory()
     @Published public var newLessonRule: String = ""
@@ -45,6 +47,16 @@ public final class SettingsUIState: ObservableObject {
         defer { isLoadingAudit = false }
         let entries = await AuditLogger().recentEntries(limit: 20)
         auditEntries = entries.reversed()
+        let urls = SessionTranscript.listTranscriptURLs().prefix(8)
+        var loaded: [SessionTranscript] = []
+        let decoder = JSONDecoder()
+        for url in urls {
+            if let data = try? Data(contentsOf: url),
+               let transcript = try? decoder.decode(SessionTranscript.self, from: data) {
+                loaded.append(transcript)
+            }
+        }
+        recentSessions = loaded
     }
 
     public func refreshLearningMemory(using store: SelfLearningStore) {
@@ -85,25 +97,85 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        TabView {
-            modelsTab
-                .tabItem { Label("Models & Keys", systemImage: "cpu") }
-            safetyPrivacyTab
-                .tabItem { Label("Safety & Shield", systemImage: "shield.lefthalf.filled") }
-            voiceWorkflowsTab
-                .tabItem { Label("Voice & Workflows", systemImage: "mic") }
-            mcpDiagnosticsTab
-                .tabItem { Label("MCP & Diagnostics", systemImage: "terminal") }
+        VStack(spacing: 0) {
+            settingsHeader
+            Divider()
+                .overlay(ZeusTheme.obsidianBorder)
+            TabView {
+                modelsTab
+                    .tabItem { Label("Models & Keys", systemImage: "cpu") }
+                safetyPrivacyTab
+                    .tabItem { Label("Safety & Shield", systemImage: "shield.lefthalf.filled") }
+                voiceWorkflowsTab
+                    .tabItem { Label("Voice & Workflows", systemImage: "mic") }
+                mcpDiagnosticsTab
+                    .tabItem { Label("MCP & Diagnostics", systemImage: "terminal") }
+            }
+            .tint(ZeusTheme.electricGold)
+            .padding(14)
         }
-        .tint(ZeusTheme.electricGold)
-        .padding(16)
-        .frame(width: 660, height: 520)
+        .background(ZeusTheme.obsidianNight)
+        .preferredColorScheme(.dark)
+        .frame(width: 680, height: 575)
         .task {
             await controller.refreshReadiness()
             uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
             await uiState.refreshAuditLog()
             uiState.refreshLearningMemory(using: controller.learningStore)
         }
+    }
+
+    private var settingsHeader: some View {
+        HStack(spacing: 12) {
+            if let appIcon = NSApp.applicationIconImage {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(ZeusTheme.electricGold)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Zeus Control Center")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(ZeusTheme.textPrimary)
+                    Text("v\(zeusVersion)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.18)))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                }
+                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.interactionMode.displayName)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+            }
+
+            Spacer()
+
+            if let readiness = controller.readiness {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
+                        .frame(width: 7, height: 7)
+                    Text(readiness.ready ? "READY" : "\(readiness.problems.count) ISSUE(S)")
+                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(ZeusTheme.obsidianSurface))
+                .overlay(Capsule().stroke(ZeusTheme.obsidianBorder, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(ZeusTheme.obsidianSurface.opacity(0.72))
     }
 
     // MARK: - Models & Keys
@@ -204,6 +276,12 @@ public struct SettingsView: View {
 
             Toggle("Enable Self-Learning Memory (Playbooks, UI Anchors, Corrections)", isOn: $controller.config.selfLearningEnabled)
                 .onChange(of: controller.config.selfLearningEnabled) { _, _ in controller.saveConfig() }
+
+            Toggle("Fast-Path Local Command Routing (0 ms open/scroll/hotkey)", isOn: $controller.config.fastCommandRoutingEnabled)
+                .onChange(of: controller.config.fastCommandRoutingEnabled) { _, _ in controller.saveConfig() }
+
+            Toggle("Background AX Clicks (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
+                .onChange(of: controller.config.preferBackgroundAXClicks) { _, _ in controller.saveConfig() }
 
             Section("Self-Learning Memory (\(uiState.learningMemory.playbooks.count) playbooks · \(uiState.learningMemory.uiAnchors.count) anchors · \(uiState.learningMemory.lessons.count) rules)") {
                 HStack {
@@ -308,6 +386,8 @@ public struct SettingsView: View {
                 LabeledContent("Apple Speech Fallback", value: controller.whisperStatus.appleSpeechAvailable ? "Available" : "Unavailable")
                 LabeledContent("Command Bar Hotkey", value: "⌥Space")
                 LabeledContent("Voice Talk Hotkey", value: "⌃Space")
+                Toggle("Voice Speak-Back (TTS Status & Answers)", isOn: $controller.config.voiceSpeakBackEnabled)
+                    .onChange(of: controller.config.voiceSpeakBackEnabled) { _, _ in controller.saveConfig() }
             }
 
             Section("Saved Workflows") {
@@ -483,6 +563,40 @@ public struct SettingsView: View {
                 Divider()
 
                 HStack {
+                    Text("Recent Sessions (Last 8)")
+                        .font(.headline)
+                    Spacer()
+                    Button("Refresh") {
+                        Task { await uiState.refreshAuditLog() }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if uiState.recentSessions.isEmpty {
+                        Text("No persisted session transcripts yet.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ZeusTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                    } else {
+                        ForEach(uiState.recentSessions, id: \.sessionID) { session in
+                            sessionRow(session)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(ZeusTheme.obsidianSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                        )
+                )
+
+                Divider()
+
+                HStack {
                     Text("Live Sanitized Audit Log (Recent 20)")
                         .font(.headline)
                     Spacer()
@@ -572,6 +686,47 @@ public struct SettingsView: View {
                     .foregroundStyle(ZeusTheme.textSecondary)
                     .lineLimit(2)
             }
+        }
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(ZeusTheme.obsidianNight.opacity(0.70))
+        )
+    }
+
+    private func sessionRow(_ session: SessionTranscript) -> some View {
+        let outcomeTint = session.outcome == "completed" ? ZeusTheme.guide : ZeusTheme.dryRun
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(session.interactionMode.displayName.uppercased())
+                    .font(.system(size: 9, weight: .heavy))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill((session.interactionMode == .guide ? ZeusTheme.guide : ZeusTheme.act).opacity(0.18)))
+                    .foregroundStyle(session.interactionMode == .guide ? ZeusTheme.guide : ZeusTheme.act)
+
+                Text(session.outcome.uppercased())
+                    .font(.system(size: 9, weight: .heavy))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(outcomeTint.opacity(0.20)))
+                    .foregroundStyle(outcomeTint)
+
+                Text("\(session.steps.count) step(s)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+
+                Spacer()
+
+                Text("\(session.provider.displayName) · \(session.model)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ZeusTheme.textMuted)
+            }
+
+            Text(SettingsUIState.sanitizeAuditText(session.goal))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ZeusTheme.textPrimary)
+                .lineLimit(1)
         }
         .padding(7)
         .background(

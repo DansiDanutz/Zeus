@@ -68,10 +68,18 @@ public struct OnboardingView: View {
     // MARK: - Header & 4-Step Pill Progress Bar
 
     private var header: some View {
-        HStack {
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 24))
-                .foregroundStyle(ZeusTheme.electricGold)
+        HStack(spacing: 12) {
+            if let appIcon = NSApp.applicationIconImage {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            } else {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(ZeusTheme.electricGold)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Zeus Setup — Step \(uiState.step) of 4")
                     .font(.system(size: 20, weight: .bold))
