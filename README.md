@@ -68,9 +68,11 @@ swift test --enable-swift-testing --disable-xctest
 ~/Applications/Zeus.app/Contents/Helpers/zeus demo
 ~/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
 ~/Applications/Zeus.app/Contents/Helpers/zeus audit
+~/Applications/Zeus.app/Contents/Helpers/zeus update --check
 ```
 
-> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`).
+> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`). Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
+> Live MCP calls to `zeus_annotate` and `zeus_clear_annotations` render directly on the running `Zeus.app` overlay canvas via authenticated local Overlay IPC.
 
 ### 2. Build, Notarize & Install Signed `Zeus.app`
 

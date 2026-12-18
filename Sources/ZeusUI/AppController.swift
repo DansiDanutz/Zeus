@@ -84,6 +84,7 @@ public final class AppController: ObservableObject {
     @Published public var availableAudioInputs: [AudioInputDevice] = []
     @Published public var dexterStatusMessage: String?
     @Published public var isTestingDexter: Bool = false
+    @Published public var updateStatus: UpdateCheckStatus = .idle
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -102,6 +103,8 @@ public final class AppController: ObservableObject {
     public let configStore: ConfigStore
     public let keychainStore: KeychainStore
     public let learningStore: SelfLearningStore
+    private let updater: ZeusUpdater
+    private var overlayIPCReceiver: OverlayIPCReceiver?
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
     private let livePCMPlayer = StreamingPCMPlayer()
@@ -137,11 +140,13 @@ public final class AppController: ObservableObject {
     public init(
         configStore: ConfigStore = ConfigStore(),
         keychainStore: KeychainStore = KeychainStore(),
-        learningStore: SelfLearningStore = SelfLearningStore()
+        learningStore: SelfLearningStore = SelfLearningStore(),
+        updater: ZeusUpdater = ZeusUpdater()
     ) {
         self.configStore = configStore
         self.keychainStore = keychainStore
         self.learningStore = learningStore
+        self.updater = updater
         self.config = configStore.load()
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
@@ -1616,6 +1621,146 @@ public final class AppController: ObservableObject {
         annotations.removeAll { $0.id == id }
     }
 
+    @discardableResult
+    public func applyExternalAnnotation(_ annotation: ScreenAnnotation) -> Int {
+        addAnnotation(annotation)
+        if config.showCompanionPointer {
+            companionClearTask?.cancel()
+            let pt = CGPoint(x: annotation.logicalX, y: annotation.logicalY)
+            companionPoint = pt
+            buddy.fly(to: pt, verb: annotation.style.rawValue.capitalized)
+            scheduleCompanionClear()
+        }
+        return annotations.count
+    }
+
+    @discardableResult
+    public func eraseExternalAnnotation(id: String) -> Int {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        let idsToCancel = annotations
+            .filter { $0.id == trimmed || $0.annotationID == trimmed }
+            .map(\.id)
+        for taskID in idsToCancel {
+            annotationExpirationTasks[taskID]?.cancel()
+            annotationExpirationTasks.removeValue(forKey: taskID)
+        }
+        annotations.removeAll { $0.id == trimmed || $0.annotationID == trimmed }
+        if !annotations.contains(where: { $0.style == .card }) {
+            lastAnswerCardText = nil
+        }
+        if annotations.isEmpty && !isRunning && !isLiveVoiceMode {
+            buddy.hide()
+        }
+        return annotations.count
+    }
+
+    @discardableResult
+    public func clearExternalAnnotations() -> Int {
+        clearAnnotations()
+        return annotations.count
+    }
+
+    public func startOverlayIPC(
+        directory: URL = ZeusPaths.overlayIPCDirectory,
+        notificationName: Notification.Name = OverlayIPCClient.defaultNotificationName
+    ) {
+        stopOverlayIPC()
+        let receiver = OverlayIPCReceiver(
+            directory: directory,
+            notificationName: notificationName
+        ) { [weak self] command in
+            guard let self else { return 0 }
+            switch command.kind {
+            case .annotate:
+                if let annotation = command.annotation {
+                    return self.applyExternalAnnotation(annotation)
+                }
+                return self.annotations.count
+            case .eraseAnnotation:
+                if let eraseID = command.eraseID, !eraseID.isEmpty {
+                    return self.eraseExternalAnnotation(id: eraseID)
+                }
+                return self.annotations.count
+            case .clearAnnotations:
+                return self.clearExternalAnnotations()
+            }
+        }
+        receiver.start()
+        overlayIPCReceiver = receiver
+    }
+
+    public func stopOverlayIPC() {
+        overlayIPCReceiver?.stop()
+        overlayIPCReceiver = nil
+    }
+
+    private var resolvedCurrentAppBundleURL: URL {
+        let bundleURL = Bundle.main.bundleURL
+        if bundleURL.pathExtension == "app" {
+            return bundleURL
+        }
+        let fm = FileManager.default
+        let homeApp = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Zeus.app")
+        if fm.fileExists(atPath: homeApp.path) {
+            return homeApp.resolvingSymlinksInPath()
+        }
+        return URL(fileURLWithPath: "/Applications/Zeus.app")
+    }
+
+    public func checkForUpdates(userInitiated: Bool = true) async {
+        updateStatus = .checking
+        do {
+            let result = try await updater.checkForUpdate(currentVersion: zeusVersion)
+            updateStatus = result
+            if case let .updateAvailable(info) = result {
+                appendLog("Update v\(info.version) available: \(info.releaseURL.absoluteString)")
+            } else if userInitiated {
+                appendLog(result.summaryText)
+            }
+        } catch {
+            if userInitiated {
+                updateStatus = .failed(error.localizedDescription)
+                appendLog("Update check failed: \(error.localizedDescription)")
+            } else {
+                updateStatus = .idle
+            }
+        }
+    }
+
+    public func installAvailableUpdate() async {
+        guard case let .updateAvailable(info) = updateStatus else { return }
+        let targetURL = resolvedCurrentAppBundleURL
+        do {
+            let installedURL = try await updater.downloadVerifyAndInstall(info, targetBundleURL: targetURL) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.updateStatus = progress
+                }
+            }
+            updateStatus = .installedReadyToRelaunch(version: info.version, bundlePath: installedURL.path)
+            appendLog("Installed signed & notarized Zeus v\(info.version) at \(installedURL.path).")
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+            appendLog("Update install failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func relaunchApp(bundlePath: String) {
+        let url = URL(fileURLWithPath: bundlePath)
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, error in
+            Task { @MainActor [weak self] in
+                if let error {
+                    self?.updateStatus = .failed("Could not relaunch Zeus: \(error.localizedDescription)")
+                } else {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+        }
+    }
+
     public func smokeSummaryJSON() async -> String {
         await refreshReadiness()
         let obj: [String: Any] = [
@@ -1650,6 +1795,7 @@ public final class AppController: ObservableObject {
             "useOpenAIResponsesAPI": config.useOpenAIResponsesAPI,
             "enableLocalROIGrounder": config.enableLocalROIGrounder,
             "enableVisualActionVerifier": config.enableVisualActionVerifier,
+            "autoCheckUpdates": config.autoCheckUpdates,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {

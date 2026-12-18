@@ -1,0 +1,371 @@
+import Foundation
+
+public extension ZeusPaths {
+    static var overlayIPCDirectory: URL {
+        appSupportDirectory.appendingPathComponent("overlay-ipc", isDirectory: true)
+    }
+}
+
+public enum OverlayIPCCommandKind: String, Codable, Sendable {
+    case annotate
+    case eraseAnnotation = "erase_annotation"
+    case clearAnnotations = "clear_annotations"
+}
+
+public struct OverlayIPCCommand: Codable, Sendable, Equatable {
+    public let id: String
+    public let createdAtISO8601: String
+    public let kind: OverlayIPCCommandKind
+    public let annotation: ScreenAnnotation?
+    public let eraseID: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        createdAtISO8601: String = ISO8601DateFormatter().string(from: Date()),
+        kind: OverlayIPCCommandKind,
+        annotation: ScreenAnnotation? = nil,
+        eraseID: String? = nil
+    ) {
+        self.id = id
+        self.createdAtISO8601 = createdAtISO8601
+        self.kind = kind
+        self.annotation = annotation
+        self.eraseID = eraseID
+    }
+
+    public static func annotate(_ annotation: ScreenAnnotation) -> OverlayIPCCommand {
+        OverlayIPCCommand(kind: .annotate, annotation: annotation)
+    }
+
+    public static func eraseAnnotation(id: String) -> OverlayIPCCommand {
+        OverlayIPCCommand(kind: .eraseAnnotation, eraseID: id)
+    }
+
+    public static func clearAnnotations() -> OverlayIPCCommand {
+        OverlayIPCCommand(kind: .clearAnnotations)
+    }
+}
+
+public struct OverlayIPCAck: Codable, Sendable, Equatable {
+    public let commandID: String
+    public let ok: Bool
+    public let activeAnnotationCount: Int
+    public let pid: Int32
+    public let appliedAtISO8601: String
+    public let error: String?
+
+    public init(
+        commandID: String,
+        ok: Bool,
+        activeAnnotationCount: Int,
+        pid: Int32,
+        appliedAtISO8601: String = ISO8601DateFormatter().string(from: Date()),
+        error: String? = nil
+    ) {
+        self.commandID = commandID
+        self.ok = ok
+        self.activeAnnotationCount = activeAnnotationCount
+        self.pid = pid
+        self.appliedAtISO8601 = appliedAtISO8601
+        self.error = error
+    }
+}
+
+public struct OverlayIPCDeliveryResult: Sendable, Equatable {
+    public let delivered: Bool
+    public let ack: OverlayIPCAck?
+    public let note: String?
+
+    public init(delivered: Bool, ack: OverlayIPCAck?, note: String? = nil) {
+        self.delivered = delivered
+        self.ack = ack
+        self.note = note
+    }
+}
+
+private enum OverlayIPCHelpers {
+    static func ensurePrivateDirectory(_ directory: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
+    }
+
+    static func writePrivateJSON<T: Encodable>(_ value: T, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(value)
+        try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    static func pruneStaleFiles(in directory: URL, maxAgeSeconds: TimeInterval = 120) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+        for url in urls {
+            let name = url.lastPathComponent
+            guard name.hasSuffix(".cmd.json") || name.hasSuffix(".ack.json") else { continue }
+            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            if let mtime = vals?.contentModificationDate, mtime < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    static func isSafeCommandID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 128 else { return false }
+        return id.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57) // 0-9
+                || (scalar.value >= 65 && scalar.value <= 90) // A-Z
+                || (scalar.value >= 97 && scalar.value <= 122) // a-z
+                || scalar == "-"
+                || scalar == "_"
+        }
+    }
+}
+
+/// Sends live overlay commands from external helper processes (`zeus mcp`) to the running
+/// `Zeus.app` instance via a private `0700` IPC mailbox + instant directory wakeup and waits
+/// briefly for an acknowledgement.
+public final class OverlayIPCClient: @unchecked Sendable {
+    public static let defaultNotificationName = Notification.Name("dev.danslab.zeus.overlay.ipc")
+
+    public let directory: URL
+    public let notificationName: Notification.Name
+
+    public init(
+        directory: URL = ZeusPaths.overlayIPCDirectory,
+        notificationName: Notification.Name = OverlayIPCClient.defaultNotificationName
+    ) {
+        self.directory = directory
+        self.notificationName = notificationName
+    }
+
+    public func send(
+        _ command: OverlayIPCCommand,
+        waitForAckMs: Int = 500
+    ) async -> OverlayIPCDeliveryResult {
+        guard OverlayIPCHelpers.isSafeCommandID(command.id) else {
+            return OverlayIPCDeliveryResult(
+                delivered: false,
+                ack: nil,
+                note: "Invalid overlay IPC command identifier."
+            )
+        }
+        do {
+            try OverlayIPCHelpers.ensurePrivateDirectory(directory)
+        } catch {
+            return OverlayIPCDeliveryResult(
+                delivered: false,
+                ack: nil,
+                note: "Could not prepare overlay IPC directory: \(error.localizedDescription)"
+            )
+        }
+
+        OverlayIPCHelpers.pruneStaleFiles(in: directory)
+
+        let cmdURL = directory.appendingPathComponent("\(command.id).cmd.json")
+        let ackURL = directory.appendingPathComponent("\(command.id).ack.json")
+
+        do {
+            try OverlayIPCHelpers.writePrivateJSON(command, to: cmdURL)
+        } catch {
+            return OverlayIPCDeliveryResult(
+                delivered: false,
+                ack: nil,
+                note: "Failed to write overlay IPC command: \(error.localizedDescription)"
+            )
+        }
+
+        DistributedNotificationCenter.default().postNotificationName(
+            notificationName,
+            object: nil,
+            userInfo: ["id": command.id],
+            deliverImmediately: true
+        )
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(max(40, waitForAckMs))
+        let fm = FileManager.default
+
+        while clock.now < deadline {
+            if fm.fileExists(atPath: ackURL.path),
+               let data = try? Data(contentsOf: ackURL),
+               let ack = try? JSONDecoder().decode(OverlayIPCAck.self, from: data) {
+                try? fm.removeItem(at: ackURL)
+                try? fm.removeItem(at: cmdURL)
+                return OverlayIPCDeliveryResult(delivered: ack.ok, ack: ack, note: ack.error)
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+
+        // Clean up unconsumed command so a later Zeus launch doesn't replay stale annotations.
+        try? fm.removeItem(at: cmdURL)
+        return OverlayIPCDeliveryResult(
+            delivered: false,
+            ack: nil,
+            note: "Zeus.app overlay did not acknowledge within \(max(40, waitForAckMs))ms; launch Zeus.app to display live annotations on screen."
+        )
+    }
+}
+
+/// Runs inside `Zeus.app` on `@MainActor`, waking via `DispatchSource` filesystem events and
+/// `DistributedNotificationCenter` to apply external overlay commands and write acknowledgements.
+@MainActor
+public final class OverlayIPCReceiver {
+    private final class Resources: @unchecked Sendable {
+        let lock = NSLock()
+        var observer: (any NSObjectProtocol)?
+        var directorySource: (any DispatchSourceFileSystemObject)?
+        var notificationName: Notification.Name
+
+        init(notificationName: Notification.Name) {
+            self.notificationName = notificationName
+        }
+    }
+
+    public let directory: URL
+    public let notificationName: Notification.Name
+    private let onCommand: @MainActor (OverlayIPCCommand) -> Int
+    private let resources: Resources
+
+    public init(
+        directory: URL = ZeusPaths.overlayIPCDirectory,
+        notificationName: Notification.Name = OverlayIPCClient.defaultNotificationName,
+        onCommand: @escaping @MainActor (OverlayIPCCommand) -> Int
+    ) {
+        self.directory = directory
+        self.notificationName = notificationName
+        self.onCommand = onCommand
+        self.resources = Resources(notificationName: notificationName)
+    }
+
+    deinit {
+        Self.tearDown(resources: resources)
+    }
+
+    public func start() {
+        stop()
+        do {
+            try OverlayIPCHelpers.ensurePrivateDirectory(directory)
+        } catch {
+            return
+        }
+
+        let observer = DistributedNotificationCenter.default().addObserver(
+            forName: notificationName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.drainPendingCommands()
+            }
+        }
+
+        var dirSource: (any DispatchSourceFileSystemObject)?
+        let fd = open(directory.path, O_EVTONLY)
+        if fd >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename, .extend],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.drainPendingCommands()
+                }
+            }
+            source.setCancelHandler {
+                close(fd)
+            }
+            source.resume()
+            dirSource = source
+        }
+
+        resources.lock.withLock {
+            resources.observer = observer
+            resources.directorySource = dirSource
+        }
+
+        drainPendingCommands()
+    }
+
+    public func stop() {
+        Self.tearDown(resources: resources)
+    }
+
+    public func drainPendingCommands() {
+        let fm = FileManager.default
+        OverlayIPCHelpers.pruneStaleFiles(in: directory)
+
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        let cmdFiles = entries
+            .filter { $0.lastPathComponent.hasSuffix(".cmd.json") }
+            .sorted { lhs, rhs in
+                let lm = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let rm = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if lm != rm { return lm < rm }
+                return lhs.lastPathComponent < rhs.lastPathComponent
+            }
+
+        for cmdURL in cmdFiles {
+            guard let data = try? Data(contentsOf: cmdURL) else { continue }
+            guard let command = try? JSONDecoder().decode(OverlayIPCCommand.self, from: data),
+                  OverlayIPCHelpers.isSafeCommandID(command.id) else {
+                try? fm.removeItem(at: cmdURL)
+                continue
+            }
+            try? fm.removeItem(at: cmdURL)
+
+            let activeCount = onCommand(command)
+            let ack = OverlayIPCAck(
+                commandID: command.id,
+                ok: true,
+                activeAnnotationCount: activeCount,
+                pid: ProcessInfo.processInfo.processIdentifier
+            )
+            let ackURL = directory.appendingPathComponent("\(command.id).ack.json")
+            try? OverlayIPCHelpers.writePrivateJSON(ack, to: ackURL)
+        }
+    }
+
+    private struct TeardownPayload: @unchecked Sendable {
+        let observer: (any NSObjectProtocol)?
+        let source: (any DispatchSourceFileSystemObject)?
+    }
+
+    private nonisolated static func tearDown(resources: Resources) {
+        let payload: TeardownPayload = resources.lock.withLock {
+            let captured = TeardownPayload(observer: resources.observer, source: resources.directorySource)
+            resources.observer = nil
+            resources.directorySource = nil
+            return captured
+        }
+        if let observer = payload.observer {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+        if let source = payload.source {
+            source.cancel()
+        }
+    }
+}

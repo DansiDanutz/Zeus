@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.0.1"
+public let zeusVersion = "2.0.2"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -1574,6 +1574,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var enableLocalROIGrounder: Bool
     public var localGrounderModel: String
     public var enableVisualActionVerifier: Bool
+    public var autoCheckUpdates: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1623,7 +1624,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useOpenAIResponsesAPI: Bool = true,
         enableLocalROIGrounder: Bool = false,
         localGrounderModel: String = "qwen3-vl:8b-instruct",
-        enableVisualActionVerifier: Bool = true
+        enableVisualActionVerifier: Bool = true,
+        autoCheckUpdates: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1673,6 +1675,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.enableLocalROIGrounder = enableLocalROIGrounder
         self.localGrounderModel = localGrounderModel
         self.enableVisualActionVerifier = enableVisualActionVerifier
+        self.autoCheckUpdates = autoCheckUpdates
     }
 
     public init(from decoder: Decoder) throws {
@@ -1725,6 +1728,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableLocalROIGrounder = try container.decodeIfPresent(Bool.self, forKey: .enableLocalROIGrounder) ?? false
         localGrounderModel = try container.decodeIfPresent(String.self, forKey: .localGrounderModel) ?? "qwen3-vl:8b-instruct"
         enableVisualActionVerifier = try container.decodeIfPresent(Bool.self, forKey: .enableVisualActionVerifier) ?? true
+        autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     }
 
     public func resolvedBaseURL() -> String {

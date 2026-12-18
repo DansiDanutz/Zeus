@@ -12,6 +12,7 @@ public final class MCPServer: @unchecked Sendable {
     private let inputDriver: DesktopInputDriver
     private let auditLogger: AuditLogger
     private let learningStore: SelfLearningStore
+    private let overlayIPC: OverlayIPCClient
     private let dryRunByDefault: Bool
 
     public init(
@@ -21,6 +22,7 @@ public final class MCPServer: @unchecked Sendable {
         inputDriver: DesktopInputDriver = CoreGraphicsInputDriver(),
         auditLogger: AuditLogger = AuditLogger(),
         learningStore: SelfLearningStore = SelfLearningStore(),
+        overlayIPC: OverlayIPCClient = OverlayIPCClient(),
         dryRunByDefault: Bool = false
     ) {
         self.configStore = configStore
@@ -29,6 +31,7 @@ public final class MCPServer: @unchecked Sendable {
         self.inputDriver = inputDriver
         self.auditLogger = auditLogger
         self.learningStore = learningStore
+        self.overlayIPC = overlayIPC
         self.dryRunByDefault = dryRunByDefault
     }
 
@@ -211,23 +214,39 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "zeus_annotate",
-                "description": "Compute and preview a non-destructive Skydive visual annotation on screen.",
+                "description": "Draw a non-destructive Skydive visual annotation directly on the live Zeus.app transparent overlay canvas.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "target": targetProp,
+                        "to": targetProp,
                         "x": ["type": "number"],
                         "y": ["type": "number"],
-                        "style": ["type": "string", "enum": ["circle", "box", "arrow", "callout"]],
+                        "style": ["type": "string", "enum": AnnotationStyle.allCases.map(\.rawValue)],
                         "label": ["type": "string"],
+                        "color": ["type": "string"],
+                        "color_hex": ["type": "string"],
+                        "step": ["type": "integer"],
+                        "step_number": ["type": "integer"],
+                        "duration_seconds": ["type": "number"],
+                        "id": ["type": "string"],
+                        "keep": ["type": "boolean"],
+                        "line_width": ["type": "number"],
+                        "straight": ["type": "boolean"],
+                        "points": ["type": "array", "items": ["type": "array", "items": ["type": "number"]]],
                     ],
                     "required": ["label"],
                 ],
             ],
             [
                 "name": "zeus_clear_annotations",
-                "description": "Clear active Skydive visual annotations on screen and return structured acknowledgment.",
-                "inputSchema": ["type": "object", "properties": [:]],
+                "description": "Clear active Skydive visual annotations (or a specific annotation by `id`) on the live Zeus.app overlay.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string"],
+                    ],
+                ],
             ],
             [
                 "name": "zeus_list_displays",
@@ -408,25 +427,93 @@ public final class MCPServer: @unchecked Sendable {
                 return try await performMCPDesktopAction(action: action, args: args)
 
             case "zeus_annotate":
-                let action = try ActionParser.parseAction(name: "annotate", args: args)
+                var normalizedArgs = args
+                if normalizedArgs["color"] == nil, let colorHexArg = normalizedArgs["color_hex"] as? String {
+                    normalizedArgs["color"] = colorHexArg
+                }
+                let action = try ActionParser.parseAction(name: "annotate", args: normalizedArgs)
                 let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
-                guard case let .annotate(target, style, label, _, _, _, _, _, _) = action else {
+                guard case let .annotate(target, style, label, duration, toTarget, colorHex, stepNum, points, options) = action else {
                     return errorResult("Invalid annotate arguments.")
                 }
-                let pt = try await resolvePointOnly(target: target, geometry: geom)
-                return textResult(encodePrettyJSON([
+                let resolvedPrimary = try await resolveAnnotationTarget(target: target, geometry: geom)
+                let resolvedSecondary: CGPoint?
+                if let toTarget {
+                    resolvedSecondary = try await resolvePointOnly(target: toTarget, geometry: geom)
+                } else {
+                    resolvedSecondary = nil
+                }
+                let resolvedPoints = try points?.map { spec in
+                    let pt = try CoordinateNormalizer.resolve(point: spec, geometry: geom)
+                    return [pt.logicalX, pt.logicalY]
+                }
+                let annotation = ScreenAnnotation(
+                    style: style,
+                    logicalX: Double(resolvedPrimary.point.x),
+                    logicalY: Double(resolvedPrimary.point.y),
+                    endLogicalX: resolvedSecondary.map { Double($0.x) },
+                    endLogicalY: resolvedSecondary.map { Double($0.y) },
+                    points: resolvedPoints,
+                    stepNumber: stepNum,
+                    width: resolvedPrimary.width ?? 160,
+                    height: resolvedPrimary.height ?? 52,
+                    label: label,
+                    colorHex: colorHex ?? "#F5B82E",
+                    ttlSeconds: duration.map { min(max($0, 3.0), 45.0) } ?? 20.0,
+                    annotationID: options?.annotationID,
+                    keep: options?.keep ?? false,
+                    iconName: options?.iconName,
+                    lineWidth: options?.lineWidth,
+                    straight: options?.straight ?? false
+                )
+                let delivery = await overlayIPC.send(.annotate(annotation))
+                var payload: [String: Any] = [
                     "ok": true,
+                    "annotationID": annotation.annotationID ?? annotation.id,
                     "style": style.rawValue,
                     "label": label,
-                    "logicalX": pt.x,
-                    "logicalY": pt.y,
-                ]))
+                    "logicalX": Double(resolvedPrimary.point.x),
+                    "logicalY": Double(resolvedPrimary.point.y),
+                    "deliveredToOverlay": delivery.delivered,
+                ]
+                if let endPt = resolvedSecondary {
+                    payload["endLogicalX"] = Double(endPt.x)
+                    payload["endLogicalY"] = Double(endPt.y)
+                }
+                if let ack = delivery.ack {
+                    payload["activeAnnotations"] = ack.activeAnnotationCount
+                    payload["overlayPID"] = ack.pid
+                } else if let note = delivery.note {
+                    payload["note"] = note
+                }
+                return textResult(encodePrettyJSON(payload))
 
             case "zeus_clear_annotations":
-                return textResult(encodePrettyJSON([
+                let eraseID = ((args["id"] as? String) ?? (args["annotation_id"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                let command: OverlayIPCCommand
+                if let eraseID, !eraseID.isEmpty {
+                    command = .eraseAnnotation(id: eraseID)
+                } else {
+                    command = .clearAnnotations()
+                }
+                let delivery = await overlayIPC.send(command)
+                var payload: [String: Any] = [
                     "ok": true,
                     "cleared": true,
-                ]))
+                    "deliveredToOverlay": delivery.delivered,
+                ]
+                if let eraseID, !eraseID.isEmpty {
+                    payload["erasedID"] = eraseID
+                }
+                if let ack = delivery.ack {
+                    payload["activeAnnotations"] = ack.activeAnnotationCount
+                    payload["overlayPID"] = ack.pid
+                } else if let note = delivery.note {
+                    payload["note"] = note
+                }
+                return textResult(encodePrettyJSON(payload))
 
             case "zeus_list_displays":
                 return textResult(encodePrettyJSON(listActiveDisplaysPayload()))
@@ -647,6 +734,23 @@ public final class MCPServer: @unchecked Sendable {
             "count": displays.count,
             "displays": displays,
         ]
+    }
+
+    private func resolveAnnotationTarget(target: ActionTarget, geometry: DisplayGeometry) async throws -> (point: CGPoint, width: Double?, height: Double?) {
+        if case let .box(box) = target {
+            let rect = try CoordinateNormalizer.resolveBoxRect(box, geometry: geometry)
+            return (CGPoint(x: rect.centerLogicalX, y: rect.centerLogicalY), rect.logicalWidth, rect.logicalHeight)
+        }
+        let blackoutIDs = configStore.load().privacyBlackoutBundleIDs
+        let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
+            AccessibilityInspector.captureSnapshot(geometry: geometry),
+            blackoutBundleIDs: blackoutIDs
+        )
+        if case let .elementID(id) = target, let el = AccessibilityInspector.resolveElementID(id, in: axSnap.elements) {
+            return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), max(12.0, el.frameWidth), max(12.0, el.frameHeight))
+        }
+        let res = try await resolveTarget(target: target, geometry: geometry, axElements: axSnap.elements, blackoutBundleIDs: blackoutIDs)
+        return (res.point, nil, nil)
     }
 
     private func resolvePointOnly(target: ActionTarget, geometry: DisplayGeometry) async throws -> CGPoint {

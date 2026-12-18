@@ -39,6 +39,8 @@ struct ZeusCLI {
             await runEval(args: rest)
         case "models":
             await runModels(args: rest)
+        case "update":
+            await runUpdate(args: rest)
         case "version", "--version", "-v":
             print("zeus \(zeusVersion)")
         case "help", "--help", "-h":
@@ -80,12 +82,32 @@ struct ZeusCLI {
         return homeApp
     }
 
+    private static func resolveStableMCPBundlePath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let fm = FileManager.default
+        if let configured = environment["ZEUS_APP_BUNDLE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !configured.isEmpty {
+            return configured
+        }
+        let homeApp = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Zeus.app").path
+        let resolvedApp = resolveInstalledBundlePath(environment: environment)
+        if fm.fileExists(atPath: homeApp) {
+            let homeReal = URL(fileURLWithPath: homeApp).resolvingSymlinksInPath().path
+            let targetReal = URL(fileURLWithPath: resolvedApp).resolvingSymlinksInPath().path
+            if homeReal == targetReal {
+                return homeApp
+            }
+        }
+        return resolvedApp
+    }
+
     private static var defaultInstalledGUIBinary: String {
         "\(resolveInstalledBundlePath())/Contents/MacOS/Zeus"
     }
 
     private static var defaultInstalledCLIBinary: String {
-        "\(resolveInstalledBundlePath())/Contents/Helpers/zeus"
+        "\(resolveStableMCPBundlePath())/Contents/Helpers/zeus"
     }
 
     private static func runDoctor(args: [String]) async {
@@ -617,6 +639,86 @@ struct ZeusCLI {
         }
     }
 
+    private static func printUpdateJSON(_ object: [String: Any]) {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ),
+           let json = String(data: data, encoding: .utf8) {
+            print(json)
+        } else {
+            print("{\"ok\":false}")
+        }
+    }
+
+    private static func runUpdate(args: [String]) async {
+        let shouldInstall = args.contains("--install")
+        let jsonOutput = hasFlag("--json", in: args)
+        let updater = ZeusUpdater()
+        do {
+            let status = try await updater.checkForUpdate(currentVersion: zeusVersion)
+            switch status {
+            case let .upToDate(current, latest):
+                if jsonOutput {
+                    printUpdateJSON([
+                        "ok": true,
+                        "status": "up_to_date",
+                        "currentVersion": current,
+                        "latestVersion": latest,
+                    ])
+                } else {
+                    print("✓ Zeus v\(current) is up to date (latest release: v\(latest)).")
+                }
+            case let .updateAvailable(info):
+                if shouldInstall {
+                    let targetURL = URL(fileURLWithPath: resolveInstalledBundlePath())
+                    let installedURL = try await updater.downloadVerifyAndInstall(info, targetBundleURL: targetURL)
+                    if jsonOutput {
+                        printUpdateJSON([
+                            "ok": true,
+                            "status": "installed",
+                            "currentVersion": zeusVersion,
+                            "installedVersion": info.version,
+                            "bundlePath": installedURL.path,
+                        ])
+                    } else {
+                        print("✓ Verified (SHA-256 + TeamID \(updater.expectedTeamIdentifier) + Gatekeeper) and installed Zeus v\(info.version) at \(installedURL.path)")
+                    }
+                } else if jsonOutput {
+                    printUpdateJSON([
+                        "ok": true,
+                        "status": "update_available",
+                        "currentVersion": zeusVersion,
+                        "latestVersion": info.version,
+                        "releaseURL": info.releaseURL.absoluteString,
+                    ])
+                } else {
+                    print("⚡ Update available: Zeus v\(info.version) (current: v\(zeusVersion)) — \(info.releaseURL.absoluteString)")
+                    print("Run `zeus update --install` or open Control Center → Software Updates to install.")
+                }
+            default:
+                if jsonOutput {
+                    printUpdateJSON([
+                        "ok": true,
+                        "status": status.summaryText,
+                    ])
+                } else {
+                    print(status.summaryText)
+                }
+            }
+        } catch {
+            if jsonOutput {
+                printUpdateJSON([
+                    "ok": false,
+                    "error": error.localizedDescription,
+                ])
+            } else {
+                fputs("Update failed: \(error.localizedDescription)\n", stderr)
+            }
+            exit(1)
+        }
+    }
+
     private static func runMemory(args: [String]) {
         let store = SelfLearningStore()
         let action = args.first(where: { !$0.hasPrefix("--") }) ?? "stats"
@@ -944,6 +1046,7 @@ struct ZeusCLI {
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
           zeus eval [--live] [--audio-hw] [--local-grounder] [--provider <p>] [--model <m>] [--json]
           zeus models [--provider <p>] [--all]
+          zeus update [--check] [--install] [--json]
           zeus version
         """)
     }

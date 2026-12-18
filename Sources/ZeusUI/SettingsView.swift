@@ -439,6 +439,55 @@ public struct SettingsView: View {
                 hotkeyRow(keys: "Esc × 2", title: "Instant Emergency Stop", detail: "Immediately halts active automation and releases control")
                 hotkeyRow(keys: "Esc", title: "Clear On-Screen Drawings", detail: "Clears active Skydive annotations when idle")
             }
+
+            settingsCard(title: "Software Updates", subtitle: "Downloads signed, SHA-256 checksummed, and Apple-notarized releases from GitHub.") {
+                Toggle(isOn: $controller.config.autoCheckUpdates) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Automatically Check for Updates on Launch")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Verifies Developer ID TeamIdentifier (\(ZeusUpdater.defaultExpectedTeamIdentifier)) and Gatekeeper before installing.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoCheckUpdates) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Text(controller.updateStatus.summaryText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .lineLimit(2)
+
+                    Spacer()
+
+                    Button("Check Now") {
+                        Task { await controller.checkForUpdates(userInitiated: true) }
+                    }
+                    .controlSize(.small)
+                    .disabled({
+                        switch controller.updateStatus {
+                        case .checking, .downloading, .verifying, .installing:
+                            return true
+                        default:
+                            return false
+                        }
+                    }())
+
+                    if case let .updateAvailable(info) = controller.updateStatus {
+                        Button("Install v\(info.version)") {
+                            Task { await controller.installAvailableUpdate() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else if case let .installedReadyToRelaunch(_, bundlePath) = controller.updateStatus {
+                        Button("Relaunch Zeus") {
+                            controller.relaunchApp(bundlePath: bundlePath)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
         }
     }
 

@@ -36,6 +36,10 @@ struct MCPProtocolTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: audit,
             learningStore: memory,
+            overlayIPC: OverlayIPCClient(
+                directory: tempDir.appendingPathComponent("overlay-ipc"),
+                notificationName: Notification.Name("dev.danslab.zeus.mcp-test.\(UUID().uuidString)")
+            ),
             dryRunByDefault: true
         )
 
