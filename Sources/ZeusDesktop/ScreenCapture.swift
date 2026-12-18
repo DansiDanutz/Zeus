@@ -37,6 +37,9 @@ public struct CapturedFrame: @unchecked Sendable {
     public let cgImage: CGImage?
     public let thumbnail16x16: [UInt8]
     public let excludedAppCount: Int
+    public let epoch: UInt64
+    public let encodeMs: Double
+    public let diffMs: Double
 
     public init(
         geometry: DisplayGeometry,
@@ -44,7 +47,10 @@ public struct CapturedFrame: @unchecked Sendable {
         mimeType: String,
         cgImage: CGImage?,
         thumbnail16x16: [UInt8],
-        excludedAppCount: Int = 0
+        excludedAppCount: Int = 0,
+        epoch: UInt64 = 0,
+        encodeMs: Double = 0,
+        diffMs: Double = 0
     ) {
         self.geometry = geometry
         self.imageData = imageData
@@ -52,6 +58,9 @@ public struct CapturedFrame: @unchecked Sendable {
         self.cgImage = cgImage
         self.thumbnail16x16 = thumbnail16x16
         self.excludedAppCount = excludedAppCount
+        self.epoch = epoch
+        self.encodeMs = max(0, encodeMs)
+        self.diffMs = max(0, diffMs)
     }
 
     /// Mean normalized pixel difference in [0.0, 1.0] against another frame thumbnail.
@@ -73,11 +82,30 @@ public protocol ScreenCapturing: Sendable {
     func invalidateCachedFrame() async
     /// Clears any lingering sample barrier at the start of an independent session.
     func clearFrameBarrier() async
+    /// Returns the monotonically increasing sample epoch of the live stream (0 if non-streaming).
+    func currentFrameEpoch() async -> UInt64
+    /// Waits reactively on the live event clock until a changed UI settles or `maxWaitMs` expires,
+    /// then lazily encodes the chosen frame.
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String]
+    ) async throws -> CapturedFrame
 }
 
 public extension ScreenCapturing {
     func invalidateCachedFrame() async {}
     func clearFrameBarrier() async {}
+    func currentFrameEpoch() async -> UInt64 { 0 }
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String]
+    ) async throws -> CapturedFrame {
+        try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+    }
 }
 
 public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable {
@@ -214,19 +242,14 @@ public actor LiveScreenStream: ScreenCapturing {
         public let lastErrorDescription: String?
     }
 
-    private struct BufferedSample: @unchecked Sendable {
-        let id: UInt64
-        let cgImage: CGImage
-        let baseGeometry: DisplayGeometry
-        let excludedAppCount: Int
-    }
-
     private final class StreamOutputRelay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
         private struct RelayState: Sendable {
-            var buffer: FrameRingBuffer<BufferedSample>
+            var buffer: FrameRingBuffer<RawFrameSample>
             var nextSampleID: UInt64 = 1
             var totalReceived: UInt64 = 0
             var lastErrorDescription: String?
+            var lastDiffMs: Double = 0
+            var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         }
 
         private let stateLock: OSAllocatedUnfairLock<RelayState>
@@ -235,7 +258,7 @@ public actor LiveScreenStream: ScreenCapturing {
 
         init(ringCapacity: Int, baseGeometry: DisplayGeometry, excludedAppCount: Int) {
             self.stateLock = OSAllocatedUnfairLock(
-                initialState: RelayState(buffer: FrameRingBuffer<BufferedSample>(capacity: ringCapacity))
+                initialState: RelayState(buffer: FrameRingBuffer<RawFrameSample>(capacity: ringCapacity))
             )
             self.baseGeometry = baseGeometry
             self.excludedAppCount = excludedAppCount
@@ -266,31 +289,111 @@ public actor LiveScreenStream: ScreenCapturing {
                 return
             }
 
+            // Compute fast 160x100 luma fingerprint directly without JPEG encoding inside callback.
+            let diffStart = ContinuousClock.now
+            let luma = FrameLumaFingerprint.compute(from: cgImage)
             let geom = baseGeometry
             let excluded = excludedAppCount
-            stateLock.withLock { state in
-                let sample = BufferedSample(
-                    id: state.nextSampleID,
+
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
+                let delta: Double
+                if let prev = state.buffer.latest {
+                    delta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(prev.luma, luma)
+                } else {
+                    delta = 1.0
+                }
+                let diffMs = diffStart.elapsedMilliseconds
+                let sample = RawFrameSample(
+                    epoch: state.nextSampleID,
+                    timestamp: .now,
                     cgImage: cgImage,
                     baseGeometry: geom,
+                    luma: luma,
+                    deltaFromPrevious: delta,
                     excludedAppCount: excluded
                 )
-                state.nextSampleID += 1
-                state.totalReceived += 1
+                state.nextSampleID &+= 1
+                state.totalReceived &+= 1
+                state.lastDiffMs = diffMs
                 state.buffer.append(sample)
                 state.lastErrorDescription = nil
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
             }
         }
 
         func stream(_ stream: SCStream, didStopWithError error: any Error) {
             let desc = error.localizedDescription
-            stateLock.withLock { state in
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
                 state.lastErrorDescription = desc
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
             }
         }
 
-        func latestSample() -> BufferedSample? {
+        func latestSample() -> RawFrameSample? {
             stateLock.withLock { $0.buffer.latest }
+        }
+
+        func currentEpoch() -> UInt64 {
+            stateLock.withLock { state in
+                state.nextSampleID > 1 ? (state.nextSampleID - 1) : 0
+            }
+        }
+
+        func lastDiffMs() -> Double {
+            stateLock.withLock { $0.lastDiffMs }
+        }
+
+        func samples(afterEpoch epoch: UInt64) -> [RawFrameSample] {
+            stateLock.withLock { state in
+                state.buffer.allElements().filter { $0.epoch > epoch }
+            }
+        }
+
+        func waitForSampleSignal(afterEpoch knownEpoch: UInt64, timeoutMs: Int) async {
+            let alreadyReady = stateLock.withLock { state in
+                state.lastErrorDescription != nil || (state.nextSampleID - 1) > knownEpoch
+            }
+            if alreadyReady { return }
+
+            let token = UUID()
+            let timeoutTask = Task {
+                try? await Task.sleep(for: .milliseconds(max(1, timeoutMs)))
+                self.cancelWaiter(token: token)
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let resumeNow = stateLock.withLock { state -> Bool in
+                        if state.lastErrorDescription != nil || (state.nextSampleID - 1) > knownEpoch || Task.isCancelled {
+                            return true
+                        }
+                        state.waiters[token] = continuation
+                        return false
+                    }
+                    if resumeNow {
+                        continuation.resume()
+                    }
+                }
+            } onCancel: {
+                self.cancelWaiter(token: token)
+            }
+            timeoutTask.cancel()
+        }
+
+        func cancelWaiter(token: UUID) {
+            let cont = stateLock.withLock { state in
+                state.waiters.removeValue(forKey: token)
+            }
+            cont?.resume()
         }
 
         func snapshotStatus(isRunning: Bool) -> StreamStatus {
@@ -309,9 +412,15 @@ public actor LiveScreenStream: ScreenCapturing {
         }
 
         func clear() {
-            stateLock.withLock { state in
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
                 state.buffer.removeAll()
                 state.lastErrorDescription = nil
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
             }
         }
     }
@@ -328,7 +437,7 @@ public actor LiveScreenStream: ScreenCapturing {
     private var cachedFrame: CapturedFrame?
 
     public init(
-        ringCapacity: Int = 4,
+        ringCapacity: Int = 16,
         fallbackDriver: ScreenCaptureKitDriver = ScreenCaptureKitDriver()
     ) {
         self.ringCapacity = max(1, ringCapacity)
@@ -367,7 +476,7 @@ public actor LiveScreenStream: ScreenCapturing {
         displayID: UInt32? = nil,
         maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
-        frameRate: Int = 10,
+        frameRate: Int = 20,
         compressionQuality: Double = 0.72
     ) async throws {
         await stop()
@@ -428,42 +537,42 @@ public actor LiveScreenStream: ScreenCapturing {
         self.cachedFrame = nil
     }
 
+    public func currentFrameEpoch() async -> UInt64 {
+        relay?.currentEpoch() ?? 0
+    }
+
     public func latestFrame() async throws -> CapturedFrame {
         if let activeRelay = relay, stream != nil {
             if activeRelay.lastError() != nil {
                 await stop()
             } else {
-                // Allow a short window for the initial SCStream frame right after start().
+                // Allow a short reactive wait for the initial SCStream frame right after start().
                 if activeRelay.latestSample() == nil {
-                    for _ in 0..<8 {
-                        try await Task.sleep(for: .milliseconds(15))
-                        if activeRelay.latestSample() != nil || activeRelay.lastError() != nil || stream == nil {
-                            break
-                        }
-                    }
+                    await activeRelay.waitForSampleSignal(afterEpoch: 0, timeoutMs: 140)
                 }
 
                 if activeRelay.lastError() != nil {
                     await stop()
                 } else {
-                    // Never return a stale pre-action frame from before the latest UI mutation.
-                    if let seenID = cachedSampleID {
-                        for _ in 0..<6 {
-                            if let current = activeRelay.latestSample(), current.id != seenID {
-                                break
-                            }
-                            try await Task.sleep(for: .milliseconds(20))
-                        }
+                    // Respect any post-action barrier reactively, then return the latest healthy stream frame
+                    // (even if desktop pixels were idle) instead of falling back to slow cold screenshot capture.
+                    if let seenID = cachedSampleID, activeRelay.currentEpoch() <= seenID {
+                        await activeRelay.waitForSampleSignal(afterEpoch: seenID, timeoutMs: 80)
                     }
 
-                    if let sample = activeRelay.latestSample(), sample.id != cachedSampleID {
+                    if let sample = activeRelay.latestSample() {
+                        if let cached = cachedFrame, sample.epoch == cachedSampleID {
+                            return cached
+                        }
                         let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
                             from: sample.cgImage,
                             baseGeometry: sample.baseGeometry,
                             excludedAppCount: sample.excludedAppCount,
-                            compressionQuality: activeConfiguration.compressionQuality
+                            compressionQuality: activeConfiguration.compressionQuality,
+                            epoch: sample.epoch,
+                            diffMs: activeRelay.lastDiffMs()
                         )
-                        cachedSampleID = sample.id
+                        cachedSampleID = sample.epoch
                         cachedFrame = frame
                         return frame
                     }
@@ -478,12 +587,83 @@ public actor LiveScreenStream: ScreenCapturing {
         )
     }
 
+    public func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String]
+    ) async throws -> CapturedFrame {
+        guard stream != nil,
+              let activeRelay = relay,
+              activeRelay.lastError() == nil,
+              activeConfiguration.maxDimension == maxDimension,
+              Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) else {
+            return try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+        }
+
+        let start = ContinuousClock.now
+        let baselineSample = activeRelay.latestSample()
+        var evaluator = FrameSettleEvaluator(
+            postActionEpoch: afterEpoch,
+            baselineLuma: baselineSample?.luma,
+            hardDeadlineMs: max(20, maxWaitMs)
+        )
+        var lastEvaluatedEpoch = afterEpoch
+        var chosenSample: RawFrameSample?
+
+        while chosenSample == nil && !Task.isCancelled {
+            let newSamples = activeRelay.samples(afterEpoch: lastEvaluatedEpoch)
+            for sample in newSamples {
+                lastEvaluatedEpoch = max(lastEvaluatedEpoch, sample.epoch)
+                switch evaluator.ingest(sample, now: sample.timestamp, startedAt: start) {
+                case .waitingForChange, .animating:
+                    continue
+                case let .settled(settledSample):
+                    chosenSample = settledSample
+                case let .timedOut(latestSample):
+                    chosenSample = latestSample
+                }
+                if chosenSample != nil { break }
+            }
+            if chosenSample != nil { break }
+
+            let remainingMs = Double(max(20, maxWaitMs)) - start.elapsedMilliseconds
+            if remainingMs <= 1.0 {
+                chosenSample = evaluator.latestAfterEpoch ?? activeRelay.latestSample()
+                break
+            }
+            await activeRelay.waitForSampleSignal(
+                afterEpoch: lastEvaluatedEpoch,
+                timeoutMs: max(5, Int(remainingMs.rounded(.up)))
+            )
+            if activeRelay.lastError() != nil {
+                break
+            }
+        }
+
+        if let sample = chosenSample ?? evaluator.latestAfterEpoch ?? activeRelay.latestSample(),
+           activeRelay.lastError() == nil {
+            let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
+                from: sample.cgImage,
+                baseGeometry: sample.baseGeometry,
+                excludedAppCount: sample.excludedAppCount,
+                compressionQuality: activeConfiguration.compressionQuality,
+                epoch: sample.epoch,
+                diffMs: activeRelay.lastDiffMs()
+            )
+            cachedSampleID = sample.epoch
+            cachedFrame = frame
+            return frame
+        }
+
+        return try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+    }
+
     /// Establishes a frame barrier after an action. The next capture waits for a
-    /// sample newer than the latest one visible now; if SCStream does not deliver
-    /// one (an idle screen), `latestFrame()` falls back to a fresh screenshot.
+    /// sample newer than the latest one visible now before re-using the healthy stream.
     public func invalidateCachedFrame() async {
         cachedFrame = nil
-        cachedSampleID = relay?.latestSample()?.id
+        cachedSampleID = relay?.currentEpoch()
     }
 
     public func clearFrameBarrier() async {
@@ -635,19 +815,26 @@ private enum ScreenCaptureTargetBuilder {
         from cgImage: CGImage,
         baseGeometry: DisplayGeometry,
         excludedAppCount: Int,
-        compressionQuality: Double
+        compressionQuality: Double,
+        epoch: UInt64 = 0,
+        diffMs: Double = 0
     ) throws -> CapturedFrame {
+        let encStart = ContinuousClock.now
         let jpegData = try ScreenCaptureUtilities.encodeJPEG(
             cgImage,
             compressionQuality: compressionQuality
         )
+        let encodeMs = encStart.elapsedMilliseconds
         return CapturedFrame(
             geometry: baseGeometry.withImageSize(width: cgImage.width, height: cgImage.height),
             imageData: jpegData,
             mimeType: "image/jpeg",
             cgImage: cgImage,
             thumbnail16x16: ScreenCaptureUtilities.computeThumbnail16x16(from: cgImage),
-            excludedAppCount: excludedAppCount
+            excludedAppCount: excludedAppCount,
+            epoch: epoch,
+            encodeMs: encodeMs,
+            diffMs: diffMs
         )
     }
 }

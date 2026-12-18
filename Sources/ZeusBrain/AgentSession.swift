@@ -49,6 +49,7 @@ public actor AgentSession {
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let conversationContext: [ConversationTurn]
+    private let initialPrefetchedFrame: CapturedFrame?
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -81,7 +82,8 @@ public actor AgentSession {
         learningStore: SelfLearningStore? = nil,
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
-        conversationContext: [ConversationTurn] = []
+        conversationContext: [ConversationTurn] = [],
+        prefetchedFrame: CapturedFrame? = nil
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -100,6 +102,7 @@ public actor AgentSession {
         self.backgroundPressProvider = backgroundPressProvider
         self.appExistsProvider = appExistsProvider
         self.conversationContext = conversationContext
+        self.initialPrefetchedFrame = prefetchedFrame
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -328,6 +331,7 @@ public actor AgentSession {
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
         var appendOnlyTurns: [AppendOnlyTurn] = []
+        var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         await capturer.clearFrameBarrier()
 
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
@@ -458,26 +462,38 @@ public actor AgentSession {
             let stepStart = ContinuousClock.now
             let captureStart = ContinuousClock.now
             let frame: CapturedFrame
-            do {
-                frame = try await capturer.capture(
-                    maxDimension: 1280,
-                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
-                )
-            } catch {
-                transcript.append(TranscriptStep(
-                    step: step,
-                    actionSummary: "capture failed: \(error.localizedDescription)",
-                    risk: RiskLevel.low.rawValue,
-                    verdict: "failed",
-                    frameChanged: false,
-                    latencyMs: elapsedMs(since: stepStart)
-                ))
-                eventContinuation.yield(.failed(error: error.localizedDescription))
-                return .failure(error)
+            let captureMs: Double
+            if let prefetched = prefetchedNextFrame {
+                prefetchedNextFrame = nil
+                frame = prefetched
+                captureMs = 0
+            } else {
+                do {
+                    frame = try await capturer.capture(
+                        maxDimension: 1280,
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                    )
+                } catch {
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: "capture failed: \(error.localizedDescription)",
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "failed",
+                        frameChanged: false,
+                        latencyMs: elapsedMs(since: stepStart)
+                    ))
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+                captureMs = captureStart.elapsedMilliseconds
             }
-            frameEpochCounter &+= 1
-            let frameEpoch = frameEpochCounter
-            let captureMs = captureStart.elapsedMilliseconds
+            let frameEpoch: UInt64
+            if frame.epoch > 0 {
+                frameEpoch = frame.epoch
+            } else {
+                frameEpochCounter &+= 1
+                frameEpoch = frameEpochCounter
+            }
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
@@ -639,7 +655,8 @@ public actor AgentSession {
                     step: step,
                     frameEpoch: frameEpoch,
                     captureMs: captureMs,
-                    diffMs: diffMs,
+                    diffMs: max(diffMs, frame.diffMs),
+                    encodeMs: frame.encodeMs,
                     requestBuildMs: requestBuildMs,
                     ttftMs: streamMeta.ttftMs ?? stepTTFTMs,
                     firstActionMs: firstActionMs,
@@ -886,6 +903,8 @@ public actor AgentSession {
             var actionIndex = -1
             var openedAppInTurn = false
             var sentInputInTurn = false
+            var nonMoveMutatingInStep = false
+            var postMutatingEpoch: UInt64 = 0
             while true {
                 let action: DesktopAction
                 if actionIndex + 1 < queuedActions.count {
@@ -1309,6 +1328,10 @@ public actor AgentSession {
 
                 if action.isMutating && !skippedRedundantExecution {
                     await capturer.invalidateCachedFrame()
+                    let streamEpoch = await capturer.currentFrameEpoch()
+                    if streamEpoch > postMutatingEpoch {
+                        postMutatingEpoch = streamEpoch
+                    }
                 }
 
                 let duration = elapsedMs(since: stepStart)
@@ -1338,8 +1361,13 @@ public actor AgentSession {
                 if action.isMutating && !skippedRedundantExecution {
                     sentInputInTurn = true
                     switch action {
-                    case .openApp, .openURL: openedAppInTurn = true
-                    default: break
+                    case .openApp, .openURL:
+                        openedAppInTurn = true
+                        nonMoveMutatingInStep = true
+                    case .move:
+                        break
+                    default:
+                        nonMoveMutatingInStep = true
                     }
                     lastExecutedMutatingAction = ExecutedMutatingRecord(
                         action: action,
@@ -1427,12 +1455,31 @@ public actor AgentSession {
                 eventContinuation.yield(.askedUser(question: question))
                 return .success(question)
             }
-            let settleStart = ContinuousClock.now
-            let settleMs = typedTextInStep
-                ? max(config.speedProfile.stepSettleMilliseconds, 140)
-                : config.speedProfile.stepSettleMilliseconds
-            try? await Task.sleep(for: .milliseconds(settleMs))
-            let settledChangeMs = settleStart.elapsedMilliseconds
+            let settledChangeMs: Double
+            let maxStepCount = max(1, config.maxSteps)
+            if step < maxStepCount {
+                let settleStart = ContinuousClock.now
+                if sentInputInTurn && postMutatingEpoch > 0 {
+                    let movedOnlyInStep = !nonMoveMutatingInStep
+                    let adaptiveMaxWaitMs: Int = openedAppInTurn
+                        ? 400
+                        : (typedTextInStep ? 180 : (movedOnlyInStep ? 80 : 250))
+                    prefetchedNextFrame = try? await capturer.waitForSettledFrame(
+                        afterEpoch: postMutatingEpoch,
+                        maxWaitMs: adaptiveMaxWaitMs,
+                        maxDimension: 1280,
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                    )
+                } else {
+                    let settleMs = typedTextInStep
+                        ? max(config.speedProfile.stepSettleMilliseconds, 140)
+                        : config.speedProfile.stepSettleMilliseconds
+                    try? await Task.sleep(for: .milliseconds(settleMs))
+                }
+                settledChangeMs = settleStart.elapsedMilliseconds
+            } else {
+                settledChangeMs = 0
+            }
             if config.deepSeekFastMode,
                !isContextualFastPath,
                !planInvalidated,

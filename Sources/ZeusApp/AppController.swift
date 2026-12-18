@@ -101,7 +101,7 @@ public final class AppController: ObservableObject {
     private let voiceSpeaker = VoiceSpeaker()
     private let liveSpeechRecognizer = LiveSpeechRecognizer()
     private let soundCues = ZeusSoundCues()
-    private let liveScreenStream = LiveScreenStream(ringCapacity: 4)
+    private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
 
     private var activeSession: AgentSession?

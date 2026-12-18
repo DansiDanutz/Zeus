@@ -1,0 +1,227 @@
+import Accelerate
+import CoreGraphics
+import Foundation
+import ZeusCore
+
+/// Ultra-fast 160x100 8-bit grayscale perceptual fingerprint for ScreenCaptureKit ring buffers.
+/// Designed so full frame delta comparisons execute in well under 0.5 ms without encoding JPEG.
+public enum FrameLumaFingerprint {
+    public static let width: Int = 160
+    public static let height: Int = 100
+    public static let byteCount: Int = 16_000
+
+    public static func compute(from image: CGImage) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: byteCount)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        pixels.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  ) else {
+                return
+            }
+            ctx.interpolationQuality = .none
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return pixels
+    }
+
+    /// Computes normalized mean absolute luma difference in [0.0, 1.0] using hardware Accelerate/vDSP.
+    public static func normalizedMeanAbsoluteDifference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        let count = min(a.count, b.count)
+        guard count > 0 else { return 1.0 }
+        let chunkSize = 4_096
+        let allocCount = min(count, chunkSize)
+        var fa = [Float](repeating: 0, count: allocCount)
+        var fb = [Float](repeating: 0, count: allocCount)
+        var diff = [Float](repeating: 0, count: allocCount)
+        var totalAbs: Float = 0
+
+        a.withUnsafeBufferPointer { lhs in
+            b.withUnsafeBufferPointer { rhs in
+                guard let lhsBase = lhs.baseAddress, let rhsBase = rhs.baseAddress else { return }
+                var offset = 0
+                while offset < count {
+                    let n = min(chunkSize, count - offset)
+                    let len = vDSP_Length(n)
+                    vDSP_vfltu8(lhsBase + offset, 1, &fa, 1, len)
+                    vDSP_vfltu8(rhsBase + offset, 1, &fb, 1, len)
+                    vDSP_vsub(&fb, 1, &fa, 1, &diff, 1, len)
+                    vDSP_vabs(&diff, 1, &fa, 1, len)
+                    var chunkSum: Float = 0
+                    vDSP_sve(&fa, 1, &chunkSum, len)
+                    totalAbs += chunkSum
+                    offset += n
+                }
+            }
+        }
+        return Double(totalAbs) / (Double(count) * 255.0)
+    }
+}
+
+/// Raw uncompressed desktop sample buffered at up to 20 fps with zero eager JPEG compression.
+public struct RawFrameSample: @unchecked Sendable {
+    public let epoch: UInt64
+    public let timestamp: ContinuousClock.Instant
+    public let cgImage: CGImage
+    public let baseGeometry: DisplayGeometry
+    public let luma: [UInt8]
+    public let deltaFromPrevious: Double
+    public let excludedAppCount: Int
+
+    public init(
+        epoch: UInt64,
+        timestamp: ContinuousClock.Instant = .now,
+        cgImage: CGImage,
+        baseGeometry: DisplayGeometry,
+        luma: [UInt8]? = nil,
+        deltaFromPrevious: Double = 0,
+        excludedAppCount: Int = 0
+    ) {
+        self.epoch = epoch
+        self.timestamp = timestamp
+        self.cgImage = cgImage
+        self.baseGeometry = baseGeometry
+        self.luma = luma ?? FrameLumaFingerprint.compute(from: cgImage)
+        self.deltaFromPrevious = max(0, deltaFromPrevious)
+        self.excludedAppCount = max(0, excludedAppCount)
+    }
+}
+
+public enum FrameSettleOutcome: @unchecked Sendable {
+    case waitingForChange
+    case animating(latest: RawFrameSample)
+    case settled(RawFrameSample)
+    case timedOut(RawFrameSample?)
+}
+
+/// Adaptive UI-settle state machine that replaces static `Task.sleep` delays with an
+/// event-clock watcher keyed by post-action display epochs.
+public struct FrameSettleEvaluator: Sendable {
+    public let postActionEpoch: UInt64
+    public let changeThreshold: Double
+    public let settleThreshold: Double
+    public let quietFramesRequired: Int
+    public let hardDeadlineMs: Int
+
+    public private(set) var sawChange: Bool = false
+    public private(set) var consecutiveQuietFrames: Int = 0
+    public private(set) var latestAfterEpoch: RawFrameSample?
+    public private(set) var baselineLuma: [UInt8]?
+
+    public init(
+        postActionEpoch: UInt64,
+        baselineLuma: [UInt8]? = nil,
+        changeThreshold: Double = 0.008,
+        settleThreshold: Double = 0.004,
+        quietFramesRequired: Int = 2,
+        hardDeadlineMs: Int = 250
+    ) {
+        self.postActionEpoch = postActionEpoch
+        self.baselineLuma = baselineLuma
+        self.changeThreshold = max(0.0005, changeThreshold)
+        self.settleThreshold = max(0.0002, settleThreshold)
+        self.quietFramesRequired = max(1, quietFramesRequired)
+        self.hardDeadlineMs = max(20, hardDeadlineMs)
+    }
+
+    public mutating func ingest(
+        _ sample: RawFrameSample,
+        now: ContinuousClock.Instant = .now,
+        startedAt: ContinuousClock.Instant
+    ) -> FrameSettleOutcome {
+        let elapsed = startedAt.duration(to: now)
+        let elapsedMs = Double(elapsed.components.seconds) * 1000.0 +
+            Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+
+        // Strict epoch barrier: never let pre-action samples satisfy post-action observation.
+        guard sample.epoch > postActionEpoch else {
+            if elapsedMs >= Double(hardDeadlineMs) {
+                return .timedOut(latestAfterEpoch)
+            }
+            if let latest = latestAfterEpoch, sawChange {
+                return .animating(latest: latest)
+            }
+            return .waitingForChange
+        }
+
+        let referenceLuma = latestAfterEpoch?.luma ?? baselineLuma
+        let stepDelta: Double
+        if let referenceLuma {
+            stepDelta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(sample.luma, referenceLuma)
+        } else {
+            stepDelta = sample.deltaFromPrevious
+        }
+
+        if !sawChange {
+            latestAfterEpoch = sample
+            if stepDelta >= changeThreshold {
+                sawChange = true
+                consecutiveQuietFrames = 0
+                if elapsedMs >= Double(hardDeadlineMs) {
+                    return .timedOut(sample)
+                }
+                return .animating(latest: sample)
+            }
+            if elapsedMs >= Double(hardDeadlineMs) {
+                return .timedOut(sample)
+            }
+            return .waitingForChange
+        }
+
+        latestAfterEpoch = sample
+        if stepDelta <= settleThreshold {
+            consecutiveQuietFrames += 1
+            if consecutiveQuietFrames >= quietFramesRequired {
+                return .settled(sample)
+            }
+        } else {
+            consecutiveQuietFrames = 0
+        }
+
+        if elapsedMs >= Double(hardDeadlineMs) {
+            return .timedOut(sample)
+        }
+        return .animating(latest: sample)
+    }
+}
+
+public enum FrameSettleUtilities {
+    /// Picks 2–4 distinct keyframes from a buffered animation span without duplicating identical frames.
+    public static func selectDistinctKeyframes(
+        from samples: [RawFrameSample],
+        maxCount: Int = 4,
+        minDelta: Double = 0.008
+    ) -> [RawFrameSample] {
+        guard !samples.isEmpty else { return [] }
+        let limit = max(1, min(4, maxCount))
+        guard samples.count > 1 else { return [samples[0]] }
+
+        var selected: [RawFrameSample] = [samples[0]]
+        for sample in samples.dropFirst().dropLast() {
+            if selected.count >= limit - 1 {
+                break
+            }
+            if let last = selected.last,
+               FrameLumaFingerprint.normalizedMeanAbsoluteDifference(last.luma, sample.luma) >= minDelta {
+                selected.append(sample)
+            }
+        }
+
+        if let tail = samples.last,
+           tail.epoch != selected.last?.epoch {
+            if selected.count >= limit {
+                selected[limit - 1] = tail
+            } else {
+                selected.append(tail)
+            }
+        }
+        return selected
+    }
+}

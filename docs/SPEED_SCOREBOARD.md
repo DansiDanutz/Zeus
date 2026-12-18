@@ -11,6 +11,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P0** *(baseline on `4a13123`)* | `1920px`, `grid=true`, `URLSession.shared`, `detail="high"`, stateless | 0.7 ms / 1.3 ms | 222.5 ms | 1208 ms / 2811 ms | 1554 ms / 3127 ms | 1630 ms / 3205 ms | 2092 in (39% cached) | **12%** (256 / 2189) |
 | **P1** *(Fast Actor + Warm H2)* | `1280px q=0.72`, `grid=false`, `WarmHTTPTransport`, `detail="auto"`, `max_tokens=512`, compact prompt | 0.7 ms / 1.0 ms | **2.4 ms** | **877 ms / 1240 ms** | **991 ms / 1354 ms** | **1070 ms / 1432 ms** | **1330 in** (79% single-turn cached) | **9%** (128 / 1427) |
 | **P2** *(Append-Only KV-Cache)* | Append-only multimodal prefix (`≤3` prior + `1` current), single-encode reuse, Anthropic `ephemeral` | 0.7 ms / 0.9 ms | **2.2 ms** | **838 ms / 1587 ms** | **953 ms / 1687 ms** | **1029 ms / 1764 ms** | **1330 in** (84% single-turn cached) | **75%** (3456 / 4610) |
+| **P3** *(20fps Ring + Event Clock)* | `160x100` vDSP luma diff (`0.0041ms`), lazy JPEG (`2.2ms`), reactive settle & `prefetchedNextFrame` | 0.7 ms / 0.9 ms | **2.3 ms** (`0ms` prefetch) | **747 ms / 2643 ms** | **869 ms / 2762 ms** (multi step2: **867ms**) | **896 ms / 2787 ms** (multi step2: **982ms**) | **1448 in** (81% single-turn cached) | **76%** (3840 / 5082) |
 
 ---
 
@@ -96,3 +97,34 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
   - `step 3`: `ttft=1086ms | first=1387ms | settle=52ms | total=1469ms | in=3534 cached=2432 (69%) out=5`
   - `step 4`: `ttft=1318ms | first=1634ms | settle=0ms | total=1634ms | in=4610 cached=3456 (75%) out=23`
 - **Observed Result**: Turn-4 KV-cache hit jumped from **9% → 75%** (`+66 pp`), hitting the P2 stretch gate cleanly. Steps 2–4 still carry `~300ms` capture/barrier gap (`LiveScreenStream.invalidateCachedFrame` sleeps 120ms + 100ms cold SCK fallback = `212.9ms` p50), targeted directly in **P3**.
+
+---
+
+## Phase P3 — Local Event Clock, 20 fps Raw Ring & Lazy JPEG Encoding
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Model / Config**: `deepseek/deepseek-flash`, `LiveScreenStream (ring=16, 20fps RawFrameSample)`, Accelerate/vDSP `160x100` luma diff, reactive continuation waiters, `FrameSettleEvaluator`, lazy JPEG (`q=0.72`)
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
+  - `ActionParser` flat-point (2,000 parses): `6.82 ms`
+  - `ScreenCaptureKit` cold (`1280x540`, `145.5 KB`): `184.31 ms`
+  - `LiveScreenStream` warm post-barrier (`5` samples): **`p50=89.6 ms | p95=90.3 ms`** (`-58%` vs P2's `212.9 ms`)
+  - `FrameLumaFingerprint 160x100 diff` (Accelerate/vDSP): **`0.0041 ms/diff`** (gate `< 0.5 ms`)
+  - `Lazy JPEG encode (q=0.72)`: **`2.36 ms`**
+  - `Apple Vision OCR` (`5` tokens): `57.20 ms`
+- **Fast-Path Router (`10` trials)**: `first_action p50=0.7 ms | p95=0.9 ms`
+- **Live Cold Turn**:
+  - `capture=2.4ms | reqBuild=0.1ms | ttft=1140ms | first_action=1359ms | safety=0.2ms | dispatch=0.0ms | settle=0.0ms | total=1394.3ms`
+  - `tokens`: `in=1452 cached=256 (18%) out=5`
+- **Live Warm Trials (`10/10 ok`)**:
+  - `ttft`: `p50=747 ms | p95=2643 ms | min=658 | max=3864` (`-38%` p50 vs P0)
+  - `first_action`: `p50=869 ms | p95=2762 ms | min=786 | max=3936` (`-44%` p50 vs P0)
+  - `total_step`: **`p50=896 ms | p95=2787 ms | min=811 | max=3962`** (`-45%` p50 vs P0; `< 900 ms` total step!)
+  - `stages p50`: `cap=2.3ms | diff=2.16ms | enc=2.2ms | build=0.0ms | safety=0.15ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: `in=1448 cached=1178 (81%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=1942ms | first=1995ms | settle=87ms | total=2109ms | in=1500 cached=256 (17%) out=5`
+  - `step 2`: `ttft=791ms | first=867ms | settle=90ms | total=982ms | in=2694 cached=1408 (52%) out=5`
+  - `step 3`: `ttft=864ms | first=976ms | settle=87ms | total=1087ms | in=3888 cached=2688 (69%) out=5`
+  - `step 4`: `ttft=1333ms | first=1601ms | settle=0ms | total=1601ms | in=5082 cached=3840 (76%) out=29`
+- **Observed Result**: Multi-turn post-action step 2 dropped from **`1465ms → 867ms` first action** and **`1544ms → 982ms` total step** (`settle=87-90ms`), with **76%** Turn-4 cache reuse.

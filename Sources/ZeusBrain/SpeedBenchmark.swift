@@ -81,6 +81,8 @@ public struct LocalMicrobenchResult: Codable, Sendable {
     public let coldCaptureHeight: Int?
     public let coldCaptureJPEGBytes: Int?
     public let warmStreamCaptureMs: LatencyStats?
+    public let lumaDiff160x100Ms: Double?
+    public let lazyJPEGEncodeMs: Double?
     public let visionOCRMs: Double?
     public let ocrTokenCount: Int?
 }
@@ -195,7 +197,7 @@ public enum SpeedBenchmark {
                 let capturer: ScreenCapturing
                 let stream: LiveScreenStream?
                 if options.useStreamCapture {
-                    let s = LiveScreenStream(ringCapacity: 4)
+                    let s = LiveScreenStream(ringCapacity: 16)
                     do {
                         try await s.start(
                             maxDimension: options.captureDimension,
@@ -382,6 +384,8 @@ public enum SpeedBenchmark {
                 coldCaptureHeight: nil,
                 coldCaptureJPEGBytes: nil,
                 warmStreamCaptureMs: nil,
+                lumaDiff160x100Ms: nil,
+                lazyJPEGEncodeMs: nil,
                 visionOCRMs: nil,
                 ocrTokenCount: nil
             )
@@ -391,6 +395,8 @@ public enum SpeedBenchmark {
         var coldW: Int?
         var coldH: Int?
         var coldBytes: Int?
+        var lumaDiffMs: Double?
+        var lazyEncodeMs: Double?
         var ocrMs: Double?
         var ocrCount: Int?
 
@@ -404,6 +410,22 @@ public enum SpeedBenchmark {
             coldH = frame.geometry.imageHeight
             coldBytes = frame.imageData.count
             if let img = frame.cgImage {
+                let fpA = FrameLumaFingerprint.compute(from: img)
+                let fpB = fpA
+                let diffT0 = ContinuousClock.now
+                var diffAccum = 0.0
+                for _ in 0..<100 {
+                    diffAccum += FrameLumaFingerprint.normalizedMeanAbsoluteDifference(fpA, fpB)
+                }
+                _ = diffAccum
+                lumaDiffMs = diffT0.elapsedMilliseconds / 100.0
+
+                let encT0 = ContinuousClock.now
+                for _ in 0..<10 {
+                    _ = try? ScreenCaptureUtilities.encodeJPEG(img, compressionQuality: 0.72)
+                }
+                lazyEncodeMs = encT0.elapsedMilliseconds / 10.0
+
                 let ocrStart = ContinuousClock.now
                 let items = (try? await VisionOCREngine.recognizeText(in: img, geometry: frame.geometry)) ?? []
                 ocrMs = ocrStart.elapsedMilliseconds
@@ -413,7 +435,7 @@ public enum SpeedBenchmark {
 
         var warmStreamStats: LatencyStats?
         if useStreamCapture {
-            let stream = LiveScreenStream(ringCapacity: 4)
+            let stream = LiveScreenStream(ringCapacity: 16)
             if (try? await stream.start(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)) != nil {
                 try? await Task.sleep(for: .milliseconds(250))
                 var samples: [Double] = []
@@ -438,6 +460,8 @@ public enum SpeedBenchmark {
             coldCaptureHeight: coldH,
             coldCaptureJPEGBytes: coldBytes,
             warmStreamCaptureMs: warmStreamStats,
+            lumaDiff160x100Ms: lumaDiffMs,
+            lazyJPEGEncodeMs: lazyEncodeMs,
             visionOCRMs: ocrMs,
             ocrTokenCount: ocrCount
         )
@@ -543,6 +567,12 @@ public enum SpeedBenchmark {
         if let warmStream = report.localMicrobench.warmStreamCaptureMs, warmStream.count > 0 {
             lines.append(String(format: "  LiveScreenStream warm (%d samples): p50=%.1f ms | p95=%.1f ms",
                                 warmStream.count, warmStream.p50, warmStream.p95))
+        }
+        if let diffMs = report.localMicrobench.lumaDiff160x100Ms {
+            lines.append(String(format: "  FrameLumaFingerprint 160x100 diff: %.4f ms/diff", diffMs))
+        }
+        if let encMs = report.localMicrobench.lazyJPEGEncodeMs {
+            lines.append(String(format: "  Lazy JPEG encode (q=0.72): %.2f ms", encMs))
         }
         if let ocrMs = report.localMicrobench.visionOCRMs {
             lines.append(String(format: "  Apple Vision OCR (%d tokens): %.2f ms",
