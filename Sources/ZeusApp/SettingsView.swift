@@ -367,9 +367,31 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.deepSeekFastMode) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.useStreamingCommands) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Streaming SSE Fast Actions")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Streams model tool calls over SSE and dispatches actions immediately for Skydive-grade responsiveness.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useStreamingCommands) { _, _ in controller.saveConfig() }
             }
 
             settingsCard(title: "Skydive Visual Canvas & Grounding", subtitle: "Tune visual overlays, companion pointer, and VLM spatial grounding.") {
+                Toggle(isOn: $controller.config.showScreenEdgeGlow) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Living Screen-Edge Glow")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Displays a subtle emerald/cyan aura along screen edges while listening and electric gold shimmer while acting.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.showScreenEdgeGlow) { _, _ in controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.showCompanionPointer) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Show Zeus Companion Pointer")
@@ -443,6 +465,44 @@ public struct SettingsView: View {
                         .frame(width: 48, alignment: .trailing)
                 }
 
+                Toggle(isOn: Binding(
+                    get: { !controller.config.voiceSpeakBackEnabled },
+                    set: { silent in
+                        controller.config.voiceSpeakBackEnabled = !silent
+                        controller.saveConfig()
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Silent Act Mode (I Talk, Zeus Acts — Speak Back Off by default)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Zeus listens and executes silently without launching local TTS. Turn off to have Zeus speak answers aloud.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+
+                Toggle(isOn: $controller.config.useLiveOnDeviceSpeech) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live On-Device Streaming Speech")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Streams partial words directly into the top pill in real time as you speak using on-device recognition.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useLiveOnDeviceSpeech) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.playSoundCues) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Skydive Sound Cues")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Plays subtle non-verbal audio ticks when listening starts, actions click, approvals pause, or tasks finish.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.playSoundCues) { _, _ in controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.voiceLiveAutoEndpoint) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Live Auto-Endpoint VAD & Instant Barge-In")
@@ -453,17 +513,6 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.voiceLiveAutoEndpoint) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.voiceSpeakBackEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto Speak-Back (TTS Answers & Confirmations)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Speaks completed answers, spoken tool updates, and approval prompts aloud.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.voiceSpeakBackEnabled) { _, _ in controller.saveConfig() }
 
                 HStack(spacing: 10) {
                     Button {

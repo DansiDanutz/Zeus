@@ -14,11 +14,13 @@ public struct ReticleOverlayView: View {
 
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                if controller.isListeningVoice || controller.isSpeakingVoice {
-                    edgeListeningGlow(
+                if controller.config.showScreenEdgeGlow
+                    && (controller.isListeningVoice || controller.isLiveVoiceMode || controller.isSpeakingVoice || controller.isRunning) {
+                    livingScreenEdgeAura(
                         size: geo.size,
                         micLevel: CGFloat(controller.micLevel),
-                        isLiveVoice: controller.isLiveVoiceMode,
+                        isListening: controller.isListeningVoice || controller.isLiveVoiceMode,
+                        isActing: controller.isRunning,
                         isSpeaking: controller.isSpeakingVoice,
                         reduceMotion: reduceMotion
                     )
@@ -71,14 +73,12 @@ public struct ReticleOverlayView: View {
                     }
                 }
 
-                if controller.config.showCompanionPointer, let rawPoint = controller.companionPoint {
-                    let pt = toViewPoint(logicalX: rawPoint.x, logicalY: rawPoint.y, in: geo.size)
-                    companionPointerView()
-                        .position(pt)
-                        .animation(
-                            ZeusTheme.animation(.spring(response: 0.28, dampingFraction: 0.78)),
-                            value: pt
-                        )
+                if controller.config.showCompanionPointer {
+                    ZeusBuddyCompanionOverlayView(
+                        buddy: controller.buddy,
+                        screenSize: geo.size,
+                        reduceMotion: reduceMotion
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,101 +87,72 @@ public struct ReticleOverlayView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - Voice Listening & Speaking Edge Glow
+    // MARK: - Skydive Living Screen-Edge Aura Glow
 
     @ViewBuilder
-    private func edgeListeningGlow(
+    private func livingScreenEdgeAura(
         size: CGSize,
         micLevel: CGFloat,
-        isLiveVoice: Bool,
+        isListening: Bool,
+        isActing: Bool,
         isSpeaking: Bool,
         reduceMotion: Bool
     ) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
-            let wave = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: isSpeaking ? 3.2 : 2.4)
-            let levelBoost = min(1.0, max(0.0, micLevel))
-            let opacity = (isSpeaking ? 0.24 : 0.26) + (0.16 * wave) + (0.34 * levelBoost)
-            let lineWidth: CGFloat = (isLiveVoice ? 3.2 : 2.8) + (4.0 * levelBoost)
+            let wave = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: isActing ? 2.8 : 2.1)
+            let sweepDegrees = reduceMotion
+                ? 0.0
+                : context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 5.5) / 5.5 * 360.0
+            let levelBoost = isListening ? min(1.0, max(0.0, micLevel)) : 0.0
+            let baseOpacity: Double = isActing ? 0.30 : (isSpeaking ? 0.24 : 0.26)
+            let opacity = baseOpacity + (0.14 * wave) + (0.34 * Double(levelBoost))
+            let outerWidth: CGFloat = (isActing ? 4.2 : 3.4) + (4.5 * levelBoost)
 
-            let colors: [Color] = isSpeaking
-                ? [
-                    ZeusTheme.speakingCyan.opacity(opacity),
-                    ZeusTheme.electricGold.opacity(opacity * 0.80),
-                    ZeusTheme.guide.opacity(opacity * 0.75),
-                    ZeusTheme.speakingCyan.opacity(opacity),
+            let colors: [Color] = {
+                if isActing {
+                    return [
+                        ZeusTheme.electricGold.opacity(opacity),
+                        ZeusTheme.auraCyan.opacity(opacity * 0.92),
+                        ZeusTheme.auraGold.opacity(opacity * 0.85),
+                        ZeusTheme.auraCyan.opacity(opacity * 0.78),
+                        ZeusTheme.electricGold.opacity(opacity),
+                    ]
+                }
+                if isSpeaking {
+                    return [
+                        ZeusTheme.speakingCyan.opacity(opacity),
+                        ZeusTheme.auraEmerald.opacity(opacity * 0.85),
+                        ZeusTheme.electricGold.opacity(opacity * 0.70),
+                        ZeusTheme.speakingCyan.opacity(opacity),
+                    ]
+                }
+                return [
+                    ZeusTheme.auraEmerald.opacity(opacity),
+                    ZeusTheme.auraCyan.opacity(opacity * 0.94),
+                    ZeusTheme.auraTeal.opacity(opacity * 0.85),
+                    ZeusTheme.auraEmerald.opacity(opacity),
                 ]
-                : [
-                    ZeusTheme.electricGold.opacity(opacity),
-                    ZeusTheme.actCyan.opacity(opacity * 0.85),
-                    (isLiveVoice ? ZeusTheme.liveVoice : ZeusTheme.warning).opacity(opacity * 0.78),
-                    ZeusTheme.electricGold.opacity(opacity),
-                ]
+            }()
 
-            let edgeGradient = LinearGradient(
-                colors: colors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+            let edgeGradient = AngularGradient(
+                gradient: Gradient(colors: colors),
+                center: .center,
+                angle: .degrees(sweepDegrees)
             )
 
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(edgeGradient, lineWidth: lineWidth)
-                    .blur(radius: 5)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(edgeGradient, lineWidth: outerWidth * 2.0)
+                    .blur(radius: 12)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(edgeGradient, lineWidth: outerWidth)
+                    .blur(radius: 4)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(edgeGradient, lineWidth: 1.5)
             }
             .frame(width: size.width, height: size.height)
         }
-    }
-
-    // MARK: - Zeus Companion Pointer
-
-    private func companionPointerView() -> some View {
-        ZStack(alignment: .topLeading) {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            ZeusTheme.companionGold.opacity(0.45),
-                            ZeusTheme.actCyan.opacity(0.18),
-                            Color.clear,
-                        ],
-                        center: .center,
-                        startRadius: 2,
-                        endRadius: 20
-                    )
-                )
-                .frame(width: 38, height: 38)
-                .offset(x: -19, y: -19)
-
-            Image(systemName: "cursorarrow.fill")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [ZeusTheme.goldBright, ZeusTheme.companionGold],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .shadow(color: ZeusTheme.obsidianNight, radius: 2, x: 0, y: 1)
-                .shadow(color: ZeusTheme.companionGold.opacity(0.70), radius: 7)
-                .offset(x: -2, y: -2)
-
-            ZStack {
-                Circle()
-                    .fill(ZeusTheme.obsidianNight.opacity(0.95))
-                    .frame(width: 15, height: 15)
-                Circle()
-                    .stroke(ZeusTheme.electricGold, lineWidth: 1.2)
-                    .frame(width: 15, height: 15)
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 8, weight: .black))
-                    .foregroundStyle(ZeusTheme.electricGold)
-            }
-            .shadow(color: ZeusTheme.electricGold.opacity(0.60), radius: 5)
-            .offset(x: 11, y: 11)
-        }
-        .frame(width: 1, height: 1)
     }
 
     // MARK: - Rich Skydive 9-Shape Annotation Dispatcher
@@ -946,5 +917,323 @@ public struct ReticleOverlayView: View {
             return l.trimmingCharacters(in: .whitespaces)
         }
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}
+
+// MARK: - 60fps Flying Lightning-Drop Zeus Companion Overlay
+
+/// Dedicated `@ObservedObject` overlay driven solely by `ZeusBuddyModel`.
+/// Keeps 60fps flight, banking tilt, 6-dot trail, click ripples, concentric mic rings,
+/// shimmer sweep, and compact verb bubble isolated from static annotations (0% idle CPU).
+private struct ZeusBuddyCompanionOverlayView: View {
+    @ObservedObject var buddy: ZeusBuddyModel
+    let screenSize: CGSize
+    let reduceMotion: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // 1. Click ripple effect
+            if let ripplePt = buddy.rippleCenter {
+                let pt = clamped(ripplePt)
+                let p = min(1.0, max(0.0, buddy.rippleProgress))
+                let easeOut = 1.0 - pow(1.0 - p, 3.0)
+                let outerSize = 18.0 + 58.0 * easeOut
+                let innerSize = 10.0 + 34.0 * easeOut
+                let alpha = max(0.0, 1.0 - p)
+
+                ZStack {
+                    Circle()
+                        .stroke(
+                            LinearGradient(
+                                colors: [ZeusTheme.electricGold, ZeusTheme.auraCyan],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 2.6 * (1.0 - 0.5 * p)
+                        )
+                        .frame(width: outerSize, height: outerSize)
+                        .opacity(alpha * 0.90)
+
+                    Circle()
+                        .stroke(ZeusTheme.auraCyan.opacity(alpha * 0.65), lineWidth: 1.4)
+                        .frame(width: innerSize, height: innerSize)
+
+                    Circle()
+                        .fill(ZeusTheme.goldBright.opacity(alpha * 0.55))
+                        .frame(width: max(4.0, 12.0 * (1.0 - p)), height: max(4.0, 12.0 * (1.0 - p)))
+                }
+                .position(pt)
+            }
+
+            if buddy.isVisible {
+                // 2. 6-dot glowing Bezier flight trail
+                ForEach(buddy.trail) { dot in
+                    let dotPt = clamped(dot.point)
+                    let diameter = 9.0 * dot.scale
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    ZeusTheme.goldBright.opacity(dot.opacity),
+                                    ZeusTheme.auraCyan.opacity(dot.opacity * 0.65),
+                                    Color.clear,
+                                ],
+                                center: .center,
+                                startRadius: 0.5,
+                                endRadius: diameter
+                            )
+                        )
+                        .frame(width: diameter * 2.0, height: diameter * 2.0)
+                        .position(dotPt)
+                }
+
+                // 3. Flying Lightning-Drop Companion + Concentric Mic Rings + Verb Bubble
+                let headPt = clamped(buddy.position)
+                let bobOffset: CGFloat = (reduceMotion || buddy.isFlying || buddy.state == .done || buddy.state == .error)
+                    ? 0.0
+                    : CGFloat(sin(buddy.phase * 1.4) * 2.2)
+
+                ZStack {
+                    if buddy.state == .listening {
+                        concentricMicRings
+                    }
+
+                    lightningDropBadge
+                        .rotationEffect(.degrees(buddy.tiltDegrees))
+                }
+                .position(x: headPt.x, y: headPt.y + bobOffset)
+
+                if !buddy.activeVerb.isEmpty {
+                    let bubblePt = verbBubblePosition(near: headPt)
+                    verbBubble(text: buddy.activeVerb)
+                        .position(bubblePt)
+                }
+            }
+        }
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+
+    private var accentColor: Color {
+        switch buddy.state {
+        case .listening: return ZeusTheme.auraEmerald
+        case .thinking: return ZeusTheme.auraCyan
+        case .acting: return ZeusTheme.electricGold
+        case .waiting: return ZeusTheme.dryRun
+        case .done: return ZeusTheme.doneEmerald
+        case .error: return ZeusTheme.warning
+        case .hidden: return ZeusTheme.electricGold
+        }
+    }
+
+    private var secondaryAccentColor: Color {
+        switch buddy.state {
+        case .listening: return ZeusTheme.auraCyan
+        case .thinking: return ZeusTheme.electricGold
+        case .acting: return ZeusTheme.auraCyan
+        case .waiting: return ZeusTheme.electricGold
+        case .done: return ZeusTheme.auraEmerald
+        case .error: return ZeusTheme.dryRun
+        case .hidden: return ZeusTheme.auraCyan
+        }
+    }
+
+    private var concentricMicRings: some View {
+        let energy = CGFloat(min(1.0, max(0.0, buddy.micLevel)))
+        return ZStack {
+            ForEach(0..<3, id: \.self) { idx in
+                let cycle = reduceMotion
+                    ? (Double(idx) / 3.0)
+                    : (buddy.phase * 0.45 + Double(idx) / 3.0).truncatingRemainder(dividingBy: 1.0)
+                let size = 28.0 + CGFloat(cycle) * (24.0 + 30.0 * energy)
+                let opacity = max(0.0, (1.0 - cycle) * (0.28 + 0.52 * Double(energy)))
+                Circle()
+                    .stroke(
+                        idx == 0 ? ZeusTheme.auraEmerald : ZeusTheme.auraCyan,
+                        lineWidth: 1.6 - CGFloat(cycle) * 0.7
+                    )
+                    .frame(width: size, height: size)
+                    .opacity(opacity)
+            }
+        }
+    }
+
+    private var lightningDropBadge: some View {
+        let showShimmer = !reduceMotion && (buddy.state == .thinking || buddy.state == .acting)
+        let shimmerPos = CGFloat((buddy.phase * 0.85).truncatingRemainder(dividingBy: 2.0) - 1.0) * 28.0
+
+        return ZStack {
+            // Soft outer aura halo
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            accentColor.opacity(0.42),
+                            secondaryAccentColor.opacity(0.16),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 24
+                    )
+                )
+                .frame(width: 48, height: 48)
+
+            // Aerodynamic Lightning-Drop silhouette (pointed tip at top-left, rounded core)
+            LightningDropShape()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            ZeusTheme.obsidianElevated.opacity(0.96),
+                            ZeusTheme.obsidianNight.opacity(0.98),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 28, height: 32)
+                .overlay {
+                    if showShimmer {
+                        LinearGradient(
+                            colors: [
+                                Color.clear,
+                                Color.white.opacity(0.45),
+                                accentColor.opacity(0.40),
+                                Color.clear,
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: 16, height: 44)
+                        .rotationEffect(.degrees(26))
+                        .offset(x: shimmerPos, y: 0)
+                        .mask(LightningDropShape().frame(width: 28, height: 32))
+                    }
+                }
+                .overlay(
+                    LightningDropShape()
+                        .stroke(
+                            LinearGradient(
+                                colors: [accentColor, secondaryAccentColor],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.8
+                        )
+                )
+                .shadow(color: .black.opacity(0.65), radius: 5, y: 2)
+                .shadow(color: accentColor.opacity(0.55), radius: 9)
+
+            // Crisp state emblem inside drop
+            Group {
+                switch buddy.state {
+                case .done:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .black))
+                        .foregroundStyle(ZeusTheme.doneEmerald)
+                case .error:
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 11, weight: .black))
+                        .foregroundStyle(ZeusTheme.warning)
+                case .listening:
+                    Image(systemName: "waveform")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(ZeusTheme.auraEmerald)
+                default:
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 11.5, weight: .black))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [ZeusTheme.goldBright, accentColor],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+            }
+            .offset(y: 2.5)
+        }
+    }
+
+    private func verbBubble(text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(accentColor)
+                .frame(width: 5.5, height: 5.5)
+                .shadow(color: accentColor.opacity(0.9), radius: 3)
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(ZeusTheme.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(
+            Capsule()
+                .fill(ZeusTheme.obsidianGlass)
+        )
+        .overlay(
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [accentColor.opacity(0.82), secondaryAccentColor.opacity(0.55)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    lineWidth: 1.0
+                )
+        )
+        .shadow(color: .black.opacity(0.52), radius: 8, y: 3)
+    }
+
+    private func verbBubblePosition(near head: CGPoint) -> CGPoint {
+        let showRight = head.x < screenSize.width - 140
+        let showBelow = head.y < 92
+        let rawX = head.x + (showRight ? 68 : -68)
+        let rawY = head.y + (showBelow ? 28 : -26)
+        return CGPoint(
+            x: min(max(rawX, 82), max(82, screenSize.width - 82)),
+            y: min(max(rawY, 24), max(24, screenSize.height - 24))
+        )
+    }
+
+    private func clamped(_ pt: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(pt.x, 12), max(12, screenSize.width - 12)),
+            y: min(max(pt.y, 12), max(12, screenSize.height - 12))
+        )
+    }
+}
+
+/// Custom aerodynamic lightning-drop shape with a sharp pointer crest and liquid circular belly.
+private struct LightningDropShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let tip = CGPoint(x: rect.midX, y: rect.minY)
+        let bottomCenter = CGPoint(x: rect.midX, y: rect.maxY - w * 0.48)
+        let radius = w * 0.46
+
+        var p = Path()
+        p.move(to: tip)
+        p.addCurve(
+            to: CGPoint(x: bottomCenter.x + radius, y: bottomCenter.y),
+            control1: CGPoint(x: rect.midX + w * 0.16, y: rect.minY + h * 0.24),
+            control2: CGPoint(x: bottomCenter.x + radius, y: bottomCenter.y - radius * 0.65)
+        )
+        p.addArc(
+            center: bottomCenter,
+            radius: radius,
+            startAngle: .degrees(0),
+            endAngle: .degrees(180),
+            clockwise: false
+        )
+        p.addCurve(
+            to: tip,
+            control1: CGPoint(x: bottomCenter.x - radius, y: bottomCenter.y - radius * 0.65),
+            control2: CGPoint(x: rect.midX - w * 0.16, y: rect.minY + h * 0.24)
+        )
+        p.closeSubpath()
+        return p
     }
 }

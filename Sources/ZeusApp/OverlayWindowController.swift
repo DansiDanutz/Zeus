@@ -1,10 +1,39 @@
 import AppKit
 import Combine
+import CoreGraphics
+import QuartzCore
 import SwiftUI
+import ZeusCore
 
 public final class KeyableHUDPanel: NSPanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if Self.isZeusInjectedEvent(event) {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// Drops synthetic mouse and keyboard events tagged with `zeusEventMagic` so Zeus
+    /// can never accidentally click its own Stop, Confirm, or Mode controls.
+    public static func isZeusInjectedEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+             .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+             .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+             .mouseMoved, .scrollWheel,
+             .keyDown, .keyUp, .flagsChanged:
+            if let cgEvent = event.cgEvent,
+               cgEvent.getIntegerValueField(.eventSourceUserData) == zeusEventMagic {
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
 }
 
 public final class CanvasOverlayPanel: NSPanel {
@@ -17,22 +46,83 @@ private final class DraggableHostingView<Content: View>: NSHostingView<Content> 
     override var mouseDownCanMoveWindow: Bool { true }
 }
 
-/// Explicit drag-handle `NSView` so SwiftUI overlays never block window repositioning.
+/// Translucent `.hudWindow` container with a clean capsule / continuous rounded-rect mask.
+private final class HUDVisualEffectContainerView: NSVisualEffectView {
+    private var currentCornerRadius: CGFloat = 26.0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configure()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configure()
+    }
+
+    private func configure() {
+        material = .hudWindow
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        applyCornerRadius(26.0)
+    }
+
+    func applyCornerRadius(_ radius: CGFloat) {
+        let clamped = max(16.0, min(26.0, radius))
+        if abs(currentCornerRadius - clamped) < 0.5 && maskImage != nil {
+            return
+        }
+        currentCornerRadius = clamped
+        layer?.cornerRadius = clamped
+        maskImage = Self.makeRoundedMaskImage(cornerRadius: clamped)
+    }
+
+    private static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2.0 + 2.0
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+            path.fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(
+            top: cornerRadius,
+            left: cornerRadius,
+            bottom: cornerRadius,
+            right: cornerRadius
+        )
+        image.resizingMode = .stretch
+        return image
+    }
+}
+
+/// Explicit drag-handle `NSView` supporting single-drag repositioning and double-click snap-to-center.
 public struct WindowDragArea: NSViewRepresentable {
     public let showsOpenHandCursor: Bool
+    public let onDoubleClick: (() -> Void)?
 
-    public init(showsOpenHandCursor: Bool = false) {
+    public init(
+        showsOpenHandCursor: Bool = false,
+        onDoubleClick: (() -> Void)? = nil
+    ) {
         self.showsOpenHandCursor = showsOpenHandCursor
+        self.onDoubleClick = onDoubleClick
     }
 
     public func makeNSView(context: Context) -> DragHandleNSView {
         let view = DragHandleNSView()
         view.showsOpenHandCursor = showsOpenHandCursor
+        view.onDoubleClick = onDoubleClick
         return view
     }
 
     public func updateNSView(_ nsView: DragHandleNSView, context: Context) {
         nsView.showsOpenHandCursor = showsOpenHandCursor
+        nsView.onDoubleClick = onDoubleClick
     }
 }
 
@@ -45,6 +135,8 @@ public final class DragHandleNSView: NSView {
         }
     }
 
+    public var onDoubleClick: (() -> Void)?
+
     public override var mouseDownCanMoveWindow: Bool { true }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -52,6 +144,10 @@ public final class DragHandleNSView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2, let onDoubleClick {
+            onDoubleClick()
+            return
+        }
         window?.performDrag(with: event)
     }
 
@@ -65,16 +161,25 @@ public final class DragHandleNSView: NSView {
 
 @MainActor
 public final class OverlayWindowController {
-    nonisolated private static let originXKey = "zeus.hud.originX"
-    nonisolated private static let originYKey = "zeus.hud.originY"
+    nonisolated private static let centerXKey = "zeus.hud.v2.centerX"
+    nonisolated private static let topYKey = "zeus.hud.v2.topY"
+
+    private static let minHUDWidth: CGFloat = 276.0
+    private static let maxHUDWidth: CGFloat = 420.0
+    private static let minHUDHeight: CGFloat = 52.0
+    private static let maxHUDHeight: CGFloat = 380.0
+    private static let menuBarTopOffset: CGFloat = 8.0
 
     private let controller: AppController
     private var hudPanel: KeyableHUDPanel?
+    private var hudEffectView: HUDVisualEffectContainerView?
+    private var hudHostingView: NSView?
     private var canvasPanel: CanvasOverlayPanel?
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
+    private var isProgrammaticResize: Bool = false
 
     public init(controller: AppController) {
         self.controller = controller
@@ -100,6 +205,7 @@ public final class OverlayWindowController {
             panel.backgroundColor = .clear
             panel.ignoresMouseEvents = true
             panel.hasShadow = false
+            // Canvas sharingType dynamically honors letModelSeeDrawings.
             panel.sharingType = controller.config.letModelSeeDrawings ? .readOnly : .none
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             panel.contentView = NSHostingView(rootView: ReticleOverlayView(controller: controller))
@@ -112,12 +218,12 @@ public final class OverlayWindowController {
         }
 
         if hudPanel == nil {
-            let width: CGFloat = 648
-            let height: CGFloat = 152
-            let initialOrigin = restoredHUDOrigin(width: width, height: height)
+            let initialWidth = clampedHUDWidth(controller.preferredPillWidth)
+            let initialHeight = Self.minHUDHeight
+            let initialOrigin = restoredHUDOrigin(width: initialWidth, height: initialHeight)
 
             let panel = KeyableHUDPanel(
-                contentRect: NSRect(x: initialOrigin.x, y: initialOrigin.y, width: width, height: height),
+                contentRect: NSRect(x: initialOrigin.x, y: initialOrigin.y, width: initialWidth, height: initialHeight),
                 styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -128,83 +234,186 @@ public final class OverlayWindowController {
             panel.hasShadow = true
             panel.isMovable = true
             panel.isMovableByWindowBackground = true
-            panel.sharingType = .none // HUD is ALWAYS invisible to vision captures
+            // HUD is ALWAYS invisible to ScreenCaptureKit / vision captures.
+            panel.sharingType = .none
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            panel.contentView = DraggableHostingView(
+
+            let effectView = HUDVisualEffectContainerView(
+                frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight)
+            )
+            effectView.autoresizingMask = [.width, .height]
+
+            controller.onSnapHUDToCenter = { [weak self] in
+                self?.snapHUDToCenter()
+            }
+
+            let hosting = DraggableHostingView(
                 rootView: CommandBarView(
                     controller: controller,
                     onOpenSettings: { [weak self] in self?.showSettings() },
                     onOpenOnboarding: { [weak self] in self?.showOnboarding() },
-                    onHideCommandBar: { [weak self] in self?.hideCommandBar() }
+                    onHideCommandBar: { [weak self] in self?.hideCommandBar() },
+                    onSnapToCenter: { [weak self] in self?.snapHUDToCenter() }
                 )
             )
+            hosting.translatesAutoresizingMaskIntoConstraints = false
+            hosting.wantsLayer = true
+            hosting.layer?.backgroundColor = NSColor.clear.cgColor
+
+            effectView.addSubview(hosting)
+            NSLayoutConstraint.activate([
+                hosting.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+                hosting.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+                hosting.topAnchor.constraint(equalTo: effectView.topAnchor),
+                hosting.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            ])
+
+            panel.contentView = effectView
+            hudEffectView = effectView
+            hudHostingView = hosting
+
             moveObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didMoveNotification,
                 object: panel,
                 queue: .main
-            ) { [weak panel] _ in
+            ) { [weak self, weak panel] _ in
                 MainActor.assumeIsolated {
-                    guard let frame = panel?.frame else { return }
-                    UserDefaults.standard.set(Double(frame.origin.x), forKey: OverlayWindowController.originXKey)
-                    UserDefaults.standard.set(Double(frame.origin.y), forKey: OverlayWindowController.originYKey)
+                    guard let self, !self.isProgrammaticResize, let frame = panel?.frame else { return }
+                    UserDefaults.standard.set(Double(frame.midX), forKey: OverlayWindowController.centerXKey)
+                    UserDefaults.standard.set(Double(frame.maxY), forKey: OverlayWindowController.topYKey)
                 }
             }
+
             hudPanel = panel
             layoutCancellable = controller.objectWillChange
-                .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
+                .debounce(for: .milliseconds(24), scheduler: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    self?.resizeHUDToFit()
+                    self?.resizeHUDToFit(animated: true)
                 }
+
             DispatchQueue.main.async { [weak self] in
-                self?.resizeHUDToFit()
+                self?.resizeHUDToFit(animated: false)
             }
         }
     }
 
-    private func resizeHUDToFit() {
-        guard let panel = hudPanel, let contentView = panel.contentView else { return }
-        contentView.layoutSubtreeIfNeeded()
-        let desiredHeight = min(440, max(124, ceil(contentView.fittingSize.height)))
-        let current = panel.frame
-        guard abs(current.height - desiredHeight) > 2.0 else { return }
+    public func snapHUDToCenter() {
+        guard let panel = hudPanel else { return }
+        UserDefaults.standard.removeObject(forKey: Self.centerXKey)
+        UserDefaults.standard.removeObject(forKey: Self.topYKey)
 
-        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        // Anchor top edge of HUD so opening the conversation drawer grows smoothly downward.
-        var newY = current.maxY - desiredHeight
-        if newY < visible.minY + 12 {
-            newY = min(visible.maxY - desiredHeight - 12, visible.minY + 12)
+        let visible = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let current = panel.frame
+        let targetOrigin = defaultTopCenterOrigin(width: current.width, height: current.height, in: visible)
+        let targetFrame = NSRect(origin: targetOrigin, size: current.size)
+        applyHUDFrame(targetFrame, animated: !ZeusTheme.shouldReduceMotion)
+    }
+
+    private func resizeHUDToFit(animated: Bool) {
+        guard let panel = hudPanel,
+              let hosting = hudHostingView,
+              let effectView = hudEffectView else { return }
+
+        let desiredWidth = clampedHUDWidth(controller.preferredPillWidth)
+        let desiredHeight: CGFloat
+        if controller.hasExpandedSheet {
+            hosting.layoutSubtreeIfNeeded()
+            let measured = ceil(hosting.fittingSize.height)
+            desiredHeight = min(Self.maxHUDHeight, max(Self.minHUDHeight, measured))
+        } else {
+            desiredHeight = Self.minHUDHeight
         }
-        let targetFrame = NSRect(x: current.origin.x, y: newY, width: current.width, height: desiredHeight)
-        panel.setFrame(targetFrame, display: true, animate: false)
+
+        let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
+        effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
+
+        let current = panel.frame
+        guard abs(current.width - desiredWidth) > 1.0 || abs(current.height - desiredHeight) > 1.5 else {
+            return
+        }
+
+        let visible = panel.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Smoothly anchor horizontal center AND top edge so expanding never jumps.
+        var newX = round(current.midX - desiredWidth / 2.0)
+        let minX = visible.minX + 8.0
+        let maxX = max(minX, visible.maxX - desiredWidth - 8.0)
+        newX = min(max(newX, minX), maxX)
+
+        var newY = round(current.maxY - desiredHeight)
+        let minY = visible.minY + 12.0
+        let maxY = max(minY, visible.maxY - desiredHeight - 4.0)
+        newY = min(max(newY, minY), maxY)
+
+        let targetFrame = NSRect(x: newX, y: newY, width: desiredWidth, height: desiredHeight)
+        applyHUDFrame(targetFrame, animated: animated && !ZeusTheme.shouldReduceMotion)
+    }
+
+    private func applyHUDFrame(_ targetFrame: NSRect, animated: Bool) {
+        guard let panel = hudPanel else { return }
+        // Guarantee HUD stays invisible to capture on every state transition.
+        if panel.sharingType != .none {
+            panel.sharingType = .none
+        }
+
+        isProgrammaticResize = true
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(targetFrame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.isProgrammaticResize = false
+                }
+            }
+        } else {
+            panel.setFrame(targetFrame, display: true, animate: false)
+            isProgrammaticResize = false
+        }
+    }
+
+    private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
+        min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
+    }
+
+    private func defaultTopCenterOrigin(width: CGFloat, height: CGFloat, in visible: NSRect) -> NSPoint {
+        NSPoint(
+            x: round(visible.midX - width / 2.0),
+            y: round(visible.maxY - height - Self.menuBarTopOffset)
+        )
     }
 
     private func restoredHUDOrigin(width: CGFloat, height: CGFloat) -> NSPoint {
         let fallbackVisible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let defaults = UserDefaults.standard
-        if defaults.object(forKey: Self.originXKey) != nil,
-           defaults.object(forKey: Self.originYKey) != nil {
-            let savedX = defaults.double(forKey: Self.originXKey)
-            let savedY = defaults.double(forKey: Self.originYKey)
-            let midPoint = NSPoint(x: savedX + width / 2.0, y: savedY + height / 2.0)
-            let targetVisible = NSScreen.screens.first { $0.frame.contains(midPoint) }?.visibleFrame ?? fallbackVisible
-            let minX = targetVisible.minX
-            let maxX = max(minX, targetVisible.maxX - width)
-            let minY = targetVisible.minY
-            let maxY = max(minY, targetVisible.maxY - height)
-            return NSPoint(
-                x: min(max(CGFloat(savedX), minX), maxX),
-                y: min(max(CGFloat(savedY), minY), maxY)
-            )
+        if defaults.object(forKey: Self.centerXKey) != nil,
+           defaults.object(forKey: Self.topYKey) != nil {
+            let savedCenterX = CGFloat(defaults.double(forKey: Self.centerXKey))
+            let savedTopY = CGFloat(defaults.double(forKey: Self.topYKey))
+            let probePoint = NSPoint(x: savedCenterX, y: savedTopY - height / 2.0)
+            let targetVisible = NSScreen.screens.first { $0.frame.contains(probePoint) }?.visibleFrame ?? fallbackVisible
+
+            let minX = targetVisible.minX + 8.0
+            let maxX = max(minX, targetVisible.maxX - width - 8.0)
+            let minY = targetVisible.minY + 12.0
+            let maxY = max(minY, targetVisible.maxY - height - 4.0)
+
+            let originX = min(max(round(savedCenterX - width / 2.0), minX), maxX)
+            let originY = min(max(round(savedTopY - height), minY), maxY)
+            return NSPoint(x: originX, y: originY)
         }
-        return NSPoint(
-            x: fallbackVisible.midX - width / 2.0,
-            y: fallbackVisible.minY + 34.0
-        )
+        return defaultTopCenterOrigin(width: width, height: height, in: fallbackVisible)
     }
 
     public func showCommandBar() {
         ensureOverlaysCreated()
         guard let hudPanel else { return }
+        hudPanel.sharingType = .none
         hudPanel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

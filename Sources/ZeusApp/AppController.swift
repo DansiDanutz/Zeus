@@ -55,6 +55,14 @@ public final class AppController: ObservableObject {
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
     @Published public var micLevel: Float = 0.0
+    @Published public var micLevelSamples: [Float] = Array(repeating: 0.0, count: 28)
+    @Published public var livePartialTranscript: String = ""
+    @Published public var liveActionVerb: String = ""
+    @Published public var isShowingDonePill: Bool = false
+    @Published public var donePillMessage: String = "Done"
+    @Published public var isPillHovered: Bool = false
+    @Published public var isInputFocused: Bool = false
+    @Published public var isHistoryDrawerOpen: Bool = false
     @Published public var stepLogs: [String] = []
     @Published public var isActivityExpanded: Bool = false
     @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)?
@@ -73,8 +81,17 @@ public final class AppController: ObservableObject {
     @Published public var isTestingVoice: Bool = false
     @Published public var lastVoiceTestMessage: String?
 
+    /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
+    public let buddy = ZeusBuddyModel()
+
     public var onAgentActiveChanged: ((Bool) -> Void)?
     public var onDrawingVisibilityChanged: ((Bool) -> Void)?
+    public var onSnapHUDToCenter: (() -> Void)?
+
+    /// Decoupled Lane 2 integration hooks (LiveSpeechRecognizer & ZeusSoundCues).
+    public var startExternalLiveSpeechHandler: (() async throws -> Void)?
+    public var stopExternalLiveSpeechHandler: (() -> Void)?
+    public var playCueHandler: ((String) -> Void)?
 
     public let configStore: ConfigStore
     public let keychainStore: KeychainStore
@@ -90,12 +107,16 @@ public final class AppController: ObservableObject {
     private var companionClearTask: Task<Void, Never>?
     private var fallbackClearTask: Task<Void, Never>?
     private var turnFlushTask: Task<Void, Never>?
+    private var donePillResetTask: Task<Void, Never>?
+    private var hoverExitTask: Task<Void, Never>?
     private var turnAssembler = VoiceTurnAssembler()
     private var lastTurnTimestamp: Date?
+    private var lastResolvedTargetPoint: CGPoint?
     private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
     private var activeRunMode: InteractionMode = .act
     private var activeRunReview: ReviewMode = .safe
     private var lastPlannedIsAnnotation: Bool = false
+    private var externalLiveSpeechActive: Bool = false
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -132,6 +153,113 @@ public final class AppController: ObservableObject {
             }
         }
     }
+
+    // MARK: - Skydive Pill Layout & Interaction State
+
+    public var hasExpandedSheet: Bool {
+        pendingQuestion != nil || pendingConfirmation != nil || isHistoryDrawerOpen
+    }
+
+    public var isPillExpandedIdle: Bool {
+        isPillHovered
+            || isInputFocused
+            || hasExpandedSheet
+            || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var preferredPillWidth: CGFloat {
+        if hasExpandedSheet {
+            return 410
+        }
+        if isListeningVoice || isLiveVoiceMode {
+            return 404
+        }
+        if isRunning {
+            return (isPillHovered || isInputFocused) ? 410 : 384
+        }
+        if isShowingDonePill {
+            return 276
+        }
+        return isPillExpandedIdle ? 410 : 276
+    }
+
+    public func setPillHovered(_ hovering: Bool) {
+        hoverExitTask?.cancel()
+        hoverExitTask = nil
+        if hovering {
+            if !isPillHovered {
+                isPillHovered = true
+            }
+        } else {
+            hoverExitTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.isPillHovered = false
+                }
+            }
+        }
+    }
+
+    public func setPillFocused(_ focused: Bool) {
+        if isInputFocused != focused {
+            isInputFocused = focused
+        }
+    }
+
+    public func toggleHistoryDrawer() {
+        isHistoryDrawerOpen.toggle()
+    }
+
+    // MARK: - Lane 2 Decoupled Sound Cues & Live Speech Hooks
+
+    public func playCueKind(_ kind: String) {
+        guard config.playSoundCues else { return }
+        playCueHandler?(kind)
+    }
+
+    public func handleLivePartialTranscript(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        livePartialTranscript = trimmed
+        if !trimmed.isEmpty {
+            turnFlushTask?.cancel()
+            turnFlushTask = nil
+            if isSpeakingVoice {
+                interruptSpeaking()
+            }
+            if isShowingDonePill {
+                isShowingDonePill = false
+                donePillResetTask?.cancel()
+            }
+            statusLabel = "Listening…"
+        }
+    }
+
+    public func handleLiveAudioLevel(_ level: Float) {
+        let clamped = min(1.0, max(0.0, level))
+        // Gentle attack / release smoothing for real-time ridge rendering.
+        let smoothed = clamped > micLevel
+            ? (micLevel * 0.25 + clamped * 0.75)
+            : (micLevel * 0.65 + clamped * 0.35)
+        micLevel = smoothed
+        if micLevelSamples.count >= 28 {
+            micLevelSamples.removeFirst()
+        }
+        micLevelSamples.append(smoothed)
+
+        if config.showCompanionPointer && (isListeningVoice || isLiveVoiceMode) && !isRunning {
+            buddy.setListening(active: true, level: smoothed)
+        }
+    }
+
+    public func handleLiveUtterance(_ text: String) {
+        livePartialTranscript = ""
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        processVoiceTranscript(trimmed)
+    }
+
+    // MARK: - Readiness & Config
 
     public func refreshReadiness() async {
         permissions = PermissionInspector.currentStatus()
@@ -201,6 +329,7 @@ public final class AppController: ObservableObject {
         if !config.showCompanionPointer {
             companionClearTask?.cancel()
             companionPoint = nil
+            buddy.hide()
         }
     }
 
@@ -249,7 +378,9 @@ public final class AppController: ObservableObject {
         isSpeakingVoice = false
     }
 
+    /// Silent-Act default: only warms up local MLX TTS if the user explicitly enabled speak-back.
     public func warmupVoiceOnLaunch() {
+        guard config.voiceSpeakBackEnabled else { return }
         voiceSpeaker.warmup(config: config)
     }
 
@@ -258,6 +389,7 @@ public final class AppController: ObservableObject {
         turnFlushTask = nil
         turnAssembler.reset()
         bufferedVoicePreview = ""
+        livePartialTranscript = ""
         pendingQuestion = nil
         lastSpokenText = ""
         lastHeardTranscript = ""
@@ -281,7 +413,8 @@ public final class AppController: ObservableObject {
         } else if isListeningVoice {
             _ = audioRecorder.stopRecording()
             isListeningVoice = false
-            micLevel = 0
+            resetMicMeters()
+            buddy.setListening(active: false)
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
@@ -466,6 +599,10 @@ public final class AppController: ObservableObject {
         lastTurnTimestamp = Date()
         pendingQuestion = nil
         bufferedVoicePreview = ""
+        livePartialTranscript = ""
+        donePillResetTask?.cancel()
+        donePillResetTask = nil
+        isShowingDonePill = false
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
@@ -477,9 +614,11 @@ public final class AppController: ObservableObject {
         companionClearTask?.cancel()
         pendingConfirmation = nil
         activeFallbackNotice = nil
+        lastResolvedTargetPoint = nil
         isRunning = true
         isPaused = false
         lastPlannedIsAnnotation = false
+        liveActionVerb = "Starting…"
         statusLabel = "Starting…"
         appendLog("Goal: \(goal)")
 
@@ -488,6 +627,10 @@ public final class AppController: ObservableObject {
         if let forcedReview { runConfig.reviewMode = forcedReview }
         activeRunMode = runConfig.interactionMode
         activeRunReview = runConfig.reviewMode
+
+        if runConfig.showCompanionPointer {
+            buddy.setThinking(verb: runConfig.interactionMode == .guide ? "Guiding…" : "Starting…")
+        }
 
         let planner: VisionPlannerClient = useFakeDemo
             ? DemoScriptedClient()
@@ -537,6 +680,7 @@ public final class AppController: ObservableObject {
                 self.isPaused = false
                 self.pendingConfirmation = nil
                 self.activeSession = nil
+                self.liveActionVerb = ""
                 self.scheduleCompanionClear()
                 if self.isLiveVoiceMode {
                     self.statusLabel = self.pendingQuestion != nil ? "Live Voice · Reply" : "Live Voice…"
@@ -545,7 +689,7 @@ public final class AppController: ObservableObject {
         }
     }
 
-    // MARK: - Skydive Live Voice ("Talk to Zeus to Act")
+    // MARK: - Skydive Live Voice ("I Talk, Zeus Acts")
 
     public func toggleVoiceRecording() {
         if config.voiceLiveAutoEndpoint {
@@ -572,13 +716,44 @@ public final class AppController: ObservableObject {
             isListeningVoice = false
         }
 
+        donePillResetTask?.cancel()
+        donePillResetTask = nil
+        isShowingDonePill = false
+        livePartialTranscript = ""
         isLiveVoiceMode = true
         isListeningVoice = true
         statusLabel = "Live Voice…"
         appendLog("🎙 Live Voice Active — speak anytime (Ctrl+Space to mute)")
-        voiceSpeaker.warmup(config: config)
+        playCueKind("listen_start")
 
-        if config.voiceEngine == .fishRealtimeCloud {
+        if config.showCompanionPointer && !isRunning {
+            buddy.setListening(active: true, level: 0)
+        }
+
+        // Silent Act by default: only warm up TTS if user explicitly enabled speak-back.
+        if config.voiceSpeakBackEnabled {
+            voiceSpeaker.warmup(config: config)
+        }
+
+        if config.useLiveOnDeviceSpeech, let externalStart = startExternalLiveSpeechHandler {
+            externalLiveSpeechActive = true
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await externalStart()
+                } catch {
+                    await MainActor.run {
+                        guard self.isLiveVoiceMode else { return }
+                        self.externalLiveSpeechActive = false
+                        self.appendLog("Live on-device speech unavailable (\(error.localizedDescription)) — falling back to local VAD.")
+                        self.startLocalContinuousVAD()
+                    }
+                }
+            }
+            return
+        }
+
+        if config.voiceEngine == .fishRealtimeCloud && config.voiceSpeakBackEnabled {
             let cred = keychainStore.resolveFishAudioAPIKey()
             if cred.isPresent, let apiKey = cred.apiKey {
                 startFishRealtimeVoice(apiKey: apiKey)
@@ -596,14 +771,23 @@ public final class AppController: ObservableObject {
         turnFlushTask = nil
         turnAssembler.reset()
         bufferedVoicePreview = ""
+        livePartialTranscript = ""
+
+        if externalLiveSpeechActive {
+            stopExternalLiveSpeechHandler?()
+            externalLiveSpeechActive = false
+        }
         audioRecorder.stopContinuousVAD()
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
         isLiveVoiceMode = false
         isListeningVoice = false
-        micLevel = 0
+        resetMicMeters()
+        playCueKind("listen_stop")
+
         if !isRunning {
             statusLabel = "Ready"
+            buddy.setListening(active: false)
         }
         appendLog("🎙 Live Voice muted")
     }
@@ -613,7 +797,7 @@ public final class AppController: ObservableObject {
         let recorder = self.audioRecorder
         client.onUserTranscript = { [weak self] transcript in
             Task { @MainActor [weak self] in
-                self?.processVoiceTranscript(transcript)
+                self?.handleLiveUtterance(transcript)
             }
         }
         client.onAssistantText = { [weak self] text in
@@ -632,7 +816,7 @@ public final class AppController: ObservableObject {
         }
         client.onLevel = { [weak self] level in
             Task { @MainActor [weak self] in
-                self?.micLevel = level
+                self?.handleLiveAudioLevel(level)
             }
         }
         client.onError = { [weak self] message in
@@ -673,7 +857,7 @@ public final class AppController: ObservableObject {
                     config: VADConfig(),
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
-                            self?.micLevel = level
+                            self?.handleLiveAudioLevel(level)
                         }
                     },
                     onSpeechStart: { [weak self] bargeIn in
@@ -696,7 +880,7 @@ public final class AppController: ObservableObject {
                             do {
                                 let text = try await VoiceTranscriber.transcribe(audioFileURL: url)
                                 await MainActor.run {
-                                    self?.processVoiceTranscript(text)
+                                    self?.handleLiveUtterance(text)
                                 }
                             } catch {
                                 await MainActor.run {
@@ -714,7 +898,8 @@ public final class AppController: ObservableObject {
                 await MainActor.run {
                     self.isLiveVoiceMode = false
                     self.isListeningVoice = false
-                    self.micLevel = 0
+                    self.resetMicMeters()
+                    self.buddy.setListening(active: false)
                     self.statusLabel = "Mic Error"
                     self.appendLog("Mic error: \(error.localizedDescription)")
                 }
@@ -725,19 +910,29 @@ public final class AppController: ObservableObject {
     public func startVoiceRecording() {
         guard !isListeningVoice else { return }
         voiceSpeaker.stop()
+        donePillResetTask?.cancel()
+        donePillResetTask = nil
+        isShowingDonePill = false
+        livePartialTranscript = ""
         isListeningVoice = true
         statusLabel = "Listening…"
+        playCueKind("listen_start")
+        if config.showCompanionPointer && !isRunning {
+            buddy.setListening(active: true, level: 0)
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
                 _ = try await self.audioRecorder.startRecording { [weak self] level in
                     Task { @MainActor in
-                        self?.micLevel = level
+                        self?.handleLiveAudioLevel(level)
                     }
                 }
             } catch {
                 await MainActor.run {
                     self.isListeningVoice = false
+                    self.resetMicMeters()
+                    self.buddy.setListening(active: false)
                     self.statusLabel = "Mic Error"
                     self.appendLog("Mic error: \(error.localizedDescription)")
                 }
@@ -748,7 +943,12 @@ public final class AppController: ObservableObject {
     public func stopVoiceAndSubmit() {
         guard isListeningVoice else { return }
         isListeningVoice = false
-        micLevel = 0
+        livePartialTranscript = ""
+        resetMicMeters()
+        playCueKind("listen_stop")
+        if !isRunning {
+            buddy.setListening(active: false)
+        }
         guard let url = audioRecorder.stopRecording() else { return }
         statusLabel = "Transcribing…"
 
@@ -761,7 +961,7 @@ public final class AppController: ObservableObject {
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         self.statusLabel = "No speech detected"
                     } else {
-                        self.processVoiceTranscript(text)
+                        self.handleLiveUtterance(text)
                     }
                 }
             } catch {
@@ -771,6 +971,11 @@ public final class AppController: ObservableObject {
                 }
             }
         }
+    }
+
+    private func resetMicMeters() {
+        micLevel = 0.0
+        micLevelSamples = Array(repeating: 0.0, count: 28)
     }
 
     private func processVoiceTranscript(_ rawText: String) {
@@ -897,6 +1102,7 @@ public final class AppController: ObservableObject {
         }
     }
 
+    /// Silent Act by default: ONLY speaks audio when `config.voiceSpeakBackEnabled == true`.
     private func speakUpdate(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -904,7 +1110,7 @@ public final class AppController: ObservableObject {
         if !sanitized.isEmpty {
             lastSpokenText = sanitized
         }
-        guard config.voiceSpeakBackEnabled || isLiveVoiceMode else { return }
+        guard config.voiceSpeakBackEnabled else { return }
 
         if let realtime = fishRealtimeClient, config.voiceEngine == .fishRealtimeCloud {
             Task {
@@ -921,6 +1127,9 @@ public final class AppController: ObservableObject {
 
     public func approveConfirmation(sessionWide: Bool) {
         pendingConfirmation = nil
+        if config.showCompanionPointer {
+            buddy.setThinking(verb: "Continuing…")
+        }
         guard let session = activeSession else { return }
         Task {
             await session.resolveConfirmation(sessionWide ? .allowSession : .allowOnce)
@@ -948,11 +1157,20 @@ public final class AppController: ObservableObject {
 
     public func emergencyStop() {
         pendingConfirmation = nil
+        donePillResetTask?.cancel()
+        donePillResetTask = nil
+        isShowingDonePill = false
+        liveActionVerb = ""
         voiceSpeaker.stop()
         fishRealtimeClient?.interruptOutput()
         isSpeakingVoice = false
         Task {
             await liveScreenStream.stop()
+        }
+        if isLiveVoiceMode {
+            buddy.setListening(active: config.showCompanionPointer, level: micLevel)
+        } else {
+            buddy.hide()
         }
         guard let session = activeSession else {
             isRunning = false
@@ -984,6 +1202,9 @@ public final class AppController: ObservableObject {
         companionClearTask?.cancel()
         companionClearTask = nil
         companionPoint = nil
+        if !isRunning && !isLiveVoiceMode {
+            buddy.hide()
+        }
     }
 
     public func removeAnnotation(id: String) {
@@ -1007,6 +1228,11 @@ public final class AppController: ObservableObject {
             "whisperReady": whisperStatus.isReady,
             "neuralVoiceReady": neuralVoiceStatus.isLocalNeuralReady,
             "voiceEngine": config.voiceEngine.rawValue,
+            "voiceSpeakBackEnabled": config.voiceSpeakBackEnabled,
+            "useLiveOnDeviceSpeech": config.useLiveOnDeviceSpeech,
+            "playSoundCues": config.playSoundCues,
+            "useStreamingCommands": config.useStreamingCommands,
+            "showScreenEdgeGlow": config.showScreenEdgeGlow,
             "kokoroCached": neuralVoiceStatus.kokoroCached,
             "fishS2Cached": neuralVoiceStatus.fishS2Cached,
             "showVLMCoordinateGrid": config.showVLMCoordinateGrid,
@@ -1020,16 +1246,29 @@ public final class AppController: ObservableObject {
         return str
     }
 
-    // MARK: - Private Event Handling
+    // MARK: - Private Event Handling & Buddy Sync
 
     private func handle(event: SessionEvent) {
         switch event {
         case let .started(_, _, mode):
             activeRunMode = mode
+            donePillResetTask?.cancel()
+            donePillResetTask = nil
+            isShowingDonePill = false
+            let verb = mode == .guide ? "Guiding…" : "Starting…"
+            liveActionVerb = verb
             statusLabel = mode == .guide ? "Guiding" : "Running"
+            if config.showCompanionPointer {
+                buddy.setThinking(verb: verb)
+            }
 
         case let .observing(step, _):
+            let verb = step <= 1 ? "Looking…" : "Checking #\(step)…"
+            liveActionVerb = verb
             statusLabel = "Observing #\(step)"
+            if config.showCompanionPointer {
+                buddy.setThinking(verb: verb)
+            }
 
         case let .setOfMarksUpdated(elements):
             if config.showSetOfMarksOverlay {
@@ -1040,12 +1279,21 @@ public final class AppController: ObservableObject {
 
         case let .planned(step, action, _):
             lastPlannedIsAnnotation = (action.toolName == "annotate")
+            let verb = Self.conciseVerb(for: action)
+            liveActionVerb = verb
             statusLabel = "Step #\(step): \(action.toolName)"
+            if config.showCompanionPointer {
+                buddy.activeVerb = verb
+            }
 
         case let .resolvedTarget(_, lx, ly, label):
+            let targetPoint = CGPoint(x: lx, y: ly)
+            lastResolvedTargetPoint = targetPoint
+            let verb = liveActionVerb.isEmpty ? label : liveActionVerb
             if config.showCompanionPointer {
                 companionClearTask?.cancel()
-                companionPoint = CGPoint(x: lx, y: ly)
+                companionPoint = targetPoint
+                buddy.fly(to: targetPoint, verb: verb)
             }
             guard !lastPlannedIsAnnotation else { break }
             let isDry = (activeRunReview == .dryRun) || (activeRunMode == .guide)
@@ -1070,33 +1318,66 @@ public final class AppController: ObservableObject {
                 || directive.localizedCaseInsensitiveContains("interaction mode to Act") {
                 activeRunMode = .act
             }
+            liveActionVerb = "Redirecting…"
+            if config.showCompanionPointer {
+                buddy.setThinking(verb: "Redirecting…")
+            }
             appendLog("Steered: \(directive)")
 
         case let .awaitingConfirmation(step, action, reason):
+            liveActionVerb = "Approve \(action.toolName)?"
             statusLabel = "Approval Needed"
             pendingConfirmation = (step, action, reason)
+            playCueKind("confirm")
+            if config.showCompanionPointer {
+                buddy.setWaiting(verb: "Approval needed")
+            }
             speakUpdate("Approval needed to \(action.summary). Say yes to allow, or no to deny.")
 
         case let .dryRunPreview(_, action, lx, ly, _):
+            let verb = "Preview: \(Self.conciseVerb(for: action))"
+            liveActionVerb = verb
             statusLabel = "Dry Run"
             if let lx, let ly {
+                let pt = CGPoint(x: lx, y: ly)
+                lastResolvedTargetPoint = pt
                 if config.showCompanionPointer {
                     companionClearTask?.cancel()
-                    companionPoint = CGPoint(x: lx, y: ly)
+                    companionPoint = pt
+                    buddy.fly(to: pt, verb: verb)
                 }
                 showReticle(x: lx, y: ly, label: action.summary, isDryRun: true, mode: activeRunMode)
             }
             appendLog("Dry Run: \(action.summary)")
 
         case let .executing(_, action):
+            let verb = Self.conciseVerb(for: action)
+            liveActionVerb = verb
             statusLabel = "Acting: \(action.toolName)"
+            if config.showCompanionPointer {
+                if let pt = lastResolvedTargetPoint, Self.isSpatialPointerAction(action) {
+                    buddy.fly(to: pt, verb: verb)
+                    if Self.triggersClickRipple(action) {
+                        buddy.ripple(at: pt)
+                        playCueKind("action_click")
+                    }
+                } else {
+                    buddy.setThinking(verb: verb)
+                }
+            } else if Self.triggersClickRipple(action) {
+                playCueKind("action_click")
+            }
 
         case let .stepCompleted(step, summary, _, durationMs):
             appendLog("#\(step) (\(durationMs)ms): \(summary)")
 
         case let .paused(reason):
             isPaused = true
+            liveActionVerb = "Paused"
             statusLabel = "Paused"
+            if config.showCompanionPointer {
+                buddy.setWaiting(verb: "Paused")
+            }
             appendLog("Paused: \(reason)")
             if !reason.localizedCaseInsensitiveContains("manual mouse") {
                 speakUpdate(reason)
@@ -1104,14 +1385,27 @@ public final class AppController: ObservableObject {
 
         case .resumed:
             isPaused = false
+            liveActionVerb = "Resuming…"
             statusLabel = "Running"
+            if config.showCompanionPointer {
+                buddy.setThinking(verb: "Resuming…")
+            }
             appendLog("Resumed")
 
         case let .stopped(reason):
             isRunning = false
             isPaused = false
+            liveActionVerb = ""
+            isShowingDonePill = false
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
             appendLog("Stopped: \(reason)")
+            if isLiveVoiceMode {
+                if config.showCompanionPointer {
+                    buddy.setListening(active: true, level: micLevel)
+                }
+            } else {
+                buddy.hide()
+            }
             scheduleCompanionClear()
 
         case let .learned(summary):
@@ -1124,10 +1418,15 @@ public final class AppController: ObservableObject {
         case let .askedUser(question):
             isRunning = false
             isPaused = false
+            liveActionVerb = ""
             pendingQuestion = question
             statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
             appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
             appendLog("? \(question)")
+            playCueKind("confirm")
+            if config.showCompanionPointer {
+                buddy.setWaiting(verb: "Waiting for reply")
+            }
             speakUpdate(question)
             scheduleCompanionClear()
 
@@ -1145,19 +1444,123 @@ public final class AppController: ObservableObject {
         case let .completed(summary):
             isRunning = false
             isPaused = false
+            liveActionVerb = ""
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Done"
             appendConversationTurn(ConversationTurn(role: .assistant, text: summary, isQuestion: false))
             appendLog("✓ \(summary)")
+            playCueKind("done")
+            triggerDonePill(message: "Done")
+            if config.showCompanionPointer {
+                buddy.setDone(ok: true, verb: "Done")
+            }
             speakUpdate(summary)
             scheduleCompanionClear()
 
         case let .failed(error):
             isRunning = false
             isPaused = false
+            liveActionVerb = ""
             statusLabel = "Error"
             appendConversationTurn(ConversationTurn(role: .assistant, text: "Error: \(error)", isQuestion: false))
             appendLog("✗ \(error)")
+            playCueKind("error")
+            if config.showCompanionPointer {
+                buddy.setDone(ok: false, verb: "Error")
+            }
             scheduleCompanionClear()
+        }
+    }
+
+    private func triggerDonePill(message: String) {
+        donePillResetTask?.cancel()
+        donePillMessage = message
+        isShowingDonePill = true
+        donePillResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.isShowingDonePill = false
+                if !self.isRunning && !self.isLiveVoiceMode && self.pendingQuestion == nil {
+                    self.statusLabel = "Ready"
+                }
+            }
+        }
+    }
+
+    private static func conciseVerb(for action: DesktopAction) -> String {
+        switch action {
+        case let .click(target, button, clicks):
+            if let q = target.queryText, !q.isEmpty {
+                let short = q.count > 18 ? String(q.prefix(17)) + "…" : q
+                return button == .right ? "Right-clicking \(short)" : "Clicking \(short)"
+            }
+            if clicks > 1 { return "Double-clicking…" }
+            return button == .right ? "Right-clicking…" : "Clicking…"
+        case let .doubleClick(target):
+            if let q = target.queryText, !q.isEmpty {
+                let short = q.count > 16 ? String(q.prefix(15)) + "…" : q
+                return "Opening \(short)…"
+            }
+            return "Double-clicking…"
+        case .tripleClick:
+            return "Selecting text…"
+        case .rightClick:
+            return "Right-clicking…"
+        case .move:
+            return "Moving pointer…"
+        case .holdMouse:
+            return "Holding mouse…"
+        case .releaseMouse:
+            return "Releasing mouse…"
+        case .drag:
+            return "Dragging…"
+        case .typeText:
+            return "Typing…"
+        case let .hotkey(keys):
+            let combo = keys.prefix(3).joined(separator: "+")
+            return combo.isEmpty ? "Pressing shortcut…" : "Pressing \(combo)"
+        case .scroll:
+            return "Scrolling…"
+        case let .openApp(name):
+            let short = name.count > 18 ? String(name.prefix(17)) + "…" : name
+            return "Opening \(short)…"
+        case .openURL:
+            return "Opening link…"
+        case .wait:
+            return "Waiting…"
+        case .inspect:
+            return "Inspecting…"
+        case .zoomInspect:
+            return "Zooming in…"
+        case .say:
+            return "Responding…"
+        case .annotate:
+            return "Drawing…"
+        case .clearAnnotations:
+            return "Clearing ink…"
+        case .done:
+            return "Done"
+        case .askUser:
+            return "Asking you…"
+        }
+    }
+
+    private static func isSpatialPointerAction(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .scroll, .annotate:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func triggersClickRipple(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .doubleClick, .tripleClick, .rightClick, .holdMouse, .drag:
+            return true
+        default:
+            return false
         }
     }
 
