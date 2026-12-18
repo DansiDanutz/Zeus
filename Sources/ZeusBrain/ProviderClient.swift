@@ -182,6 +182,8 @@ public struct PlannerResponse: Sendable {
     public let fallbackNotice: String?
     public let finishReason: String?
     public let refusal: String?
+    public let ttftMs: Double?
+    public let usage: TokenUsage?
 
     public init(
         toolCalls: [ToolCallPayload],
@@ -190,7 +192,9 @@ public struct PlannerResponse: Sendable {
         latencyMs: Int,
         fallbackNotice: String? = nil,
         finishReason: String? = nil,
-        refusal: String? = nil
+        refusal: String? = nil,
+        ttftMs: Double? = nil,
+        usage: TokenUsage? = nil
     ) {
         self.toolCalls = toolCalls
         self.assistantText = assistantText
@@ -199,6 +203,8 @@ public struct PlannerResponse: Sendable {
         self.fallbackNotice = fallbackNotice
         self.finishReason = finishReason
         self.refusal = refusal
+        self.ttftMs = ttftMs
+        self.usage = usage
     }
 }
 
@@ -222,7 +228,13 @@ public struct PingResult: Sendable {
 public enum PlannerStreamEvent: Sendable {
     case action(DesktopAction)
     case fallbackActivated(from: String, to: String, reason: String)
-    case completed(modelUsed: String, latencyMs: Int)
+    case completed(
+        modelUsed: String,
+        latencyMs: Int,
+        ttftMs: Double? = nil,
+        usage: TokenUsage? = nil,
+        rawAssistantText: String? = nil
+    )
 }
 
 public protocol VisionPlannerClient: Sendable {
@@ -251,7 +263,13 @@ public extension VisionPlannerClient {
             for action in turn.actions {
                 continuation.yield(.action(action))
             }
-            continuation.yield(.completed(modelUsed: response.modelUsed, latencyMs: response.latencyMs))
+            continuation.yield(.completed(
+                modelUsed: response.modelUsed,
+                latencyMs: response.latencyMs,
+                ttftMs: response.ttftMs,
+                usage: response.usage,
+                rawAssistantText: response.assistantText
+            ))
         }
     }
 }
@@ -379,6 +397,7 @@ private struct SSEChunk {
     /// `true` when the model stopped on its own, `false` when cut off or failed closed.
     var finishedCleanly: Bool?
     var endsStream = false
+    var usage: TokenUsage?
 }
 
 /// Reads a server-sent event body and emits each command the moment its line completes.
@@ -395,6 +414,9 @@ private func relayCommandStream(
     var finishReason: String?
     var finishedCleanly: Bool?
     var emittedActions = 0
+    var ttftMs: Double?
+    var rawText = ""
+    var accumulatedUsage = TokenUsage.zero
 
     for try await line in bytes.lines {
         try Task.checkCancellation()
@@ -415,19 +437,34 @@ private func relayCommandStream(
 
         let chunk = decode(json)
         modelUsed = chunk.model ?? modelUsed
+        if let u = chunk.usage {
+            if u.inputTokens > 0 { accumulatedUsage.inputTokens = u.inputTokens }
+            if u.cachedTokens > 0 { accumulatedUsage.cachedTokens = u.cachedTokens }
+            if u.outputTokens > 0 { accumulatedUsage.outputTokens = u.outputTokens }
+        }
         if let refusal = chunk.refusal?.trimmingCharacters(in: .whitespacesAndNewlines), !refusal.isEmpty {
             throw AgentSessionError.providerRefused(refusal)
         }
-        for action in decoder.ingest(chunk.text ?? "") {
-            emittedActions += 1
-            continuation.yield(.action(action))
+        if !decoder.isHalted {
+            if let deltaText = chunk.text, !deltaText.isEmpty {
+                if ttftMs == nil {
+                    ttftMs = start.elapsedMilliseconds
+                }
+                rawText += deltaText
+            }
+            for action in decoder.ingest(chunk.text ?? "") {
+                emittedActions += 1
+                continuation.yield(.action(action))
+            }
         }
         finishReason = chunk.finishReason ?? finishReason
         finishedCleanly = chunk.finishedCleanly ?? finishedCleanly
         if decoder.isHalted {
             finishReason = finishReason ?? "stop"
             finishedCleanly = finishedCleanly ?? true
-            break
+            if chunk.endsStream || accumulatedUsage.totalTokens > 0 {
+                break
+            }
         }
         if chunk.endsStream { break }
     }
@@ -454,7 +491,14 @@ private func relayCommandStream(
             continuation.yield(.action(action))
         }
     }
-    continuation.yield(.completed(modelUsed: modelUsed, latencyMs: HTTPTransportHelper.elapsedMs(since: start)))
+    let finalUsage: TokenUsage? = accumulatedUsage.totalTokens > 0 ? accumulatedUsage : nil
+    continuation.yield(.completed(
+        modelUsed: modelUsed,
+        latencyMs: HTTPTransportHelper.elapsedMs(since: start),
+        ttftMs: ttftMs,
+        usage: finalUsage,
+        rawAssistantText: rawText.isEmpty ? nil : rawText
+    ))
 }
 
 private func frameText(for request: PlannerRequest) -> String {
@@ -588,6 +632,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
         )
         payload["stream"] = true
+        payload["stream_options"] = ["include_usage": true]
         if provider == .ollama {
             payload["think"] = false
             payload["reasoning_effort"] = "none"
@@ -614,9 +659,22 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
                 model: json["model"] as? String,
                 finishReason: finishReason,
                 refusal: refusal,
-                finishedCleanly: finishReason.map { let lower = $0.lowercased(); return lower == "stop" || lower == "tool_calls" }
+                finishedCleanly: finishReason.map { let lower = $0.lowercased(); return lower == "stop" || lower == "tool_calls" },
+                usage: Self.parseOpenAIUsage(json["usage"])
             )
         }
+    }
+
+    private static func parseOpenAIUsage(_ raw: Any?) -> TokenUsage? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        let input = (dict["prompt_tokens"] as? NSNumber)?.intValue ?? 0
+        let output = (dict["completion_tokens"] as? NSNumber)?.intValue ?? 0
+        let details = dict["prompt_tokens_details"] as? [String: Any]
+        let cached = (details?["cached_tokens"] as? NSNumber)?.intValue
+            ?? (dict["prompt_cache_hit_tokens"] as? NSNumber)?.intValue
+            ?? 0
+        guard input > 0 || cached > 0 || output > 0 else { return nil }
+        return TokenUsage(inputTokens: input, cachedTokens: cached, outputTokens: output)
     }
 
     private func chatRequest() throws -> URLRequest {
@@ -733,7 +791,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             modelUsed: (json["model"] as? String) ?? model,
             latencyMs: latencyMs,
             finishReason: finishReason,
-            refusal: refusal
+            refusal: refusal,
+            usage: Self.parseOpenAIUsage(json["usage"])
         )
     }
 }
@@ -826,7 +885,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             assistantText: texts.joined(separator: "\n"),
             modelUsed: (json["model"] as? String) ?? model,
             latencyMs: latencyMs,
-            finishReason: mappedFinishReason
+            finishReason: mappedFinishReason,
+            usage: Self.parseAnthropicUsage(json["usage"] as? [String: Any])
         )
     }
 
@@ -862,15 +922,27 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             let type = json["type"] as? String
             let delta = json["delta"] as? [String: Any]
             let stopReason = delta?["stop_reason"] as? String
+            let messageObj = json["message"] as? [String: Any]
+            let usageDict = (type == "message_start" ? messageObj?["usage"] : json["usage"]) as? [String: Any]
             return SSEChunk(
                 text: type == "content_block_delta" ? delta?["text"] as? String : nil,
-                model: (json["message"] as? [String: Any])?["model"] as? String,
+                model: messageObj?["model"] as? String,
                 finishReason: stopReason,
                 refusal: stopReason?.lowercased() == "refusal" ? "Anthropic refused the request." : nil,
                 finishedCleanly: stopReason.map { $0 == "end_turn" || $0 == "stop_sequence" },
-                endsStream: type == "message_stop"
+                endsStream: type == "message_stop",
+                usage: Self.parseAnthropicUsage(usageDict)
             )
         }
+    }
+
+    private static func parseAnthropicUsage(_ dict: [String: Any]?) -> TokenUsage? {
+        guard let dict else { return nil }
+        let input = (dict["input_tokens"] as? NSNumber)?.intValue ?? 0
+        let cached = (dict["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0
+        let output = (dict["output_tokens"] as? NSNumber)?.intValue ?? 0
+        guard input > 0 || cached > 0 || output > 0 else { return nil }
+        return TokenUsage(inputTokens: input + cached, cachedTokens: cached, outputTokens: output)
     }
 
     private func messagesRequest() throws -> URLRequest {
@@ -1094,7 +1166,9 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
                         modelUsed: result.modelUsed, latencyMs: result.latencyMs,
                         fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)",
                         finishReason: result.finishReason,
-                        refusal: result.refusal
+                        refusal: result.refusal,
+                        ttftMs: result.ttftMs,
+                        usage: result.usage
                     )
                 } catch {
                     if isCancellation(error) { throw error }

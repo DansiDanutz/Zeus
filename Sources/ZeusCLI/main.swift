@@ -33,8 +33,8 @@ struct ZeusCLI {
             await runAudit(args: rest)
         case "memory":
             runMemory(args: rest)
-        case "bench":
-            await runBench()
+        case "bench", "benchmark-speed":
+            await runBench(args: rest)
         case "models":
             await runModels(args: rest)
         case "version", "--version", "-v":
@@ -531,50 +531,11 @@ struct ZeusCLI {
         return cleaned
     }
 
-    private static func runBench() async {
-        let geom = DisplayGeometry(
-            logicalWidth: 2560,
-            logicalHeight: 1440,
-            pixelWidth: 5120,
-            pixelHeight: 2880,
-            backingScaleFactor: 2.0,
-            imageWidth: 1440,
-            imageHeight: 810
-        )
-
-        let normStart = ContinuousClock.now
-        for i in 0..<10_000 {
-            let pt = PointSpec(x: Double(i % 1000), y: Double((i * 7) % 1000), unit: .auto)
-            _ = try? CoordinateNormalizer.resolve(point: pt, geometry: geom)
-        }
-        let normMs = durationMs(since: normStart)
-
-        let parseStart = ContinuousClock.now
-        let flatCall = ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"x\":512,\"y\":384}}")
-        for _ in 0..<2_000 {
-            _ = try? ActionParser.parse(toolCalls: [flatCall], assistantText: nil)
-        }
-        let parseMs = durationMs(since: parseStart)
-
-        print("Zeus Local Micro-Benchmarks:")
-        print(String(format: "  CoordinateNormalizer (10,000 resolves): %.2f ms (%.4f ms/resolve)", normMs, normMs / 10_000.0))
-        print(String(format: "  ActionParser flat-point (2,000 parses): %.2f ms (%.4f ms/parse)", parseMs, parseMs / 2_000.0))
-
-        let perms = PermissionInspector.currentStatus()
-        if perms.screenRecording == .granted {
-            let capStart = ContinuousClock.now
-            if let frame = try? await ScreenCaptureKitDriver().capture(maxDimension: 1440, blackoutBundleIDs: defaultPrivacyBlackoutBundleIDs) {
-                let capMs = durationMs(since: capStart)
-                print(String(format: "  ScreenCaptureKit live capture (%dx%d): %.2f ms", frame.geometry.imageWidth, frame.geometry.imageHeight, capMs))
-                if let img = frame.cgImage {
-                    let ocrStart = ContinuousClock.now
-                    let items = (try? await VisionOCREngine.recognizeText(in: img, geometry: frame.geometry)) ?? []
-                    let ocrMs = durationMs(since: ocrStart)
-                    print(String(format: "  Apple Vision OCR (%d tokens): %.2f ms", items.count, ocrMs))
-                }
-            }
-        } else {
-            print("  ScreenCaptureKit / OCR live bench: skipped (Screen Recording not granted)")
+    private static func runBench(args: [String]) async {
+        let result = await SpeedBenchmark.run(args: args)
+        print(result.output)
+        if result.exitCode != 0 {
+            exit(result.exitCode)
         }
     }
 
@@ -928,7 +889,8 @@ struct ZeusCLI {
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
           zeus audit [--limit N] [--json]
           zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
-          zeus bench
+          zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
+          zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
           zeus models [--provider <p>] [--all]
           zeus version
         """)

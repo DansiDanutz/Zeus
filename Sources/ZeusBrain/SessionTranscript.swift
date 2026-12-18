@@ -56,6 +56,10 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
     public var outcome: String
     public var finalSummary: String?
     public var steps: [TranscriptStep]
+    public var latencyTraces: [LatencyTrace]
+    public var totalInputTokens: Int
+    public var totalCachedTokens: Int
+    public var totalOutputTokens: Int
 
     public init(
         sessionID: String,
@@ -68,7 +72,11 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         endedAt: String? = nil,
         outcome: String = "running",
         finalSummary: String? = nil,
-        steps: [TranscriptStep] = []
+        steps: [TranscriptStep] = [],
+        latencyTraces: [LatencyTrace] = [],
+        totalInputTokens: Int = 0,
+        totalCachedTokens: Int = 0,
+        totalOutputTokens: Int = 0
     ) {
         self.sessionID = Self.sanitizedIdentifier(sessionID)
         self.goal = Self.sanitize(goal)
@@ -81,10 +89,40 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         self.outcome = outcome
         self.finalSummary = finalSummary.map { Self.sanitize($0) }
         self.steps = steps
+        self.latencyTraces = latencyTraces
+        self.totalInputTokens = max(0, totalInputTokens)
+        self.totalCachedTokens = max(0, totalCachedTokens)
+        self.totalOutputTokens = max(0, totalOutputTokens)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        goal = try c.decode(String.self, forKey: .goal)
+        provider = try c.decode(ProviderKind.self, forKey: .provider)
+        model = try c.decode(String.self, forKey: .model)
+        interactionMode = try c.decode(InteractionMode.self, forKey: .interactionMode)
+        reviewMode = try c.decode(ReviewMode.self, forKey: .reviewMode)
+        startedAt = try c.decode(String.self, forKey: .startedAt)
+        endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
+        outcome = try c.decode(String.self, forKey: .outcome)
+        finalSummary = try c.decodeIfPresent(String.self, forKey: .finalSummary)
+        steps = try c.decodeIfPresent([TranscriptStep].self, forKey: .steps) ?? []
+        latencyTraces = try c.decodeIfPresent([LatencyTrace].self, forKey: .latencyTraces) ?? []
+        totalInputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalInputTokens) ?? 0)
+        totalCachedTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCachedTokens) ?? 0)
+        totalOutputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalOutputTokens) ?? 0)
     }
 
     public mutating func append(_ step: TranscriptStep) {
         steps.append(step)
+    }
+
+    public mutating func appendTrace(_ trace: LatencyTrace) {
+        latencyTraces.append(trace)
+        totalInputTokens += trace.promptTokens
+        totalCachedTokens += trace.cachedTokens
+        totalOutputTokens += trace.outputTokens
     }
 
     public mutating func finalize(outcome: String, summary: String? = nil, endedAt: Date = Date()) {

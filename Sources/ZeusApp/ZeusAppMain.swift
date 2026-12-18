@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ZeusBrain
 import ZeusCore
 import ZeusDesktop
 
@@ -7,7 +8,8 @@ import ZeusDesktop
 struct ZeusAppMain {
     @MainActor
     static func main() {
-        let args = Set(CommandLine.arguments.dropFirst())
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        let args = Set(rawArgs)
         if args.contains("--smoke-test") {
             var finished = false
             var output = "{\"ok\":false}"
@@ -22,6 +24,22 @@ struct ZeusAppMain {
             }
             print(output)
             return
+        }
+
+        if args.contains("--benchmark-speed") {
+            var finished = false
+            var result: (exitCode: Int32, output: String) = (1, "Benchmark timed out.")
+            let filteredArgs = rawArgs.filter { $0 != "--benchmark-speed" }
+            Task { @MainActor in
+                result = await SpeedBenchmark.run(args: filteredArgs)
+                finished = true
+            }
+            let deadline = Date().addingTimeInterval(240.0)
+            while !finished && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
+            print(result.output)
+            exit(result.exitCode)
         }
 
         ZeusSwiftUIApp.main()

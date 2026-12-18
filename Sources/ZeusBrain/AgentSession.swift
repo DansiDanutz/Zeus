@@ -236,6 +236,9 @@ public actor AgentSession {
         completedExplicitly = false
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
+        lastTranscript = nil
+        sessionTokenUsage = .zero
+        frameEpochCounter = 0
 
         var transcript = SessionTranscript(
             sessionID: sessionID,
@@ -251,6 +254,7 @@ public actor AgentSession {
             autoDenyConfirmations: autoDenyConfirmations
         )
         transcript.finalize(with: result)
+        lastTranscript = transcript
         _ = try? transcript.save(to: sessionsDirectory)
 
         if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
@@ -280,11 +284,23 @@ public actor AgentSession {
         return result
     }
 
+    public private(set) var lastTranscript: SessionTranscript?
+    public private(set) var sessionTokenUsage: TokenUsage = .zero
+    private var frameEpochCounter: UInt64 = 0
+
     private var lastObservedBundleID: String = ""
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
     private var completedExplicitly: Bool = false
     private var usedFastPathOnly: Bool = false
+
+    private struct StreamMeta {
+        var modelUsed: String = ""
+        var ttftMs: Double?
+        var usage: TokenUsage?
+        var rawAssistantText: String?
+        var completed = false
+    }
 
     private func runSessionLoop(
         transcript: inout SessionTranscript,
@@ -316,6 +332,7 @@ public actor AgentSession {
             let fastStart = ContinuousClock.now
             let emptyContext = WindowContextSnapshot()
             eventContinuation.yield(.planned(step: 1, action: fastAction, thought: "Fast-path local command routing (0ms VLM overhead)"))
+            let safetyStart = ContinuousClock.now
             let risk = SafetyGate.classifyRisk(action: fastAction, context: emptyContext, resolvedTargetLabel: nil)
             let verdict = SafetyGate.evaluate(
                 action: fastAction,
@@ -326,12 +343,21 @@ public actor AgentSession {
                 sessionApprovedElevated: sessionApprovedElevated,
                 allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
             )
+            let fastSafetyMs = safetyStart.elapsedMilliseconds
 
             switch verdict {
             case let .block(reason):
                 let duration = elapsedMs(since: fastStart)
                 await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "blocked", durationMs: duration, note: reason)
                 transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "blocked", frameChanged: false, latencyMs: duration))
+                transcript.appendTrace(LatencyTrace(
+                    step: 1,
+                    firstActionMs: fastStart.elapsedMilliseconds,
+                    safetyMs: fastSafetyMs,
+                    totalStepMs: fastStart.elapsedMilliseconds,
+                    usedFastPath: true,
+                    modelUsed: "fast-path"
+                ))
                 eventContinuation.yield(.stopped(reason: reason))
                 return .failure(AgentSessionError.blocked(reason))
 
@@ -339,6 +365,14 @@ public actor AgentSession {
                 let duration = elapsedMs(since: fastStart)
                 await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "dry_run", durationMs: duration, note: "fast-path: \(reason)")
                 transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "dry_run", frameChanged: false, latencyMs: duration))
+                transcript.appendTrace(LatencyTrace(
+                    step: 1,
+                    firstActionMs: fastStart.elapsedMilliseconds,
+                    safetyMs: fastSafetyMs,
+                    totalStepMs: fastStart.elapsedMilliseconds,
+                    usedFastPath: true,
+                    modelUsed: "fast-path"
+                ))
                 eventContinuation.yield(.dryRunPreview(step: 1, action: fastAction, logicalX: nil, logicalY: nil, reason: reason))
                 let summary = "Dry run previewed (fast-path): \(fastAction.summary). No live actions were executed."
                 eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastAction.summary)", frameChanged: false, durationMs: duration))
@@ -353,6 +387,14 @@ public actor AgentSession {
                     let duration = elapsedMs(since: fastStart)
                     await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "denied", durationMs: duration, note: "fast-path")
                     transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "denied", frameChanged: false, latencyMs: duration))
+                    transcript.appendTrace(LatencyTrace(
+                        step: 1,
+                        firstActionMs: fastStart.elapsedMilliseconds,
+                        safetyMs: fastSafetyMs,
+                        totalStepMs: fastStart.elapsedMilliseconds,
+                        usedFastPath: true,
+                        modelUsed: "fast-path"
+                    ))
                     eventContinuation.yield(.stopped(reason: "Action denied by user."))
                     return .failure(AgentSessionError.stopped("Action denied by user."))
                 }
@@ -364,13 +406,24 @@ public actor AgentSession {
             case .allow:
                 eventContinuation.yield(.executing(step: 1, action: fastAction))
                 do {
+                    let dispatchStart = ContinuousClock.now
                     _ = try await executeResolvedAction(
                         action: fastAction,
                         resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
                     )
+                    let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let duration = elapsedMs(since: fastStart)
                     await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "executed", durationMs: duration, note: "fast-path")
                     transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "executed", frameChanged: true, latencyMs: duration))
+                    transcript.appendTrace(LatencyTrace(
+                        step: 1,
+                        firstActionMs: fastStart.elapsedMilliseconds - fastDispatchMs,
+                        safetyMs: fastSafetyMs,
+                        dispatchMs: fastDispatchMs,
+                        totalStepMs: fastStart.elapsedMilliseconds,
+                        usedFastPath: true,
+                        modelUsed: "fast-path"
+                    ))
                     completedExplicitly = true
                     usedFastPathOnly = true
                     let summary = "Fast-path: \(fastAction.summary)"
@@ -396,6 +449,7 @@ public actor AgentSession {
             }
 
             let stepStart = ContinuousClock.now
+            let captureStart = ContinuousClock.now
             let frame: CapturedFrame
             do {
                 frame = try await capturer.capture(
@@ -414,6 +468,9 @@ public actor AgentSession {
                 eventContinuation.yield(.failed(error: error.localizedDescription))
                 return .failure(error)
             }
+            frameEpochCounter &+= 1
+            let frameEpoch = frameEpochCounter
+            let captureMs = captureStart.elapsedMilliseconds
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
@@ -425,9 +482,11 @@ public actor AgentSession {
                 blackoutBundleIDs: config.privacyBlackoutBundleIDs
             )
 
+            let diffStart = ContinuousClock.now
             let pixelChanged = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
             let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
+            let diffMs = diffStart.elapsedMilliseconds
             if frameChangedSincePreviousCapture {
                 consecutiveUnchangedSimilarCount = 0
                 stuckActionBaseline = nil
@@ -538,6 +597,45 @@ public actor AgentSession {
                 )
             }
 
+            var firstActionMs: Double?
+            var requestBuildMs: Double = 0
+            var stepTTFTMs: Double?
+            var stepUsage: TokenUsage?
+            var stepModelUsed: String = config.model
+            var stepSafetyMs: Double = 0
+            var stepDispatchMs: Double = 0
+            var streamMeta = StreamMeta(modelUsed: config.model)
+
+            func recordStepTrace(
+                settledChangeMs: Double = 0,
+                totalStepMs: Double,
+                usedFastPathOverride: Bool? = nil
+            ) {
+                let usage = streamMeta.usage ?? stepUsage
+                if let usage {
+                    sessionTokenUsage.add(usage)
+                }
+                let resolvedModel = streamMeta.modelUsed.isEmpty ? stepModelUsed : streamMeta.modelUsed
+                transcript.appendTrace(LatencyTrace(
+                    step: step,
+                    frameEpoch: frameEpoch,
+                    captureMs: captureMs,
+                    diffMs: diffMs,
+                    requestBuildMs: requestBuildMs,
+                    ttftMs: streamMeta.ttftMs ?? stepTTFTMs,
+                    firstActionMs: firstActionMs,
+                    safetyMs: stepSafetyMs,
+                    dispatchMs: stepDispatchMs,
+                    settledChangeMs: settledChangeMs,
+                    totalStepMs: totalStepMs,
+                    promptTokens: usage?.inputTokens ?? 0,
+                    cachedTokens: usage?.cachedTokens ?? 0,
+                    outputTokens: usage?.outputTokens ?? 0,
+                    usedFastPath: usedFastPathOverride ?? isContextualFastPath,
+                    modelUsed: resolvedModel
+                ))
+            }
+
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty,
                let localAction = FastCommandRouter.matchContextual(
                    goal: goal,
@@ -550,11 +648,16 @@ public actor AgentSession {
                 turnThought = "Fast-path contextual routing (0ms VLM overhead)"
                 isContextualFastPath = true
                 usedFastPathOnly = true
+                firstActionMs = stepStart.elapsedMilliseconds
+                stepModelUsed = "fast-path"
             } else if config.useStreamingCommands {
-                var iterator = planner.streamNextStep(request: plannerRequest(attempt: 0, streaming: true))
+                let buildStart = ContinuousClock.now
+                let streamRequest = plannerRequest(attempt: 0, streaming: true)
+                requestBuildMs = buildStart.elapsedMilliseconds
+                var iterator = planner.streamNextStep(request: streamRequest)
                     .makeAsyncIterator()
                 do {
-                    let first = try await nextStreamedAction(&iterator)
+                    let first = try await nextStreamedAction(&iterator, meta: &streamMeta)
                     await waitIfPaused()
                     if let reason = stopReason {
                         return .failure(AgentSessionError.stopped(reason))
@@ -566,6 +669,8 @@ public actor AgentSession {
                         history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
                         planInvalidated = true
                     } else if let first {
+                        firstActionMs = stepStart.elapsedMilliseconds
+                        stepModelUsed = streamMeta.modelUsed
                         queuedActions = [first]
                         commandStream = iterator
                         pendingZoomCrop = nil
@@ -641,7 +746,10 @@ public actor AgentSession {
             // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
             for attempt in firstAttempt..<3 where queuedActions.isEmpty && !planInvalidated {
                 do {
-                    let response = try await planner.planNextStep(request: plannerRequest(attempt: attempt, streaming: false))
+                    let buildStart = ContinuousClock.now
+                    let req = plannerRequest(attempt: attempt, streaming: false)
+                    requestBuildMs = buildStart.elapsedMilliseconds
+                    let response = try await planner.planNextStep(request: req)
                     await waitIfPaused()
                     if let reason = stopReason {
                         return .failure(AgentSessionError.stopped(reason))
@@ -693,6 +801,10 @@ public actor AgentSession {
                         eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
+                    firstActionMs = stepStart.elapsedMilliseconds
+                    stepTTFTMs = response.ttftMs
+                    stepUsage = response.usage
+                    stepModelUsed = response.modelUsed
                     break
                 } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty {
                     let summary = "Highlighted \(activeAnnotations.count) target(s) on screen."
@@ -757,7 +869,7 @@ public actor AgentSession {
                     action = queuedActions[actionIndex + 1]
                 } else if commandStream != nil {
                     do {
-                        guard let streamed = try await nextStreamedAction(&commandStream!) else { break }
+                        guard let streamed = try await nextStreamedAction(&commandStream!, meta: &streamMeta) else { break }
                         action = streamed
                     } catch let sessionError as AgentSessionError {
                         if case let .incompleteResponse(reason) = sessionError,
@@ -817,6 +929,7 @@ public actor AgentSession {
 
                 if case let .done(summary) = action {
                     completedExplicitly = true
+                    let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
@@ -836,10 +949,16 @@ public actor AgentSession {
                         steeringDirectives: actionSteering
                     ))
                     eventContinuation.yield(.completed(summary: summary))
+                    if var stream = commandStream, !streamMeta.completed {
+                        await drainStreamMeta(&stream, meta: &streamMeta)
+                        commandStream = nil
+                    }
+                    recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
                     return .success(summary)
                 }
 
                 if case let .askUser(question) = action {
+                    let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
@@ -859,6 +978,11 @@ public actor AgentSession {
                         steeringDirectives: actionSteering
                     ))
                     eventContinuation.yield(.askedUser(question: question))
+                    if var stream = commandStream, !streamMeta.completed {
+                        await drainStreamMeta(&stream, meta: &streamMeta)
+                        commandStream = nil
+                    }
+                    recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
                     return .success(question)
                 }
 
@@ -916,6 +1040,7 @@ public actor AgentSession {
                     }
                 }
 
+                let safetyStart = ContinuousClock.now
                 let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: safetyContext)
                 let risk = SafetyGate.classifyRisk(
                     action: action,
@@ -931,6 +1056,7 @@ public actor AgentSession {
                     sessionApprovedElevated: sessionApprovedElevated,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
                 )
+                stepSafetyMs += safetyStart.elapsedMilliseconds
 
                 switch verdict {
                 case let .block(reason):
@@ -962,6 +1088,7 @@ public actor AgentSession {
                     if reviewMode == .dryRun, actionSteering.isEmpty, let prev = lastDryRunAction, prev == action {
                         let summary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                         eventContinuation.yield(.completed(summary: summary))
+                        recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds)
                         return .success(summary)
                     }
                     let duration = elapsedMs(since: stepStart)
@@ -1119,7 +1246,9 @@ public actor AgentSession {
                         }
                     } else {
                         nonZoomActionExecuted = true
+                        let execStart = ContinuousClock.now
                         let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
+                        stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
                         }
@@ -1236,6 +1365,7 @@ public actor AgentSession {
 
             if isContextualFastPath, let localAction = queuedActions.first {
                 completedExplicitly = true
+                recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
                     ? "Fast-path: \(Self.sanitizedTranscriptSummary(for: localAction, context: axSnapshot.windowContext))"
                     : "Dry run previewed (fast-path): \(localAction.summary). No live actions were executed."
@@ -1274,10 +1404,13 @@ public actor AgentSession {
                 eventContinuation.yield(.askedUser(question: question))
                 return .success(question)
             }
+            let settleStart = ContinuousClock.now
             let settleMs = typedTextInStep
                 ? max(config.speedProfile.stepSettleMilliseconds, 140)
                 : config.speedProfile.stepSettleMilliseconds
             try? await Task.sleep(for: .milliseconds(settleMs))
+            let settledChangeMs = settleStart.elapsedMilliseconds
+            recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
 
         let msg = "Reached max steps (\(config.maxSteps))."
@@ -1287,9 +1420,10 @@ public actor AgentSession {
 
     // MARK: - Private Resolution & Execution
 
-    /// Advances the planner stream to its next action, surfacing fallback notices on the way.
+    /// Advances the planner stream to its next action, surfacing fallback notices and collecting metadata.
     private func nextStreamedAction(
-        _ iterator: inout AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator
+        _ iterator: inout AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator,
+        meta: inout StreamMeta
     ) async throws -> DesktopAction? {
         while let event = try await iterator.next(isolation: self) {
             switch event {
@@ -1297,11 +1431,41 @@ public actor AgentSession {
                 return action
             case let .fallbackActivated(from, to, reason):
                 eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
-            case .completed:
+            case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
+                if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
+                if let ttftMs { meta.ttftMs = ttftMs }
+                if let usage { meta.usage = usage }
+                if let rawAssistantText { meta.rawAssistantText = rawAssistantText }
+                meta.completed = true
                 continue
             }
         }
         return nil
+    }
+
+    private func drainStreamMeta(
+        _ iterator: inout AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator,
+        meta: inout StreamMeta
+    ) async {
+        while !meta.completed {
+            do {
+                guard let event = try await iterator.next(isolation: self) else { break }
+                switch event {
+                case .action:
+                    continue
+                case let .fallbackActivated(from, to, reason):
+                    eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
+                    if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
+                    if let ttftMs { meta.ttftMs = ttftMs }
+                    if let usage { meta.usage = usage }
+                    if let rawAssistantText { meta.rawAssistantText = rawAssistantText }
+                    meta.completed = true
+                }
+            } catch {
+                break
+            }
+        }
     }
 
     private static func correctionFeedback(for error: ActionParseError) -> String {
