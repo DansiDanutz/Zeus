@@ -162,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         takeoverGuard.start()
 
         installGlobalHotkeys()
+        controller.warmupVoiceOnLaunch()
 
         Task {
             await controller.refreshReadiness()

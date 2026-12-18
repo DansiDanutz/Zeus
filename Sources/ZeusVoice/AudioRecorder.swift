@@ -18,6 +18,7 @@ public enum AudioRecorderError: Error, LocalizedError, Sendable {
 
 public struct VADConfig: Sendable, Equatable {
     public var speechStartThreshold: Float
+    public var speechContinueThreshold: Float
     public var bargeInThreshold: Float
     public var speechMinDurationMs: Int
     public var endSilenceDurationMs: Int
@@ -25,14 +26,16 @@ public struct VADConfig: Sendable, Equatable {
     public var echoCooldownMs: Int
 
     public init(
-        speechStartThreshold: Float = 0.085,
+        speechStartThreshold: Float = 0.045,
+        speechContinueThreshold: Float = 0.020,
         bargeInThreshold: Float = 0.24,
         speechMinDurationMs: Int = 220,
-        endSilenceDurationMs: Int = 750,
+        endSilenceDurationMs: Int = 1350,
         maxUtteranceDurationMs: Int = 25_000,
-        echoCooldownMs: Int = 350
+        echoCooldownMs: Int = 500
     ) {
         self.speechStartThreshold = speechStartThreshold
+        self.speechContinueThreshold = speechContinueThreshold
         self.bargeInThreshold = bargeInThreshold
         self.speechMinDurationMs = speechMinDurationMs
         self.endSilenceDurationMs = endSilenceDurationMs
@@ -121,7 +124,7 @@ public struct VADStateMachine: Sendable {
 
     private mutating func continueUtterance(rms: Float, durationMs: Int) -> VADAction {
         utteranceMs += durationMs
-        let isSilent = rms < config.speechStartThreshold
+        let isSilent = rms < config.speechContinueThreshold
         silenceMs = isSilent ? silenceMs + durationMs : 0
         phase = isSilent ? .trailingSilence : .activeSpeech
 

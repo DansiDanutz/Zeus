@@ -196,10 +196,197 @@ struct SkydiveBrainTests {
 
     @Test func repeatedZoomStopsAfterTwoCrops() async throws {
         let zoom = ToolCallPayload(name: "zoom_inspect", argumentsJSON: #"{"box_2d":[350,200,750,600]}"#)
-        let planner = ChartPlanner("zoom", [[zoom], [zoom], [zoom], [zoom], [finish]])
+        let planner = ChartPlanner("zoom", [[zoom], [zoom], [zoom], [finish]])
         _ = try await run(planner)
         let crops = await planner.requests.map { $0.zoomedCropImageData != nil }
-        #expect(crops == [false, true, true, false, false])
+        #expect(crops == [false, true, true, false])
+    }
+
+    @Test func blockedZoomEscapesGracefullyWithAskUser() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fullZoom = ToolCallPayload(name: "zoom_inspect", argumentsJSON: #"{"box_2d":[0,0,1000,1000]}"#)
+        let planner = ChartPlanner("zoom", [[fullZoom], [fullZoom], [fullZoom], [finish]])
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.provider = .deepseek
+        config.model = "primary"
+        config.includeAccessibilityContext = false
+        config.speedProfile = .fastest
+        config.maxSteps = 8
+        let session = AgentSession(
+            sessionID: UUID().uuidString,
+            goal: "Click the composer",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: dir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+
+        let summary = try await session.run(autoDenyConfirmations: true).get()
+        #expect(summary.contains("clarify") || summary.contains("locate") || summary.contains("point"))
+        #expect(await planner.requests.count == 2)
+        var events: [SessionEvent] = []
+        for await event in session.events { events.append(event) }
+        #expect(events.contains {
+            if case .askedUser = $0 { return true }
+            return false
+        })
+    }
+
+    @Test func redundantOpenAppSkippedWhenAlreadyFrontmost() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let planner = ChartPlanner("open-skip", [
+            [.init(name: "open_app", argumentsJSON: #"{"app":"T3 Code (Beta)"}"#)],
+            [finish],
+        ])
+        let driver = DryRunInputDriver()
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .safe
+        config.speedProfile = .fastest
+        config.maxSteps = 5
+        let t3Context = WindowContextSnapshot(
+            frontmostAppName: "T3 Code (Beta)",
+            frontmostBundleID: "com.t3tools.t3code",
+            windowTitle: "Zeus Thread"
+        )
+        let session = AgentSession(
+            sessionID: UUID().uuidString,
+            goal: "Write hello",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: t3Context, elements: []) },
+            sessionsDirectory: dir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+        _ = try await session.run(autoDenyConfirmations: true).get()
+        #expect(await driver.recordedOperations.isEmpty)
+        let requests = await planner.requests
+        try #require(requests.count == 2)
+        #expect(requests[1].recoveryHint?.contains("ALREADY the frontmost window") == true)
+    }
+
+    @Test func duplicateAnnotationsDeduplicated() async throws {
+        let dupAnnotate = ToolCallPayload(name: "annotate", argumentsJSON: #"{"style":"circle","target":{"x":541,"y":955},"label":"T3 Dock"}"#)
+        let planner = ChartPlanner("dup-ann", [[dupAnnotate], [dupAnnotate], [finish]])
+        let events = try await run(planner)
+        let marks = events.compactMap { event -> ScreenAnnotation? in
+            if case let .annotated(m) = event { return m }
+            return nil
+        }
+        #expect(marks.count == 1)
+    }
+
+    @Test func conversationHistoryInjectedAndAskUserEmitsAskedUserEvent() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let planner = ChartPlanner("ask", [[.init(name: "ask_user", argumentsJSON: #"{"question":"What text should I type?"}"#)]])
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.speedProfile = .fastest
+        let prior = [
+            ConversationTurn(role: .user, text: "Open TextEdit and write something"),
+            ConversationTurn(role: .assistant, text: "What should I write?", isQuestion: true),
+        ]
+        let session = AgentSession(
+            sessionID: UUID().uuidString,
+            goal: "Write Zeus is online",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: dir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json")),
+            conversationContext: prior
+        )
+        let reply = try await session.run(autoDenyConfirmations: true).get()
+        #expect(reply == "What text should I type?")
+        let reqs = await planner.requests
+        #expect(reqs.first?.conversationContext == prior)
+
+        var events: [SessionEvent] = []
+        for await ev in session.events { events.append(ev) }
+        #expect(events.contains {
+            if case let .askedUser(q) = $0 { return q == "What text should I type?" }
+            return false
+        })
+
+        let sampleFrame = try await SyntheticScreenCapture().capture()
+        let rendered = PlannerPrompt.frameUserMessage(
+            goal: "Write Zeus is online", step: 1, maxSteps: 10,
+            geometry: sampleFrame.geometry, windowContext: WindowContextSnapshot(),
+            elements: [], excludedBlackoutApps: 0, recentHistory: [],
+            steeringDirectives: [], correctionFeedback: nil,
+            conversationContext: prior
+        )
+        #expect(rendered.contains("[CONVERSATION HISTORY (SAME LIVE THREAD)]"))
+        #expect(rendered.contains("User: Open TextEdit and write something"))
+        #expect(rendered.contains("Zeus asked: What should I write?"))
+    }
+
+    @Test func cmdWIsClassifiedDestructive() {
+        let risk = SafetyGate.classifyRisk(
+            action: .hotkey(keys: ["cmd", "w"]),
+            context: WindowContextSnapshot(frontmostAppName: "T3 Code", frontmostBundleID: "com.t3tools.t3code")
+        )
+        #expect(risk == .destructive)
+    }
+
+    @Test func typeTextSummaryPreservesSentencesAndFocusedFieldContext() async throws {
+        let text = "Hello! This is a full 68-character TextEdit sentence without cutoff."
+        let action = DesktopAction.typeText(text: text, submit: false)
+        #expect(action.summary == "type \"\(text)\"")
+
+        let sampleFrame = try await SyntheticScreenCapture().capture()
+        let textAreaCtx = WindowContextSnapshot(
+            frontmostAppName: "TextEdit",
+            frontmostBundleID: "com.apple.TextEdit",
+            windowTitle: "Untitled",
+            focusedRole: "AXTextArea",
+            isSecureTextFieldFocused: false,
+            focusedValuePreview: "Zeus Skydive UX test passed"
+        )
+        let renderedArea = PlannerPrompt.frameUserMessage(
+            goal: "Done typing?", step: 2, maxSteps: 10,
+            geometry: sampleFrame.geometry, windowContext: textAreaCtx,
+            elements: [], excludedBlackoutApps: 0, recentHistory: [],
+            steeringDirectives: [], correctionFeedback: nil
+        )
+        #expect(renderedArea.contains("focused_field: AXTextArea value=\"Zeus Skydive UX test passed\""))
+
+        let secureCtx = WindowContextSnapshot(
+            frontmostAppName: "Keychain",
+            frontmostBundleID: "com.apple.keychainaccess",
+            windowTitle: "Password",
+            focusedRole: "AXSecureTextField",
+            isSecureTextFieldFocused: true,
+            focusedValuePreview: "should-never-appear"
+        )
+        let renderedSecure = PlannerPrompt.frameUserMessage(
+            goal: "Check focus", step: 1, maxSteps: 10,
+            geometry: sampleFrame.geometry, windowContext: secureCtx,
+            elements: [], excludedBlackoutApps: 0, recentHistory: [],
+            steeringDirectives: [], correctionFeedback: nil
+        )
+        #expect(renderedSecure.contains("focused_field: AXSecureTextField [SECURE]"))
+        #expect(!renderedSecure.contains("should-never-appear"))
     }
 
     @Test func fastestProfile() {

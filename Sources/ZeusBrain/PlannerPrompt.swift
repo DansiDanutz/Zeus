@@ -31,8 +31,15 @@ public enum PlannerPrompt {
         SKYDIVE CHART & VISUAL POINTING RULES (ACT AND GUIDE):
         For "show", "point", "point out", "highlight", "mark", "circle", "draw" or "where is" requests, ALWAYS use annotate, NEVER click or right_click. On a chart or graphic, "top and button" means top and bottom (peak and trough) unless a clickable button is explicitly named.
         Read exact (x, y) from the 0..1000 calibration ruler ticks and dashed grid lines when present. Use style "arrow" or "circle" for points, "line" with target and to for trendlines, support or resistance, "step" with a step number for walkthroughs, and "card" for answers.
-        For dense charts or tiny icons, call zoom_inspect with box_2d [ymin, xmin, ymax, xmax] and wait for the next frame. Read the crop in GLOBAL coordinates. Use say for a brief spoken mid-task update.
-        Once located, emit ALL needed annotate calls, optional say and done in the SAME turn for one fast step. Never call clear_annotations right after drawing.
+        For dense charts or tiny icons, call zoom_inspect ONLY on tight regions (<=45% of screen width/height) using box_2d [ymin, xmin, ymax, xmax]. NEVER zoom the whole screen ([0,0,1000,1000] or >75% of screen).
+        Once located, emit ALL needed annotate calls, optional say and done in the SAME turn for one fast step. Never repeat identical annotations or call clear_annotations right after drawing.
+
+        ACT EXECUTION & SPEED RULES:
+        - NEVER call `open_app` when the target application is ALREADY `frontmost_app` in [ZEUS FRAME METADATA] — act directly in the visible window.
+        - To click an input/composer/search box and type text, batch `[click(target: ...), type_text(text: "...", submit: ...)]` in the SAME turn whenever the target field is clearly visible.
+        - In Electron or web apps (T3 Code, VS Code, Chrome, Slack) when [ACCESSIBILITY ELEMENTS] does not list the composer or target control, click it directly using `{"point": {"x": ..., "y": ...}}` from the screenshot grid — NEVER guess `[#1]`/`[#2]` or close windows (`cmd+w`).
+        - Check [CONVERSATION HISTORY (SAME LIVE THREAD)] before calling `ask_user` so follow-up answers resolve seamlessly. If the user asks you to write "something" or a test message into a visible editor/chat, pick a clear short greeting/note and type it directly with `submit: false` unless asked to send.
+        - Once your typed text appears in the screenshot or `focused_field` (or right after a successful click + type_text turn), call `done(summary: ...)` immediately — NEVER re-click or re-type the same text repeatedly.
 
         TARGETING & COORDINATE RULES:
         1. Each frame includes [ZEUS FRAME METADATA] with exact `submitted_image_px` and `logical_display_pt`.
@@ -60,6 +67,14 @@ public enum PlannerPrompt {
         "DRY RUN PREVIEW MODE: You just previewed \"\(previewedActionSummary)\" on screen (\(previewCount) preview(s) recorded). Because Dry Run is enabled, actions are simulated only and the desktop intentionally did NOT change. Do NOT repeat the same action—either preview the next distinct step if needed, or call done(summary: ...) now."
     }
 
+    public static func zoomBlockedHint(reason: String) -> String {
+        "ZOOM BLOCKED: \(reason) Read the 1920px 0–1000 grid screenshot directly and act via `click`/`type_text`/`annotate` using `{\"point\":{\"x\":...,\"y\":...}}`, or call `ask_user` if you genuinely need clarification."
+    }
+
+    public static func alreadyFrontmostHint(appName: String) -> String {
+        "\(appName) is ALREADY the frontmost window — do NOT call open_app again. Click or type directly in the current window."
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -74,10 +89,26 @@ public enum PlannerPrompt {
         recoveryHint: String? = nil,
         activeAnnotations: [ScreenAnnotation] = [],
         learnedMemorySection: String? = nil,
-        reviewMode: ReviewMode = .safe
+        reviewMode: ReviewMode = .safe,
+        conversationContext: [ConversationTurn] = []
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
+        if !conversationContext.isEmpty {
+            lines.append("")
+            lines.append("[CONVERSATION HISTORY (SAME LIVE THREAD)]")
+            for turn in conversationContext.suffix(8) {
+                let speaker: String
+                switch turn.role {
+                case .user: speaker = "User"
+                case .assistant: speaker = turn.isQuestion ? "Zeus asked" : "Zeus"
+                }
+                let singleLine = turn.text
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                lines.append("\(speaker): \(String(singleLine.prefix(240)))")
+            }
+        }
         if !steeringDirectives.isEmpty {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
         }
@@ -96,6 +127,13 @@ public enum PlannerPrompt {
         let appDisplay = windowContext.frontmostAppName.isEmpty ? "Unknown" : windowContext.frontmostAppName
         let bundleDisplay = windowContext.frontmostBundleID.isEmpty ? "unknown" : windowContext.frontmostBundleID
         lines.append("frontmost_app: \(appDisplay) (\(bundleDisplay)) | window: \"\(windowContext.windowTitle)\"")
+        if !windowContext.focusedRole.isEmpty {
+            if !windowContext.isSecureTextFieldFocused && !windowContext.focusedValuePreview.isEmpty {
+                lines.append("focused_field: \(windowContext.focusedRole) value=\"\(windowContext.focusedValuePreview)\"")
+            } else {
+                lines.append("focused_field: \(windowContext.focusedRole)\(windowContext.isSecureTextFieldFocused ? " [SECURE]" : "")")
+            }
+        }
         lines.append("privacy_shield_excluded_apps: \(excludedBlackoutApps)")
         if reviewMode == .dryRun {
             lines.append("review_mode: dry-run (PREVIEW ONLY — actions are simulated as visual overlays and will NOT execute or change the screen; preview planned actions once and call done(summary: ...) without repeating unchanged steps)")

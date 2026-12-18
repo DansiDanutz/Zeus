@@ -151,12 +151,12 @@ struct VoiceEngineTests {
         return actions
     }
 
-    @Test("VAD starts after 220ms of speech and cuts after 750ms of silence")
+    @Test("VAD starts after 220ms of speech, holds soft speech, and cuts after 1350ms of silence")
     func vadTimeline() {
         var machine = VADStateMachine()
         var clock = 0
 
-        #expect(feed(&machine, clock: &clock, rms: 0.02, milliseconds: 500).isEmpty)
+        #expect(feed(&machine, clock: &clock, rms: 0.01, milliseconds: 500).isEmpty)
         #expect(machine.phase == .idle)
 
         #expect(feed(&machine, clock: &clock, rms: 0.1, milliseconds: 210).isEmpty)
@@ -166,11 +166,15 @@ struct VoiceEngineTests {
         #expect(start.map(\.at) == [720])
         #expect(machine.isSpeaking)
 
-        #expect(feed(&machine, clock: &clock, rms: 0.02, milliseconds: 740).isEmpty)
+        // Hysteresis keeps mid-sentence soft audio (0.03 < start 0.045, >= continue 0.020) alive.
+        #expect(feed(&machine, clock: &clock, rms: 0.03, milliseconds: 800).isEmpty)
+        #expect(machine.phase == .activeSpeech)
+
+        #expect(feed(&machine, clock: &clock, rms: 0.01, milliseconds: 1340).isEmpty)
         #expect(machine.phase == .trailingSilence)
-        let end = feed(&machine, clock: &clock, rms: 0.02, milliseconds: 10)
+        let end = feed(&machine, clock: &clock, rms: 0.01, milliseconds: 10)
         #expect(end.map(\.action) == [.utteranceEnded])
-        #expect(end.map(\.at) == [1470])
+        #expect(end.map(\.at) == [2870])
         #expect(!machine.isSpeaking)
     }
 
@@ -209,7 +213,7 @@ struct VoiceEngineTests {
         #expect(actions.map(\.at) == [1120])
     }
 
-    @Test("VAD holds the barge-in threshold for 350ms after the speaker stops")
+    @Test("VAD holds the barge-in threshold for 500ms after the speaker stops")
     func vadCooldown() {
         var machine = VADStateMachine()
         var clock = 0
@@ -218,12 +222,12 @@ struct VoiceEngineTests {
         machine.setSpeakerActive(false, elapsedMs: clock)
 
         #expect(machine.lastSpeakerEndedMs == 100)
-        #expect(feed(&machine, clock: &clock, rms: 0.15, milliseconds: 340).isEmpty)
+        #expect(feed(&machine, clock: &clock, rms: 0.15, milliseconds: 490).isEmpty)
         #expect(machine.phase == .idle)
 
         let actions = feed(&machine, clock: &clock, rms: 0.15, milliseconds: 230)
         #expect(actions.map(\.action) == [.speechStarted(bargeIn: false)])
-        #expect(actions.map(\.at) == [660])
+        #expect(actions.map(\.at) == [810])
     }
 
     @Test("Pre-roll keeps just enough of the newest audio")
@@ -397,8 +401,8 @@ struct VoiceEngineTests {
         #expect(gate.suppresses(level: 0.1, at: now))
         #expect(!gate.suppresses(level: 0.3, at: now))
         gate.setSpeakerActive(false, at: now)
-        #expect(gate.suppresses(level: 0.1, at: now + .milliseconds(349)))
-        #expect(!gate.suppresses(level: 0.1, at: now + .milliseconds(350)))
+        #expect(gate.suppresses(level: 0.1, at: now + .milliseconds(499)))
+        #expect(!gate.suppresses(level: 0.1, at: now + .milliseconds(500)))
     }
 
     @Test("Realtime connect refuses an empty key without touching the network")
@@ -491,5 +495,42 @@ struct VoiceEngineTests {
             await backend.shutdown()
             #expect(!(await backend.isModelWarmed("alpha")))
         }
+    }
+
+    // MARK: - Turn Coalescing & Whisper Order
+
+    @Test("VoiceTurnAssembler merges incomplete mid-thought voice fragments into one command")
+    func turnAssemblerCoalesces() {
+        var assembler = VoiceTurnAssembler(holdWaitSeconds: 1.8)
+        let now = Date()
+
+        let first = assembler.ingest("Can you write me?", now: now)
+        #expect(first == .hold(buffered: "Can you write me?", waitSeconds: 1.8))
+
+        let second = assembler.ingest("something in the", now: now.addingTimeInterval(0.9))
+        #expect(second == .hold(buffered: "Can you write me something in the", waitSeconds: 1.8))
+
+        let third = assembler.ingest("T3 Code window right now", now: now.addingTimeInterval(1.5))
+        #expect(third == .dispatch("Can you write me something in the T3 Code window right now"))
+    }
+
+    @Test("VoiceTurnAssembler dispatches complete commands and running reflexes immediately")
+    func turnAssemblerImmediateDispatch() {
+        var assembler = VoiceTurnAssembler()
+        #expect(assembler.ingest("Open Safari") == .dispatch("Open Safari"))
+        #expect(assembler.ingest("stop", isRunning: true) == .dispatch("stop"))
+        #expect(VoiceTurnAssembler.looksIncomplete("Can you write me"))
+        #expect(!VoiceTurnAssembler.looksIncomplete("Help me"))
+    }
+
+    @Test("VoiceTranscriber prioritizes large-v3-turbo model across directories")
+    func whisperModelPriority() {
+        let models = VoiceTranscriber.locateWhisperModels()
+        if let turbo = models.firstIndex(where: { $0.contains("large-v3-turbo") }),
+           let base = models.firstIndex(where: { $0.contains("ggml-base") }) {
+            #expect(turbo < base)
+        }
+        #expect(VoiceTranscriber.defaultVocabularyPrompt.contains("Zeus"))
+        #expect(VoiceTranscriber.defaultVocabularyPrompt.contains("T3 Code"))
     }
 }

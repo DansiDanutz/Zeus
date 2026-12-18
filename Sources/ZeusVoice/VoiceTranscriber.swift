@@ -17,6 +17,9 @@ public enum VoiceTranscriptionError: Error, LocalizedError, Sendable {
 }
 
 public enum VoiceTranscriber {
+    public static let defaultVocabularyPrompt =
+        "Zeus, Skydive, T3 Code, DeepSeek, Claude, OpenAI, Kimi, Safari, Chrome, Terminal, Finder, TextEdit, macOS, GitHub, ETHUSDT, Fish Audio, Kokoro"
+
     public static func inspectStatus() -> WhisperStatus {
         let cliPath = locateWhisperCLI()
         let models = locateWhisperModels()
@@ -69,13 +72,15 @@ public enum VoiceTranscriber {
             "ggml-small.bin",
         ]
 
-        for dir in directories {
-            for name in preferredNames {
+        for name in preferredNames {
+            for dir in directories {
                 let path = "\(dir)/\(name)"
                 if FileManager.default.fileExists(atPath: path) && !found.contains(path) {
                     found.append(path)
                 }
             }
+        }
+        for dir in directories {
             if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) {
                 for entry in entries.sorted() where entry.hasSuffix(".bin") {
                     let path = "\(dir)/\(entry)"
@@ -102,6 +107,8 @@ public enum VoiceTranscriber {
                 "-f", audioPath,
                 "-nt",
                 "--no-prints",
+                "-t", "6",
+                "--prompt", defaultVocabularyPrompt,
             ]
             let stdout = Pipe()
             let stderr = Pipe()

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 public final class KeyableHUDPanel: NSPanel {
@@ -73,6 +74,7 @@ public final class OverlayWindowController {
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
+    private var layoutCancellable: AnyCancellable?
 
     public init(controller: AppController) {
         self.controller = controller
@@ -110,8 +112,8 @@ public final class OverlayWindowController {
         }
 
         if hudPanel == nil {
-            let width: CGFloat = 716
-            let height: CGFloat = 252
+            let width: CGFloat = 648
+            let height: CGFloat = 152
             let initialOrigin = restoredHUDOrigin(width: width, height: height)
 
             let panel = KeyableHUDPanel(
@@ -148,7 +150,32 @@ public final class OverlayWindowController {
                 }
             }
             hudPanel = panel
+            layoutCancellable = controller.objectWillChange
+                .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.resizeHUDToFit()
+                }
+            DispatchQueue.main.async { [weak self] in
+                self?.resizeHUDToFit()
+            }
         }
+    }
+
+    private func resizeHUDToFit() {
+        guard let panel = hudPanel, let contentView = panel.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        let desiredHeight = min(440, max(124, ceil(contentView.fittingSize.height)))
+        let current = panel.frame
+        guard abs(current.height - desiredHeight) > 2.0 else { return }
+
+        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Anchor top edge of HUD so opening the conversation drawer grows smoothly downward.
+        var newY = current.maxY - desiredHeight
+        if newY < visible.minY + 12 {
+            newY = min(visible.maxY - desiredHeight - 12, visible.minY + 12)
+        }
+        let targetFrame = NSRect(x: current.origin.x, y: newY, width: current.width, height: desiredHeight)
+        panel.setFrame(targetFrame, display: true, animate: false)
     }
 
     private func restoredHUDOrigin(width: CGFloat, height: CGFloat) -> NSPoint {

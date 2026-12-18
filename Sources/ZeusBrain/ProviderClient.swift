@@ -126,6 +126,7 @@ public struct PlannerRequest: Sendable {
     public let deepSeekFastMode: Bool
     public let zoomedCropImageData: Data?
     public let zoomedCropNote: String?
+    public let conversationContext: [ConversationTurn]
 
     public init(
         goal: String,
@@ -145,7 +146,8 @@ public struct PlannerRequest: Sendable {
         useCoordinateGrid: Bool = true,
         deepSeekFastMode: Bool = true,
         zoomedCropImageData: Data? = nil,
-        zoomedCropNote: String? = nil
+        zoomedCropNote: String? = nil,
+        conversationContext: [ConversationTurn] = []
     ) {
         self.goal = goal
         self.step = step
@@ -165,6 +167,7 @@ public struct PlannerRequest: Sendable {
         self.deepSeekFastMode = deepSeekFastMode
         self.zoomedCropImageData = zoomedCropImageData
         self.zoomedCropNote = zoomedCropNote
+        self.conversationContext = conversationContext
     }
 }
 
@@ -396,7 +399,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             recoveryHint: request.recoveryHint,
             activeAnnotations: request.activeAnnotations,
             learnedMemorySection: request.learnedMemorySection,
-            reviewMode: request.reviewMode
+            reviewMode: request.reviewMode,
+            conversationContext: request.conversationContext
         )
 
         let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
@@ -537,7 +541,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             recoveryHint: request.recoveryHint,
             activeAnnotations: request.activeAnnotations,
             learnedMemorySection: request.learnedMemorySection,
-            reviewMode: request.reviewMode
+            reviewMode: request.reviewMode,
+            conversationContext: request.conversationContext
         )
 
         func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {

@@ -24,6 +24,11 @@ public enum AccessibilityInspector {
         "AXButton", "AXRadioButton", "AXCheckBox", "AXMenuItem", "AXPopUpButton", "AXLink",
     ]
 
+    private static let excludedChromeSubroles: Set<String> = [
+        "AXCloseButton", "AXMinimizeButton", "AXZoomButton",
+        "AXFullScreenButton", "AXToolbarButton",
+    ]
+
     /// Attempts a cursor-free Accessibility `AXPress` at a logical screen coordinate
     /// (walking up to 3 parent levels to find the pressable control), returning `true` only if pressed.
     public static func performBackgroundPress(
@@ -113,19 +118,34 @@ public enum AccessibilityInspector {
         }
 
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
+        // Prompt Chromium/Electron apps (T3 Code, VS Code, Chrome, Slack) to expose DOM accessibility nodes.
+        _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         let focusedWindow = copyElement(appElement, attribute: "AXFocusedWindow")
             ?? copyElement(appElement, attribute: "AXMainWindow")
             ?? copyElementArray(appElement, attribute: "AXWindows")?.first
         let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
         let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
         let focusedRole = focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? ""
+        let isSecure = focusedRole == "AXSecureTextField"
+        let focusedPreview: String
+        if !isSecure,
+           let focusedUI,
+           let rawVal = copyString(focusedUI, attribute: "AXValue")?
+               .replacingOccurrences(of: "\n", with: " ↵ ")
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawVal.isEmpty {
+            focusedPreview = rawVal.count > 180 ? "…" + String(rawVal.suffix(180)) : rawVal
+        } else {
+            focusedPreview = ""
+        }
 
         let context = WindowContextSnapshot(
             frontmostAppName: appName,
             frontmostBundleID: bundleID,
             windowTitle: windowTitle,
             focusedRole: focusedRole,
-            isSecureTextFieldFocused: focusedRole == "AXSecureTextField"
+            isSecureTextFieldFocused: isSecure,
+            focusedValuePreview: focusedPreview
         )
 
         let root = focusedWindow ?? appElement
@@ -309,7 +329,7 @@ public enum AccessibilityInspector {
         var collected: [UIElementSummary] = []
         var queue: [AXUIElement] = [root]
         var visited = 0
-        let visitBudget = 320
+        let visitBudget = 650
         let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
         while !queue.isEmpty && collected.count < collectionCap && visited < visitBudget {
@@ -317,14 +337,16 @@ public enum AccessibilityInspector {
             visited += 1
 
             let role = copyString(current, attribute: "AXRole") ?? ""
+            let subrole = copyString(current, attribute: "AXSubrole") ?? ""
             if interactiveRoles.contains(role),
+               !excludedChromeSubroles.contains(subrole),
                let frame = copyFrame(current),
                frame.width >= 4, frame.height >= 4 {
                 let title = copyString(current, attribute: "AXTitle") ?? ""
                 let label = copyString(current, attribute: "AXDescription") ?? ""
                 let value = copyString(current, attribute: "AXValue") ?? ""
 
-                if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXSecureTextField" {
+                if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || role == "AXSecureTextField" {
                     let cx = Double(frame.midX)
                     let cy = Double(frame.midY)
                     let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
@@ -349,7 +371,7 @@ public enum AccessibilityInspector {
             }
 
             if let children = copyElementArray(current, attribute: "AXChildren") {
-                queue.append(contentsOf: children.prefix(40))
+                queue.append(contentsOf: children.prefix(60))
             }
         }
 

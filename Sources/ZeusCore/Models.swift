@@ -860,7 +860,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case let .drag(from, to):
             return "drag \(from.displaySummary) → \(to.displaySummary)"
         case let .typeText(text, submit):
-            let clipped = text.count > 40 ? String(text.prefix(40)) + "…" : text
+            let clipped = text.count > 160 ? String(text.prefix(160)) + "…" : text
             return "type \"\(clipped)\"\(submit ? " + Enter" : "")"
         case let .hotkey(keys):
             return "hotkey \(keys.joined(separator: "+"))"
@@ -927,19 +927,22 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
     public let windowTitle: String
     public let focusedRole: String
     public let isSecureTextFieldFocused: Bool
+    public let focusedValuePreview: String
 
     public init(
         frontmostAppName: String = "",
         frontmostBundleID: String = "",
         windowTitle: String = "",
         focusedRole: String = "",
-        isSecureTextFieldFocused: Bool = false
+        isSecureTextFieldFocused: Bool = false,
+        focusedValuePreview: String = ""
     ) {
         self.frontmostAppName = frontmostAppName
         self.frontmostBundleID = frontmostBundleID
         self.windowTitle = windowTitle
         self.focusedRole = focusedRole
         self.isSecureTextFieldFocused = isSecureTextFieldFocused
+        self.focusedValuePreview = focusedValuePreview
     }
 }
 
@@ -1499,5 +1502,32 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
             return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
         }
         return provider.defaultBaseURL
+    }
+}
+
+public struct ConversationTurn: Codable, Sendable, Equatable, Identifiable {
+    public enum Role: String, Codable, Sendable {
+        case user
+        case assistant
+    }
+
+    public let id: String
+    public let role: Role
+    public let text: String
+    public let timestamp: Date
+    public let isQuestion: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        role: Role,
+        text: String,
+        timestamp: Date = Date(),
+        isQuestion: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+        self.isQuestion = isQuestion
     }
 }

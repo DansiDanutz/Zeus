@@ -63,6 +63,10 @@ public final class AppController: ObservableObject {
     @Published public var setOfMarksElements: [UIElementSummary] = []
     @Published public var companionPoint: CGPoint?
     @Published public var activeFallbackNotice: String?
+    @Published public var conversationTurns: [ConversationTurn] = []
+    @Published public var pendingQuestion: String?
+    @Published public var bufferedVoicePreview: String = ""
+    @Published public var lastHeardTranscript: String = ""
 
     @Published public var lastPingMessage: String?
     @Published public var isPinging: Bool = false
@@ -85,6 +89,9 @@ public final class AppController: ObservableObject {
     private var reticleClearTask: Task<Void, Never>?
     private var companionClearTask: Task<Void, Never>?
     private var fallbackClearTask: Task<Void, Never>?
+    private var turnFlushTask: Task<Void, Never>?
+    private var turnAssembler = VoiceTurnAssembler()
+    private var lastTurnTimestamp: Date?
     private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
     private var activeRunMode: InteractionMode = .act
     private var activeRunReview: ReviewMode = .safe
@@ -240,6 +247,32 @@ public final class AppController: ObservableObject {
         voiceSpeaker.stop()
         fishRealtimeClient?.interruptOutput()
         isSpeakingVoice = false
+    }
+
+    public func warmupVoiceOnLaunch() {
+        voiceSpeaker.warmup(config: config)
+    }
+
+    public func clearConversation() {
+        turnFlushTask?.cancel()
+        turnFlushTask = nil
+        turnAssembler.reset()
+        bufferedVoicePreview = ""
+        pendingQuestion = nil
+        lastSpokenText = ""
+        lastHeardTranscript = ""
+        activeFallbackNotice = nil
+        conversationTurns.removeAll()
+        lastTurnTimestamp = nil
+    }
+
+    public func flushBufferedVoiceCommand() {
+        turnFlushTask?.cancel()
+        turnFlushTask = nil
+        bufferedVoicePreview = ""
+        guard let merged = turnAssembler.flush() else { return }
+        appendLog("🗣 \"\(merged)\"")
+        submitOrSteer(text: merged)
     }
 
     public func shutdownVoice() {
@@ -425,6 +458,21 @@ public final class AppController: ObservableObject {
         forcedMode: InteractionMode? = nil,
         forcedReview: ReviewMode? = nil
     ) {
+        if let turnTimestamp = lastTurnTimestamp,
+           Date().timeIntervalSince(turnTimestamp) > 600,
+           pendingQuestion == nil {
+            conversationTurns.removeAll()
+        }
+        lastTurnTimestamp = Date()
+        pendingQuestion = nil
+        bufferedVoicePreview = ""
+        turnFlushTask?.cancel()
+        turnFlushTask = nil
+        turnAssembler.reset()
+
+        let priorTurns = Array(conversationTurns.suffix(8))
+        appendConversationTurn(ConversationTurn(role: .user, text: goal))
+
         activeTask?.cancel()
         companionClearTask?.cancel()
         pendingConfirmation = nil
@@ -457,7 +505,8 @@ public final class AppController: ObservableObject {
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
-            learningStore: learningStore
+            learningStore: learningStore,
+            conversationContext: priorTurns
         )
         activeSession = session
 
@@ -468,7 +517,7 @@ public final class AppController: ObservableObject {
                 try? await self.liveScreenStream.start(
                     maxDimension: 1920,
                     blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
-                    frameRate: 10
+                    frameRate: 20
                 )
             }
             let consumer = Task {
@@ -490,7 +539,7 @@ public final class AppController: ObservableObject {
                 self.activeSession = nil
                 self.scheduleCompanionClear()
                 if self.isLiveVoiceMode {
-                    self.statusLabel = "Live Voice…"
+                    self.statusLabel = self.pendingQuestion != nil ? "Live Voice · Reply" : "Live Voice…"
                 }
             }
         }
@@ -543,6 +592,10 @@ public final class AppController: ObservableObject {
     }
 
     public func stopLiveVoiceMode() {
+        turnFlushTask?.cancel()
+        turnFlushTask = nil
+        turnAssembler.reset()
+        bufferedVoicePreview = ""
         audioRecorder.stopContinuousVAD()
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
@@ -626,6 +679,8 @@ public final class AppController: ObservableObject {
                     onSpeechStart: { [weak self] bargeIn in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
+                            self.turnFlushTask?.cancel()
+                            self.turnFlushTask = nil
                             self.voiceSpeaker.stop()
                             self.fishRealtimeClient?.interruptOutput()
                             self.isSpeakingVoice = false
@@ -740,10 +795,12 @@ public final class AppController: ObservableObject {
             }
 
         case .emergencyStop:
+            resetTurnAssembly()
             emergencyStop()
             speakUpdate("Stopped.")
 
         case .pause:
+            resetTurnAssembly()
             if let session = activeSession, isRunning, !isPaused {
                 Task {
                     await session.pause(reason: "Paused by voice")
@@ -752,6 +809,7 @@ public final class AppController: ObservableObject {
             speakUpdate("Paused.")
 
         case .resume:
+            resetTurnAssembly()
             if let session = activeSession, isRunning, isPaused {
                 Task {
                     await session.resume()
@@ -760,18 +818,22 @@ public final class AppController: ObservableObject {
             speakUpdate("Resumed.")
 
         case .approveOnce:
+            resetTurnAssembly()
             approveConfirmation(sessionWide: false)
             speakUpdate("Allowed.")
 
         case .approveSession:
+            resetTurnAssembly()
             approveConfirmation(sessionWide: true)
             speakUpdate("Allowed for session.")
 
         case .denyConfirmation:
+            resetTurnAssembly()
             denyConfirmation()
             speakUpdate("Denied.")
 
         case let .switchMode(mode):
+            resetTurnAssembly()
             config.interactionMode = mode
             saveConfig()
             if let session = activeSession, isRunning {
@@ -786,8 +848,52 @@ public final class AppController: ObservableObject {
             }
 
         case let .command(clean):
-            appendLog("🗣 \"\(clean)\"")
-            submitOrSteer(text: clean)
+            lastHeardTranscript = clean
+            if isRunning {
+                resetTurnAssembly()
+                appendLog("🗣 \"\(clean)\"")
+                submitOrSteer(text: clean)
+                return
+            }
+            switch turnAssembler.ingest(
+                clean,
+                isRunning: isRunning,
+                isPaused: isPaused,
+                hasPendingConfirmation: pendingConfirmation != nil
+            ) {
+            case let .dispatch(fullCommand):
+                turnFlushTask?.cancel()
+                turnFlushTask = nil
+                bufferedVoicePreview = ""
+                appendLog("🗣 \"\(fullCommand)\"")
+                submitOrSteer(text: fullCommand)
+            case let .hold(buffered, waitSeconds):
+                bufferedVoicePreview = buffered
+                statusLabel = "Finishing thought…"
+                turnFlushTask?.cancel()
+                let delayMs = max(350, Int((waitSeconds * 1000.0).rounded()))
+                turnFlushTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        self?.flushBufferedVoiceCommand()
+                    }
+                }
+            }
+        }
+    }
+
+    private func resetTurnAssembly() {
+        turnFlushTask?.cancel()
+        turnFlushTask = nil
+        turnAssembler.reset()
+        bufferedVoicePreview = ""
+    }
+
+    private func appendConversationTurn(_ turn: ConversationTurn) {
+        conversationTurns.append(turn)
+        if conversationTurns.count > 12 {
+            conversationTurns.removeFirst(conversationTurns.count - 12)
         }
     }
 
@@ -1015,6 +1121,16 @@ public final class AppController: ObservableObject {
             appendLog("🔊 \(utterance)")
             speakUpdate(utterance)
 
+        case let .askedUser(question):
+            isRunning = false
+            isPaused = false
+            pendingQuestion = question
+            statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
+            appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
+            appendLog("? \(question)")
+            speakUpdate(question)
+            scheduleCompanionClear()
+
         case let .fallbackActivated(from, to, reason):
             let notice = "\(from) → \(to) (\(reason))"
             activeFallbackNotice = notice
@@ -1030,6 +1146,7 @@ public final class AppController: ObservableObject {
             isRunning = false
             isPaused = false
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Done"
+            appendConversationTurn(ConversationTurn(role: .assistant, text: summary, isQuestion: false))
             appendLog("✓ \(summary)")
             speakUpdate(summary)
             scheduleCompanionClear()
@@ -1038,6 +1155,7 @@ public final class AppController: ObservableObject {
             isRunning = false
             isPaused = false
             statusLabel = "Error"
+            appendConversationTurn(ConversationTurn(role: .assistant, text: "Error: \(error)", isQuestion: false))
             appendLog("✗ \(error)")
             scheduleCompanionClear()
         }

@@ -16,6 +16,8 @@ public enum SafetyGate {
 
     private static let destructiveHotkeyChords: Set<String> = [
         "cmd+q",
+        "cmd+w",
+        "cmd+shift+w",
         "cmd+opt+esc",
         "cmd+option+esc",
         "cmd+shift+delete",

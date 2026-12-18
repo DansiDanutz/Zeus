@@ -27,6 +27,7 @@ public enum SessionEvent: Sendable {
     case stopped(reason: String)
     case learned(String)
     case spoke(String)
+    case askedUser(question: String)
     case fallbackActivated(from: String, to: String, reason: String)
     case completed(summary: String)
     case failed(error: String)
@@ -47,6 +48,7 @@ public actor AgentSession {
     private let shouldRecordLearning: Bool
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
+    private let conversationContext: [ConversationTurn]
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -75,7 +77,8 @@ public actor AgentSession {
         sessionsDirectory: URL = SessionTranscript.defaultDirectory,
         learningStore: SelfLearningStore? = nil,
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
-        appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) }
+        appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
+        conversationContext: [ConversationTurn] = []
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -93,6 +96,7 @@ public actor AgentSession {
         self.shouldRecordLearning = config.selfLearningEnabled && (learningStore != nil || config.provider != .demo)
         self.backgroundPressProvider = backgroundPressProvider
         self.appExistsProvider = appExistsProvider
+        self.conversationContext = conversationContext
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -280,6 +284,7 @@ public actor AgentSession {
     ) async -> Result<String, Error> {
         eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
         var previousFrame: CapturedFrame?
+        var previousFocusedValue: String?
         var lastExecutedMutatingAction: ExecutedMutatingRecord?
         var stuckActionBaseline: ExecutedMutatingRecord?
         var consecutiveUnchangedSimilarCount = 0
@@ -287,6 +292,9 @@ public actor AgentSession {
         var consecutiveAnnotationSteps = 0
         var pendingZoomCrop: CoordinateGridOverlay.ZoomedCropResult?
         var consecutiveZoomCount = 0
+        var totalZoomCount = 0
+        var consecutiveBlockedZoomSteps = 0
+        var pendingOverrideHint: String?
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
@@ -398,7 +406,13 @@ public actor AgentSession {
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
-            let frameChangedSincePreviousCapture = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
+            let axSnapshot = config.includeAccessibilityContext
+                ? contextProvider(frame.geometry)
+                : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+
+            let pixelChanged = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
+            let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
+            let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             if frameChangedSincePreviousCapture {
                 consecutiveUnchangedSimilarCount = 0
                 stuckActionBaseline = nil
@@ -416,7 +430,10 @@ public actor AgentSession {
             lastExecutedMutatingAction = nil
 
             let recoveryHint: String?
-            if consecutiveAnnotationSteps >= 2 {
+            if let overrideHint = pendingOverrideHint {
+                recoveryHint = overrideHint
+                pendingOverrideHint = nil
+            } else if consecutiveAnnotationSteps >= 2 {
                 recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
             } else if reviewMode == .dryRun, let lastPreview = dryRunPreviewedSummaries.last {
                 recoveryHint = PlannerPrompt.dryRunFinishHint(
@@ -432,10 +449,6 @@ public actor AgentSession {
             } else {
                 recoveryHint = nil
             }
-
-            let axSnapshot = config.includeAccessibilityContext
-                ? contextProvider(frame.geometry)
-                : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
 
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
@@ -498,7 +511,8 @@ public actor AgentSession {
                         useCoordinateGrid: config.showVLMCoordinateGrid,
                         deepSeekFastMode: config.deepSeekFastMode,
                         zoomedCropImageData: pendingZoomCrop?.jpegData,
-                        zoomedCropNote: pendingZoomCrop?.cropSummary
+                        zoomedCropNote: pendingZoomCrop?.cropSummary,
+                        conversationContext: conversationContext
                     )
                     let response = try await planner.planNextStep(request: request)
                     pendingZoomCrop = nil
@@ -547,7 +561,11 @@ public actor AgentSession {
             }
 
             var drewAnnotation = false
+            var typedTextInStep = false
             var requestedZoom = false
+            var allowedZoomInStep = false
+            var blockedZoomInStep = false
+            var nonZoomActionExecuted = false
             for (actionIndex, action) in turn.actions.enumerated() {
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
@@ -598,7 +616,7 @@ public actor AgentSession {
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.paused(reason: question))
+                    eventContinuation.yield(.askedUser(question: question))
                     return .success(question)
                 }
 
@@ -778,28 +796,64 @@ public actor AgentSession {
                 }
 
                 eventContinuation.yield(.executing(step: step, action: action))
+                var skippedRedundantExecution = false
+                var blockedZoomReason: String?
                 do {
-                    let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
-                    if let emittedAnnotation {
-                        activeAnnotations.append(emittedAnnotation)
-                    }
-                    switch action {
-                    case .clearAnnotations:
-                        activeAnnotations.removeAll()
-                    case .annotate:
+                    if case let .openApp(requestedName) = action,
+                       Self.isAppAlreadyFrontmost(requested: requestedName, context: axSnapshot.windowContext) {
+                        skippedRedundantExecution = true
+                        nonZoomActionExecuted = true
+                        let frontName = axSnapshot.windowContext.frontmostAppName.isEmpty
+                            ? requestedName
+                            : axSnapshot.windowContext.frontmostAppName
+                        pendingOverrideHint = PlannerPrompt.alreadyFrontmostHint(appName: frontName)
+                        history.append("Step \(step): Skipped open_app(\(requestedName)) because \(frontName) is already frontmost.")
+                    } else if case let .annotate(_, style, label, _, _, _, _, _) = action,
+                              let pt = resolution.primaryPoint,
+                              Self.isDuplicateAnnotation(style: style, label: label, point: pt, active: activeAnnotations) {
+                        skippedRedundantExecution = true
+                        nonZoomActionExecuted = true
                         drewAnnotation = true
-                    case let .zoomInspect(box, reason):
+                        consecutiveAnnotationSteps = max(consecutiveAnnotationSteps, 2)
+                        history.append("Step \(step): Annotation \"\(label)\" already visible on screen — call done now.")
+                    } else if case let .zoomInspect(box, reason) = action {
                         let duplicate = requestedZoom
                         requestedZoom = true
-                        if consecutiveZoomCount >= 2 || duplicate {
-                            history.append("Step \(step): Zoom limit reached. Use the existing frame.")
+                        if Self.isDegenerateFullScreenZoom(box: box, frame: frame) {
+                            skippedRedundantExecution = true
+                            blockedZoomInStep = true
+                            blockedZoomReason = "full-screen or oversized crop [\(Int(box.xmin)),\(Int(box.ymin)),\(Int(box.xmax)),\(Int(box.ymax))] rejected."
+                            history.append("Step \(step): Rejected oversized zoom [\(Int(box.xmin)),\(Int(box.ymin)),\(Int(box.xmax)),\(Int(box.ymax))]. Act directly on the calibrated frame.")
+                        } else if consecutiveZoomCount >= 2 || totalZoomCount >= 4 || duplicate {
+                            skippedRedundantExecution = true
+                            blockedZoomInStep = true
+                            blockedZoomReason = "Zoom limit reached (\(totalZoomCount) used)."
+                            history.append("Step \(step): Zoom limit reached. Do NOT call zoom_inspect again.")
                         } else {
-                            pendingZoomCrop = frame.cgImage.flatMap {
+                            let crop = frame.cgImage.flatMap {
                                 CoordinateGridOverlay.cropAndCalibrate(from: $0, box: box, geometry: frame.geometry)
                             }
-                            history.append("Step \(step): \(reason) — \(pendingZoomCrop?.cropSummary ?? "Crop unavailable")")
+                            pendingZoomCrop = crop
+                            totalZoomCount += 1
+                            allowedZoomInStep = true
+                            history.append("Step \(step): \(reason) — \(crop?.cropSummary ?? "Crop unavailable")")
                         }
-                    default: break
+                    } else {
+                        nonZoomActionExecuted = true
+                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
+                        if let emittedAnnotation {
+                            activeAnnotations.append(emittedAnnotation)
+                        }
+                        switch action {
+                        case .clearAnnotations:
+                            activeAnnotations.removeAll()
+                        case .annotate:
+                            drewAnnotation = true
+                        case .typeText:
+                            typedTextInStep = true
+                        default:
+                            break
+                        }
                     }
                 } catch {
                     transcript.append(TranscriptStep(
@@ -818,17 +872,30 @@ public actor AgentSession {
                 }
 
                 let duration = elapsedMs(since: stepStart)
+                let stepVerdict: String = {
+                    if skippedRedundantExecution {
+                        return (blockedZoomReason != nil) ? "rejected" : "skipped"
+                    }
+                    return "executed"
+                }()
+                let transcriptSummary = (skippedRedundantExecution && blockedZoomReason == nil)
+                    ? "skipped: \(safeSummary)"
+                    : safeSummary
                 await auditLogger.append(
                     sessionID: sessionID,
                     step: step,
-                    action: action.summary,
+                    action: transcriptSummary,
                     risk: risk,
-                    verdict: "executed",
+                    verdict: stepVerdict,
                     durationMs: duration
                 )
-                history.append("Step \(step): \(action.summary)")
+                if let blockedZoomReason {
+                    pendingOverrideHint = PlannerPrompt.zoomBlockedHint(reason: blockedZoomReason)
+                } else if !skippedRedundantExecution {
+                    history.append("Step \(step): \(action.summary)")
+                }
 
-                if action.isMutating {
+                if action.isMutating && !skippedRedundantExecution {
                     lastExecutedMutatingAction = ExecutedMutatingRecord(
                         action: action,
                         resolvedPoint: resolution.primaryPoint
@@ -857,9 +924,9 @@ public actor AgentSession {
                 let changed = frameChangedSincePreviousCapture
                 transcript.append(TranscriptStep(
                     step: step,
-                    actionSummary: safeSummary,
+                    actionSummary: transcriptSummary,
                     risk: risk.rawValue,
-                    verdict: "executed",
+                    verdict: stepVerdict,
                     logicalX: logicalX,
                     logicalY: logicalY,
                     frameChanged: changed,
@@ -868,16 +935,47 @@ public actor AgentSession {
                 ))
                 eventContinuation.yield(.stepCompleted(
                     step: step,
-                    summary: action.summary,
+                    summary: transcriptSummary,
                     frameChanged: changed,
                     durationMs: duration
                 ))
             }
 
             previousFrame = frame
+            previousFocusedValue = axSnapshot.windowContext.focusedValuePreview
             consecutiveAnnotationSteps = drewAnnotation ? consecutiveAnnotationSteps + 1 : 0
-            consecutiveZoomCount = requestedZoom ? min(2, consecutiveZoomCount + 1) : 0
-            try? await Task.sleep(for: .milliseconds(config.speedProfile.stepSettleMilliseconds))
+            consecutiveZoomCount = allowedZoomInStep ? min(2, consecutiveZoomCount + 1) : 0
+            if blockedZoomInStep && !nonZoomActionExecuted && !allowedZoomInStep {
+                consecutiveBlockedZoomSteps += 1
+            } else {
+                consecutiveBlockedZoomSteps = 0
+            }
+            if consecutiveBlockedZoomSteps >= 2 {
+                let question = "I'm having trouble locating the exact control in this window — could you clarify or point to what you'd like me to click or type?"
+                await auditLogger.append(
+                    sessionID: sessionID,
+                    step: step,
+                    action: "ask_user: \(question)",
+                    risk: .low,
+                    verdict: "ask_user",
+                    durationMs: elapsedMs(since: stepStart)
+                )
+                transcript.append(TranscriptStep(
+                    step: step,
+                    actionSummary: "ask user: \(question)",
+                    risk: RiskLevel.low.rawValue,
+                    verdict: "ask_user",
+                    frameChanged: frameChangedSincePreviousCapture,
+                    latencyMs: elapsedMs(since: stepStart),
+                    steeringDirectives: []
+                ))
+                eventContinuation.yield(.askedUser(question: question))
+                return .success(question)
+            }
+            let settleMs = typedTextInStep
+                ? max(config.speedProfile.stepSettleMilliseconds, 140)
+                : config.speedProfile.stepSettleMilliseconds
+            try? await Task.sleep(for: .milliseconds(settleMs))
         }
 
         let msg = "Reached max steps (\(config.maxSteps))."
@@ -890,6 +988,55 @@ public actor AgentSession {
     private struct ExecutedMutatingRecord {
         let action: DesktopAction
         let resolvedPoint: CGPoint?
+    }
+
+    private static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {
+        let needle = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return false }
+        let frontName = context.frontmostAppName.lowercased()
+        let frontBundle = context.frontmostBundleID.lowercased()
+        if !frontName.isEmpty && (frontName == needle || frontName.contains(needle) || needle.contains(frontName)) {
+            return true
+        }
+        if !frontBundle.isEmpty && (frontBundle == needle || frontBundle.contains(needle)) {
+            return true
+        }
+        return false
+    }
+
+    private static func isDuplicateAnnotation(
+        style: AnnotationStyle,
+        label: String,
+        point: CGPoint,
+        active: [ScreenAnnotation]
+    ) -> Bool {
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return active.contains { existing in
+            existing.style == style &&
+                existing.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanLabel) == .orderedSame &&
+                hypot(existing.logicalX - Double(point.x), existing.logicalY - Double(point.y)) < 24.0
+        }
+    }
+
+    private static func isDegenerateFullScreenZoom(box: Box2D, frame: CapturedFrame) -> Bool {
+        let dx: Double
+        let dy: Double
+        switch box.unit {
+        case .unit01:
+            (dx, dy) = (1.0, 1.0)
+        case .pixels:
+            (dx, dy) = (Double(max(1, frame.geometry.imageWidth)), Double(max(1, frame.geometry.imageHeight)))
+        case .auto:
+            let big = max(box.xmax, box.ymax) > 1000
+            (dx, dy) = big
+                ? (Double(max(1, frame.geometry.imageWidth)), Double(max(1, frame.geometry.imageHeight)))
+                : (1000.0, 1000.0)
+        case .grid1000:
+            (dx, dy) = (1000.0, 1000.0)
+        }
+        let spanX = max(0, (box.xmax - box.xmin) / dx)
+        let spanY = max(0, (box.ymax - box.ymin) / dy)
+        return spanX >= 0.78 && spanY >= 0.78
     }
 
     private static func sanitizedTranscriptSummary(

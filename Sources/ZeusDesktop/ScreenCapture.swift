@@ -186,7 +186,7 @@ public actor LiveScreenStream: ScreenCapturing {
             displayID: UInt32? = nil,
             maxDimension: Int = 1920,
             blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
-            frameRate: Int = 10,
+            frameRate: Int = 20,
             compressionQuality: Double = 0.82
         ) {
             self.displayID = displayID
@@ -435,19 +435,28 @@ public actor LiveScreenStream: ScreenCapturing {
 
                 if activeRelay.lastError() != nil {
                     await stop()
-                } else if let sample = activeRelay.latestSample() {
-                    if cachedSampleID == sample.id, let cachedFrame {
-                        return cachedFrame
+                } else {
+                    // Never return a stale pre-action frame from before the latest UI mutation.
+                    if let seenID = cachedSampleID {
+                        for _ in 0..<6 {
+                            if let current = activeRelay.latestSample(), current.id != seenID {
+                                break
+                            }
+                            try await Task.sleep(for: .milliseconds(20))
+                        }
                     }
-                    let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
-                        from: sample.cgImage,
-                        baseGeometry: sample.baseGeometry,
-                        excludedAppCount: sample.excludedAppCount,
-                        compressionQuality: activeConfiguration.compressionQuality
-                    )
-                    cachedSampleID = sample.id
-                    cachedFrame = frame
-                    return frame
+
+                    if let sample = activeRelay.latestSample(), sample.id != cachedSampleID {
+                        let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
+                            from: sample.cgImage,
+                            baseGeometry: sample.baseGeometry,
+                            excludedAppCount: sample.excludedAppCount,
+                            compressionQuality: activeConfiguration.compressionQuality
+                        )
+                        cachedSampleID = sample.id
+                        cachedFrame = frame
+                        return frame
+                    }
                 }
             }
         }
