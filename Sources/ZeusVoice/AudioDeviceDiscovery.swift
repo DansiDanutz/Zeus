@@ -102,6 +102,29 @@ public enum AudioDeviceDiscovery {
         )
     }
 
+    /// Configures Apple hardware Voice Processing I/O (echo cancellation) on an `AVAudioEngine`
+    /// while validating the resulting bus format so invalid configurations never trigger a loop.
+    @discardableResult
+    public static func configureVoiceProcessing(enabled: Bool, on engine: AVAudioEngine) -> Bool {
+        if engine.isRunning {
+            engine.stop()
+        }
+        let inputNode = engine.inputNode
+        if inputNode.isVoiceProcessingEnabled != enabled {
+            do {
+                try inputNode.setVoiceProcessingEnabled(enabled)
+            } catch {
+                return false
+            }
+        }
+        let fmt = inputNode.outputFormat(forBus: 0)
+        if enabled && (fmt.sampleRate <= 0 || fmt.channelCount == 0) {
+            try? inputNode.setVoiceProcessingEnabled(false)
+            return false
+        }
+        return inputNode.isVoiceProcessingEnabled == enabled
+    }
+
     private static func inputChannelCount(for deviceID: AudioDeviceID) -> Int {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,

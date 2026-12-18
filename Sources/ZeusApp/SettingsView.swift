@@ -357,6 +357,13 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.speedProfile) { _, _ in controller.saveConfig() }
 
+                Picker("Pointer Speed", selection: $controller.config.mouseSpeed) {
+                    ForEach(MouseSpeed.allCases) { speed in
+                        Text(speed.displayName).tag(speed)
+                    }
+                }
+                .onChange(of: controller.config.mouseSpeed) { _, _ in controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.deepSeekFastMode) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("DeepSeek Fast Mode (`thinking: disabled`)")
@@ -471,6 +478,17 @@ public struct SettingsView: View {
                     .controlSize(.small)
                     .help("Refresh CoreAudio input devices")
                 }
+
+                Toggle(isOn: $controller.config.enableHardwareAEC) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hardware Echo Cancellation (Apple VPIO)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Suppresses speaker playback and background media via AVAudioInputNode voice processing while listening.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableHardwareAEC) { _, _ in controller.saveConfig() }
 
                 Toggle(isOn: $controller.config.useLiveMultimodalSocket) {
                     VStack(alignment: .leading, spacing: 2) {

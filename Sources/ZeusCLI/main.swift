@@ -218,7 +218,9 @@ struct ZeusCLI {
         let fake = args.contains("--fake") || config.provider == .demo
         let autoAllow = args.contains("--yes")
         let capturer: ScreenCapturing = fake ? SyntheticScreenCapture() : ScreenCaptureKitDriver()
-        let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun) ? DryRunInputDriver() : CoreGraphicsInputDriver()
+        let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun)
+            ? DryRunInputDriver()
+            : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
         let planner = ProviderFactory.makeClient(config: config)
 
         let session = AgentSession(

@@ -4,6 +4,7 @@ import CoreGraphics
 import QuartzCore
 import SwiftUI
 import ZeusCore
+import ZeusDesktop
 
 public final class KeyableHUDPanel: NSPanel {
     public override var canBecomeKey: Bool { true }
@@ -180,6 +181,7 @@ public final class OverlayWindowController {
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
     private var isProgrammaticResize: Bool = false
+    private var isHUDGhosted: Bool = false
     private var anchoredCenterX: CGFloat = 0
     private var anchoredTopY: CGFloat = 0
 
@@ -253,6 +255,9 @@ public final class OverlayWindowController {
             controller.onResignHUDFocus = { [weak panel] in
                 panel?.makeFirstResponder(panel?.contentView)
                 panel?.resignKey()
+            }
+            controller.onSpatialTargetUpdated = { [weak self] point in
+                self?.updateHUDGhosting(forTargetLogicalPoint: point)
             }
 
             let hosting = DraggableHostingView(
@@ -429,15 +434,63 @@ public final class OverlayWindowController {
         return defaultTopCenterOrigin(width: width, height: height, in: fallbackVisible)
     }
 
+    /// Returns true when a CG/logical target coordinate falls inside (or within `padding` pt of)
+    /// the HUD's AppKit screen rectangle so the pill can turn click-through automatically.
+    public static func shouldGhostHUD(
+        forLogicalPoint point: CGPoint,
+        hudFrameAppKit: CGRect,
+        primaryScreenHeight: CGFloat,
+        padding: CGFloat = 14.0
+    ) -> Bool {
+        DisplayManager.isLogicalPointInsideAppKitRect(
+            point,
+            appKitRect: hudFrameAppKit,
+            primaryScreenHeight: primaryScreenHeight,
+            padding: padding
+        )
+    }
+
+    public func updateHUDGhosting(forTargetLogicalPoint point: CGPoint?) {
+        guard let point, let panel = hudPanel else {
+            setHUDGhostPassthrough(false)
+            return
+        }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 900.0
+        let shouldGhost = Self.shouldGhostHUD(
+            forLogicalPoint: point,
+            hudFrameAppKit: panel.frame,
+            primaryScreenHeight: primaryHeight
+        )
+        setHUDGhostPassthrough(shouldGhost)
+    }
+
+    public func setHUDGhostPassthrough(_ ghost: Bool) {
+        guard ghost != isHUDGhosted else { return }
+        isHUDGhosted = ghost
+        guard let panel = hudPanel else { return }
+        panel.ignoresMouseEvents = ghost
+        let targetAlpha: CGFloat = ghost ? 0.22 : 1.0
+        if ZeusTheme.shouldReduceMotion {
+            panel.alphaValue = targetAlpha
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                panel.animator().alphaValue = targetAlpha
+            }
+        }
+    }
+
     public func showCommandBar() {
         ensureOverlaysCreated()
         guard let hudPanel else { return }
+        setHUDGhostPassthrough(false)
         hudPanel.sharingType = .none
         hudPanel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     public func hideCommandBar() {
+        setHUDGhostPassthrough(false)
         hudPanel?.orderOut(nil)
     }
 

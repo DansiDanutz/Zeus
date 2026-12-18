@@ -15,6 +15,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P4** *(Speculative Voice + Parallel PTT)* | Stable 2-decode clause pre-fetch (`100%` hit, `45.9ms` parked→act), late-negation discard, parallel PTT capture | 0.7 ms / 1.2 ms | **2.4 ms** | **843 ms / 1154 ms** | **952 ms / 1272 ms** *(parked: **45.9ms**)* | **981 ms / 1297 ms** | **1448 in** (82% single-turn cached) | **76%** (3840 / 5082) |
 | **P5** *(Warm Whisper + 960px + OCR + Drawing)* | Warm `whisper-server` (`149ms` p50), `960px q=0.65` non-grid, bounded AX (`25`), delta turns, OCR fast-path, `draw_circle`/`draw_arc`/`draw_path` | 0.8 ms / 1.0 ms *(PTT: **152ms**)* | **4.7 ms** (`0ms` prefetch) | **756 ms / 1011 ms** | **876 ms / 1119 ms** *(real PTT: **1147ms / 1393ms**)* | **897 ms / 1142 ms** *(multi step2: **1003ms**)* | **1305 in** (81% single-turn cached) | **76%** (3200 / 4204) |
 | **P6** *(Semantic AX/OCR + Duplex Socket + CLI Runners + 5 trials)* | `@"target"` Semantic AX/OCR (`33.7ms`/`44.9ms`), `codex`/`claude` CLI runners, Gemini/OpenAI live WebSocket + Dexter-1 `/ws` client, AX background typing | 1.0 ms / 2.0 ms *(PTT: **119ms**)* | **4.8 ms** (`0ms` prefetch) | **768 ms / 881 ms** | **876 ms / 973 ms** *(real PTT: **951ms / 1128ms**)* | **902 ms / 995 ms** *(multi step2: **876ms**)* | **1350 in** (72% single-turn cached) | **76%** (3328 / 4372) |
+| **P7** *(VPIO AEC + HUD Ghost + Mid-Batch Guard + Mouse Speed + Close Guard + 5 trials)* | Apple VPIO AEC (`enableHardwareAEC`), HUD ghost passthrough, 4x4 mid-batch guard (`0.004ms`), `MouseSpeed` glide, `AXCloseButton` hit-test (`2.92ms` safety), 3-turn refused stop, Live PCM player | 0.8 ms / 2.7 ms *(PTT: **125ms**)* | **3.2 ms** (`0ms` prefetch) | **778 ms / 1029 ms** | **869 ms / 1106 ms** *(real PTT: **1077ms / 2008ms**)* | **886 ms / 1130 ms** *(multi step2: **913ms**)* | **1309 in** (76% single-turn cached) | **76%** (3200 / 4208) |
 
 ---
 
@@ -240,3 +241,39 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 - **Zero-Key CLI Live Checks (1-step Guide)**:
   - `chatgpt` (`codex` CLI, `gpt-6-luna`, read-only sandbox): captured `960x405`, streamed `annotate[card]` + `done` in `1` step (`ok`).
   - `claudecode` (`claude` CLI, `2.1.352`, `sonnet`, `--restricted --strict-mcp-config --tools ""`): captured `960x405`, streamed `annotate[card]` + `done` in `1` step (`ok`).
+
+---
+
+## Phase P7 — Hardware VPIO AEC, HUD Ghost Passthrough, Mid-Batch Guard, Pointer Speed & Safety Hardening
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 5` (`5/5` warm trials)
+- **Model / Architecture**: `deepseek/deepseek-flash`, Apple `AVAudioInputNode` VPIO hardware AEC (`enableHardwareAEC=true` with format-loop rollback), HUD Ghost Auto-Passthrough (`ignoresMouseEvents` + fade during overlapped Act targets), 4×4 `FrameLumaFingerprint` mid-batch screen mutation guard (`>= 6/16` tiles + `delta >= 0.08`), configurable `MouseSpeed` glide (`.instant` / `.fast` / `.natural`), `AXCloseButton` hit-test confirmation (localdive `#148`), 3-turn all-refused stop (Freefall `#1226`), and `StreamingPCMPlayer` for Live Socket audio + barge-in flush.
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
+  - `ActionParser` flat-point (2,000 parses): `6.19 ms` (`0.0031 ms/parse`)
+  - `ScreenCaptureKit` cold (`1280x540`, `120.2 KB`): `170.49 ms`
+  - `LiveScreenStream` warm (`5` samples): `p50=83.5 ms | p95=87.5 ms`
+  - `FrameLumaFingerprint 160x100 diff`: `0.0040 ms/diff`
+  - `Lazy JPEG encode (q=0.72)`: `1.99 ms`
+  - `Apple Vision OCR` (`1` tokens): `47.09 ms`
+  - `AX bounded snapshot` (`21` elements): `39.02 ms`
+- **Fast-Path Router (`5` trials)**: `first_action p50=0.7 ms | p95=2.7 ms | max=3.1 ms` | `total_step p50=0.8 ms | p95=2.7 ms | max=3.1 ms`
+- **Speculative Partial Pre-Fetch (`10` cases + live probe)**:
+  - `pre_final_dispatches`: **`0`** | `reuse_hits`: **`7/7 (100%)`** (`22.0 ms` mean, **`99.4 ms` `live_parked_to_action`**) | `negated_discards`: **`3/3`**
+- **Real Whisper PTT Bench (warm server, `ggml-large-v3-turbo-q5_0.bin`, `5` trials)**:
+  - `whisper_warm`: **`p50=127 ms | p95=158 ms | min=119 | max=159`**
+  - `fast_path_ptt`: **`p50=125 ms | p95=152 ms | min=123 | max=157`** (`heard="Scroll down."`)
+  - `live_vlm_ptt`: **`p50=1077 ms | p95=2008 ms | min=1030 | max=2144`** (`heard="Click near the center of the top menu bar"`)
+- **Live Cold Turn (`deepseek-flash`)**:
+  - `capture=5.2ms | reqBuild=20.8ms | ttft=985ms | first_action=1097ms | safety=30.6ms | dispatch=0.0ms | settle=0.0ms | total=1150.2ms` (`in=1313 cached=384 [29%] out=5`)
+- **Live Warm Trials (`5/5 ok`)**:
+  - `ttft`: **`p50=778 ms | p95=1029 ms`** (`min=733 | max=1078`)
+  - `first_action`: **`p50=869 ms | p95=1106 ms`** (`min=859 | max=1150`)
+  - `total_step`: **`p50=886 ms | p95=1130 ms`** (`min=879 | max=1174`)
+  - `stages p50`: `cap=3.2ms | diff=2.17ms | enc=1.3ms | build=14.9ms | safety=2.92ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: `in=1309 cached=998 (76%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=750ms | first=860ms | settle=92ms | total=973ms | in=1361 cached=384 (28%) out=5`
+  - `step 2`: `ttft=638ms | first=802ms | settle=88ms | total=913ms | in=2310 cached=1280 (55%) out=5`
+  - `step 3`: `ttft=881ms | first=960ms | settle=93ms | total=1071ms | in=3259 cached=2304 (71%) out=5`
+  - `step 4`: `ttft=867ms | first=987ms | settle=0ms | total=987ms | in=4208 cached=3200 (76%) out=29`

@@ -53,11 +53,57 @@ public extension DesktopInputDriver {
 }
 
 public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Sendable {
+    public let mouseSpeed: MouseSpeed
     private let stateLock = NSLock()
     private var heldButton: MouseButton?
     private var lastPointerLocation: CGPoint?
 
-    public init() {}
+    public init(mouseSpeed: MouseSpeed = .instant) {
+        self.mouseSpeed = mouseSpeed
+    }
+
+    /// Generates cubic ease-out cursor approach waypoints and per-step sleep cadence.
+    public static func glidePoints(
+        from start: CGPoint,
+        to end: CGPoint,
+        speed: MouseSpeed
+    ) -> (points: [CGPoint], stepDelayMs: Int) {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        guard speed != .instant, distance >= 12.0 else {
+            return ([end], 0)
+        }
+
+        let steps: Int
+        let delayMs: Int
+        switch speed {
+        case .instant:
+            return ([end], 0)
+        case .fast:
+            steps = max(3, min(6, Int(ceil(distance / 160.0)) + 2))
+            delayMs = 6
+        case .natural:
+            steps = max(6, min(14, Int(ceil(distance / 90.0)) + 3))
+            delayMs = 9
+        }
+
+        var out: [CGPoint] = []
+        out.reserveCapacity(steps)
+        for i in 1...steps {
+            if i == steps {
+                out.append(end)
+            } else {
+                let t = Double(i) / Double(steps)
+                let eased = 1.0 - pow(1.0 - t, 3.0)
+                out.append(CGPoint(
+                    x: start.x + dx * eased,
+                    y: start.y + dy * eased
+                ))
+            }
+        }
+        return (out, delayMs)
+    }
 
     private func readPointerState() -> (held: MouseButton?, last: CGPoint?) {
         stateLock.lock()
@@ -87,17 +133,33 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 stepDistance: 10.0,
                 minSteps: 1,
                 maxSteps: 12,
-                delayMs: 5,
+                delayMs: mouseSpeed == .natural ? 8 : 5,
                 source: source
             )
             writePointerState(last: point)
             return
         }
-        guard let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
-            throw InputExecutionError.eventCreationFailed("move")
-        }
-        tagAndPost(event)
+        try await glidePointer(to: point, source: source)
         writePointerState(last: point)
+    }
+
+    private func glidePointer(to end: CGPoint, source: CGEventSource) async throws {
+        let start = readPointerState().last ?? CGEvent(source: nil)?.location ?? end
+        let glide = Self.glidePoints(from: start, to: end, speed: mouseSpeed)
+        for (idx, waypoint) in glide.points.enumerated() {
+            guard let evt = CGEvent(
+                mouseEventSource: source,
+                mouseType: .mouseMoved,
+                mouseCursorPosition: waypoint,
+                mouseButton: .left
+            ) else {
+                throw InputExecutionError.eventCreationFailed("move")
+            }
+            tagAndPost(evt)
+            if glide.stepDelayMs > 0 && idx + 1 < glide.points.count {
+                try await Task.sleep(for: .milliseconds(glide.stepDelayMs))
+            }
+        }
     }
 
     public func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {
@@ -111,9 +173,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
         // Move pointer cleanly before clicking; Zeus tags all synthetic events with zeusEventMagic
         // so hover visuals never trigger self-interruption.
-        if let moveEvt = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
-            tagAndPost(moveEvt)
-        }
+        try await glidePointer(to: point, source: source)
         writePointerState(last: point)
         try await Task.sleep(for: .milliseconds(8))
 
@@ -200,9 +260,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             throw InputExecutionError.eventCreationFailed("drag source")
         }
 
-        if let moveStart = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left) {
-            tagAndPost(moveStart)
-        }
+        try await glidePointer(to: start, source: source)
         writePointerState(last: start)
         try await Task.sleep(for: .milliseconds(10))
 
@@ -221,7 +279,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             stepDistance: 14.0,
             minSteps: 6,
             maxSteps: 16,
-            delayMs: 3,
+            delayMs: mouseSpeed == .natural ? 6 : 3,
             source: source
         )
 

@@ -118,4 +118,17 @@ public enum DisplayManager {
             imageHeight: imageHeight ?? safePixelH
         )
     }
+
+    /// Maps a CoreGraphics top-left logical coordinate into AppKit bottom-left space and tests
+    /// whether it falls inside `appKitRect` expanded by `padding` points.
+    public static func isLogicalPointInsideAppKitRect(
+        _ point: CGPoint,
+        appKitRect: CGRect,
+        primaryScreenHeight: CGFloat,
+        padding: CGFloat = 14.0
+    ) -> Bool {
+        guard primaryScreenHeight > 0, !appKitRect.isEmpty else { return false }
+        let appKitPoint = CGPoint(x: point.x, y: primaryScreenHeight - point.y)
+        return appKitRect.insetBy(dx: -padding, dy: -padding).contains(appKitPoint)
+    }
 }

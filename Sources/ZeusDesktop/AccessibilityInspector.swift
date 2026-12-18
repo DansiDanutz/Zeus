@@ -110,6 +110,31 @@ public enum AccessibilityInspector {
         return false
     }
 
+    /// Performs an O(1) accessibility hit-test at `logicalPoint` (walking up to 2 parents) to
+    /// detect native macOS window Close chrome (`AXCloseButton`) before clicking.
+    public static func closeButtonSubroleAt(logicalPoint: CGPoint) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(
+            systemWide,
+            Float(logicalPoint.x),
+            Float(logicalPoint.y),
+            &hitRef
+        ) == .success, let hit = hitRef else {
+            return nil
+        }
+        var current: AXUIElement? = hit
+        for _ in 0..<2 {
+            guard let node = current else { break }
+            if copyString(node, attribute: kAXSubroleAttribute as String) == "AXCloseButton" {
+                return "AXCloseButton"
+            }
+            current = copyElement(node, attribute: kAXParentAttribute as String)
+        }
+        return nil
+    }
+
     /// Sets text into the currently focused non-secure Accessibility text field without synthesizing
     /// global keyboard events (`kAXSelectedTextAttribute` / `kAXValueAttribute`). Returns `true` only
     /// when `submit == false` and the focused AX element accepted the write cleanly.

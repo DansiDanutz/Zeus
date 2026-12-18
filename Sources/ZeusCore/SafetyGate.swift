@@ -80,7 +80,7 @@ public enum SafetyGate {
              let .tripleClick(target),
              let .rightClick(target):
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
-            if !candidate.isEmpty && destructiveUILabels.contains(where: { candidate.contains($0) }) {
+            if !candidate.isEmpty && (destructiveUILabels.contains(where: { candidate.contains($0) }) || isWindowCloseLabel(candidate)) {
                 return .destructive
             }
             return .low
@@ -174,5 +174,20 @@ public enum SafetyGate {
         let orderedModifiers = modifierOrder.filter { mapped.contains($0) }
         let nonModifiers = mapped.filter { !modifierOrder.contains($0) }
         return (orderedModifiers + nonModifiers).joined(separator: "+")
+    }
+
+    private static func isWindowCloseLabel(_ candidate: String) -> Bool {
+        let lower = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower.contains("axclosebutton") {
+            return true
+        }
+        let exactMatches: Set<String> = [
+            "close", "close button", "close window", "close tab",
+        ]
+        if exactMatches.contains(lower) {
+            return true
+        }
+        return lower.hasPrefix("close window") || lower.hasPrefix("close tab")
     }
 }

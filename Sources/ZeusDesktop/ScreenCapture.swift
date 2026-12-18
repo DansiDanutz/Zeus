@@ -92,12 +92,16 @@ public protocol ScreenCapturing: Sendable {
         maxDimension: Int,
         blackoutBundleIDs: [String]
     ) async throws -> CapturedFrame
+    func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
 }
 
 public extension ScreenCapturing {
     func invalidateCachedFrame() async {}
     func clearFrameBarrier() async {}
     func currentFrameEpoch() async -> UInt64 { 0 }
+    func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
+        nil
+    }
     func waitForSettledFrame(
         afterEpoch: UInt64,
         maxWaitMs: Int,
@@ -359,6 +363,19 @@ public actor LiveScreenStream: ScreenCapturing {
             }
         }
 
+        func baselineAndLatestSamples(baselineEpoch: UInt64) -> (baseline: RawFrameSample, latest: RawFrameSample)? {
+            guard baselineEpoch > 0 else { return nil }
+            return stateLock.withLock { state in
+                let all = state.buffer.allElements()
+                guard let latest = all.last, latest.epoch > baselineEpoch else { return nil }
+                let baseline = all.first(where: { $0.epoch == baselineEpoch })
+                    ?? all.last(where: { $0.epoch <= baselineEpoch })
+                    ?? all.first
+                guard let baseline, baseline.epoch < latest.epoch else { return nil }
+                return (baseline, latest)
+            }
+        }
+
         func waitForSampleSignal(afterEpoch knownEpoch: UInt64, timeoutMs: Int) async {
             let alreadyReady = stateLock.withLock { state in
                 state.lastErrorDescription != nil || (state.nextSampleID - 1) > knownEpoch
@@ -541,6 +558,20 @@ public actor LiveScreenStream: ScreenCapturing {
 
     public func currentFrameEpoch() async -> UInt64 {
         relay?.currentEpoch() ?? 0
+    }
+
+    public func latestNormalizedDifference(
+        fromEpoch baselineEpoch: UInt64
+    ) async -> (delta: Double, changedTileFraction: Double)? {
+        guard stream != nil,
+              let activeRelay = relay,
+              activeRelay.lastError() == nil,
+              let pair = activeRelay.baselineAndLatestSamples(baselineEpoch: baselineEpoch) else {
+            return nil
+        }
+        let delta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(pair.baseline.luma, pair.latest.luma)
+        let tiles = FrameLumaFingerprint.tileChangeFraction(pair.baseline.luma, pair.latest.luma)
+        return (delta, tiles)
     }
 
     public func latestFrame() async throws -> CapturedFrame {

@@ -787,6 +787,8 @@ public actor LiveMultimodalCoordinator {
     private let onAnnotate: @Sendable (ScreenAnnotation) -> Void
     private let onClearAnnotations: @Sendable () -> Void
     private let onActionLog: @Sendable (String) -> Void
+    private let onAudioChunk: @Sendable (Data, Int) -> Void
+    private let onBargeIn: @Sendable () -> Void
 
     private var eventLoopTask: Task<Void, Never>?
     private var videoPumpTask: Task<Void, Never>?
@@ -803,7 +805,9 @@ public actor LiveMultimodalCoordinator {
         onCaption: @escaping @Sendable (String) -> Void = { _ in },
         onAnnotate: @escaping @Sendable (ScreenAnnotation) -> Void = { _ in },
         onClearAnnotations: @escaping @Sendable () -> Void = {},
-        onActionLog: @escaping @Sendable (String) -> Void = { _ in }
+        onActionLog: @escaping @Sendable (String) -> Void = { _ in },
+        onAudioChunk: @escaping @Sendable (Data, Int) -> Void = { _, _ in },
+        onBargeIn: @escaping @Sendable () -> Void = {}
     ) {
         self.backend = backend
         self.capturer = capturer
@@ -814,6 +818,8 @@ public actor LiveMultimodalCoordinator {
         self.onAnnotate = onAnnotate
         self.onClearAnnotations = onClearAnnotations
         self.onActionLog = onActionLog
+        self.onAudioChunk = onAudioChunk
+        self.onBargeIn = onBargeIn
     }
 
     public func start() async throws {
@@ -864,6 +870,7 @@ public actor LiveMultimodalCoordinator {
         case let .connected(name):
             onActionLog("Live socket ready: \(name)")
         case let .inputTranscript(text):
+            onBargeIn()
             onTranscript(text)
             let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if ["stop", "cancel", "halt", "abort", "stop it", "never mind"].contains(norm) {
@@ -875,11 +882,16 @@ public actor LiveMultimodalCoordinator {
         case let .outputText(text):
             onCaption(text)
         case let .toolCancelled(ids):
+            if ids.contains("barge-in") {
+                onBargeIn()
+            }
             onActionLog("Cancelled live tool call(s): \(ids.joined(separator: ", "))")
         case let .toolCall(call):
             await executeLiveToolCall(call)
-        case .audioChunk:
-            break
+        case let .audioChunk(data, sampleRate):
+            if config.voiceSpeakBackEnabled {
+                onAudioChunk(data, sampleRate)
+            }
         case let .reconnecting(reason), let .disconnected(reason):
             onActionLog(reason)
         }

@@ -1381,6 +1381,22 @@ public enum SpeedProfile: String, CaseIterable, Codable, Sendable, Identifiable 
     }
 }
 
+public enum MouseSpeed: String, CaseIterable, Codable, Sendable, Identifiable {
+    case instant
+    case fast
+    case natural
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .instant: "Instant (Skydive)"
+        case .fast: "Fast Glide"
+        case .natural: "Natural Glide"
+        }
+    }
+}
+
 public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case fishS2Local = "fish_s2_local"
     case kokoroLocal = "kokoro_local"
@@ -1552,6 +1568,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var dexterServerURL: String
     public var voiceInputDeviceUID: String
     public var useLiveMultimodalSocket: Bool
+    public var mouseSpeed: MouseSpeed
+    public var enableHardwareAEC: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1595,7 +1613,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useLiveOnDeviceSpeech: Bool = false,
         dexterServerURL: String = "",
         voiceInputDeviceUID: String = "",
-        useLiveMultimodalSocket: Bool = true
+        useLiveMultimodalSocket: Bool = true,
+        mouseSpeed: MouseSpeed = .instant,
+        enableHardwareAEC: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1639,6 +1659,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.dexterServerURL = dexterServerURL
         self.voiceInputDeviceUID = voiceInputDeviceUID
         self.useLiveMultimodalSocket = useLiveMultimodalSocket
+        self.mouseSpeed = mouseSpeed
+        self.enableHardwareAEC = enableHardwareAEC
     }
 
     public init(from decoder: Decoder) throws {
@@ -1685,6 +1707,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         dexterServerURL = try container.decodeIfPresent(String.self, forKey: .dexterServerURL) ?? ""
         voiceInputDeviceUID = try container.decodeIfPresent(String.self, forKey: .voiceInputDeviceUID) ?? ""
         useLiveMultimodalSocket = try container.decodeIfPresent(Bool.self, forKey: .useLiveMultimodalSocket) ?? true
+        mouseSpeed = try container.decodeIfPresent(MouseSpeed.self, forKey: .mouseSpeed) ?? .instant
+        enableHardwareAEC = try container.decodeIfPresent(Bool.self, forKey: .enableHardwareAEC) ?? true
     }
 
     public func resolvedBaseURL() -> String {

@@ -92,6 +92,7 @@ public final class AppController: ObservableObject {
     public var onDrawingVisibilityChanged: ((Bool) -> Void)?
     public var onSnapHUDToCenter: (() -> Void)?
     public var onResignHUDFocus: (() -> Void)?
+    public var onSpatialTargetUpdated: ((CGPoint?) -> Void)?
 
     /// Decoupled Lane 2 integration hooks (LiveSpeechRecognizer & ZeusSoundCues).
     public var startExternalLiveSpeechHandler: (() async throws -> Void)?
@@ -103,6 +104,7 @@ public final class AppController: ObservableObject {
     public let learningStore: SelfLearningStore
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
+    private let livePCMPlayer = StreamingPCMPlayer()
     private let liveSpeechRecognizer = LiveSpeechRecognizer()
     private let soundCues = ZeusSoundCues()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
@@ -149,6 +151,12 @@ public final class AppController: ObservableObject {
         self.availableAudioInputs = AudioDeviceDiscovery.inputDevices()
 
         let recorder = self.audioRecorder
+        self.livePCMPlayer.setOnSpeakingChanged { [weak self] speaking in
+            recorder.setSpeakerActive(speaking)
+            Task { @MainActor [weak self] in
+                self?.isSpeakingVoice = speaking
+            }
+        }
         self.voiceSpeaker.onSpeakingStateChanged = { [weak self] speaking in
             recorder.setSpeakerActive(speaking)
             Task { @MainActor [weak self] in
@@ -509,6 +517,7 @@ public final class AppController: ObservableObject {
     public func interruptSpeaking() {
         voiceSpeaker.stop()
         fishRealtimeClient?.interruptOutput()
+        livePCMPlayer.interruptAndFlush()
         isSpeakingVoice = false
     }
 
@@ -558,6 +567,7 @@ public final class AppController: ObservableObject {
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
+        livePCMPlayer.stop()
         liveSpeechRecognizer.stop()
         voiceSpeaker.stop()
         isSpeakingVoice = false
@@ -785,7 +795,7 @@ public final class AppController: ObservableObject {
             : liveScreenStream
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
             ? DryRunInputDriver()
-            : CoreGraphicsInputDriver()
+            : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
 
         let prePlan = parkedPreplan
         parkedPreplan = nil
@@ -954,6 +964,7 @@ public final class AppController: ObservableObject {
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
+        livePCMPlayer.stop()
         isLiveVoiceMode = false
         isListeningVoice = false
         resetMicMeters()
@@ -993,7 +1004,8 @@ public final class AppController: ObservableObject {
     private func startLiveMultimodalSocket(backend: any LiveMultimodalBackend) {
         let driver: DesktopInputDriver = (config.reviewMode == .dryRun || config.interactionMode == .guide)
             ? DryRunInputDriver()
-            : CoreGraphicsInputDriver()
+            : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
+        let player = self.livePCMPlayer
         let coordinator = LiveMultimodalCoordinator(
             backend: backend,
             capturer: liveScreenStream,
@@ -1027,11 +1039,18 @@ public final class AppController: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.appendLog(message)
                 }
+            },
+            onAudioChunk: { data, sampleRate in
+                player.enqueue(pcm16Data: data, sampleRate: sampleRate)
+            },
+            onBargeIn: {
+                player.interruptAndFlush()
             }
         )
         liveCoordinator = coordinator
         statusLabel = "Live Socket…"
         let deviceUID = config.voiceInputDeviceUID
+        let hardwareAEC = config.enableHardwareAEC
 
         Task { [weak self] in
             guard let self else { return }
@@ -1059,6 +1078,7 @@ public final class AppController: ObservableObject {
                 try await self.audioRecorder.startPCMStream(
                     sampleRate: backend.audioSampleRate,
                     inputDeviceUID: deviceUID,
+                    enableHardwareAEC: hardwareAEC,
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
                             self?.handleLiveAudioLevel(level)
@@ -1161,6 +1181,7 @@ public final class AppController: ObservableObject {
                 try await self.audioRecorder.startContinuousVAD(
                     config: VADConfig(),
                     inputDeviceUID: self.config.voiceInputDeviceUID,
+                    enableHardwareAEC: self.config.enableHardwareAEC,
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
                             self?.handleLiveAudioLevel(level)
@@ -1173,6 +1194,7 @@ public final class AppController: ObservableObject {
                             self.turnFlushTask = nil
                             self.voiceSpeaker.stop()
                             self.fishRealtimeClient?.interruptOutput()
+                            self.livePCMPlayer.interruptAndFlush()
                             self.isSpeakingVoice = false
                             self.statusLabel = bargeIn ? "Listening (Barge-In)…" : "Listening…"
                         }
@@ -1502,7 +1524,9 @@ public final class AppController: ObservableObject {
         liveActionVerb = ""
         voiceSpeaker.stop()
         fishRealtimeClient?.interruptOutput()
+        livePCMPlayer.interruptAndFlush()
         isSpeakingVoice = false
+        onSpatialTargetUpdated?(nil)
         Task {
             await liveScreenStream.stop()
         }
@@ -1582,6 +1606,8 @@ public final class AppController: ObservableObject {
             "claudeCodeCLIInstalled": ClaudeCodeCLIClient.locateBinary() != nil,
             "dexterConfigured": !config.dexterServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "useLiveMultimodalSocket": config.useLiveMultimodalSocket,
+            "mouseSpeed": config.mouseSpeed.rawValue,
+            "enableHardwareAEC": config.enableHardwareAEC,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
@@ -1640,6 +1666,9 @@ public final class AppController: ObservableObject {
                 buddy.fly(to: targetPoint, verb: verb)
             }
             guard !lastPlannedIsAnnotation else { break }
+            if activeRunMode == .act {
+                onSpatialTargetUpdated?(targetPoint)
+            }
             let isDry = (activeRunReview == .dryRun) || (activeRunMode == .guide)
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
@@ -1678,6 +1707,7 @@ public final class AppController: ObservableObject {
             appendLog("Steered: \(directive)")
 
         case let .awaitingConfirmation(step, action, reason, lx, ly):
+            onSpatialTargetUpdated?(nil)
             liveActionVerb = "Approve \(action.toolName)?"
             statusLabel = "Approval Needed"
             pendingConfirmation = (step, action, reason)
@@ -1731,9 +1761,11 @@ public final class AppController: ObservableObject {
             }
 
         case let .stepCompleted(step, summary, _, durationMs):
+            onSpatialTargetUpdated?(nil)
             appendLog("#\(step) (\(durationMs)ms): \(summary)")
 
         case let .paused(reason):
+            onSpatialTargetUpdated?(nil)
             isPaused = true
             liveActionVerb = "Paused"
             statusLabel = "Paused"
@@ -1755,6 +1787,7 @@ public final class AppController: ObservableObject {
             appendLog("Resumed")
 
         case let .stopped(reason):
+            onSpatialTargetUpdated?(nil)
             isRunning = false
             isPaused = false
             liveActionVerb = ""
@@ -1804,6 +1837,7 @@ public final class AppController: ObservableObject {
             }
 
         case let .completed(summary):
+            onSpatialTargetUpdated?(nil)
             isRunning = false
             isPaused = false
             liveActionVerb = ""
@@ -1819,6 +1853,7 @@ public final class AppController: ObservableObject {
             scheduleCompanionClear()
 
         case let .failed(error):
+            onSpatialTargetUpdated?(nil)
             isRunning = false
             isPaused = false
             liveActionVerb = ""

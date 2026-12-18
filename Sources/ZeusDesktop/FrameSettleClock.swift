@@ -63,6 +63,40 @@ public enum FrameLumaFingerprint {
         }
         return Double(totalAbs) / (Double(count) * 255.0)
     }
+
+    /// Computes the fraction of tiles in a 4x4 grid (16 tiles of 40x25 pixels) whose normalized
+    /// mean absolute luma difference meets or exceeds `tileThreshold`.
+    public static func tileChangeFraction(
+        _ a: [UInt8],
+        _ b: [UInt8],
+        tileThreshold: Double = 0.08
+    ) -> Double {
+        guard a.count == byteCount, b.count == byteCount else { return 1.0 }
+        let tileW = width / 4
+        let tileH = height / 4
+        let tilePixels = tileW * tileH
+        var changedTiles = 0
+
+        for ty in 0..<4 {
+            for tx in 0..<4 {
+                var sum = 0
+                let rowStart = ty * tileH
+                let colStart = tx * tileW
+                for y in rowStart..<(rowStart + tileH) {
+                    let rowOffset = y * width + colStart
+                    for x in 0..<tileW {
+                        let idx = rowOffset + x
+                        sum += abs(Int(a[idx]) - Int(b[idx]))
+                    }
+                }
+                let meanDiff = Double(sum) / (Double(tilePixels) * 255.0)
+                if meanDiff >= tileThreshold {
+                    changedTiles += 1
+                }
+            }
+        }
+        return Double(changedTiles) / 16.0
+    }
 }
 
 /// Raw uncompressed desktop sample buffered at up to 20 fps with zero eager JPEG compression.

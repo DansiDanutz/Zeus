@@ -402,6 +402,7 @@ public final class AudioRecorder: @unchecked Sendable {
     public func startContinuousVAD(
         config: VADConfig = VADConfig(),
         inputDeviceUID: String? = nil,
+        enableHardwareAEC: Bool = true,
         onLevel: (@Sendable (Float) -> Void)? = nil,
         onSpeechStart: (@Sendable (Bool) -> Void)? = nil,
         onUtteranceReady: @escaping @Sendable (URL) -> Void
@@ -411,9 +412,15 @@ public final class AudioRecorder: @unchecked Sendable {
         }
         stopContinuousVAD()
 
+        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: vadEngine)
         AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
         let inputNode = vadEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        var inputFormat = inputNode.outputFormat(forBus: 0)
+        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
+            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: vadEngine)
+            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
+            inputFormat = inputNode.outputFormat(forBus: 0)
+        }
         let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
         let session = VADSession(config: config, format: resampler.outputFormat)
         let speakerActive = lock.withLock {
@@ -461,6 +468,7 @@ public final class AudioRecorder: @unchecked Sendable {
     public func startPCMStream(
         sampleRate: Int,
         inputDeviceUID: String? = nil,
+        enableHardwareAEC: Bool = true,
         onLevel: (@Sendable (Float) -> Void)? = nil,
         onPCMChunk: @escaping @Sendable (Data) -> Void
     ) async throws {
@@ -469,9 +477,15 @@ public final class AudioRecorder: @unchecked Sendable {
         }
         stopPCMStream()
 
+        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: pcmEngine)
         AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
         let inputNode = pcmEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        var inputFormat = inputNode.outputFormat(forBus: 0)
+        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
+            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: pcmEngine)
+            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
+            inputFormat = inputNode.outputFormat(forBus: 0)
+        }
         let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: Double(sampleRate))
 
         lock.withLock { pcmStreamActive = true }

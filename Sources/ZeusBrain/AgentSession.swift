@@ -90,6 +90,7 @@ public actor AgentSession {
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
+    private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
     private let initialPrefetchedPlan: SpeculativePreplan?
@@ -126,6 +127,7 @@ public actor AgentSession {
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
+        closeButtonInspector: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) },
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
         prefetchedPlan: SpeculativePreplan? = nil
@@ -147,6 +149,7 @@ public actor AgentSession {
         self.backgroundPressProvider = backgroundPressProvider
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
+        self.closeButtonInspector = closeButtonInspector
         self.conversationContext = conversationContext
         self.initialPrefetchedFrame = prefetchedFrame
         self.initialPrefetchedPlan = prefetchedPlan
@@ -375,6 +378,7 @@ public actor AgentSession {
         var consecutiveZoomCount = 0
         var totalZoomCount = 0
         var consecutiveBlockedZoomSteps = 0
+        var consecutiveAllRefusedTurns = 0
         var pendingOverrideHint: String?
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
@@ -562,6 +566,7 @@ public actor AgentSession {
                 frameEpochCounter &+= 1
                 frameEpoch = frameEpochCounter
             }
+            let turnBaselineEpoch = frame.epoch
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
@@ -1017,6 +1022,8 @@ public actor AgentSession {
             var allowedZoomInStep = false
             var blockedZoomInStep = false
             var nonZoomActionExecuted = false
+            var executedEffectiveActionInStep = false
+            var refusedOrBlockedActionsInStep = 0
             var actionIndex = -1
             var openedAppInTurn = false
             var sentInputInTurn = false
@@ -1123,6 +1130,14 @@ public actor AgentSession {
                 if commandStream != nil && openedAppInTurn && action.isMutating {
                     history.append("Step \(step): Deferred \(action.toolName) until the newly opened window is visible.")
                     break
+                }
+                if actionIndex > 0, sentInputInTurn, action.isMutating, !isMouseHeldInTurn,
+                   let mutation = await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch),
+                   mutation.changedTileFraction >= 0.375,
+                   mutation.delta >= 0.08 {
+                    let changedTiles = Int((mutation.changedTileFraction * 16.0).rounded())
+                    history.append("Step \(step): Screen layout mutated mid-batch (\(changedTiles)/16 tiles changed) — stopped remaining queued action(s) to re-observe safely.")
+                    break turnLoop
                 }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
                 eventContinuation.yield(.planned(step: step, action: action, thought: turnThought))
@@ -1241,18 +1256,32 @@ public actor AgentSession {
                 }
 
                 let safetyStart = ContinuousClock.now
+                var effectiveTargetLabel = resolution.resolvedLabel
+                switch action {
+                case .click, .doubleClick, .tripleClick, .rightClick:
+                    if let pt = resolution.primaryPoint {
+                        let existingSafe = (effectiveTargetLabel ?? "").lowercased()
+                        if !existingSafe.contains("axclosebutton") && !existingSafe.contains("close") {
+                            if let closeSubrole = closeButtonInspector(pt) {
+                                effectiveTargetLabel = closeSubrole
+                            }
+                        }
+                    }
+                default:
+                    break
+                }
                 let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: safetyContext)
                 let risk = SafetyGate.classifyRisk(
                     action: action,
                     context: safetyContext,
-                    resolvedTargetLabel: resolution.resolvedLabel
+                    resolvedTargetLabel: effectiveTargetLabel
                 )
                 let verdict = SafetyGate.evaluate(
                     action: action,
                     context: safetyContext,
                     interactionMode: interactionMode,
                     reviewMode: reviewMode,
-                    resolvedTargetLabel: resolution.resolvedLabel,
+                    resolvedTargetLabel: effectiveTargetLabel,
                     sessionApprovedElevated: sessionApprovedElevated,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
                 )
@@ -1290,6 +1319,11 @@ public actor AgentSession {
                         eventContinuation.yield(.completed(summary: summary))
                         recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds)
                         return .success(summary)
+                    }
+                    if interactionMode == .guide && reviewMode != .dryRun {
+                        refusedOrBlockedActionsInStep += 1
+                    } else if reviewMode == .dryRun {
+                        executedEffectiveActionInStep = true
                     }
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
@@ -1434,11 +1468,13 @@ public actor AgentSession {
                         if Self.isDegenerateFullScreenZoom(box: box, frame: frame) {
                             skippedRedundantExecution = true
                             blockedZoomInStep = true
+                            refusedOrBlockedActionsInStep += 1
                             blockedZoomReason = "full-screen or oversized crop [\(Int(box.xmin)),\(Int(box.ymin)),\(Int(box.xmax)),\(Int(box.ymax))] rejected."
                             history.append("Step \(step): Rejected oversized zoom [\(Int(box.xmin)),\(Int(box.ymin)),\(Int(box.xmax)),\(Int(box.ymax))]. Act directly on the calibrated frame.")
                         } else if consecutiveZoomCount >= 2 || totalZoomCount >= 4 || duplicate {
                             skippedRedundantExecution = true
                             blockedZoomInStep = true
+                            refusedOrBlockedActionsInStep += 1
                             blockedZoomReason = "Zoom limit reached (\(totalZoomCount) used)."
                             history.append("Step \(step): Zoom limit reached. Do NOT call zoom_inspect again.")
                         } else {
@@ -1448,10 +1484,12 @@ public actor AgentSession {
                             pendingZoomCrop = crop
                             totalZoomCount += 1
                             allowedZoomInStep = true
+                            executedEffectiveActionInStep = true
                             history.append("Step \(step): \(reason) — \(crop?.cropSummary ?? "Crop unavailable")")
                         }
                     } else {
                         nonZoomActionExecuted = true
+                        executedEffectiveActionInStep = true
                         let execStart = ContinuousClock.now
                         let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
                         stepDispatchMs += execStart.elapsedMilliseconds
@@ -1622,6 +1660,33 @@ public actor AgentSession {
                 ))
                 eventContinuation.yield(.askedUser(question: question))
                 return .success(question)
+            }
+            if refusedOrBlockedActionsInStep > 0 && !executedEffectiveActionInStep {
+                consecutiveAllRefusedTurns += 1
+            } else {
+                consecutiveAllRefusedTurns = 0
+            }
+            if consecutiveAllRefusedTurns >= 3 {
+                let reason = "Stopped after 3 consecutive turns with every proposed action refused or blocked."
+                await auditLogger.append(
+                    sessionID: sessionID,
+                    step: step,
+                    action: "stopped: \(reason)",
+                    risk: .destructive,
+                    verdict: "blocked",
+                    durationMs: elapsedMs(since: stepStart)
+                )
+                transcript.append(TranscriptStep(
+                    step: step,
+                    actionSummary: reason,
+                    risk: RiskLevel.destructive.rawValue,
+                    verdict: "blocked",
+                    frameChanged: frameChangedSincePreviousCapture,
+                    latencyMs: elapsedMs(since: stepStart),
+                    steeringDirectives: []
+                ))
+                eventContinuation.yield(.stopped(reason: reason))
+                return .failure(AgentSessionError.blocked(reason))
             }
             let settledChangeMs: Double
             let maxStepCount = max(1, config.maxSteps)
