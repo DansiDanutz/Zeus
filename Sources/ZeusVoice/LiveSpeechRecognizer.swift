@@ -1,0 +1,210 @@
+import AVFoundation
+import Combine
+import os
+import Speech
+
+public enum LiveSpeechMath {
+    public static func perceptualLoudness(samples: some Collection<Float>) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        let power = samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(samples.count)
+        guard power > 0 else { return 0 }
+        return Float(min(1, max(0, (10 * log10(power) + 52) / 36)))
+    }
+}
+
+public struct LiveSpeechEndpointTracker: Sendable {
+    public private(set) var partial = ""
+    private var deadline: TimeInterval = .infinity
+    private var hold: TimeInterval = 0
+
+    public init() {}
+
+    @discardableResult
+    public mutating func update(partial text: String, at now: TimeInterval) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != partial else { return false }
+        partial = trimmed
+        hold = VoiceTurnAssembler.looksIncomplete(trimmed) ? 1.65 : 0.95
+        noteSpeech(at: now)
+        return true
+    }
+
+    public mutating func noteSpeech(at now: TimeInterval) {
+        if !partial.isEmpty { deadline = now + hold }
+    }
+
+    public func shouldFinalize(at now: TimeInterval) -> Bool {
+        !partial.isEmpty && now >= deadline
+    }
+}
+
+// The tap stays installed across requests. Serialize append and endAudio so a
+// buffer can never be appended to a retired request.
+private final class SpeechInput: Sendable {
+    private let current = OSAllocatedUnfairLock<SFSpeechAudioBufferRecognitionRequest?>(uncheckedState: nil)
+
+    func replace(with request: SFSpeechAudioBufferRecognitionRequest?) {
+        current.withLockUnchecked {
+            $0?.endAudio()
+            $0 = request
+        }
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        current.withLockUnchecked { $0?.append(buffer) }
+    }
+}
+
+@MainActor
+public final class LiveSpeechRecognizer: ObservableObject {
+    public nonisolated static let contextualStrings = [
+        "Zeus", "Skydive", "T3 Code", "DeepSeek", "Claude", "OpenAI", "Kimi", "Safari",
+        "Chrome", "Terminal", "Finder", "TextEdit", "GitHub", "ETHUSDT", "Fish Audio", "Kokoro"
+    ]
+
+    public var onLevel: @MainActor @Sendable (Float) -> Void = { _ in }
+    public var onPartialTranscript: @MainActor @Sendable (String) -> Void = { _ in }
+    public var onFinalUtterance: @MainActor @Sendable (String) -> Void = { _ in }
+    public var onFallbackRequired: @MainActor @Sendable (String) -> Void = { _ in }
+    @Published public private(set) var isListening = false
+
+    private let engine = AVAudioEngine()
+    private let input = SpeechInput()
+    private var recognizer: SFSpeechRecognizer?
+    private var task: SFSpeechRecognitionTask?
+    private var timer: Task<Void, Never>?
+    private var session = UUID()
+    private var generation = UUID()
+    private var rolloverAt: TimeInterval = .infinity
+    private var endpoint = LiveSpeechEndpointTracker()
+    private var prefix = ""
+    private var tapInstalled = false
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    public init() {}
+
+    public func start(locale: Locale = Locale(identifier: "en-US")) async {
+        stop()
+        let id = session
+        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
+            guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+                  !value.isEmpty else { return fallback("Missing \(key) in the app bundle.") }
+        }
+        let authorized = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                continuation.resume(returning: status == .authorized)
+            }
+        }
+        guard session == id else { return }
+        guard authorized else { return fallback("Speech recognition permission unavailable.") }
+        let microphone = await AVCaptureDevice.requestAccess(for: .audio)
+        guard session == id else { return }
+        guard microphone else { return fallback("Microphone permission unavailable.") }
+        guard let speech = SFSpeechRecognizer(locale: locale), speech.isAvailable,
+              speech.supportsOnDeviceRecognition else {
+            return fallback("On-device speech recognition unavailable for \(locale.identifier).")
+        }
+        recognizer = speech
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            return fallback("No microphone input available.")
+        }
+        beginRequest()
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self, input] buffer, _ in
+            input.append(buffer)
+            guard let channel = buffer.floatChannelData?[0] else { return }
+            let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+            let level = LiveSpeechMath.perceptualLoudness(samples: samples)
+            Task { @MainActor in
+                guard let self, self.session == id else { return }
+                if level > 0.25 { self.endpoint.noteSpeech(at: self.now) }
+                self.onLevel(level)
+            }
+        }
+        tapInstalled = true
+        do { try engine.start() }
+        catch { return fallback(error.localizedDescription) }
+        isListening = true
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard let self, self.session == id else { return }
+                self.tick()
+            }
+        }
+    }
+
+    public func stop() {
+        session = UUID()
+        generation = UUID()
+        timer?.cancel()
+        timer = nil
+        if tapInstalled {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        input.replace(with: nil)
+        task?.cancel()
+        task = nil
+        recognizer = nil
+        endpoint = LiveSpeechEndpointTracker()
+        prefix = ""
+        isListening = false
+    }
+
+    private func fallback(_ reason: String) {
+        stop()
+        onFallbackRequired(reason)
+    }
+
+    private func tick() {
+        guard engine.isRunning, recognizer?.isAvailable == true else {
+            return fallback("Live microphone or speech recognition became unavailable.")
+        }
+        if endpoint.shouldFinalize(at: now) {
+            let text = endpoint.partial
+            endpoint = LiveSpeechEndpointTracker()
+            beginRequest()
+            onFinalUtterance(text)
+        } else if now >= rolloverAt {
+            beginRequest()
+        }
+    }
+
+    private func beginRequest() {
+        guard let recognizer else { return }
+        let id = UUID()
+        generation = id
+        prefix = endpoint.partial
+        rolloverAt = now + 50
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.contextualStrings = Self.contextualStrings
+        input.replace(with: request)
+        task?.cancel()
+        task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
+            let text = result?.bestTranscription.formattedString ?? ""
+            let final = result?.isFinal == true
+            let failure = error?.localizedDescription
+            let nsError = error as NSError?
+            let noSpeech = nsError?.domain == "kAFAssistantErrorDomain" && nsError?.code == 1110
+            Task { @MainActor in
+                guard let self, self.generation == id else { return }
+                let combined = self.prefix.isEmpty ? text : self.prefix + " " + text
+                if !text.isEmpty, self.endpoint.update(partial: combined, at: self.now) {
+                    self.onPartialTranscript(self.endpoint.partial)
+                }
+                guard self.generation == id else { return }
+                if final || noSpeech {
+                    // Even a recognizer final may be a pause in an incomplete command.
+                    self.beginRequest()
+                } else if let failure {
+                    self.fallback(failure)
+                }
+            }
+        }
+    }
+}
