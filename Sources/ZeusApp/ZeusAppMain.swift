@@ -176,6 +176,9 @@ private struct ZeusMenuBarContentView: View {
             Button("Relaunch to Activate v\(version)") {
                 controller.relaunchApp(bundlePath: bundlePath)
             }
+        } else if controller.updateStatus.blocksUpdateCheck {
+            Button(controller.updateStatus.summaryText) {}
+                .disabled(true)
         } else {
             Button("Check for Updates…") {
                 onShowSettings()

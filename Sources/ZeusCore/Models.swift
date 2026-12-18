@@ -665,6 +665,12 @@ public struct AnnotationOptions: Codable, Sendable, Equatable {
 }
 
 public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
+    public static func normalizeID(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public let id: String
     public let style: AnnotationStyle
     public let logicalX: Double

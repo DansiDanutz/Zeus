@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 public struct SemanticVersion: Comparable, Sendable, Equatable, Hashable, CustomStringConvertible {
@@ -90,6 +91,15 @@ public enum UpdateCheckStatus: Sendable, Equatable {
     case installing(version: String)
     case installedReadyToRelaunch(version: String, bundlePath: String)
     case failed(String)
+
+    public var blocksUpdateCheck: Bool {
+        switch self {
+        case .checking, .downloading, .verifying, .installing, .installedReadyToRelaunch:
+            return true
+        case .idle, .upToDate, .updateAvailable, .failed:
+            return false
+        }
+    }
 
     public var summaryText: String {
         switch self {
@@ -233,7 +243,7 @@ public final class ZeusUpdater: @unchecked Sendable {
         request.setValue("Zeus/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 15
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await performTrustedDataRequest(request)
         if let http = response as? HTTPURLResponse {
             guard (200...299).contains(http.statusCode) else {
                 throw ZeusUpdaterError.httpStatus(http.statusCode)
@@ -361,6 +371,8 @@ public final class ZeusUpdater: @unchecked Sendable {
             throw ZeusUpdaterError.verificationFailed("Gatekeeper/notarization check failed: \(spctlRes.stderr)")
         }
 
+        let verifiedVersion = try Self.verifyBundleVersion(at: extractedApp, expectedVersion: release.version)
+
         onProgress?(.installing(version: release.version))
 
         let resolvedTarget = targetBundleURL.resolvingSymlinksInPath()
@@ -368,7 +380,6 @@ public final class ZeusUpdater: @unchecked Sendable {
         try fm.createDirectory(at: installParent, withIntermediateDirectories: true)
 
         let stagingURL = installParent.appendingPathComponent(".Zeus.app.update-staging.\(UUID().uuidString)", isDirectory: true)
-        let backupURL = installParent.appendingPathComponent(".Zeus.app.update-backup.\(UUID().uuidString)", isDirectory: true)
         defer {
             try? fm.removeItem(at: stagingURL)
         }
@@ -383,20 +394,94 @@ public final class ZeusUpdater: @unchecked Sendable {
             throw ZeusUpdaterError.installFailed("Staged bundle signature verification failed.")
         }
 
-        let hadExisting = fm.fileExists(atPath: resolvedTarget.path)
-        if hadExisting {
-            try fm.moveItem(at: resolvedTarget, to: backupURL)
+        return try Self.installStagedBundle(from: stagingURL, to: resolvedTarget, expectedVersion: verifiedVersion)
+    }
+
+    public static func readBundleShortVersion(at bundleURL: URL) -> String? {
+        let plistURL = bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let shortVersion = plist["CFBundleShortVersionString"] as? String else {
+            return nil
         }
-        do {
-            try fm.moveItem(at: stagingURL, to: resolvedTarget)
-            if hadExisting {
+        return shortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @discardableResult
+    public static func verifyBundleVersion(at bundleURL: URL, expectedVersion: String) throws -> SemanticVersion {
+        guard let expectedSemVer = SemanticVersion(expectedVersion) else {
+            throw ZeusUpdaterError.verificationFailed("Invalid expected release version '\(expectedVersion)'.")
+        }
+        guard let rawActual = readBundleShortVersion(at: bundleURL),
+              let actualSemVer = SemanticVersion(rawActual) else {
+            throw ZeusUpdaterError.verificationFailed("Extracted bundle is missing a valid CFBundleShortVersionString.")
+        }
+        guard actualSemVer == expectedSemVer else {
+            throw ZeusUpdaterError.verificationFailed(
+                "Extracted bundle version '\(actualSemVer)' does not match advertised release '\(expectedSemVer)'."
+            )
+        }
+        return actualSemVer
+    }
+
+    @discardableResult
+    public static func installStagedBundle(
+        from stagingURL: URL,
+        to targetBundleURL: URL,
+        expectedVersion: SemanticVersion? = nil
+    ) throws -> URL {
+        let fm = FileManager.default
+        let resolvedTarget = targetBundleURL.resolvingSymlinksInPath()
+        let installParent = resolvedTarget.deletingLastPathComponent()
+        try fm.createDirectory(at: installParent, withIntermediateDirectories: true)
+
+        let lockURL = installParent.appendingPathComponent(".Zeus.app.update.lock")
+        let lockFD = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard lockFD >= 0 else {
+            throw ZeusUpdaterError.installFailed("Could not open update install lock at \(lockURL.path).")
+        }
+        defer {
+            _ = flock(lockFD, LOCK_UN)
+            close(lockFD)
+        }
+        guard flock(lockFD, LOCK_EX) == 0 else {
+            throw ZeusUpdaterError.installFailed("Could not acquire update install lock at \(lockURL.path).")
+        }
+
+        if let expectedVersion,
+           fm.fileExists(atPath: resolvedTarget.path),
+           let existingRaw = readBundleShortVersion(at: resolvedTarget),
+           let existingSemVer = SemanticVersion(existingRaw),
+           expectedVersion <= existingSemVer {
+            throw ZeusUpdaterError.installFailed(
+                "Refusing update to v\(expectedVersion): target already has v\(existingSemVer) installed."
+            )
+        }
+
+        if fm.fileExists(atPath: resolvedTarget.path) {
+            let backupName = ".Zeus.app.update-backup.\(UUID().uuidString)"
+            do {
+                _ = try fm.replaceItemAt(
+                    resolvedTarget,
+                    withItemAt: stagingURL,
+                    backupItemName: backupName,
+                    options: [.usingNewMetadataOnly]
+                )
+            } catch {
+                throw ZeusUpdaterError.installFailed(error.localizedDescription)
+            }
+            let backupURL = installParent.appendingPathComponent(backupName, isDirectory: true)
+            if fm.fileExists(atPath: backupURL.path) {
                 try? fm.removeItem(at: backupURL)
             }
-        } catch {
-            if hadExisting, fm.fileExists(atPath: backupURL.path), !fm.fileExists(atPath: resolvedTarget.path) {
-                try? fm.moveItem(at: backupURL, to: resolvedTarget)
+        } else {
+            do {
+                try fm.moveItem(at: stagingURL, to: resolvedTarget)
+            } catch {
+                throw ZeusUpdaterError.installFailed(error.localizedDescription)
             }
-            throw ZeusUpdaterError.installFailed(error.localizedDescription)
         }
 
         return resolvedTarget
@@ -404,11 +489,43 @@ public final class ZeusUpdater: @unchecked Sendable {
 
     // MARK: - Private Network & Subprocess Helpers
 
+    private func performTrustedDataRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let delegate = TrustedRedirectDelegate()
+        do {
+            let result = try await session.data(for: request, delegate: delegate)
+            if let rejected = delegate.rejectedUntrustedHost {
+                throw ZeusUpdaterError.untrustedHost(rejected)
+            }
+            return result
+        } catch {
+            if let rejected = delegate.rejectedUntrustedHost {
+                throw ZeusUpdaterError.untrustedHost(rejected)
+            }
+            throw error
+        }
+    }
+
+    private func performTrustedDownloadRequest(_ request: URLRequest) async throws -> (URL, URLResponse) {
+        let delegate = TrustedRedirectDelegate()
+        do {
+            let result = try await session.download(for: request, delegate: delegate)
+            if let rejected = delegate.rejectedUntrustedHost {
+                throw ZeusUpdaterError.untrustedHost(rejected)
+            }
+            return result
+        } catch {
+            if let rejected = delegate.rejectedUntrustedHost {
+                throw ZeusUpdaterError.untrustedHost(rejected)
+            }
+            throw error
+        }
+    }
+
     private func fetchTrustedBytes(from url: URL, userAgentVersion: String) async throws -> Data {
         var req = URLRequest(url: url)
         req.setValue("Zeus/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await performTrustedDataRequest(req)
         if let http = response as? HTTPURLResponse {
             guard (200...299).contains(http.statusCode) else {
                 throw ZeusUpdaterError.httpStatus(http.statusCode)
@@ -424,7 +541,7 @@ public final class ZeusUpdater: @unchecked Sendable {
         var req = URLRequest(url: url)
         req.setValue("Zeus/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 120
-        let (tempURL, response) = try await session.download(for: req)
+        let (tempURL, response) = try await performTrustedDownloadRequest(req)
         if let http = response as? HTTPURLResponse {
             guard (200...299).contains(http.statusCode) else {
                 throw ZeusUpdaterError.httpStatus(http.statusCode)
@@ -484,5 +601,34 @@ private struct GitHubReleasePayload: Decodable {
             case name
             case browserDownloadURL = "browser_download_url"
         }
+    }
+}
+
+private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _rejectedUntrustedHost: String?
+
+    var rejectedUntrustedHost: String? {
+        lock.withLock { _rejectedUntrustedHost }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let destURL = request.url, ZeusUpdater.isTrustedHTTPSURL(destURL) else {
+            let label = request.url?.host ?? request.url?.absoluteString ?? "unknown"
+            lock.withLock {
+                if _rejectedUntrustedHost == nil {
+                    _rejectedUntrustedHost = label
+                }
+            }
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }

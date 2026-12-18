@@ -10,19 +10,36 @@ import ZeusUI
 @Suite("OverlayIPCAndUpdater")
 struct OverlayIPCAndUpdaterTests {
     private final class MockUpdateURLProtocol: URLProtocol {
+        private enum Entry {
+            case response(statusCode: Int, body: Data)
+            case redirect(statusCode: Int, location: URL)
+        }
+
         private static let lock = NSLock()
-        nonisolated(unsafe) private static var handlers: [String: (statusCode: Int, body: Data)] = [:]
+        nonisolated(unsafe) private static var handlers: [String: Entry] = [:]
+        nonisolated(unsafe) private static var counts: [String: Int] = [:]
 
         static func register(url: URL, statusCode: Int, jsonObject: Any) throws {
             let data = try JSONSerialization.data(withJSONObject: jsonObject)
             lock.withLock {
-                handlers[url.absoluteString] = (statusCode, data)
+                handlers[url.absoluteString] = .response(statusCode: statusCode, body: data)
             }
         }
 
+        static func registerRedirect(from url: URL, to location: URL, statusCode: Int = 302) {
+            lock.withLock {
+                handlers[url.absoluteString] = .redirect(statusCode: statusCode, location: location)
+            }
+        }
+
+        static func requestCount(for url: URL) -> Int {
+            lock.withLock { counts[url.absoluteString] ?? 0 }
+        }
+
         static func unregister(url: URL) {
-            _ = lock.withLock {
+            lock.withLock {
                 handlers.removeValue(forKey: url.absoluteString)
+                counts.removeValue(forKey: url.absoluteString)
             }
         }
 
@@ -39,20 +56,35 @@ struct OverlayIPCAndUpdaterTests {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
             }
-            let entry = Self.lock.withLock { Self.handlers[url.absoluteString] }
+            let entry = Self.lock.withLock { () -> Entry? in
+                Self.counts[url.absoluteString, default: 0] += 1
+                return Self.handlers[url.absoluteString]
+            }
             guard let entry else {
                 client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
                 return
             }
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: entry.statusCode,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: entry.body)
-            client?.urlProtocolDidFinishLoading(self)
+            switch entry {
+            case let .response(statusCode, body):
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: statusCode,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+            case let .redirect(statusCode, location):
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: statusCode,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": location.absoluteString]
+                )!
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: location), redirectResponse: response)
+                client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            }
         }
 
         override func stopLoading() {}
@@ -337,5 +369,288 @@ struct OverlayIPCAndUpdaterTests {
         guardObj.handlePhysicalEvent(type: .keyDown, keyCode: 53, location: .zero, flags: [], expectedEpoch: firstEpoch)
         guardObj.handlePhysicalEvent(type: .keyDown, keyCode: 53, location: .zero, flags: [], expectedEpoch: firstEpoch)
         #expect(stopCount == 1)
+    }
+
+    private func createFakeBundle(at bundleURL: URL, version: String, marker: String) throws {
+        let contentsDir = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleShortVersionString": version],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: contentsDir.appendingPathComponent("Info.plist"))
+        try Data(marker.utf8).write(to: contentsDir.appendingPathComponent("marker.txt"))
+    }
+
+    @Test("ZeusUpdater rejects untrusted redirects before contacting redirect destination")
+    func updaterRejectsUntrustedRedirectBeforeConnecting() async throws {
+        let session = makeMockSession()
+        let startURL = URL(string: "https://api.github.com/repos/DansiDanutz/ZeusRedir-\(UUID().uuidString)/releases/latest")!
+        let evilDestURL = URL(string: "https://evil.example.com/payload-\(UUID().uuidString).json")!
+
+        MockUpdateURLProtocol.registerRedirect(from: startURL, to: evilDestURL)
+        try MockUpdateURLProtocol.register(url: evilDestURL, statusCode: 200, jsonObject: ["tag_name": "v9.9.9"])
+        defer {
+            MockUpdateURLProtocol.unregister(url: startURL)
+            MockUpdateURLProtocol.unregister(url: evilDestURL)
+        }
+
+        let updater = ZeusUpdater(apiURL: startURL, session: session)
+        await #expect(throws: ZeusUpdaterError.untrustedHost("evil.example.com")) {
+            _ = try await updater.checkForUpdate(currentVersion: "2.0.2")
+        }
+        #expect(MockUpdateURLProtocol.requestCount(for: evilDestURL) == 0)
+    }
+
+    @Test("ZeusUpdater verifies bundle Info.plist version and atomically replaces without downgrading")
+    func updaterBundleVersionAndAtomicInstall() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-updater-install-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let installedApp = tempDir.appendingPathComponent("Zeus.app", isDirectory: true)
+        let stagedNewApp = tempDir.appendingPathComponent("StagedNew.app", isDirectory: true)
+        let mismatchedApp = tempDir.appendingPathComponent("Mismatched.app", isDirectory: true)
+
+        try createFakeBundle(at: installedApp, version: "2.0.1", marker: "old")
+        try createFakeBundle(at: stagedNewApp, version: "2.0.2", marker: "new")
+        try createFakeBundle(at: mismatchedApp, version: "2.0.1", marker: "mismatch")
+
+        // Reject mismatched CFBundleShortVersionString vs advertised release version
+        #expect(throws: ZeusUpdaterError.self) {
+            _ = try ZeusUpdater.verifyBundleVersion(at: mismatchedApp, expectedVersion: "2.0.2")
+        }
+        let verified = try ZeusUpdater.verifyBundleVersion(at: stagedNewApp, expectedVersion: "2.0.2")
+        #expect(verified == SemanticVersion(major: 2, minor: 0, patch: 2))
+
+        // Refuse same-version or downgrade overwrite under install lock
+        #expect(throws: ZeusUpdaterError.self) {
+            _ = try ZeusUpdater.installStagedBundle(
+                from: stagedNewApp,
+                to: installedApp,
+                expectedVersion: SemanticVersion(major: 2, minor: 0, patch: 1)
+            )
+        }
+
+        // Atomic replace 2.0.1 -> 2.0.2 cleans backup and swaps contents cleanly
+        let finalURL = try ZeusUpdater.installStagedBundle(
+            from: stagedNewApp,
+            to: installedApp,
+            expectedVersion: verified
+        )
+        #expect(finalURL == installedApp.resolvingSymlinksInPath())
+        #expect(ZeusUpdater.readBundleShortVersion(at: installedApp) == "2.0.2")
+        let markerData = try Data(contentsOf: installedApp.appendingPathComponent("Contents/marker.txt"))
+        #expect(String(data: markerData, encoding: .utf8) == "new")
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        #expect(!entries.contains { $0.contains(".update-backup.") })
+    }
+
+    @Test("OverlayIPCBridge correlates per-attempt acks, cancels cleanly, rejects invalid payloads, and invalidates stopped receiver wakeups")
+    @MainActor
+    func overlayIPCHardening() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-ipc-hardening-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ipcDir = tempDir.appendingPathComponent("overlay-ipc", isDirectory: true)
+        let notifName = Notification.Name("dev.danslab.zeus.test.hardening.\(UUID().uuidString)")
+        let client = OverlayIPCClient(directory: ipcDir, notificationName: notifName)
+
+        var handledIDs: [String] = []
+        let receiver = OverlayIPCReceiver(directory: ipcDir, notificationName: notifName) { cmd in
+            handledIDs.append(cmd.id)
+            return handledIDs.count
+        }
+        receiver.start()
+        defer { receiver.stop() }
+
+        // 1) Stale legacy ack file named after command.id must not satisfy a fresh send attempt
+        let reusedID = "reused-command-id"
+        try FileManager.default.createDirectory(at: ipcDir, withIntermediateDirectories: true)
+        let staleAck = OverlayIPCAck(commandID: reusedID, attemptID: "stale-attempt", ok: true, activeAnnotationCount: 99, pid: 1)
+        let encoder = JSONEncoder()
+        try encoder.encode(staleAck).write(to: ipcDir.appendingPathComponent("\(reusedID).ack.json"))
+
+        let cmd = OverlayIPCCommand(id: reusedID, kind: .clearAnnotations)
+        let delivery = await client.send(cmd, waitForAckMs: 400)
+        #expect(delivery.delivered == true)
+        #expect(delivery.ack?.commandID == reusedID)
+        #expect(delivery.ack?.attemptID != nil)
+        #expect(delivery.ack?.attemptID != "stale-attempt")
+        #expect(delivery.ack?.activeAnnotationCount == 1)
+
+        // 2) Invalid command missing annotation payload receives negative ack and does not call onCommand
+        let invalidAttempt = "invalid-attempt-\(UUID().uuidString)"
+        let invalidCmd = OverlayIPCCommand(id: "bad-annotate", attemptID: invalidAttempt, kind: .annotate, annotation: nil)
+        try encoder.encode(invalidCmd).write(to: ipcDir.appendingPathComponent("\(invalidAttempt).cmd.json"))
+        receiver.drainPendingCommands()
+        #expect(handledIDs.count == 1)
+        let negAckData = try Data(contentsOf: ipcDir.appendingPathComponent("\(invalidAttempt).ack.json"))
+        let negAck = try JSONDecoder().decode(OverlayIPCAck.self, from: negAckData)
+        #expect(negAck.ok == false)
+        #expect(negAck.error?.isEmpty == false)
+
+        // 3) Stopping receiver invalidates queued wakeups & prevents applying new commands
+        receiver.stop()
+        let postStopAttempt = "post-stop-\(UUID().uuidString)"
+        let postStopCmd = OverlayIPCCommand(id: "after-stop", attemptID: postStopAttempt, kind: .clearAnnotations)
+        try encoder.encode(postStopCmd).write(to: ipcDir.appendingPathComponent("\(postStopAttempt).cmd.json"))
+        DistributedNotificationCenter.default().postNotificationName(notifName, object: nil, userInfo: nil, deliverImmediately: true)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(handledIDs.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: ipcDir.appendingPathComponent("\(postStopAttempt).ack.json").path))
+        try? FileManager.default.removeItem(at: ipcDir.appendingPathComponent("\(postStopAttempt).cmd.json"))
+
+        // 4) Cancelling send task aborts promptly and cleans up its command file
+        let sendTask = Task {
+            await client.send(OverlayIPCCommand(id: "cancelled-send", kind: .clearAnnotations), waitForAckMs: 2000)
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        sendTask.cancel()
+        let cancelResult = await sendTask.value
+        #expect(cancelResult.delivered == false)
+        #expect(cancelResult.note?.contains("cancelled") == true)
+        let leftoverCmds = (try? FileManager.default.contentsOfDirectory(atPath: ipcDir.path))?.filter { $0.hasSuffix(".cmd.json") } ?? []
+        #expect(leftoverCmds.isEmpty)
+    }
+
+    @Test("MCPServer normalizes @id, rejects empty erase selectors, refreshes card copy, and reports undelivered ok=false")
+    @MainActor
+    func mcpOverlayIDNormalizationAndErrorHandling() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-mcp-norm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ipcDir = tempDir.appendingPathComponent("overlay-ipc", isDirectory: true)
+        let notifName = Notification.Name("dev.danslab.zeus.test.mcpnorm.\(UUID().uuidString)")
+        let store = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+        let controller = AppController(
+            configStore: store,
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        controller.startOverlayIPC(directory: ipcDir, notificationName: notifName)
+        defer { controller.stopOverlayIPC() }
+
+        let server = MCPServer(
+            configStore: store,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notifName),
+            dryRunByDefault: true
+        )
+
+        // Annotate Card A with leading '@' ID
+        let cardAReq = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zeus_annotate","arguments":{"x":200,"y":200,"style":"card","label":"Answer A","id":"@card-a"}}}"#
+        let cardAPayload = decodeToolPayload(await server.handleLine(cardAReq))
+        #expect((cardAPayload?["ok"] as? Bool) == true)
+        #expect((cardAPayload?["annotationID"] as? String) == "card-a")
+        #expect(controller.annotations.first?.annotationID == "card-a")
+        #expect(controller.lastAnswerCardText == "Answer A")
+
+        // Annotate Card B
+        let cardBReq = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zeus_annotate","arguments":{"x":400,"y":250,"style":"card","label":"Answer B","id":"card-b"}}}"#
+        _ = await server.handleLine(cardBReq)
+        #expect(controller.lastAnswerCardText == "Answer B")
+
+        // Reject empty '@' id on annotate
+        let badAnnotateReq = #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zeus_annotate","arguments":{"x":100,"y":100,"style":"circle","label":"Bad","id":"@"}}}"#
+        let badAnnotateResp = await server.handleLine(badAnnotateReq)
+        #expect(badAnnotateResp?.contains("\"isError\":true") == true)
+        #expect(controller.annotations.count == 2)
+
+        // Reject empty '@' or whitespace erase selector instead of clearing all annotations
+        let badEraseReq = #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zeus_clear_annotations","arguments":{"id":"@"}}}"#
+        let badEraseResp = await server.handleLine(badEraseReq)
+        #expect(badEraseResp?.contains("\"isError\":true") == true)
+        #expect(controller.annotations.count == 2)
+
+        // Erase Card B -> lastAnswerCardText falls back to Answer A
+        let eraseBReq = #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zeus_clear_annotations","arguments":{"id":"@card-b"}}}"#
+        let eraseBPayload = decodeToolPayload(await server.handleLine(eraseBReq))
+        #expect((eraseBPayload?["ok"] as? Bool) == true)
+        #expect((eraseBPayload?["cleared"] as? Bool) == true)
+        #expect((eraseBPayload?["erasedID"] as? String) == "card-b")
+        #expect(controller.lastAnswerCardText == "Answer A")
+
+        // Erase Card A using canonical form -> cleared completely
+        let eraseAReq = #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zeus_clear_annotations","arguments":{"id":"card-a"}}}"#
+        _ = await server.handleLine(eraseAReq)
+        #expect(controller.annotations.isEmpty)
+        #expect(controller.lastAnswerCardText == nil)
+
+        // When overlay receiver is stopped, MCP tools must report ok=false and cleared=false
+        controller.stopOverlayIPC()
+        let disconnectedServer = MCPServer(
+            configStore: store,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            overlayIPC: OverlayIPCClient(directory: tempDir.appendingPathComponent("empty-ipc"), notificationName: notifName),
+            dryRunByDefault: true
+        )
+        let missedAnnotate = decodeToolPayload(await disconnectedServer.handleLine(cardAReq))
+        #expect((missedAnnotate?["ok"] as? Bool) == false)
+        #expect((missedAnnotate?["deliveredToOverlay"] as? Bool) == false)
+
+        let missedClear = decodeToolPayload(await disconnectedServer.handleLine(#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"zeus_clear_annotations","arguments":{}}}"#))
+        #expect((missedClear?["ok"] as? Bool) == false)
+        #expect((missedClear?["cleared"] as? Bool) == false)
+        #expect((missedClear?["deliveredToOverlay"] as? Bool) == false)
+    }
+
+    @Test("AppController protects update install/relaunch state and cleans up standalone MCP buddy")
+    @MainActor
+    func appControllerUpdateStateAndBuddyCleanup() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-controller-state-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let session = makeMockSession()
+        let apiURL = URL(string: "https://api.github.com/repos/DansiDanutz/ZeusOwn-\(UUID().uuidString)/releases/latest")!
+        try MockUpdateURLProtocol.register(url: apiURL, statusCode: 200, jsonObject: [
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/DansiDanutz/Zeus/releases/tag/v9.9.9",
+            "assets": [
+                ["name": "Zeus-9.9.9-macos-arm64.zip", "browser_download_url": "https://github.com/DansiDanutz/Zeus/releases/download/v9.9.9/Zeus-9.9.9-macos-arm64.zip"],
+                ["name": "Zeus-9.9.9-macos-arm64.zip.sha256", "browser_download_url": "https://github.com/DansiDanutz/Zeus/releases/download/v9.9.9/Zeus-9.9.9-macos-arm64.zip.sha256"],
+            ],
+        ])
+        defer { MockUpdateURLProtocol.unregister(url: apiURL) }
+
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            updater: ZeusUpdater(apiURL: apiURL, session: session)
+        )
+
+        // Installed ready-to-relaunch status must survive checkForUpdates()
+        controller.updateStatus = .installedReadyToRelaunch(version: "9.9.9", bundlePath: "/Applications/Zeus.app")
+        await controller.checkForUpdates(userInitiated: true)
+        #expect(controller.updateStatus == .installedReadyToRelaunch(version: "9.9.9", bundlePath: "/Applications/Zeus.app"))
+
+        // Active download/install status must survive checkForUpdates()
+        controller.updateStatus = .downloading(version: "9.9.9")
+        await controller.checkForUpdates(userInitiated: true)
+        #expect(controller.updateStatus == .downloading(version: "9.9.9"))
+
+        // Standalone MCP annotation starts companion and hides it cleanly once clear delay elapses
+        controller.config.showCompanionPointer = true
+        let annotation = ScreenAnnotation(style: .circle, logicalX: 300, logicalY: 300, label: "Pulse")
+        _ = controller.applyExternalAnnotation(annotation, companionClearDelayMs: 30)
+        #expect(controller.companionPoint != nil)
+        #expect(controller.buddy.isVisible == true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(controller.companionPoint == nil)
+        #expect(controller.buddy.isVisible == false)
     }
 }

@@ -14,6 +14,7 @@ public enum OverlayIPCCommandKind: String, Codable, Sendable {
 
 public struct OverlayIPCCommand: Codable, Sendable, Equatable {
     public let id: String
+    public let attemptID: String?
     public let createdAtISO8601: String
     public let kind: OverlayIPCCommandKind
     public let annotation: ScreenAnnotation?
@@ -21,16 +22,43 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
 
     public init(
         id: String = UUID().uuidString,
+        attemptID: String? = nil,
         createdAtISO8601: String = ISO8601DateFormatter().string(from: Date()),
         kind: OverlayIPCCommandKind,
         annotation: ScreenAnnotation? = nil,
         eraseID: String? = nil
     ) {
         self.id = id
+        self.attemptID = attemptID
         self.createdAtISO8601 = createdAtISO8601
         self.kind = kind
         self.annotation = annotation
         self.eraseID = eraseID
+    }
+
+    public func withAttemptID(_ attemptID: String) -> OverlayIPCCommand {
+        OverlayIPCCommand(
+            id: id,
+            attemptID: attemptID,
+            createdAtISO8601: createdAtISO8601,
+            kind: kind,
+            annotation: annotation,
+            eraseID: eraseID
+        )
+    }
+
+    public func validationError() -> String? {
+        switch kind {
+        case .annotate:
+            return annotation == nil ? "Overlay annotate command is missing annotation payload." : nil
+        case .eraseAnnotation:
+            guard let eraseID, !ScreenAnnotation.normalizeID(eraseID).isEmpty else {
+                return "Overlay erase_annotation command is missing a valid eraseID."
+            }
+            return nil
+        case .clearAnnotations:
+            return nil
+        }
     }
 
     public static func annotate(_ annotation: ScreenAnnotation) -> OverlayIPCCommand {
@@ -48,6 +76,7 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
 
 public struct OverlayIPCAck: Codable, Sendable, Equatable {
     public let commandID: String
+    public let attemptID: String?
     public let ok: Bool
     public let activeAnnotationCount: Int
     public let pid: Int32
@@ -56,6 +85,7 @@ public struct OverlayIPCAck: Codable, Sendable, Equatable {
 
     public init(
         commandID: String,
+        attemptID: String? = nil,
         ok: Bool,
         activeAnnotationCount: Int,
         pid: Int32,
@@ -63,6 +93,7 @@ public struct OverlayIPCAck: Codable, Sendable, Equatable {
         error: String? = nil
     ) {
         self.commandID = commandID
+        self.attemptID = attemptID
         self.ok = ok
         self.activeAnnotationCount = activeAnnotationCount
         self.pid = pid
@@ -110,14 +141,18 @@ private enum OverlayIPCHelpers {
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else {
             return
         }
         let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
         for url in urls {
             let name = url.lastPathComponent
-            guard name.hasSuffix(".cmd.json") || name.hasSuffix(".ack.json") else { continue }
+            guard name.hasSuffix(".cmd.json")
+                || name.hasSuffix(".ack.json")
+                || name.contains(".claimed-") else {
+                continue
+            }
             let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
             if let mtime = vals?.contentModificationDate, mtime < cutoff {
                 try? fm.removeItem(at: url)
@@ -165,6 +200,13 @@ public final class OverlayIPCClient: @unchecked Sendable {
                 note: "Invalid overlay IPC command identifier."
             )
         }
+        if Task.isCancelled {
+            return OverlayIPCDeliveryResult(
+                delivered: false,
+                ack: nil,
+                note: "Overlay IPC delivery cancelled."
+            )
+        }
         do {
             try OverlayIPCHelpers.ensurePrivateDirectory(directory)
         } catch {
@@ -177,11 +219,13 @@ public final class OverlayIPCClient: @unchecked Sendable {
 
         OverlayIPCHelpers.pruneStaleFiles(in: directory)
 
-        let cmdURL = directory.appendingPathComponent("\(command.id).cmd.json")
-        let ackURL = directory.appendingPathComponent("\(command.id).ack.json")
+        let attemptID = UUID().uuidString
+        let outboundCommand = command.withAttemptID(attemptID)
+        let cmdURL = directory.appendingPathComponent("\(attemptID).cmd.json")
+        let ackURL = directory.appendingPathComponent("\(attemptID).ack.json")
 
         do {
-            try OverlayIPCHelpers.writePrivateJSON(command, to: cmdURL)
+            try OverlayIPCHelpers.writePrivateJSON(outboundCommand, to: cmdURL)
         } catch {
             return OverlayIPCDeliveryResult(
                 delivered: false,
@@ -193,7 +237,7 @@ public final class OverlayIPCClient: @unchecked Sendable {
         DistributedNotificationCenter.default().postNotificationName(
             notificationName,
             object: nil,
-            userInfo: ["id": command.id],
+            userInfo: ["id": command.id, "attemptID": attemptID],
             deliverImmediately: true
         )
 
@@ -202,14 +246,33 @@ public final class OverlayIPCClient: @unchecked Sendable {
         let fm = FileManager.default
 
         while clock.now < deadline {
+            if Task.isCancelled {
+                try? fm.removeItem(at: cmdURL)
+                return OverlayIPCDeliveryResult(
+                    delivered: false,
+                    ack: nil,
+                    note: "Overlay IPC delivery cancelled."
+                )
+            }
             if fm.fileExists(atPath: ackURL.path),
                let data = try? Data(contentsOf: ackURL),
-               let ack = try? JSONDecoder().decode(OverlayIPCAck.self, from: data) {
+               let ack = try? JSONDecoder().decode(OverlayIPCAck.self, from: data),
+               ack.commandID == command.id,
+               ack.attemptID == attemptID {
                 try? fm.removeItem(at: ackURL)
                 try? fm.removeItem(at: cmdURL)
                 return OverlayIPCDeliveryResult(delivered: ack.ok, ack: ack, note: ack.error)
             }
-            try? await Task.sleep(for: .milliseconds(15))
+            do {
+                try await Task.sleep(for: .milliseconds(15))
+            } catch {
+                try? fm.removeItem(at: cmdURL)
+                return OverlayIPCDeliveryResult(
+                    delivered: false,
+                    ack: nil,
+                    note: "Overlay IPC delivery cancelled."
+                )
+            }
         }
 
         // Clean up unconsumed command so a later Zeus launch doesn't replay stale annotations.
@@ -241,6 +304,8 @@ public final class OverlayIPCReceiver {
     public let notificationName: Notification.Name
     private let onCommand: @MainActor (OverlayIPCCommand) -> Int
     private let resources: Resources
+    private var isRunning: Bool = false
+    private var startGeneration: UInt64 = 0
 
     public init(
         directory: URL = ZeusPaths.overlayIPCDirectory,
@@ -265,13 +330,18 @@ public final class OverlayIPCReceiver {
             return
         }
 
+        startGeneration &+= 1
+        isRunning = true
+        let generation = startGeneration
+
         let observer = DistributedNotificationCenter.default().addObserver(
             forName: notificationName,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.drainPendingCommands()
+                guard let self, self.isRunning, self.startGeneration == generation else { return }
+                self.drainPendingCommands()
             }
         }
 
@@ -285,7 +355,8 @@ public final class OverlayIPCReceiver {
             )
             source.setEventHandler { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.drainPendingCommands()
+                    guard let self, self.isRunning, self.startGeneration == generation else { return }
+                    self.drainPendingCommands()
                 }
             }
             source.setCancelHandler {
@@ -304,6 +375,8 @@ public final class OverlayIPCReceiver {
     }
 
     public func stop() {
+        isRunning = false
+        startGeneration &+= 1
         Self.tearDown(resources: resources)
     }
 
@@ -329,22 +402,54 @@ public final class OverlayIPCReceiver {
             }
 
         for cmdURL in cmdFiles {
-            guard let data = try? Data(contentsOf: cmdURL) else { continue }
-            guard let command = try? JSONDecoder().decode(OverlayIPCCommand.self, from: data),
-                  OverlayIPCHelpers.isSafeCommandID(command.id) else {
-                try? fm.removeItem(at: cmdURL)
+            let claimURL = directory.appendingPathComponent(
+                ".\(cmdURL.lastPathComponent).claimed-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
+            )
+            do {
+                try fm.moveItem(at: cmdURL, to: claimURL)
+            } catch {
+                // Another receiver or sender timeout cleanup already claimed/removed this command.
                 continue
             }
-            try? fm.removeItem(at: cmdURL)
+            defer { try? fm.removeItem(at: claimURL) }
+
+            guard let data = try? Data(contentsOf: claimURL),
+                  let command = try? JSONDecoder().decode(OverlayIPCCommand.self, from: data),
+                  OverlayIPCHelpers.isSafeCommandID(command.id) else {
+                continue
+            }
+
+            let safeAttemptKey: String?
+            if let attemptID = command.attemptID {
+                guard OverlayIPCHelpers.isSafeCommandID(attemptID) else { continue }
+                safeAttemptKey = attemptID
+            } else {
+                safeAttemptKey = nil
+            }
+            let ackKey = safeAttemptKey ?? command.id
+            let ackURL = directory.appendingPathComponent("\(ackKey).ack.json")
+
+            if let validationError = command.validationError() {
+                let ack = OverlayIPCAck(
+                    commandID: command.id,
+                    attemptID: command.attemptID,
+                    ok: false,
+                    activeAnnotationCount: 0,
+                    pid: ProcessInfo.processInfo.processIdentifier,
+                    error: validationError
+                )
+                try? OverlayIPCHelpers.writePrivateJSON(ack, to: ackURL)
+                continue
+            }
 
             let activeCount = onCommand(command)
             let ack = OverlayIPCAck(
                 commandID: command.id,
+                attemptID: command.attemptID,
                 ok: true,
                 activeAnnotationCount: activeCount,
                 pid: ProcessInfo.processInfo.processIdentifier
             )
-            let ackURL = directory.appendingPathComponent("\(command.id).ack.json")
             try? OverlayIPCHelpers.writePrivateJSON(ack, to: ackURL)
         }
     }

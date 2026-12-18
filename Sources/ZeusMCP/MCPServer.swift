@@ -468,7 +468,7 @@ public final class MCPServer: @unchecked Sendable {
                 )
                 let delivery = await overlayIPC.send(.annotate(annotation))
                 var payload: [String: Any] = [
-                    "ok": true,
+                    "ok": delivery.delivered,
                     "annotationID": annotation.annotationID ?? annotation.id,
                     "style": style.rawValue,
                     "label": label,
@@ -483,34 +483,44 @@ public final class MCPServer: @unchecked Sendable {
                 if let ack = delivery.ack {
                     payload["activeAnnotations"] = ack.activeAnnotationCount
                     payload["overlayPID"] = ack.pid
-                } else if let note = delivery.note {
+                }
+                if let note = delivery.note {
                     payload["note"] = note
                 }
                 return textResult(encodePrettyJSON(payload))
 
             case "zeus_clear_annotations":
-                let eraseID = ((args["id"] as? String) ?? (args["annotation_id"] as? String))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                let hasExplicitSelector = args.keys.contains("id") || args.keys.contains("annotation_id")
                 let command: OverlayIPCCommand
-                if let eraseID, !eraseID.isEmpty {
-                    command = .eraseAnnotation(id: eraseID)
+                let validatedEraseID: String?
+                if hasExplicitSelector {
+                    guard let rawSelector = (args["id"] as? String) ?? (args["annotation_id"] as? String) else {
+                        return errorResult("Invalid annotation id: identifier must be a non-empty string.")
+                    }
+                    let normalized = ScreenAnnotation.normalizeID(rawSelector)
+                    guard !normalized.isEmpty else {
+                        return errorResult("Invalid annotation id: identifier must be a non-empty string.")
+                    }
+                    validatedEraseID = normalized
+                    command = .eraseAnnotation(id: normalized)
                 } else {
+                    validatedEraseID = nil
                     command = .clearAnnotations()
                 }
                 let delivery = await overlayIPC.send(command)
                 var payload: [String: Any] = [
-                    "ok": true,
-                    "cleared": true,
+                    "ok": delivery.delivered,
+                    "cleared": delivery.delivered,
                     "deliveredToOverlay": delivery.delivered,
                 ]
-                if let eraseID, !eraseID.isEmpty {
-                    payload["erasedID"] = eraseID
+                if let validatedEraseID {
+                    payload["erasedID"] = validatedEraseID
                 }
                 if let ack = delivery.ack {
                     payload["activeAnnotations"] = ack.activeAnnotationCount
                     payload["overlayPID"] = ack.pid
-                } else if let note = delivery.note {
+                }
+                if let note = delivery.note {
                     payload["note"] = note
                 }
                 return textResult(encodePrettyJSON(payload))

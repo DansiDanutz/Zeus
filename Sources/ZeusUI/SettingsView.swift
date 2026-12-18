@@ -464,14 +464,7 @@ public struct SettingsView: View {
                         Task { await controller.checkForUpdates(userInitiated: true) }
                     }
                     .controlSize(.small)
-                    .disabled({
-                        switch controller.updateStatus {
-                        case .checking, .downloading, .verifying, .installing:
-                            return true
-                        default:
-                            return false
-                        }
-                    }())
+                    .disabled(controller.updateStatus.blocksUpdateCheck)
 
                     if case let .updateAvailable(info) = controller.updateStatus {
                         Button("Install v\(info.version)") {

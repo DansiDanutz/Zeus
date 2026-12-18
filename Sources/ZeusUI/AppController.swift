@@ -136,6 +136,9 @@ public final class AppController: ObservableObject {
     private var lastPlannedIsAnnotation: Bool = false
     private var externalLiveSpeechActive: Bool = false
     private var warmedLocalGrounderModel: String?
+    private var updateOperationEpoch: UInt64 = 0
+    private var isInstallingUpdate: Bool = false
+    private var companionOwnershipToken: UInt64 = 0
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -1608,6 +1611,7 @@ public final class AppController: ObservableObject {
         reticleHighlight = nil
         companionClearTask?.cancel()
         companionClearTask = nil
+        companionOwnershipToken &+= 1
         companionPoint = nil
         lastAnswerCardText = nil
         if !isRunning && !isLiveVoiceMode {
@@ -1619,25 +1623,31 @@ public final class AppController: ObservableObject {
         annotationExpirationTasks[id]?.cancel()
         annotationExpirationTasks.removeValue(forKey: id)
         annotations.removeAll { $0.id == id }
+        refreshLastAnswerCardText()
+        if annotations.isEmpty && !isRunning && !isLiveVoiceMode && companionPoint == nil {
+            buddy.hide()
+        }
     }
 
     @discardableResult
-    public func applyExternalAnnotation(_ annotation: ScreenAnnotation) -> Int {
+    public func applyExternalAnnotation(
+        _ annotation: ScreenAnnotation,
+        companionClearDelayMs: Int = 2200
+    ) -> Int {
         addAnnotation(annotation)
         if config.showCompanionPointer {
             companionClearTask?.cancel()
             let pt = CGPoint(x: annotation.logicalX, y: annotation.logicalY)
             companionPoint = pt
             buddy.fly(to: pt, verb: annotation.style.rawValue.capitalized)
-            scheduleCompanionClear()
+            scheduleCompanionClear(hideBuddyOnClear: !isRunning && !isLiveVoiceMode, delayMs: companionClearDelayMs)
         }
         return annotations.count
     }
 
     @discardableResult
     public func eraseExternalAnnotation(id: String) -> Int {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        let trimmed = ScreenAnnotation.normalizeID(id)
         let idsToCancel = annotations
             .filter { $0.id == trimmed || $0.annotationID == trimmed }
             .map(\.id)
@@ -1646,10 +1656,12 @@ public final class AppController: ObservableObject {
             annotationExpirationTasks.removeValue(forKey: taskID)
         }
         annotations.removeAll { $0.id == trimmed || $0.annotationID == trimmed }
-        if !annotations.contains(where: { $0.style == .card }) {
-            lastAnswerCardText = nil
-        }
+        refreshLastAnswerCardText()
         if annotations.isEmpty && !isRunning && !isLiveVoiceMode {
+            companionClearTask?.cancel()
+            companionClearTask = nil
+            companionOwnershipToken &+= 1
+            companionPoint = nil
             buddy.hide()
         }
         return annotations.count
@@ -1709,9 +1721,14 @@ public final class AppController: ObservableObject {
     }
 
     public func checkForUpdates(userInitiated: Bool = true) async {
+        guard !isInstallingUpdate, !updateStatus.blocksUpdateCheck else { return }
+        updateOperationEpoch &+= 1
+        let epoch = updateOperationEpoch
         updateStatus = .checking
         do {
             let result = try await updater.checkForUpdate(currentVersion: zeusVersion)
+            guard epoch == updateOperationEpoch, !isInstallingUpdate else { return }
+            if case .installedReadyToRelaunch = updateStatus { return }
             updateStatus = result
             if case let .updateAvailable(info) = result {
                 appendLog("Update v\(info.version) available: \(info.releaseURL.absoluteString)")
@@ -1719,6 +1736,8 @@ public final class AppController: ObservableObject {
                 appendLog(result.summaryText)
             }
         } catch {
+            guard epoch == updateOperationEpoch, !isInstallingUpdate else { return }
+            if case .installedReadyToRelaunch = updateStatus { return }
             if userInitiated {
                 updateStatus = .failed(error.localizedDescription)
                 appendLog("Update check failed: \(error.localizedDescription)")
@@ -1729,17 +1748,26 @@ public final class AppController: ObservableObject {
     }
 
     public func installAvailableUpdate() async {
-        guard case let .updateAvailable(info) = updateStatus else { return }
+        guard !isInstallingUpdate, case let .updateAvailable(info) = updateStatus else { return }
+        isInstallingUpdate = true
+        updateOperationEpoch &+= 1
+        let epoch = updateOperationEpoch
+        updateStatus = .downloading(version: info.version)
+        defer { isInstallingUpdate = false }
+
         let targetURL = resolvedCurrentAppBundleURL
         do {
             let installedURL = try await updater.downloadVerifyAndInstall(info, targetBundleURL: targetURL) { [weak self] progress in
                 Task { @MainActor [weak self] in
-                    self?.updateStatus = progress
+                    guard let self, self.updateOperationEpoch == epoch, self.isInstallingUpdate else { return }
+                    self.updateStatus = progress
                 }
             }
+            guard epoch == updateOperationEpoch else { return }
             updateStatus = .installedReadyToRelaunch(version: info.version, bundlePath: installedURL.path)
             appendLog("Installed signed & notarized Zeus v\(info.version) at \(installedURL.path).")
         } catch {
+            guard epoch == updateOperationEpoch else { return }
             updateStatus = .failed(error.localizedDescription)
             appendLog("Update install failed: \(error.localizedDescription)")
         }
@@ -2025,17 +2053,16 @@ public final class AppController: ObservableObject {
             appendLog("Highlight: \(annotation.label)")
 
         case let .annotationErased(targetID):
+            let normalized = ScreenAnnotation.normalizeID(targetID)
             let removedIDs = annotations
-                .filter { $0.annotationID == targetID || $0.id == targetID }
+                .filter { $0.annotationID == normalized || $0.id == normalized }
                 .map(\.id)
             for removedID in removedIDs {
                 annotationExpirationTasks[removedID]?.cancel()
                 annotationExpirationTasks.removeValue(forKey: removedID)
             }
-            annotations.removeAll { $0.annotationID == targetID || $0.id == targetID }
-            if !annotations.contains(where: { $0.style == .card }) {
-                lastAnswerCardText = nil
-            }
+            annotations.removeAll { $0.annotationID == normalized || $0.id == normalized }
+            refreshLastAnswerCardText()
 
         case .annotationsCleared:
             clearAnnotations()
@@ -2315,14 +2342,26 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func scheduleCompanionClear() {
+    private func scheduleCompanionClear(hideBuddyOnClear: Bool = false, delayMs: Int = 2200) {
         companionClearTask?.cancel()
+        companionOwnershipToken &+= 1
+        let token = companionOwnershipToken
         guard companionPoint != nil else { return }
+        let sleepMs = max(10, delayMs)
         companionClearTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2200))
-            guard !Task.isCancelled else { return }
-            self?.companionPoint = nil
+            try? await Task.sleep(for: .milliseconds(sleepMs))
+            guard !Task.isCancelled, let self, self.companionOwnershipToken == token else { return }
+            self.companionPoint = nil
+            if hideBuddyOnClear && !self.isRunning && !self.isLiveVoiceMode {
+                self.buddy.hide()
+            }
         }
+    }
+
+    private func refreshLastAnswerCardText() {
+        lastAnswerCardText = annotations.last(where: {
+            $0.style == .card && !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })?.label
     }
 
     private func addAnnotation(_ annotation: ScreenAnnotation) {
@@ -2337,12 +2376,6 @@ public final class AppController: ObservableObject {
             annotations.removeAll { $0.annotationID == named }
         }
         annotations.append(annotation)
-        if annotation.style == .card {
-            let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                lastAnswerCardText = annotation.label
-            }
-        }
         if annotations.count > 12 {
             let overflow = annotations.count - 12
             for evicted in annotations.prefix(overflow) {
@@ -2351,6 +2384,7 @@ public final class AppController: ObservableObject {
             }
             annotations.removeFirst(overflow)
         }
+        refreshLastAnswerCardText()
         guard !annotation.keep, annotation.ttlSeconds > 0 else { return }
         let id = annotation.id
         let delayMs = max(250, Int((annotation.ttlSeconds * 1000.0).rounded()))
