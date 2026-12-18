@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ZeusCore
 import ZeusDesktop
+import ZeusVoice
 
 public struct SpeedBenchmarkOptions: Sendable {
     public var live: Bool = false
@@ -85,6 +86,8 @@ public struct LocalMicrobenchResult: Codable, Sendable {
     public let lazyJPEGEncodeMs: Double?
     public let visionOCRMs: Double?
     public let ocrTokenCount: Int?
+    public let axSnapshotMs: Double?
+    public let axElementCount: Int?
 }
 
 public struct FastPathBenchSummary: Codable, Sendable {
@@ -138,6 +141,17 @@ public struct SpeculativeBenchSummary: Codable, Sendable {
     public let liveParkedDispatchMs: Double?
 }
 
+public struct RealPTTBenchSummary: Codable, Sendable {
+    public let serverAvailable: Bool
+    public let modelName: String?
+    public let trials: Int
+    public let whisperWarmMs: LatencyStats
+    public let fastPathPTTMs: LatencyStats
+    public let liveVLMPTTMs: LatencyStats?
+    public let transcribedFastSample: String?
+    public let transcribedLiveSample: String?
+}
+
 public struct SpeedBenchmarkReport: Codable, Sendable {
     public let version: String
     public let timestampISO8601: String
@@ -150,6 +164,7 @@ public struct SpeedBenchmarkReport: Codable, Sendable {
     public let localMicrobench: LocalMicrobenchResult
     public let fastPath: FastPathBenchSummary
     public let speculativeVoice: SpeculativeBenchSummary
+    public let realPTT: RealPTTBenchSummary?
     public let liveColdTurn: LatencyTrace?
     public let liveWarmSummary: LiveWarmSummary?
     public let multiTurnCacheProbe: [MultiTurnStepMetric]
@@ -189,6 +204,7 @@ public enum SpeedBenchmark {
         var coldTrace: LatencyTrace?
         var warmSummary: LiveWarmSummary?
         var multiTurnMetrics: [MultiTurnStepMetric] = []
+        var realPTTSummary: RealPTTBenchSummary?
         var exitCode: Int32 = 0
 
         let fastPath = await runFastPathTrials(
@@ -196,6 +212,10 @@ public enum SpeedBenchmark {
             trials: max(5, min(10, options.trials)),
             tempDir: tempDir
         )
+
+        var pttCapturer: ScreenCapturing = SyntheticScreenCapture()
+        var pttLiveClient: VisionPlannerClient?
+        var activeStreamToStop: LiveScreenStream?
 
         if options.live {
             let credential = config.provider.requiresAPIKey
@@ -229,6 +249,8 @@ public enum SpeedBenchmark {
                     capturer = ScreenCaptureKitDriver()
                     stream = nil
                 }
+                pttCapturer = capturer
+                activeStreamToStop = stream
 
                 let coldClient = ProviderFactory.makeClient(config: config)
                 var singleConfig = config
@@ -253,6 +275,7 @@ public enum SpeedBenchmark {
                 // Prewarm persistent HTTP/2 transport before warm trials (cold trial stayed genuinely cold).
                 await WarmHTTPTransport.prewarm(baseURL: config.resolvedBaseURL())
                 let warmClient = ProviderFactory.makeClient(config: config)
+                pttLiveClient = warmClient
                 var warmTraces: [LatencyTrace] = []
                 var warmErrors: [String] = []
                 for idx in 1...options.trials {
@@ -342,11 +365,18 @@ public enum SpeedBenchmark {
                     _ = await dispatchSession.run()
                     liveParkedDispatchMs = finalStart.elapsedMilliseconds
                 }
-
-                if let stream {
-                    await stream.stop()
-                }
             }
+        }
+
+        realPTTSummary = await runRealPTTBenchmark(
+            config: config,
+            trials: options.trials,
+            capturer: pttCapturer,
+            liveClient: pttLiveClient,
+            tempDir: tempDir
+        )
+        if let activeStreamToStop {
+            await activeStreamToStop.stop()
         }
 
         let speculativeSummary = await runSpeculativeVoiceProbe(
@@ -367,6 +397,7 @@ public enum SpeedBenchmark {
             localMicrobench: localMicro,
             fastPath: fastPath,
             speculativeVoice: speculativeSummary,
+            realPTT: realPTTSummary,
             liveColdTurn: coldTrace,
             liveWarmSummary: warmSummary,
             multiTurnCacheProbe: multiTurnMetrics,
@@ -433,7 +464,9 @@ public enum SpeedBenchmark {
                 lumaDiff160x100Ms: nil,
                 lazyJPEGEncodeMs: nil,
                 visionOCRMs: nil,
-                ocrTokenCount: nil
+                ocrTokenCount: nil,
+                axSnapshotMs: nil,
+                axElementCount: nil
             )
         }
 
@@ -445,6 +478,8 @@ public enum SpeedBenchmark {
         var lazyEncodeMs: Double?
         var ocrMs: Double?
         var ocrCount: Int?
+        var axMs: Double?
+        var axCount: Int?
 
         let coldStart = ContinuousClock.now
         if let frame = try? await ScreenCaptureKitDriver().capture(
@@ -477,6 +512,10 @@ public enum SpeedBenchmark {
                 ocrMs = ocrStart.elapsedMilliseconds
                 ocrCount = items.count
             }
+            let axStart = ContinuousClock.now
+            let axSnap = AccessibilityInspector.captureSnapshot(geometry: frame.geometry)
+            axMs = axStart.elapsedMilliseconds
+            axCount = axSnap.elements.count
         }
 
         var warmStreamStats: LatencyStats?
@@ -509,7 +548,9 @@ public enum SpeedBenchmark {
             lumaDiff160x100Ms: lumaDiffMs,
             lazyJPEGEncodeMs: lazyEncodeMs,
             visionOCRMs: ocrMs,
-            ocrTokenCount: ocrCount
+            ocrTokenCount: ocrCount,
+            axSnapshotMs: axMs,
+            axElementCount: axCount
         )
     }
 
@@ -555,6 +596,197 @@ public enum SpeedBenchmark {
             firstActionMs: LatencyStats.summarize(firstActionSamples),
             totalStepMs: LatencyStats.summarize(totalStepSamples)
         )
+    }
+
+    private static func runRealPTTBenchmark(
+        config: ZeusConfig,
+        trials: Int,
+        capturer: ScreenCapturing,
+        liveClient: VisionPlannerClient?,
+        tempDir: URL
+    ) async -> RealPTTBenchSummary {
+        let serverAvailable = VoiceTranscriber.locateWhisperServer() != nil
+        let modelName = VoiceTranscriber.locateWhisperModels().first
+            .map { URL(fileURLWithPath: $0).lastPathComponent }
+        let trialCount = max(5, min(10, trials))
+
+        guard let fastWav = await synthesize16kHzWAV(phrase: "scroll down", stem: "ptt-fast", in: tempDir) else {
+            return RealPTTBenchSummary(
+                serverAvailable: serverAvailable,
+                modelName: modelName,
+                trials: 0,
+                whisperWarmMs: LatencyStats.summarize([]),
+                fastPathPTTMs: LatencyStats.summarize([]),
+                liveVLMPTTMs: nil,
+                transcribedFastSample: nil,
+                transcribedLiveSample: nil
+            )
+        }
+        let liveWav = liveClient != nil
+            ? await synthesize16kHzWAV(phrase: "click near the center of the top menu bar", stem: "ptt-live", in: tempDir)
+            : nil
+
+        await VoiceTranscriber.warmupServer()
+        let result = await runWarmPTTTrials(
+            config: config,
+            trialCount: trialCount,
+            fastWav: fastWav,
+            liveWav: liveWav,
+            capturer: capturer,
+            liveClient: liveClient,
+            serverAvailable: serverAvailable,
+            modelName: modelName,
+            tempDir: tempDir
+        )
+        await VoiceTranscriber.shutdownServer()
+        return result
+    }
+
+    private static func runWarmPTTTrials(
+        config: ZeusConfig,
+        trialCount: Int,
+        fastWav: URL,
+        liveWav: URL?,
+        capturer: ScreenCapturing,
+        liveClient: VisionPlannerClient?,
+        serverAvailable: Bool,
+        modelName: String?,
+        tempDir: URL
+    ) async -> RealPTTBenchSummary {
+        var singleConfig = config
+        singleConfig.interactionMode = .act
+        singleConfig.reviewMode = .safe
+        singleConfig.fastCommandRoutingEnabled = true
+        singleConfig.selfLearningEnabled = false
+        singleConfig.maxSteps = 1
+
+        let dummyPlanner = DemoScriptedClient()
+        var whisperSamples: [Double] = []
+        var fastSamples: [Double] = []
+        var fastSampleText: String?
+
+        for i in 1...trialCount {
+            let t0 = ContinuousClock.now
+            async let sttTask: (String?, Double) = {
+                let sttStart = ContinuousClock.now
+                let txt = try? await VoiceTranscriber.transcribe(audioFileURL: fastWav)
+                return (txt, sttStart.elapsedMilliseconds)
+            }()
+            async let capTask: CapturedFrame? = {
+                try? await capturer.capture(maxDimension: 960, blackoutBundleIDs: singleConfig.privacyBlackoutBundleIDs)
+            }()
+            let (stt, prefetched) = await (sttTask, capTask)
+            let preMs = t0.elapsedMilliseconds
+            whisperSamples.append(stt.1)
+
+            let recognized = stt.0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if fastSampleText == nil, !recognized.isEmpty {
+                fastSampleText = recognized
+            }
+            let session = AgentSession(
+                goal: recognized.isEmpty ? "scroll down" : recognized,
+                config: singleConfig,
+                planner: dummyPlanner,
+                capturer: capturer,
+                inputDriver: DryRunInputDriver(),
+                auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-ptt-fast-\(i).jsonl")),
+                sessionsDirectory: tempDir,
+                learningStore: nil,
+                prefetchedFrame: prefetched
+            )
+            _ = await session.run()
+            let trace = await session.lastTranscript?.latencyTraces.first
+            let sessionFirst = trace?.firstActionMs ?? trace?.totalStepMs ?? 0
+            fastSamples.append(preMs + sessionFirst)
+        }
+
+        var liveSamples: [Double] = []
+        var liveSampleText: String?
+        if let liveClient, let liveWav {
+            for i in 1...trialCount {
+                let t0 = ContinuousClock.now
+                async let sttTask: (String?, Double) = {
+                    let sttStart = ContinuousClock.now
+                    let txt = try? await VoiceTranscriber.transcribe(audioFileURL: liveWav)
+                    return (txt, sttStart.elapsedMilliseconds)
+                }()
+                async let capTask: CapturedFrame? = {
+                    try? await capturer.capture(maxDimension: 960, blackoutBundleIDs: singleConfig.privacyBlackoutBundleIDs)
+                }()
+                let (stt, prefetched) = await (sttTask, capTask)
+                let preMs = t0.elapsedMilliseconds
+                whisperSamples.append(stt.1)
+
+                let recognized = stt.0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if liveSampleText == nil, !recognized.isEmpty {
+                    liveSampleText = recognized
+                }
+                let session = AgentSession(
+                    goal: recognized.isEmpty ? "click near the center of the top menu bar" : recognized,
+                    config: singleConfig,
+                    planner: liveClient,
+                    capturer: capturer,
+                    inputDriver: DryRunInputDriver(),
+                    auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-ptt-live-\(i).jsonl")),
+                    sessionsDirectory: tempDir,
+                    learningStore: nil,
+                    prefetchedFrame: prefetched
+                )
+                _ = await session.run()
+                if let trace = await session.lastTranscript?.latencyTraces.first,
+                   let firstMs = trace.firstActionMs {
+                    liveSamples.append(preMs + firstMs)
+                }
+            }
+        }
+
+        return RealPTTBenchSummary(
+            serverAvailable: serverAvailable,
+            modelName: modelName,
+            trials: trialCount,
+            whisperWarmMs: LatencyStats.summarize(whisperSamples),
+            fastPathPTTMs: LatencyStats.summarize(fastSamples),
+            liveVLMPTTMs: liveSamples.isEmpty ? nil : LatencyStats.summarize(liveSamples),
+            transcribedFastSample: fastSampleText,
+            transcribedLiveSample: liveSampleText
+        )
+    }
+
+    private static func synthesize16kHzWAV(phrase: String, stem: String, in dir: URL) async -> URL? {
+        await Task.detached { () -> URL? in
+            let aiffURL = dir.appendingPathComponent("\(stem).aiff")
+            let wavURL = dir.appendingPathComponent("\(stem).wav")
+
+            let sayProc = Process()
+            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            sayProc.arguments = ["-o", aiffURL.path, phrase]
+            sayProc.standardOutput = FileHandle.nullDevice
+            sayProc.standardError = FileHandle.nullDevice
+            do {
+                try sayProc.run()
+                sayProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard sayProc.terminationStatus == 0 else { return nil }
+
+            let convProc = Process()
+            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
+            convProc.standardOutput = FileHandle.nullDevice
+            convProc.standardError = FileHandle.nullDevice
+            do {
+                try convProc.run()
+                convProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard convProc.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: wavURL.path) else {
+                return nil
+            }
+            return wavURL
+        }.value
     }
 
     private static func runSpeculativeVoiceProbe(
@@ -744,6 +976,10 @@ public enum SpeedBenchmark {
             lines.append(String(format: "  Apple Vision OCR (%d tokens): %.2f ms",
                                 report.localMicrobench.ocrTokenCount ?? 0, ocrMs))
         }
+        if let axMs = report.localMicrobench.axSnapshotMs {
+            lines.append(String(format: "  AX bounded snapshot (%d elements): %.2f ms",
+                                report.localMicrobench.axElementCount ?? 0, axMs))
+        }
         if !report.localMicrobench.screenRecordingGranted {
             lines.append("  ScreenCaptureKit / OCR live bench: skipped (Screen Recording not granted)")
         }
@@ -762,6 +998,21 @@ public enum SpeedBenchmark {
         lines.append(String(format: "  reuse_first_action_mean: %.1f ms%@",
                             spec.avgReuseFirstActionMs,
                             spec.liveParkedDispatchMs.map { String(format: " | live_parked_to_action: %.1f ms", $0) } ?? ""))
+
+        if let ptt = report.realPTT {
+            lines.append("")
+            lines.append("Real Whisper PTT Bench (server=\(ptt.serverAvailable ? "warm" : "cli/unavailable"), model=\(ptt.modelName ?? "n/a"), \(ptt.trials) trials):")
+            lines.append(String(format: "  whisper_warm:     p50=%.0f ms | p95=%.0f ms | min=%.0f | max=%.0f",
+                                ptt.whisperWarmMs.p50, ptt.whisperWarmMs.p95, ptt.whisperWarmMs.min, ptt.whisperWarmMs.max))
+            lines.append(String(format: "  fast_path_ptt:    p50=%.0f ms | p95=%.0f ms | min=%.0f | max=%.0f%@",
+                                ptt.fastPathPTTMs.p50, ptt.fastPathPTTMs.p95, ptt.fastPathPTTMs.min, ptt.fastPathPTTMs.max,
+                                ptt.transcribedFastSample.map { " | heard=\"\($0)\"" } ?? ""))
+            if let livePTT = ptt.liveVLMPTTMs {
+                lines.append(String(format: "  live_vlm_ptt:     p50=%.0f ms | p95=%.0f ms | min=%.0f | max=%.0f%@",
+                                    livePTT.p50, livePTT.p95, livePTT.min, livePTT.max,
+                                    ptt.transcribedLiveSample.map { " | heard=\"\($0)\"" } ?? ""))
+            }
+        }
 
         if let cold = report.liveColdTurn {
             lines.append("")

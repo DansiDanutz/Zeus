@@ -61,28 +61,57 @@ public enum FastCommandRouter {
         guard trimmed.count <= maxGoalLength, !isCompound(trimmed) else { return nil }
 
         let normalized = normalize(stripTerminalPunctuation(trimmed))
-        for prefix in ["point to ", "point at ", "where is ", "where's ", "highlight "]
-        where normalized.hasPrefix(prefix) {
-            guard let element = uniqueElement(named: String(normalized.dropFirst(prefix.count)), in: elements) else {
-                return nil
+        if let targetIntent = contextualTargetPrefix(in: normalized, interactionMode: interactionMode),
+           let element = uniqueElement(named: targetIntent.rawTarget, in: elements) {
+            if targetIntent.isPoint {
+                return .annotate(
+                    target: .elementID(element.elementID),
+                    style: .circle,
+                    label: element.bestLabel,
+                    durationSeconds: nil
+                )
             }
-            return .annotate(
-                target: .elementID(element.elementID),
-                style: .circle,
-                label: element.bestLabel,
-                durationSeconds: nil
-            )
-        }
-
-        guard interactionMode == .act else { return nil }
-        for prefix in ["click on ", "click ", "press ", "tap on ", "tap "] where normalized.hasPrefix(prefix) {
-            let name = String(normalized.dropFirst(prefix.count))
-            // "press tab" means the key, even when a control happens to share its name.
-            if prefix == "press ", keyboardKeyNames.contains(name) { return nil }
-            guard let element = uniqueElement(named: name, in: elements) else { return nil }
             return .click(target: .elementID(element.elementID), button: .left, clicks: 1)
         }
         return nil
+    }
+
+    /// True when `goal` is a single non-compound click/tap/press or point/highlight request
+    /// eligible for local exact-OCR resolution when AX had no unambiguous element hit.
+    public static func looksLikeSingleTargetClickOrPoint(
+        _ goal: String,
+        interactionMode: InteractionMode = .act
+    ) -> Bool {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maxGoalLength, !isCompound(trimmed) else {
+            return false
+        }
+        let normalized = normalize(stripTerminalPunctuation(trimmed))
+        return contextualTargetPrefix(in: normalized, interactionMode: interactionMode) != nil
+    }
+
+    /// Resolves single-intent click/tap or point/highlight goals using an exact, unambiguous
+    /// single hit from local Vision OCR without sending the screenshot to a remote VLM.
+    public static func matchContextualOCR(
+        goal: String,
+        interactionMode: InteractionMode,
+        ocrItems: [OCRTextItem]
+    ) -> DesktopAction? {
+        guard !ocrItems.isEmpty else { return nil }
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maxGoalLength, !isCompound(trimmed) else {
+            return nil
+        }
+        let normalized = normalize(stripTerminalPunctuation(trimmed))
+        guard let targetIntent = contextualTargetPrefix(in: normalized, interactionMode: interactionMode),
+              let hit = uniqueOCRItem(named: targetIntent.rawTarget, in: ocrItems) else {
+            return nil
+        }
+        let point = ActionTarget.point(PointSpec(x: hit.normalizedCenterX, y: hit.normalizedCenterY, unit: .unit01))
+        if targetIntent.isPoint {
+            return .annotate(target: point, style: .circle, label: hit.text, durationSeconds: nil)
+        }
+        return .click(target: point, button: .left, clicks: 1)
     }
 
     public static func defaultAppExists(_ name: String) -> Bool {
@@ -244,16 +273,53 @@ public enum FastCommandRouter {
         return .typeText(text: argument, submit: false)
     }
 
-    private static func uniqueElement(named rawName: String, in elements: [UIElementSummary]) -> UIElementSummary? {
+    private static func contextualTargetPrefix(
+        in normalized: String,
+        interactionMode: InteractionMode
+    ) -> (isPoint: Bool, rawTarget: String)? {
+        for prefix in ["point to ", "point at ", "where is ", "where's ", "highlight "]
+        where normalized.hasPrefix(prefix) {
+            let raw = String(normalized.dropFirst(prefix.count))
+            guard !stripTargetQualifiers(raw).isEmpty else { return nil }
+            return (true, raw)
+        }
+
+        guard interactionMode == .act else { return nil }
+        for prefix in ["click on ", "click ", "press ", "tap on ", "tap "] where normalized.hasPrefix(prefix) {
+            let raw = String(normalized.dropFirst(prefix.count))
+            // "press tab" means the key, even when a control happens to share its name.
+            if prefix == "press ", keyboardKeyNames.contains(raw) { return nil }
+            guard !stripTargetQualifiers(raw).isEmpty else { return nil }
+            return (false, raw)
+        }
+        return nil
+    }
+
+    private static func stripTargetQualifiers(_ rawName: String) -> [String] {
         var name = rawName.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
         if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
         let suffixStripped = [" button", " link", " tab", " field", " menu", " checkbox"]
             .first(where: name.hasSuffix)
             .map { String(name.dropLast($0.count)) }
+        return [name, suffixStripped].compactMap { $0 }.filter { !$0.isEmpty }
+    }
 
-        for candidate in [name, suffixStripped].compactMap({ $0 }) where !candidate.isEmpty {
+    private static func uniqueElement(named rawName: String, in elements: [UIElementSummary]) -> UIElementSummary? {
+        for candidate in stripTargetQualifiers(rawName) {
             let hits = elements.filter {
                 normalize($0.title) == candidate || normalize($0.label) == candidate
+            }
+            if !hits.isEmpty {
+                return hits.count == 1 ? hits.first : nil
+            }
+        }
+        return nil
+    }
+
+    private static func uniqueOCRItem(named rawName: String, in ocrItems: [OCRTextItem]) -> OCRTextItem? {
+        for candidate in stripTargetQualifiers(rawName) {
+            let hits = ocrItems.filter {
+                $0.confidence > 0 && normalize($0.text) == candidate
             }
             if !hits.isEmpty {
                 return hits.count == 1 ? hits.first : nil

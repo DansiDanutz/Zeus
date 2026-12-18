@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import os
 import Speech
 import ZeusCore
 
@@ -50,6 +52,12 @@ public enum VoiceTranscriber {
     }
 
     public static func transcribe(audioFileURL: URL) async throws -> String {
+        if let warmText = await WhisperServerPool.shared.transcribe(audioFileURL: audioFileURL) {
+            let cleaned = normalizeRecognizedTranscript(warmText)
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
         if let cliPath = locateWhisperCLI(), let modelPath = locateWhisperModels().first {
             if let text = try? await runWhisperCLI(
                 executablePath: cliPath,
@@ -64,6 +72,29 @@ public enum VoiceTranscriber {
         }
         let appleText = try await transcribeWithAppleSpeech(audioFileURL: audioFileURL)
         return normalizeRecognizedTranscript(appleText)
+    }
+
+    public static func warmupServer() async {
+        _ = await WhisperServerPool.shared.ensureRunning()
+    }
+
+    public static func shutdownServer() async {
+        await WhisperServerPool.shared.shutdown()
+    }
+
+    public static func shutdownServerSync() {
+        WhisperServerPool.shutdownImmediate()
+    }
+
+    public static func locateWhisperServer() -> String? {
+        let candidates = [
+            "/opt/homebrew/bin/whisper-server",
+            "/usr/local/bin/whisper-server",
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
     }
 
     public static func locateWhisperCLI() -> String? {
@@ -127,6 +158,10 @@ public enum VoiceTranscriber {
             process.arguments = [
                 "-m", modelPath,
                 "-f", audioPath,
+                "-l", "en",
+                "-bs", "1",
+                "-bo", "1",
+                "-ac", "512",
                 "-nt",
                 "--no-prints",
                 "-t", "6",
@@ -192,5 +227,206 @@ public enum VoiceTranscriber {
                 }
             }
         }
+    }
+}
+
+private actor WhisperServerPool {
+    static let shared = WhisperServerPool()
+    private static let activeProcessLock = OSAllocatedUnfairLock<Process?>(initialState: nil)
+
+    private var process: Process?
+    private var port: Int?
+    private var modelPath: String?
+    private let loopbackSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    @discardableResult
+    static func shutdownImmediate() -> Process? {
+        let proc = activeProcessLock.withLock { current -> Process? in
+            let old = current
+            current = nil
+            return old
+        }
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+        return proc
+    }
+
+    func ensureRunning() async -> (port: Int, modelPath: String)? {
+        guard let preferredModel = VoiceTranscriber.locateWhisperModels().first,
+              let serverPath = VoiceTranscriber.locateWhisperServer() else {
+            return nil
+        }
+        if let proc = process, proc.isRunning, let port, self.modelPath == preferredModel {
+            return (port, preferredModel)
+        }
+        await shutdown()
+
+        guard let freePort = Self.pickEphemeralLoopbackPort() else {
+            return nil
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: serverPath)
+        proc.arguments = [
+            "--host", "127.0.0.1",
+            "--port", "\(freePort)",
+            "-m", preferredModel,
+            "-t", "6",
+            "-l", "en",
+            "-bs", "1",
+            "-bo", "1",
+            "-ac", "512",
+            "--prompt", VoiceTranscriber.defaultVocabularyPrompt,
+        ]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        proc.terminationHandler = { ended in
+            Self.activeProcessLock.withLock { current in
+                if current === ended { current = nil }
+            }
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        Self.activeProcessLock.withLock { $0 = proc }
+        self.process = proc
+        self.port = freePort
+        self.modelPath = preferredModel
+
+        guard let healthURL = URL(string: "http://127.0.0.1:\(freePort)/") else {
+            await shutdown()
+            return nil
+        }
+
+        let deadline = Date().addingTimeInterval(6.0)
+        while proc.isRunning && Date() < deadline {
+            var req = URLRequest(url: healthURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 0.5
+            if let (_, response) = try? await loopbackSession.data(for: req),
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) {
+                return (freePort, preferredModel)
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+
+        await shutdown()
+        return nil
+    }
+
+    func transcribe(audioFileURL: URL) async -> String? {
+        guard let (port, _) = await ensureRunning(),
+              let audioData = try? Data(contentsOf: audioFileURL),
+              !audioData.isEmpty,
+              let url = URL(string: "http://127.0.0.1:\(port)/inference") else {
+            return nil
+        }
+
+        let boundary = "ZeusWhisperBoundary-\(UUID().uuidString)"
+        var body = Data()
+        func appendField(_ name: String, value: String) {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data("\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n".utf8))
+        body.append(Data("Content-Type: audio/wav\r\n\r\n".utf8))
+        body.append(audioData)
+        body.append(Data("\r\n".utf8))
+        appendField("response_format", value: "json")
+        appendField("temperature", value: "0.0")
+        body.append(Data("--\(boundary)--\r\n".utf8))
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12.0
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        do {
+            let (data, response) = try await loopbackSession.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let text = json["text"] as? String else {
+                await shutdown()
+                return nil
+            }
+            return text
+                .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            await shutdown()
+            return nil
+        }
+    }
+
+    func shutdown() async {
+        let localProc = process
+        let lockedProc = Self.shutdownImmediate()
+        var targets: [Process] = []
+        if let localProc { targets.append(localProc) }
+        if let lockedProc, lockedProc !== localProc { targets.append(lockedProc) }
+
+        for proc in targets where proc.isRunning {
+            proc.terminate()
+        }
+
+        let deadline = Date().addingTimeInterval(0.3)
+        while Date() < deadline && targets.contains(where: { $0.isRunning }) {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        for proc in targets where proc.isRunning {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                Darwin.kill(pid, SIGKILL)
+            }
+        }
+        process = nil
+        port = nil
+        modelPath = nil
+    }
+
+    private static func pickEphemeralLoopbackPort() -> Int? {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindStatus = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindStatus == 0 else { return nil }
+
+        var bound = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameStatus = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.getsockname(fd, sa, &len)
+            }
+        }
+        guard nameStatus == 0 else { return nil }
+        let p = Int(UInt16(bigEndian: bound.sin_port))
+        return p > 0 ? p : nil
     }
 }

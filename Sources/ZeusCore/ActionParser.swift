@@ -115,6 +115,30 @@ public enum ActionParser {
             let to = try extractTarget(from: args, key: "to", allowTopLevelFallback: false)
             return .drag(from: from, to: to)
 
+        case "draw_path":
+            guard let pts = try parsePointsArray(args["points"]), pts.count >= 2 else {
+                throw ActionParseError.missingRequiredArgument("points")
+            }
+            return .drawPath(points: pts)
+
+        case "draw_circle", "draw_arc":
+            guard let x = doubleValue(args["x"] ?? args["cx"]),
+                  let y = doubleValue(args["y"] ?? args["cy"]),
+                  let radius = doubleValue(args["radius"] ?? args["r"]),
+                  radius >= 1, radius <= 450 else {
+                throw ActionParseError.missingRequiredArgument("x/y/radius")
+            }
+            let unit = parseUnit(args["unit"])
+            let resolvedUnit: CoordinateUnit = (unit == .auto) ? .grid1000 : unit
+            let startDeg = (name == "draw_circle") ? 0.0 : (doubleValue(args["start_deg"] ?? args["startDeg"]) ?? 0.0)
+            let endDeg = (name == "draw_circle") ? 360.0 : (doubleValue(args["end_deg"] ?? args["endDeg"]) ?? 360.0)
+            return .drawArc(
+                center: PointSpec(x: x, y: y, unit: resolvedUnit),
+                radius: radius,
+                startDeg: startDeg,
+                endDeg: endDeg
+            )
+
         case "type_text", "type", "write", "input_text":
             guard let text = (args["text"] as? String) ?? (args["content"] as? String) else {
                 throw ActionParseError.missingRequiredArgument("text")

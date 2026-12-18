@@ -109,13 +109,13 @@ public enum ProviderClientError: Error, LocalizedError, Sendable {
 
 public struct AppendOnlyTurn: Sendable, Equatable {
     public let userText: String
-    public let frameJPEGData: Data
+    public let frameJPEGData: Data?
     public let frameMimeType: String
     public let assistantText: String
 
     public init(
         userText: String,
-        frameJPEGData: Data,
+        frameJPEGData: Data?,
         frameMimeType: String = "image/jpeg",
         assistantText: String
     ) {
@@ -150,6 +150,7 @@ public struct PlannerRequest: Sendable {
     public let priorTurns: [AppendOnlyTurn]
     public let preEncodedFrameData: Data?
     public let preEncodedFrameMimeType: String?
+    public let omitImageBecauseUnchanged: Bool
 
     public init(
         goal: String,
@@ -174,7 +175,8 @@ public struct PlannerRequest: Sendable {
         useStreamingCommands: Bool = false,
         priorTurns: [AppendOnlyTurn] = [],
         preEncodedFrameData: Data? = nil,
-        preEncodedFrameMimeType: String? = nil
+        preEncodedFrameMimeType: String? = nil,
+        omitImageBecauseUnchanged: Bool = false
     ) {
         self.goal = goal
         self.step = step
@@ -199,6 +201,7 @@ public struct PlannerRequest: Sendable {
         self.priorTurns = priorTurns
         self.preEncodedFrameData = preEncodedFrameData
         self.preEncodedFrameMimeType = preEncodedFrameMimeType
+        self.omitImageBecauseUnchanged = omitImageBecauseUnchanged
     }
 
     public func formattedUserText() -> String {
@@ -568,7 +571,7 @@ private func frameText(for request: PlannerRequest) -> String {
             $0.contains("Deferred") || $0.contains("interrupted") || $0.contains("steered") || $0.contains("Paused") || $0.contains("truncated")
         }
     }
-    return PlannerPrompt.frameUserMessage(
+    var userMessage = PlannerPrompt.frameUserMessage(
         goal: request.goal,
         step: request.step,
         maxSteps: request.maxSteps,
@@ -585,6 +588,10 @@ private func frameText(for request: PlannerRequest) -> String {
         reviewMode: request.reviewMode,
         conversationContext: request.conversationContext
     )
+    if request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+        userMessage += "\n[SCREEN UNCHANGED — same frame as previous turn]"
+    }
+    return userMessage
 }
 
 public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
@@ -776,12 +783,15 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             ["role": "system", "content": systemPrompt],
         ]
         for turn in request.priorTurns.suffix(3) {
+            var priorContent: [[String: Any]] = [
+                ["type": "text", "text": turn.userText],
+            ]
+            if let imgData = turn.frameJPEGData {
+                priorContent.append(imageBlock(imgData, mime: turn.frameMimeType, detail: "auto"))
+            }
             messages.append([
                 "role": "user",
-                "content": [
-                    ["type": "text", "text": turn.userText],
-                    imageBlock(turn.frameJPEGData, mime: turn.frameMimeType, detail: "auto"),
-                ],
+                "content": priorContent,
             ])
             messages.append([
                 "role": "assistant",
@@ -789,11 +799,19 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             ])
         }
 
+        var userText = frameText(for: request)
+        if request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+            messages.append([
+                "role": "user",
+                "content": [["type": "text", "text": userText]],
+            ])
+            return messages
+        }
+
         let frameData = request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
         let frameMime = request.preEncodedFrameMimeType
             ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
         var images = [imageBlock(frameData, mime: frameMime, detail: "auto")]
-        var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
             images.append(imageBlock(crop, mime: "image/jpeg", detail: "high"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
@@ -1073,12 +1091,14 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             if idx == prior.count - 1 {
                 textBlock["cache_control"] = ["type": "ephemeral"]
             }
+            var turnContent: [[String: Any]] = []
+            if let imgData = turn.frameJPEGData {
+                turnContent.append(imageBlock(imgData, mime: turn.frameMimeType))
+            }
+            turnContent.append(textBlock)
             messages.append([
                 "role": "user",
-                "content": [
-                    imageBlock(turn.frameJPEGData, mime: turn.frameMimeType),
-                    textBlock,
-                ],
+                "content": turnContent,
             ])
             messages.append([
                 "role": "assistant",
@@ -1086,11 +1106,21 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             ])
         }
 
+        var userText = frameText(for: request)
+        if request.omitImageBecauseUnchanged && prior.contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+            messages.append(["role": "user", "content": [["type": "text", "text": userText]]])
+            return [
+                "model": model,
+                "max_tokens": 4096,
+                "system": [["type": "text", "text": systemPrompt, "cache_control": ["type": "ephemeral"]]],
+                "messages": messages,
+            ]
+        }
+
         let frameData = request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
         let frameMime = request.preEncodedFrameMimeType
             ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
         var content = [imageBlock(frameData, mime: frameMime)]
-        var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
             content.append(imageBlock(crop, mime: "image/jpeg"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"

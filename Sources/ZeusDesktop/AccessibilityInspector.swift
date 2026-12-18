@@ -121,7 +121,7 @@ public enum AccessibilityInspector {
 
     public static func captureSnapshot(
         geometry: DisplayGeometry,
-        maxElements: Int = 80
+        maxElements: Int = 25
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -351,50 +351,58 @@ public enum AccessibilityInspector {
 
         var collected: [UIElementSummary] = []
         var queue: [AXUIElement] = [root]
+        var head = 0
         var visited = 0
-        let visitBudget = 650
+        let visitBudget = 240
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(20))
         let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
-        while !queue.isEmpty && collected.count < collectionCap && visited < visitBudget {
-            let current = queue.removeFirst()
+        while head < queue.count && collected.count < collectionCap && visited < visitBudget {
+            if visited & 15 == 15 && ContinuousClock.now >= deadline {
+                break
+            }
+            let current = queue[head]
+            head += 1
             visited += 1
 
             let role = copyString(current, attribute: "AXRole") ?? ""
-            let subrole = copyString(current, attribute: "AXSubrole") ?? ""
-            if interactiveRoles.contains(role),
-               !excludedChromeSubroles.contains(subrole),
-               let frame = copyFrame(current),
-               frame.width >= 4, frame.height >= 4 {
-                let title = copyString(current, attribute: "AXTitle") ?? ""
-                let label = copyString(current, attribute: "AXDescription") ?? ""
-                let value = copyValueState(current, role: role)
+            if interactiveRoles.contains(role) {
+                let subrole = copyString(current, attribute: "AXSubrole") ?? ""
+                if !excludedChromeSubroles.contains(subrole),
+                   let frame = copyFrame(current),
+                   frame.width >= 4, frame.height >= 4 {
+                    let title = copyString(current, attribute: "AXTitle") ?? ""
+                    let label = copyString(current, attribute: "AXDescription") ?? ""
+                    let value = copyValueState(current, role: role)
 
-                if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || role == "AXSecureTextField" {
-                    let cx = Double(frame.midX)
-                    let cy = Double(frame.midY)
-                    let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
-                    let normY = (((cy - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
+                    if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || role == "AXSecureTextField" {
+                        let cx = Double(frame.midX)
+                        let cy = Double(frame.midY)
+                        let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
+                        let normY = (((cy - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
 
-                    collected.append(
-                        UIElementSummary(
-                            elementID: 0,
-                            role: role,
-                            title: String(title.prefix(80)),
-                            label: String(label.prefix(80)),
-                            value: role == "AXSecureTextField" ? "" : String(value.prefix(40)),
-                            frameX: Double(frame.origin.x),
-                            frameY: Double(frame.origin.y),
-                            frameWidth: Double(frame.width),
-                            frameHeight: Double(frame.height),
-                            normalizedCenterX: min(max(normX, 0), 1000),
-                            normalizedCenterY: min(max(normY, 0), 1000)
+                        collected.append(
+                            UIElementSummary(
+                                elementID: 0,
+                                role: role,
+                                title: String(title.prefix(80)),
+                                label: String(label.prefix(80)),
+                                value: role == "AXSecureTextField" ? "" : String(value.prefix(40)),
+                                frameX: Double(frame.origin.x),
+                                frameY: Double(frame.origin.y),
+                                frameWidth: Double(frame.width),
+                                frameHeight: Double(frame.height),
+                                normalizedCenterX: min(max(normX, 0), 1000),
+                                normalizedCenterY: min(max(normY, 0), 1000)
+                            )
                         )
-                    )
+                    }
                 }
             }
 
-            if let children = copyElementArray(current, attribute: "AXChildren") {
-                queue.append(contentsOf: children.prefix(60))
+            if queue.count < visitBudget * 2,
+               let children = copyElementArray(current, attribute: "AXChildren") {
+                queue.append(contentsOf: children.prefix(48))
             }
         }
 

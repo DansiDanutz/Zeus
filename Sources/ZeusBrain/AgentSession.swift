@@ -360,6 +360,8 @@ public actor AgentSession {
         eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
         var previousFrame: CapturedFrame?
         var previousFocusedValue: String?
+        var previousBundleID: String = ""
+        var previousWindowTitle: String = ""
         var lastExecutedMutatingAction: ExecutedMutatingRecord?
         var stuckActionBaseline: ExecutedMutatingRecord?
         var consecutiveUnchangedSimilarCount = 0
@@ -519,6 +521,8 @@ public actor AgentSession {
                 return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
             }
 
+            let stepUseGrid = config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal)
+            let captureDim = stepUseGrid ? 1280 : 960
             let stepStart = ContinuousClock.now
             let captureStart = ContinuousClock.now
             let frame: CapturedFrame
@@ -530,7 +534,7 @@ public actor AgentSession {
             } else {
                 do {
                     frame = try await capturer.capture(
-                        maxDimension: 1280,
+                        maxDimension: captureDim,
                         blackoutBundleIDs: config.privacyBlackoutBundleIDs
                     )
                 } catch {
@@ -557,6 +561,7 @@ public actor AgentSession {
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
+            let axStart = ContinuousClock.now
             let rawAXSnapshot = config.includeAccessibilityContext
                 ? contextProvider(frame.geometry)
                 : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -564,9 +569,11 @@ public actor AgentSession {
                 rawAXSnapshot,
                 blackoutBundleIDs: config.privacyBlackoutBundleIDs
             )
+            let axMs = axStart.elapsedMilliseconds
 
             let diffStart = ContinuousClock.now
-            let pixelChanged = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
+            let pixelDelta = previousFrame.map { frame.normalizedDifference(from: $0) } ?? 1.0
+            let pixelChanged = previousFrame != nil && pixelDelta > 0.015
             let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
@@ -654,13 +661,23 @@ public actor AgentSession {
             var turnThought = ""
             var firstAttempt = 0
             var isContextualFastPath = false
-            let stepUseGrid = config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal)
-            let encodedFrameData = CoordinateGridOverlay.jpegData(for: frame, drawGrid: stepUseGrid)
-            let encodedFrameMime = (stepUseGrid && frame.cgImage != nil) ? "image/jpeg" : frame.mimeType
             let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
                 ? Array(appendOnlyTurns.suffix(3))
                 : []
             let stepUsedZoomCrop = (pendingZoomCrop != nil)
+            let omitImageBecauseUnchanged = step >= 2
+                && config.deepSeekFastMode
+                && activePriorTurns.contains(where: { $0.frameJPEGData != nil })
+                && !frameChangedSincePreviousCapture
+                && pixelDelta < 0.004
+                && !stepUsedZoomCrop
+                && consecutiveUnchangedSimilarCount == 0
+                && axSnapshot.windowContext.frontmostBundleID == previousBundleID
+                && axSnapshot.windowContext.windowTitle == previousWindowTitle
+            let encodedFrameData: Data? = omitImageBecauseUnchanged
+                ? nil
+                : CoordinateGridOverlay.jpegData(for: frame, drawGrid: stepUseGrid)
+            let encodedFrameMime = (stepUseGrid && frame.cgImage != nil) ? "image/jpeg" : frame.mimeType
             var sentUserTextForTurn: String?
             var nonStreamingAssistantText: String?
 
@@ -688,18 +705,19 @@ public actor AgentSession {
                     useStreamingCommands: streaming,
                     priorTurns: (config.deepSeekFastMode && attempt == 0) ? activePriorTurns : [],
                     preEncodedFrameData: encodedFrameData,
-                    preEncodedFrameMimeType: encodedFrameMime
+                    preEncodedFrameMimeType: encodedFrameMime,
+                    omitImageBecauseUnchanged: attempt == 0 ? omitImageBecauseUnchanged : false
                 )
             }
 
             var firstActionMs: Double?
-            var requestBuildMs: Double = 0
+            var requestBuildMs: Double = axMs
             var stepTTFTMs: Double?
             var stepUsage: TokenUsage?
             var stepModelUsed: String = config.model
             var stepSafetyMs: Double = 0
             var stepDispatchMs: Double = 0
-            var streamMeta = StreamMeta(modelUsed: config.model)
+            var streamMeta = StreamMeta()
 
             func recordStepTrace(
                 settledChangeMs: Double = 0,
@@ -732,20 +750,44 @@ public actor AgentSession {
                 ))
             }
 
-            if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty,
-               let localAction = FastCommandRouter.matchContextual(
-                   goal: goal,
-                   interactionMode: interactionMode,
-                   windowContext: axSnapshot.windowContext,
-                   elements: axSnapshot.elements,
-                   appExists: appExistsProvider
-               ) {
-                queuedActions = [localAction]
-                turnThought = "Fast-path contextual routing (0ms VLM overhead)"
+            let fastPathHit: (action: DesktopAction, thought: String, model: String)?
+            if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
+                if let localAction = FastCommandRouter.matchContextual(
+                    goal: goal,
+                    interactionMode: interactionMode,
+                    windowContext: axSnapshot.windowContext,
+                    elements: axSnapshot.elements,
+                    appExists: appExistsProvider
+                ) {
+                    fastPathHit = (localAction, "Fast-path contextual routing (0ms VLM overhead)", "fast-path")
+                } else if FastCommandRouter.looksLikeSingleTargetClickOrPoint(goal, interactionMode: interactionMode),
+                          let cgImage = frame.cgImage {
+                    let ocrStart = ContinuousClock.now
+                    let ocrItems = (try? await ocrProvider(cgImage, frame.geometry)) ?? []
+                    requestBuildMs += ocrStart.elapsedMilliseconds
+                    if let ocrAction = FastCommandRouter.matchContextualOCR(
+                        goal: goal,
+                        interactionMode: interactionMode,
+                        ocrItems: ocrItems
+                    ) {
+                        fastPathHit = (ocrAction, "Fast-path local OCR routing (0ms VLM overhead)", "fast-path-ocr")
+                    } else {
+                        fastPathHit = nil
+                    }
+                } else {
+                    fastPathHit = nil
+                }
+            } else {
+                fastPathHit = nil
+            }
+
+            if let hit = fastPathHit {
+                queuedActions = [hit.action]
+                turnThought = hit.thought
                 isContextualFastPath = true
                 usedFastPathOnly = true
                 firstActionMs = stepStart.elapsedMilliseconds
-                stepModelUsed = "fast-path"
+                stepModelUsed = hit.model
             } else if step == 1, let specPlan = validatedStep1Preplan {
                 validatedStep1Preplan = nil
                 queuedActions = specPlan.actions
@@ -761,7 +803,7 @@ public actor AgentSession {
                 let buildStart = ContinuousClock.now
                 let streamRequest = plannerRequest(attempt: 0, streaming: true)
                 sentUserTextForTurn = streamRequest.formattedUserText()
-                requestBuildMs = buildStart.elapsedMilliseconds
+                requestBuildMs = axMs + buildStart.elapsedMilliseconds
                 var iterator = planner.streamNextStep(request: streamRequest)
                     .makeAsyncIterator()
                 do {
@@ -976,7 +1018,10 @@ public actor AgentSession {
             var sentInputInTurn = false
             var nonMoveMutatingInStep = false
             var postMutatingEpoch: UInt64 = 0
-            while true {
+            var strokesInTurn = 0
+            var movesInCurrentStroke = 0
+            var isMouseHeldInTurn = false
+            turnLoop: while true {
                 let action: DesktopAction
                 if actionIndex + 1 < queuedActions.count {
                     action = queuedActions[actionIndex + 1]
@@ -1020,6 +1065,44 @@ public actor AgentSession {
                     break
                 }
                 actionIndex += 1
+
+                switch action {
+                case .holdMouse:
+                    if strokesInTurn >= 16 {
+                        history.append("Step \(step): Completed 16 drawing strokes this turn; observing canvas before continuing.")
+                        await inputDriver.releaseAllHeld()
+                        isMouseHeldInTurn = false
+                        break turnLoop
+                    }
+                    strokesInTurn += 1
+                    movesInCurrentStroke = 0
+                    isMouseHeldInTurn = true
+                case .drag, .drawPath, .drawArc:
+                    if strokesInTurn >= 16 {
+                        history.append("Step \(step): Completed 16 drawing strokes this turn; observing canvas before continuing.")
+                        if isMouseHeldInTurn {
+                            await inputDriver.releaseAllHeld()
+                            isMouseHeldInTurn = false
+                        }
+                        break turnLoop
+                    }
+                    strokesInTurn += 1
+                case .move:
+                    if isMouseHeldInTurn {
+                        if movesInCurrentStroke >= 40 {
+                            history.append("Step \(step): Reached 40-point stroke limit; releasing mouse and observing canvas.")
+                            await inputDriver.releaseAllHeld()
+                            isMouseHeldInTurn = false
+                            break turnLoop
+                        }
+                        movesInCurrentStroke += 1
+                    }
+                case .releaseMouse:
+                    isMouseHeldInTurn = false
+                    movesInCurrentStroke = 0
+                default:
+                    break
+                }
 
                 await waitIfPaused()
                 if let reason = stopReason {
@@ -1497,6 +1580,8 @@ public actor AgentSession {
 
             previousFrame = frame
             previousFocusedValue = axSnapshot.windowContext.focusedValuePreview
+            previousBundleID = axSnapshot.windowContext.frontmostBundleID
+            previousWindowTitle = axSnapshot.windowContext.windowTitle
             consecutiveAnnotationSteps = drewAnnotation ? consecutiveAnnotationSteps + 1 : 0
             consecutiveZoomCount = allowedZoomInStep ? min(2, consecutiveZoomCount + 1) : 0
             if blockedZoomInStep && !nonZoomActionExecuted && !allowedZoomInStep {
@@ -1538,7 +1623,7 @@ public actor AgentSession {
                     prefetchedNextFrame = try? await capturer.waitForSettledFrame(
                         afterEpoch: postMutatingEpoch,
                         maxWaitMs: adaptiveMaxWaitMs,
-                        maxDimension: 1280,
+                        maxDimension: captureDim,
                         blackoutBundleIDs: config.privacyBlackoutBundleIDs
                     )
                 } else {
@@ -1841,6 +1926,12 @@ public actor AgentSession {
         case let (.drag(_, to1), .drag(_, to2)):
             return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint) && to1 == to2
 
+        case let (.drawPath(p1), .drawPath(p2)):
+            return p1 == p2
+
+        case let (.drawArc(c1, r1, s1, e1), .drawArc(c2, r2, s2, e2)):
+            return c1 == c2 && r1 == r2 && s1 == s2 && e1 == e2
+
         case let (.typeText(t1, _), .typeText(t2, _)):
             return t1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
                 t2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1926,6 +2017,41 @@ public actor AgentSession {
             let resTo = try await resolveSingleTarget(to, frame: frame, axElements: axElements)
             return ResolvedTargets(primaryPoint: resFrom.point, secondaryPoint: resTo.point, boxRect: nil, resolvedLabel: resFrom.label)
 
+        case let .drawPath(points):
+            let resolved = try points.map { spec in
+                let pt = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
+                return [pt.logicalX, pt.logicalY]
+            }
+            let firstPt = resolved.first.map { CGPoint(x: $0[0], y: $0[1]) }
+            return ResolvedTargets(primaryPoint: firstPt, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil, points: resolved)
+
+        case let .drawArc(center, radius, startDeg, endDeg):
+            let cPt = try CoordinateNormalizer.resolve(point: center, geometry: frame.geometry)
+            let minDim = min(frame.geometry.logicalWidth, frame.geometry.logicalHeight)
+            let rPt = max(2.0, (radius / 1000.0) * minDim)
+            let rawSpan = endDeg - startDeg
+            let isFullCircle = abs(rawSpan) >= 359.5
+            let effectiveSpan = isFullCircle ? (rawSpan >= 0 ? 364.0 : -364.0) : rawSpan
+            let steps = isFullCircle
+                ? max(20, min(36, Int((rPt * 0.45).rounded())))
+                : max(12, min(32, Int((abs(effectiveSpan) / 8.0).rounded())))
+            let minX = frame.geometry.logicalOriginX + 1.0
+            let maxX = frame.geometry.logicalOriginX + max(2.0, frame.geometry.logicalWidth - 1.0)
+            let minY = frame.geometry.logicalOriginY + 1.0
+            let maxY = frame.geometry.logicalOriginY + max(2.0, frame.geometry.logicalHeight - 1.0)
+            var sampled: [[Double]] = []
+            sampled.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let deg = startDeg + effectiveSpan * t
+                let rad = deg * .pi / 180.0
+                let x = min(maxX, max(minX, cPt.logicalX + rPt * cos(rad)))
+                let y = min(maxY, max(minY, cPt.logicalY + rPt * sin(rad)))
+                sampled.append([x, y])
+            }
+            let firstPt = sampled.first.map { CGPoint(x: $0[0], y: $0[1]) }
+            return ResolvedTargets(primaryPoint: firstPt, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil, points: sampled)
+
         case let .scroll(target, _, _):
             if let target {
                 let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
@@ -2010,6 +2136,10 @@ public actor AgentSession {
         case .drag:
             guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return nil }
             try await inputDriver.drag(from: fromPt, to: toPt)
+        case .drawPath, .drawArc:
+            guard let pts = resolution.points, pts.count >= 2 else { return nil }
+            let cgPoints = pts.map { CGPoint(x: $0[0], y: $0[1]) }
+            try await inputDriver.drawPath(cgPoints)
         case let .typeText(text, submit):
             try await inputDriver.typeText(text, submit: submit)
         case let .hotkey(keys):

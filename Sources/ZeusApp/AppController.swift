@@ -524,7 +524,9 @@ public final class AppController: ObservableObject {
         let speaker = voiceSpeaker
         Task { @MainActor in
             await speaker.shutdown()
+            await VoiceTranscriber.shutdownServer()
         }
+        VoiceTranscriber.shutdownServerSync()
     }
 
     // MARK: - Fallback Chain Helpers
@@ -850,6 +852,9 @@ public final class AppController: ObservableObject {
         if config.voiceSpeakBackEnabled {
             voiceSpeaker.warmup(config: config)
         }
+        Task {
+            await VoiceTranscriber.warmupServer()
+        }
 
         if config.useLiveOnDeviceSpeech, let externalStart = startExternalLiveSpeechHandler {
             externalLiveSpeechActive = true
@@ -1044,6 +1049,9 @@ public final class AppController: ObservableObject {
         isListeningVoice = true
         statusLabel = "Listening…"
         playCueKind("listen_start")
+        Task {
+            await VoiceTranscriber.warmupServer()
+        }
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
         }
@@ -1665,6 +1673,8 @@ public final class AppController: ObservableObject {
             return "Releasing mouse…"
         case .drag:
             return "Dragging…"
+        case .drawPath, .drawArc:
+            return "Drawing…"
         case .typeText:
             return "Typing…"
         case let .hotkey(keys):
@@ -1698,7 +1708,7 @@ public final class AppController: ObservableObject {
 
     private static func isSpatialPointerAction(_ action: DesktopAction) -> Bool {
         switch action {
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .scroll, .annotate:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .scroll, .annotate:
             return true
         default:
             return false

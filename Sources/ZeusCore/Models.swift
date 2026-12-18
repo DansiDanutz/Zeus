@@ -756,6 +756,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case holdMouse(button: MouseButton)
     case releaseMouse(button: MouseButton)
     case drag(from: ActionTarget, to: ActionTarget)
+    case drawPath(points: [PointSpec])
+    case drawArc(center: PointSpec, radius: Double, startDeg: Double, endDeg: Double)
     case typeText(text: String, submit: Bool)
     case hotkey(keys: [String])
     case scroll(target: ActionTarget?, deltaX: Double, deltaY: Double)
@@ -801,7 +803,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         switch self {
         case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .typeText, .hotkey, .scroll, .openApp, .openURL:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL:
             true
         }
     }
@@ -816,6 +818,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .holdMouse: "hold_mouse"
         case .releaseMouse: "release_mouse"
         case .drag: "drag"
+        case .drawPath: "draw_path"
+        case .drawArc: "draw_arc"
         case .typeText: "type_text"
         case .hotkey: "hotkey"
         case .scroll: "scroll"
@@ -843,6 +847,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             target
         case let .drag(from, _):
             from
+        case let .drawPath(points):
+            points.first.map { .point($0) }
+        case let .drawArc(center, _, _, _):
+            .point(center)
         case let .scroll(target, _, _):
             target
         default:
@@ -869,6 +877,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "release \(button.rawValue) mouse"
         case let .drag(from, to):
             return "drag \(from.displaySummary) → \(to.displaySummary)"
+        case let .drawPath(points):
+            return "draw path (\(points.count) pts)"
+        case let .drawArc(center, radius, startDeg, endDeg):
+            let isCircle = abs(endDeg - startDeg) >= 359.5
+            let kind = isCircle ? "circle" : "arc \(Int(startDeg.rounded()))°..\(Int(endDeg.rounded()))°"
+            return "draw \(kind) @\(ActionTarget.point(center).displaySummary) r=\(Int(radius.rounded()))"
         case let .typeText(text, submit):
             let clipped = text.count > 160 ? String(text.prefix(160)) + "…" : text
             return "type \"\(clipped)\"\(submit ? " + Enter" : "")"

@@ -35,7 +35,7 @@ let package = Package(
         ),
         .target(
             name: "ZeusBrain",
-            dependencies: ["ZeusCore", "ZeusDesktop"]
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusVoice"]
         ),
         .target(
             name: "ZeusVoice",

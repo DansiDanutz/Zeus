@@ -30,6 +30,7 @@ public protocol DesktopInputDriver: Sendable {
     func releaseMouse(button: MouseButton) async throws
     func releaseAllHeld() async
     func drag(from start: CGPoint, to end: CGPoint) async throws
+    func drawPath(_ points: [CGPoint]) async throws
     func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws
     func typeText(_ text: String, submit: Bool) async throws
     func hotkey(_ keys: [String]) async throws
@@ -39,6 +40,16 @@ public protocol DesktopInputDriver: Sendable {
 
 public extension DesktopInputDriver {
     func releaseAllHeld() async {}
+
+    func drawPath(_ points: [CGPoint]) async throws {
+        guard let first = points.first, points.count >= 2 else { return }
+        try await move(to: first)
+        try await holdMouse(button: .left)
+        for pt in points.dropFirst() {
+            try await move(to: pt)
+        }
+        try await releaseMouse(button: .left)
+    }
 }
 
 public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Sendable {
@@ -221,6 +232,56 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         up.setIntegerValueField(.mouseEventButtonNumber, value: 0)
         tagAndPost(up)
         writePointerState(last: end)
+        try await Task.sleep(for: .milliseconds(14))
+    }
+
+    public func drawPath(_ points: [CGPoint]) async throws {
+        guard points.count >= 2 else { return }
+        try ensureTrusted()
+        if readPointerState().held != nil {
+            await releaseAllHeld()
+        }
+        guard let source = CGEventSource(stateID: .hidSystemState) else {
+            throw InputExecutionError.eventCreationFailed("drawPath source")
+        }
+
+        if let moveStart = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: points[0], mouseButton: .left) {
+            tagAndPost(moveStart)
+        }
+        writePointerState(last: points[0])
+        try await Task.sleep(for: .milliseconds(8))
+
+        guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: points[0], mouseButton: .left) else {
+            throw InputExecutionError.eventCreationFailed("drawPath down")
+        }
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
+        tagAndPost(down)
+        try await Task.sleep(for: .milliseconds(18))
+
+        var prev = points[0]
+        for next in points.dropFirst() {
+            try await interpolateDrag(
+                from: prev,
+                to: next,
+                button: .left,
+                stepDistance: 10.0,
+                minSteps: 1,
+                maxSteps: 6,
+                delayMs: 2,
+                source: source
+            )
+            prev = next
+        }
+
+        let end = points[points.count - 1]
+        guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) else {
+            throw InputExecutionError.eventCreationFailed("drawPath up")
+        }
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventButtonNumber, value: 0)
+        tagAndPost(up)
+        writePointerState(held: .some(nil), last: end)
         try await Task.sleep(for: .milliseconds(14))
     }
 
@@ -514,6 +575,10 @@ public actor DryRunInputDriver: DesktopInputDriver {
 
     public func drag(from start: CGPoint, to end: CGPoint) async throws {
         recordedOperations.append("drag(\(Int(start.x)), \(Int(start.y)) -> \(Int(end.x)), \(Int(end.y)))")
+    }
+
+    public func drawPath(_ points: [CGPoint]) async throws {
+        recordedOperations.append("drawPath(\(points.count) pts)")
     }
 
     public func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws {

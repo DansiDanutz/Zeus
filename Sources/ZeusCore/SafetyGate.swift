@@ -85,7 +85,7 @@ public enum SafetyGate {
             }
             return .low
 
-        case .drag:
+        case .drag, .drawPath, .drawArc:
             return .elevated
         }
     }

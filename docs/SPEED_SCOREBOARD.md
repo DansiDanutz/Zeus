@@ -13,6 +13,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P2** *(Append-Only KV-Cache)* | Append-only multimodal prefix (`≤3` prior + `1` current), single-encode reuse, Anthropic `ephemeral` | 0.7 ms / 0.9 ms | **2.2 ms** | **838 ms / 1587 ms** | **953 ms / 1687 ms** | **1029 ms / 1764 ms** | **1330 in** (84% single-turn cached) | **75%** (3456 / 4610) |
 | **P3** *(20fps Ring + Event Clock)* | `160x100` vDSP luma diff (`0.0041ms`), lazy JPEG (`2.2ms`), reactive settle & `prefetchedNextFrame` | 0.7 ms / 0.9 ms | **2.3 ms** (`0ms` prefetch) | **747 ms / 2643 ms** | **869 ms / 2762 ms** (multi step2: **867ms**) | **896 ms / 2787 ms** (multi step2: **982ms**) | **1448 in** (81% single-turn cached) | **76%** (3840 / 5082) |
 | **P4** *(Speculative Voice + Parallel PTT)* | Stable 2-decode clause pre-fetch (`100%` hit, `45.9ms` parked→act), late-negation discard, parallel PTT capture | 0.7 ms / 1.2 ms | **2.4 ms** | **843 ms / 1154 ms** | **952 ms / 1272 ms** *(parked: **45.9ms**)* | **981 ms / 1297 ms** | **1448 in** (82% single-turn cached) | **76%** (3840 / 5082) |
+| **P5** *(Warm Whisper + 960px + OCR + Drawing)* | Warm `whisper-server` (`149ms` p50), `960px q=0.65` non-grid, bounded AX (`25`), delta turns, OCR fast-path, `draw_circle`/`draw_arc`/`draw_path` | 0.8 ms / 1.0 ms *(PTT: **152ms**)* | **4.7 ms** (`0ms` prefetch) | **756 ms / 1011 ms** | **876 ms / 1119 ms** *(real PTT: **1147ms / 1393ms**)* | **897 ms / 1142 ms** *(multi step2: **1003ms**)* | **1305 in** (81% single-turn cached) | **76%** (3200 / 4204) |
 
 ---
 
@@ -162,3 +163,40 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
   - `step 2`: `ttft=923ms | first=1025ms | settle=90ms | total=1138ms | in=2694 cached=1408 (52%) out=5`
   - `step 3`: `ttft=939ms | first=1032ms | settle=89ms | total=1145ms | in=3888 cached=2688 (69%) out=5`
   - `step 4`: `ttft=1015ms | first=1213ms | settle=0ms | total=1213ms | in=5082 cached=3840 (76%) out=29`
+
+---
+
+## Phase P5 — Warm Resident Whisper Server, 960px Fast Actor, Unchanged Delta Turns, OCR Fast-Path & Smooth Skydive Drawing
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Model / Config**: `deepseek/deepseek-flash`, warm loopback `whisper-server` (`ggml-large-v3-turbo-q5_0.bin`, `-t 6 -l en -bs 1 -bo 1 -ac 512`), `960px q=0.65` lazy non-grid Fast Actor (`1280px` preserved for grid/chart/drawing), bounded AX (`25` elements / `240` visits / `20 ms`), unchanged-screen delta turns (`omitImageBecauseUnchanged`), local exact `VisionOCREngine` fast-path (`fast-path-ocr`), and smooth `draw_path`/`draw_circle`/`draw_arc`/`stroke` input actions.
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
+  - `ActionParser` flat-point (2,000 parses): `6.03 ms` (`0.0030 ms/parse`)
+  - `ScreenCaptureKit` cold (`1280x540`, `154.2 KB`): `159.85 ms`
+  - `LiveScreenStream` warm (`5` samples): `p50=91.1 ms | p95=92.0 ms`
+  - `FrameLumaFingerprint 160x100 diff`: `0.0043 ms/diff`
+  - `Lazy JPEG encode (q=0.72)`: `2.10 ms`
+  - `Apple Vision OCR` (`3` tokens): `67.78 ms`
+  - `AX bounded snapshot` (`21` elements): `37.22 ms`
+- **Fast-Path Router (`10` trials)**: `first_action p50=0.8 ms | p95=1.0 ms | max=1.1 ms` | `total_step p50=0.8 ms | p95=1.0 ms | max=1.1 ms`
+- **Speculative Partial Pre-Fetch (`10` cases + live probe)**:
+  - `pre_final_dispatches`: **`0`** | `reuse_hits`: **`7/7 (100%)`** (`23.1 ms` mean, **`52.6 ms` `live_parked_to_action`**) | `negated_discards`: **`3/3`**
+- **Real Whisper PTT Bench (warm server, `ggml-large-v3-turbo-q5_0.bin`, `10` trials)**:
+  - `whisper_warm`: **`p50=149 ms | p95=156 ms | min=143 | max=180`** (down from ~`2,390 ms` cold CLI spawn)
+  - `fast_path_ptt`: **`p50=152 ms | p95=170 ms | min=144 | max=181`** (`heard="Scroll down."`)
+  - `live_vlm_ptt`: **`p50=1147 ms | p95=1393 ms | min=1017 | max=1442`** (`heard="Click near the center of the top menu bar"`) — clears real-audio `<= 1.2s p50 / <= 1.6s p95` gate
+- **Live Cold Turn**:
+  - `capture=5.8ms | reqBuild=20.9ms | ttft=894ms | first_action=1049ms | safety=0.3ms | dispatch=0.0ms | settle=0.0ms | total=1072.0ms` (`in=1201 cached=0 [0%] out=5`)
+- **Live Warm Trials (`10/10 ok`)**:
+  - `ttft`: **`p50=756 ms | p95=1011 ms`** (`min=667 | max=1054`)
+  - `first_action`: **`p50=876 ms | p95=1119 ms`** (`min=771 | max=1135`)
+  - `total_step`: **`p50=897 ms | p95=1142 ms`** (`min=793 | max=1158`)
+  - `stages p50`: `cap=4.7ms | diff=2.57ms | enc=1.9ms | build=17.1ms | safety=0.15ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: **`in=1305 cached=1062 (81%) out=5`** (`-38%` input tokens vs P0)
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=981ms | first=1069ms | settle=89ms | total=1177ms | in=1357 cached=256 (19%) out=5`
+  - `step 2`: `ttft=804ms | first=887ms | settle=93ms | total=1003ms | in=2306 cached=1280 (56%) out=5`
+  - `step 3`: `ttft=1164ms | first=1307ms | settle=89ms | total=1418ms | in=3255 cached=2304 (71%) out=5`
+  - `step 4`: `ttft=909ms | first=1063ms | settle=0ms | total=1063ms | in=4204 cached=3200 (76%) out=29` (`4204` vs `5082` in P4)
+- **Process Hygiene**: `0` orphaned `whisper-server` or `zeus_tts_worker.py` processes after benchmark exit.

@@ -20,6 +20,12 @@ public enum StreamCommandParser {
         case "drag":
             guard args.isUnquoted, let values = coordinates(args.head, count: 4) else { return nil }
             return .drag(from: point(values[0], values[1]), to: point(values[2], values[3]))
+        case "draw_path":
+            return drawPathAction(args)
+        case "draw_circle":
+            return drawCircleAction(args)
+        case "draw_arc":
+            return drawArcAction(args)
         case "hold", "release":
             return mouseButtonAction(verb: command.verb, args: args)
         case "scroll":
@@ -34,7 +40,7 @@ public enum StreamCommandParser {
             return waitAction(args)
         case "zoom":
             return zoomAction(args)
-        case "circle", "box", "arrow", "line", "step", "card", "answer":
+        case "circle", "box", "arrow", "line", "step", "card", "answer", "stroke":
             return annotationAction(verb: command.verb, args: args)
         case "clear":
             return command.rest.isEmpty ? .clearAnnotations : nil
@@ -55,8 +61,8 @@ public enum StreamCommandParser {
     // MARK: - Line Structure
 
     private static let inputVerbs: Set<String> = [
-        "click", "double", "right", "move", "drag", "hold", "release",
-        "scroll", "type", "press", "open", "wait", "zoom",
+        "click", "double", "right", "move", "drag", "draw_path", "draw_circle", "draw_arc",
+        "hold", "release", "scroll", "type", "press", "open", "wait", "zoom",
     ]
 
     private struct Command {
@@ -187,6 +193,46 @@ public enum StreamCommandParser {
         return verb == "hold" ? .holdMouse(button: button) : .releaseMouse(button: button)
     }
 
+    private static func drawPathAction(_ args: Arguments) -> DesktopAction? {
+        guard args.isUnquoted,
+              args.head.count >= 4,
+              args.head.count <= 80,
+              args.head.count.isMultiple(of: 2),
+              let values = coordinates(args.head, count: args.head.count) else { return nil }
+        var pts: [PointSpec] = []
+        pts.reserveCapacity(values.count / 2)
+        for idx in stride(from: 0, to: values.count, by: 2) {
+            pts.append(PointSpec(x: values[idx], y: values[idx + 1], unit: .grid1000))
+        }
+        return .drawPath(points: pts)
+    }
+
+    private static func drawCircleAction(_ args: Arguments) -> DesktopAction? {
+        guard args.isUnquoted, args.head.count == 3,
+              let center = coordinates(Array(args.head.prefix(2)), count: 2),
+              let radius = numbers([args.head[2]])?.first,
+              radius >= 1, radius <= 450 else { return nil }
+        return .drawArc(
+            center: PointSpec(x: center[0], y: center[1], unit: .grid1000),
+            radius: radius,
+            startDeg: 0,
+            endDeg: 360
+        )
+    }
+
+    private static func drawArcAction(_ args: Arguments) -> DesktopAction? {
+        guard args.isUnquoted, args.head.count == 5,
+              let center = coordinates(Array(args.head.prefix(2)), count: 2),
+              let rest = numbers(Array(args.head.dropFirst(2))),
+              rest[0] >= 1, rest[0] <= 450 else { return nil }
+        return .drawArc(
+            center: PointSpec(x: center[0], y: center[1], unit: .grid1000),
+            radius: rest[0],
+            startDeg: rest[1],
+            endDeg: rest[2]
+        )
+    }
+
     private static func scrollAction(_ args: Arguments) -> DesktopAction? {
         guard args.isUnquoted, let values = numbers(args.head),
               values.allSatisfy({ abs($0) <= 5_000 }) else { return nil }
@@ -279,8 +325,27 @@ public enum StreamCommandParser {
             guard !label.isEmpty, let values = coordinates(args.head, count: 2) else { return nil }
             return annotation(point(values[0], values[1]), style: .card, label: label)
         case "circle":
+            if let values = coordinates(args.head, count: 3), values[2] > 0 {
+                let r = values[2]
+                let box = Box2D(
+                    ymin: max(0, values[1] - r),
+                    xmin: max(0, values[0] - r),
+                    ymax: min(1000, values[1] + r),
+                    xmax: min(1000, values[0] + r),
+                    unit: .grid1000
+                )
+                return annotation(.box(box), style: .circle, label: label)
+            }
             guard let values = coordinates(args.head, count: 2) else { return nil }
             return annotation(point(values[0], values[1]), style: .circle, label: label)
+        case "stroke":
+            guard args.head.count >= 4, args.head.count.isMultiple(of: 2), args.head.count <= 80,
+                  let values = coordinates(args.head, count: args.head.count) else { return nil }
+            var pts: [PointSpec] = []
+            for idx in stride(from: 0, to: values.count, by: 2) {
+                pts.append(PointSpec(x: values[idx], y: values[idx + 1], unit: .grid1000))
+            }
+            return annotation(.point(pts[0]), style: .stroke, label: label, points: pts)
         case "box":
             guard let values = coordinates(args.head, count: 4) else { return nil }
             let box = Box2D(
@@ -317,7 +382,8 @@ public enum StreamCommandParser {
         style: AnnotationStyle,
         label: String,
         to end: ActionTarget? = nil,
-        stepNumber: Int? = nil
+        stepNumber: Int? = nil,
+        points: [PointSpec]? = nil
     ) -> DesktopAction {
         .annotate(
             target: target,
@@ -327,7 +393,7 @@ public enum StreamCommandParser {
             toTarget: end,
             colorHex: nil,
             stepNumber: stepNumber,
-            points: nil
+            points: points
         )
     }
 

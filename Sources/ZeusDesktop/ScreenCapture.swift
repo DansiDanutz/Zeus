@@ -434,6 +434,7 @@ public actor LiveScreenStream: ScreenCapturing {
     private var lifecycleGeneration: UInt64 = 0
     private var activeConfiguration: Configuration
     private var cachedSampleID: UInt64?
+    private var cachedMaxDimension: Int = 1280
     private var cachedFrame: CapturedFrame?
 
     public init(
@@ -534,6 +535,7 @@ public actor LiveScreenStream: ScreenCapturing {
         self.relay = newRelay
         self.stream = newStream
         self.cachedSampleID = nil
+        self.cachedMaxDimension = config.maxDimension
         self.cachedFrame = nil
     }
 
@@ -542,6 +544,13 @@ public actor LiveScreenStream: ScreenCapturing {
     }
 
     public func latestFrame() async throws -> CapturedFrame {
+        try await latestFrame(targetMaxDimension: activeConfiguration.maxDimension)
+    }
+
+    private func latestFrame(targetMaxDimension: Int) async throws -> CapturedFrame {
+        let resolvedDim = max(64, min(targetMaxDimension, activeConfiguration.maxDimension))
+        let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
+
         if let activeRelay = relay, stream != nil {
             if activeRelay.lastError() != nil {
                 await stop()
@@ -561,18 +570,20 @@ public actor LiveScreenStream: ScreenCapturing {
                     }
 
                     if let sample = activeRelay.latestSample() {
-                        if let cached = cachedFrame, sample.epoch == cachedSampleID {
+                        if let cached = cachedFrame, sample.epoch == cachedSampleID, cachedMaxDimension == resolvedDim {
                             return cached
                         }
+                        let scaledImage = ScreenCaptureUtilities.downscale(sample.cgImage, maxDimension: resolvedDim)
                         let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
-                            from: sample.cgImage,
+                            from: scaledImage,
                             baseGeometry: sample.baseGeometry,
                             excludedAppCount: sample.excludedAppCount,
-                            compressionQuality: activeConfiguration.compressionQuality,
+                            compressionQuality: quality,
                             epoch: sample.epoch,
                             diffMs: activeRelay.lastDiffMs()
                         )
                         cachedSampleID = sample.epoch
+                        cachedMaxDimension = resolvedDim
                         cachedFrame = frame
                         return frame
                     }
@@ -581,7 +592,7 @@ public actor LiveScreenStream: ScreenCapturing {
         }
 
         return try await fallbackCapture(
-            activeConfiguration.maxDimension,
+            resolvedDim,
             activeConfiguration.blackoutBundleIDs,
             activeConfiguration.displayID
         )
@@ -596,10 +607,13 @@ public actor LiveScreenStream: ScreenCapturing {
         guard stream != nil,
               let activeRelay = relay,
               activeRelay.lastError() == nil,
-              activeConfiguration.maxDimension == maxDimension,
+              maxDimension <= activeConfiguration.maxDimension,
               Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) else {
             return try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
         }
+
+        let resolvedDim = max(64, min(maxDimension, activeConfiguration.maxDimension))
+        let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
 
         let start = ContinuousClock.now
         let baselineSample = activeRelay.latestSample()
@@ -643,15 +657,17 @@ public actor LiveScreenStream: ScreenCapturing {
 
         if let sample = chosenSample ?? evaluator.latestAfterEpoch ?? activeRelay.latestSample(),
            activeRelay.lastError() == nil {
+            let scaledImage = ScreenCaptureUtilities.downscale(sample.cgImage, maxDimension: resolvedDim)
             let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
-                from: sample.cgImage,
+                from: scaledImage,
                 baseGeometry: sample.baseGeometry,
                 excludedAppCount: sample.excludedAppCount,
-                compressionQuality: activeConfiguration.compressionQuality,
+                compressionQuality: quality,
                 epoch: sample.epoch,
                 diffMs: activeRelay.lastDiffMs()
             )
             cachedSampleID = sample.epoch
+            cachedMaxDimension = resolvedDim
             cachedFrame = frame
             return frame
         }
@@ -696,9 +712,9 @@ public actor LiveScreenStream: ScreenCapturing {
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
         if stream != nil,
-           activeConfiguration.maxDimension == maxDimension,
+           maxDimension <= activeConfiguration.maxDimension,
            Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) {
-            return try await latestFrame()
+            return try await latestFrame(targetMaxDimension: maxDimension)
         }
 
         return try await fallbackCapture(
@@ -898,6 +914,34 @@ public final class SyntheticScreenCapture: ScreenCapturing, @unchecked Sendable 
 }
 
 public enum ScreenCaptureUtilities {
+    /// Fast CGImage downscale to `maxDimension` long edge (returns source untouched when already smaller).
+    public static func downscale(_ image: CGImage, maxDimension: Int) -> CGImage {
+        let cap = max(64, maxDimension)
+        let w = image.width
+        let h = image.height
+        let longest = max(w, h)
+        guard longest > cap, longest > 0 else { return image }
+
+        let scale = Double(cap) / Double(longest)
+        let targetW = max(1, Int((Double(w) * scale).rounded()))
+        let targetH = max(1, Int((Double(h) * scale).rounded()))
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetW,
+            height: targetH,
+            bitsPerComponent: 8,
+            bytesPerRow: targetW * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return image
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        return ctx.makeImage() ?? image
+    }
+
     /// Encodes a `CGImage` to JPEG directly via `CGImageDestination` (`ImageIO`).
     public static func encodeJPEG(
         _ image: CGImage,

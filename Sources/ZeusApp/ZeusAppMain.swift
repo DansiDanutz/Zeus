@@ -3,6 +3,7 @@ import SwiftUI
 import ZeusBrain
 import ZeusCore
 import ZeusDesktop
+import ZeusVoice
 
 @main
 struct ZeusAppMain {
@@ -195,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         controller.shutdownVoice()
+        VoiceTranscriber.shutdownServerSync()
         takeoverGuard.stop()
         if let globalHotkeyMonitor { NSEvent.removeMonitor(globalHotkeyMonitor) }
         if let localHotkeyMonitor { NSEvent.removeMonitor(localHotkeyMonitor) }
