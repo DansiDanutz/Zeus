@@ -384,7 +384,12 @@ struct SkydivePhase6Tests {
         )))
 
         let waitDeadline = ContinuousClock.now + .seconds(5)
-        while backend.snapshotToolResponses().count < 3 && ContinuousClock.now < waitDeadline {
+        while ContinuousClock.now < waitDeadline {
+            if backend.snapshotToolResponses().count >= 3,
+               await drawn.value.count >= 1,
+               await captions.value.count >= 1 {
+                break
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
 
