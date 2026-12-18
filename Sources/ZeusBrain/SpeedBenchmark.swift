@@ -451,7 +451,8 @@ public enum SpeedBenchmark {
         let parseMs = parseStart.elapsedMilliseconds
 
         let perms = PermissionInspector.currentStatus()
-        guard perms.screenRecording == .granted else {
+        let isCI = ProcessInfo.processInfo.environment["CI"]?.isEmpty == false
+        guard perms.screenRecording == .granted, !isCI else {
             return LocalMicrobenchResult(
                 coordNorm10kMs: normMs,
                 actionParser2kMs: parseMs,
@@ -519,7 +520,7 @@ public enum SpeedBenchmark {
         }
 
         var warmStreamStats: LatencyStats?
-        if useStreamCapture {
+        if useStreamCapture, coldCaptureMs != nil {
             let stream = LiveScreenStream(ringCapacity: 16)
             if (try? await stream.start(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)) != nil {
                 try? await Task.sleep(for: .milliseconds(250))
