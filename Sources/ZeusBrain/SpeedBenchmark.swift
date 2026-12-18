@@ -607,11 +607,13 @@ public enum SpeedBenchmark {
         tempDir: URL
     ) async -> RealPTTBenchSummary {
         let serverAvailable = VoiceTranscriber.locateWhisperServer() != nil
+        let cliAvailable = VoiceTranscriber.locateWhisperCLI() != nil
         let modelName = VoiceTranscriber.locateWhisperModels().first
             .map { URL(fileURLWithPath: $0).lastPathComponent }
         let trialCount = max(5, min(10, trials))
 
-        guard let fastWav = await synthesize16kHzWAV(phrase: "scroll down", stem: "ptt-fast", in: tempDir) else {
+        guard modelName != nil, (serverAvailable || cliAvailable),
+              let fastWav = await synthesize16kHzWAV(phrase: "scroll down", stem: "ptt-fast", in: tempDir) else {
             return RealPTTBenchSummary(
                 serverAvailable: serverAvailable,
                 modelName: modelName,
