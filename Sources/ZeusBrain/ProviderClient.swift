@@ -243,6 +243,32 @@ public protocol VisionPlannerClient: Sendable {
     func ping() async throws -> PingResult
 }
 
+public enum WarmHTTPTransport {
+    public static let shared: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 120
+        cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
+    public static func prewarm(baseURL: String) async {
+        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 3.0
+        _ = try? await shared.data(for: request)
+    }
+}
+
 public extension VisionPlannerClient {
     /// Adapter for planners without token streaming: one `planNextStep` call, replayed as events.
     func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
@@ -536,7 +562,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         baseURL: String,
         model: String,
         apiKey: String?,
-        session: URLSession = .shared,
+        session: URLSession = WarmHTTPTransport.shared,
         maxRetries: Int = 2,
         retryBaseDelay: Duration = .milliseconds(350),
         sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -625,7 +651,6 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
             throw ProviderClientError.missingAPIKey(provider)
         }
-        let start = ContinuousClock.now
         var urlRequest = try chatRequest()
         var payload = chatPayload(
             request: request,
@@ -633,12 +658,16 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         )
         payload["stream"] = true
         payload["stream_options"] = ["include_usage": true]
+        if request.deepSeekFastMode || provider != .deepseek {
+            payload["max_tokens"] = 512
+        }
         if provider == .ollama {
             payload["think"] = false
             payload["reasoning_effort"] = "none"
         }
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
+        let start = ContinuousClock.now
         let bytes = try await HTTPTransportHelper.openStreamWithRetry(
             urlRequest: urlRequest,
             session: session,
@@ -696,14 +725,15 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
     }
 
     private func chatPayload(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
-        func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
-            ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(bytes.base64EncodedString())", "detail": "high"]]
+        func imageBlock(_ bytes: Data, mime: String, detail: String) -> [String: Any] {
+            ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(bytes.base64EncodedString())", "detail": detail]]
         }
         let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-        var images = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+        let frameMime = request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType
+        var images = [imageBlock(frameData, mime: frameMime, detail: "auto")]
         var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
-            images.append(imageBlock(crop, mime: "image/jpeg"))
+            images.append(imageBlock(crop, mime: "image/jpeg", detail: "high"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
         }
         var payload: [String: Any] = [
@@ -714,6 +744,9 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
                 ["role": "user", "content": [["type": "text", "text": userText]] + images],
             ],
         ]
+        if provider == .openai {
+            payload["prompt_cache_key"] = "zeus-\(request.interactionMode.rawValue)"
+        }
         if provider == .deepseek {
             payload["thinking"] = ["type": request.deepSeekFastMode ? "disabled" : "enabled"]
             if !request.deepSeekFastMode { payload["reasoning_effort"] = "low" }
@@ -816,7 +849,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         baseURL: String,
         model: String,
         apiKey: String?,
-        session: URLSession = .shared,
+        session: URLSession = WarmHTTPTransport.shared,
         maxRetries: Int = 2,
         retryBaseDelay: Duration = .milliseconds(350),
         sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }

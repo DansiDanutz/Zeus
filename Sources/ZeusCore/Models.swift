@@ -1430,7 +1430,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         fishAudioVoiceID: String = "",
         speedProfile: SpeedProfile = .balanced,
         deepSeekFastMode: Bool = true,
-        showVLMCoordinateGrid: Bool = true,
+        showVLMCoordinateGrid: Bool = false,
         letModelSeeDrawings: Bool = true,
         showCompanionPointer: Bool = true,
         autoFallbackEnabled: Bool = true,
@@ -1438,7 +1438,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useStreamingCommands: Bool = true,
         playSoundCues: Bool = true,
         showScreenEdgeGlow: Bool = true,
-        useLiveOnDeviceSpeech: Bool = true
+        useLiveOnDeviceSpeech: Bool = false
     ) {
         self.provider = provider
         self.model = model
@@ -1513,7 +1513,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         fishAudioVoiceID = try container.decodeIfPresent(String.self, forKey: .fishAudioVoiceID) ?? ""
         speedProfile = try container.decodeIfPresent(SpeedProfile.self, forKey: .speedProfile) ?? .balanced
         deepSeekFastMode = try container.decodeIfPresent(Bool.self, forKey: .deepSeekFastMode) ?? true
-        showVLMCoordinateGrid = try container.decodeIfPresent(Bool.self, forKey: .showVLMCoordinateGrid) ?? true
+        showVLMCoordinateGrid = try container.decodeIfPresent(Bool.self, forKey: .showVLMCoordinateGrid) ?? false
         letModelSeeDrawings = try container.decodeIfPresent(Bool.self, forKey: .letModelSeeDrawings) ?? true
         showCompanionPointer = try container.decodeIfPresent(Bool.self, forKey: .showCompanionPointer) ?? true
         autoFallbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoFallbackEnabled) ?? true
@@ -1521,7 +1521,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useStreamingCommands = try container.decodeIfPresent(Bool.self, forKey: .useStreamingCommands) ?? true
         playSoundCues = try container.decodeIfPresent(Bool.self, forKey: .playSoundCues) ?? true
         showScreenEdgeGlow = try container.decodeIfPresent(Bool.self, forKey: .showScreenEdgeGlow) ?? true
-        useLiveOnDeviceSpeech = try container.decodeIfPresent(Bool.self, forKey: .useLiveOnDeviceSpeech) ?? true
+        useLiveOnDeviceSpeech = try container.decodeIfPresent(Bool.self, forKey: .useLiveOnDeviceSpeech) ?? false
     }
 
     public func resolvedBaseURL() -> String {

@@ -190,6 +190,10 @@ public final class AppController: ObservableObject {
             default: break
             }
         }
+        let warmBaseURL = self.config.resolvedBaseURL()
+        Task {
+            await WarmHTTPTransport.prewarm(baseURL: warmBaseURL)
+        }
     }
 
     // MARK: - Skydive Pill Layout & Interaction State
@@ -694,12 +698,15 @@ public final class AppController: ObservableObject {
         )
         activeSession = session
 
-        let useLiveStream = !useFakeDemo
+        let isInstantFastPath = !useFakeDemo &&
+            runConfig.fastCommandRoutingEnabled &&
+            FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) != nil
+        let useLiveStream = !useFakeDemo && !isInstantFastPath
         activeTask = Task { [weak self] in
             guard let self else { return }
             if useLiveStream {
                 try? await self.liveScreenStream.start(
-                    maxDimension: 1920,
+                    maxDimension: 1280,
                     blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
                     frameRate: 20
                 )

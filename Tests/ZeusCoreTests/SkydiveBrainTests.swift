@@ -24,7 +24,7 @@ private final class FastModeProtocol: URLProtocol {
                   body["max_tokens"] == nil,
                   let messages = body["messages"] as? [[String: Any]],
                   let blocks = messages.last?["content"] as? [[String: Any]],
-                  blocks.compactMap({ ($0["image_url"] as? [String: String])?["detail"] }) == ["high", "high"],
+                  blocks.compactMap({ ($0["image_url"] as? [String: String])?["detail"] }) == ["auto", "high"],
                   (blocks.first?["text"] as? String)?.contains("[ZOOMED CROP INSPECTION] detail") == true,
                   let url = request.url,
                   let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)

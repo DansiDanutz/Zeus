@@ -18,7 +18,25 @@ public enum VoiceTranscriptionError: Error, LocalizedError, Sendable {
 
 public enum VoiceTranscriber {
     public static let defaultVocabularyPrompt =
-        "Zeus, Skydive, T3 Code, DeepSeek, Claude, OpenAI, Kimi, Safari, Chrome, Terminal, Finder, TextEdit, macOS, GitHub, ETHUSDT, Fish Audio, Kokoro"
+        "Zeus, Skydive, T3 Code, DeepSeek, Freeform, draw, circle, smile, kid, sketch, line, arrow, Claude, OpenAI, Kimi, Safari, Chrome, Terminal, Finder, TextEdit, macOS, GitHub, ETHUSDT, Fish Audio, Kokoro"
+
+    public static func normalizeRecognizedTranscript(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        let replacements: [(pattern: String, replacement: String)] = [
+            (#"\b(?:3\s*t|t\s*3)\s+code\b"#, "T3 Code"),
+            (#"\bfree\s+form\b"#, "Freeform"),
+            (#"\bdeep\s+seek\b"#, "DeepSeek"),
+            (#"\bsky\s+dive\b"#, "Skydive"),
+        ]
+        for (pattern, replacement) in replacements {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+            }
+        }
+        return text
+    }
 
     public static func inspectStatus() -> WhisperStatus {
         let cliPath = locateWhisperCLI()
@@ -37,11 +55,15 @@ public enum VoiceTranscriber {
                 executablePath: cliPath,
                 modelPath: modelPath,
                 audioPath: audioFileURL.path
-            ), !text.isEmpty {
-                return text
+            ) {
+                let cleaned = normalizeRecognizedTranscript(text)
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
             }
         }
-        return try await transcribeWithAppleSpeech(audioFileURL: audioFileURL)
+        let appleText = try await transcribeWithAppleSpeech(audioFileURL: audioFileURL)
+        return normalizeRecognizedTranscript(appleText)
     }
 
     public static func locateWhisperCLI() -> String? {

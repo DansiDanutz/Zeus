@@ -282,13 +282,14 @@ public final class SelfLearningStore: @unchecked Sendable {
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
             let goalTokens = Array(Self.tokenize(cleanGoal)).sorted()
+            let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: cleanSteps)
 
             if let idx = memory.playbooks.firstIndex(where: {
                 $0.appBundleID.lowercased() == bundle.lowercased() &&
                     Self.jaccardSimilarity(Set($0.keywords), Set(goalTokens)) >= 0.72
             }) {
                 var existing = memory.playbooks[idx]
-                if succeeded {
+                if succeeded && healthyPlaybook {
                     existing.successCount += 1
                     existing.steps = Array(cleanSteps.prefix(16))
                     let total = existing.successCount + existing.failureCount
@@ -298,7 +299,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 }
                 existing.lastUsedISO8601 = nowISO
                 memory.playbooks[idx] = existing
-            } else if succeeded {
+            } else if succeeded && healthyPlaybook {
                 let playbook = LearnedPlaybook(
                     appBundleID: bundle,
                     appName: displayApp,
@@ -313,24 +314,27 @@ public final class SelfLearningStore: @unchecked Sendable {
                 memory.playbooks.append(playbook)
             }
 
-            // Capture user steering corrections as high-value lessons.
+            // Capture only durable user steering preferences as reusable lessons.
+            var recordedLessons = 0
             for rawDirective in steeringDirectives {
                 let cleanRule = Self.sanitizeText(rawDirective)
-                guard cleanRule.count >= 6 else { continue }
+                guard Self.isDurablePreferenceDirective(cleanRule) else { continue }
+                let formattedRule = "User preference: \(cleanRule)"
                 let duplicate = memory.lessons.contains {
-                    $0.rule.caseInsensitiveCompare(cleanRule) == .orderedSame &&
+                    $0.rule.caseInsensitiveCompare(formattedRule) == .orderedSame &&
                         ($0.appBundleID ?? "") == bundle
                 }
                 if !duplicate {
                     memory.lessons.append(
                         LearnedLesson(
                             appBundleID: bundle.isEmpty ? nil : bundle,
-                            rule: "User preference: \(cleanRule)",
+                            rule: formattedRule,
                             source: "steering",
                             confidence: 0.90,
                             createdAtISO8601: nowISO
                         )
                     )
+                    recordedLessons += 1
                 }
             }
 
@@ -354,10 +358,10 @@ public final class SelfLearningStore: @unchecked Sendable {
             prune(&memory)
             try? saveUnlocked(memory)
 
-            if succeeded {
+            if succeeded && healthyPlaybook {
                 return "Learned playbook for \(displayApp) (\(cleanSteps.count) step(s))"
             }
-            return steeringDirectives.isEmpty ? nil : "Recorded \(steeringDirectives.count) steering lesson(s)"
+            return recordedLessons == 0 ? nil : "Recorded \(recordedLessons) steering lesson(s)"
         }
     }
 
@@ -455,6 +459,52 @@ public final class SelfLearningStore: @unchecked Sendable {
     }
 
     // MARK: - Sanitization & Helpers
+
+    /// Rejects transient fragments or complaints so only actionable, durable preferences persist.
+    public static func isDurablePreferenceDirective(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 18, trimmed.count <= 200, !trimmed.hasSuffix("?") else {
+            return false
+        }
+        let lower = trimmed.lowercased()
+        let markers = [
+            "always ", "never ", "prefer ", "don't ", "do not ",
+            "instead of ", "from now on", "remember to ", "by default", "use ",
+        ]
+        return markers.contains { lower.contains($0) }
+    }
+
+    /// Rejects apology responses, stuck-loop playbooks, and meta-complaints from entering long-term memory.
+    public static func isHealthyPlaybook(goal: String, steps: [String]) -> Bool {
+        guard !steps.isEmpty else { return false }
+        let lowerSteps = steps.map { $0.lowercased() }
+        let failurePhrases = ["cannot draw", "can't draw", "unable to", "limitation", "sorry", "failed"]
+        if lowerSteps.contains(where: { step in failurePhrases.contains(where: { step.contains($0) }) }) {
+            return false
+        }
+
+        let lowerGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let complaintPrefixes = ["where is", "why you", "that's not"]
+        if complaintPrefixes.contains(where: { lowerGoal.contains($0) }) {
+            let nonMeta = lowerSteps.contains { step in
+                !step.hasPrefix("annotate[card]") && !step.hasPrefix("clear annotations") && !step.hasPrefix("done:")
+            }
+            if !nonMeta { return false }
+        }
+
+        let nonDone = lowerSteps.filter { !$0.hasPrefix("done:") }
+        if nonDone.count >= 4 {
+            var counts: [String: Int] = [:]
+            for step in nonDone {
+                counts[step, default: 0] += 1
+            }
+            let maxCount = counts.values.max() ?? 0
+            if Double(maxCount) / Double(nonDone.count) > 0.5 {
+                return false
+            }
+        }
+        return true
+    }
 
     public static func sanitizeText(_ raw: String) -> String {
         var text = raw

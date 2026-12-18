@@ -191,6 +191,8 @@ public actor AgentSession {
         guard !isPaused else { return }
         interruptionEpoch &+= 1
         isPaused = true
+        let driver = inputDriver
+        Task { await driver.releaseAllHeld() }
         eventContinuation.yield(.paused(reason: reason))
     }
 
@@ -210,6 +212,8 @@ public actor AgentSession {
         interruptionEpoch &+= 1
         stopReason = reason
         isPaused = false
+        let driver = inputDriver
+        Task { await driver.releaseAllHeld() }
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
@@ -253,6 +257,7 @@ public actor AgentSession {
             transcript: &transcript,
             autoDenyConfirmations: autoDenyConfirmations
         )
+        await inputDriver.releaseAllHeld()
         transcript.finalize(with: result)
         lastTranscript = transcript
         _ = try? transcript.save(to: sessionsDirectory)
@@ -322,6 +327,7 @@ public actor AgentSession {
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
+        await capturer.clearFrameBarrier()
 
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
            let fastAction = FastCommandRouter.match(
@@ -453,7 +459,7 @@ public actor AgentSession {
             let frame: CapturedFrame
             do {
                 frame = try await capturer.capture(
-                    maxDimension: 1920,
+                    maxDimension: 1280,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs
                 )
             } catch {
@@ -588,7 +594,7 @@ public actor AgentSession {
                     activeAnnotations: activeAnnotations,
                     learnedMemorySection: guidanceSection,
                     reviewMode: reviewMode,
-                    useCoordinateGrid: config.showVLMCoordinateGrid,
+                    useCoordinateGrid: config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal),
                     deepSeekFastMode: config.deepSeekFastMode,
                     zoomedCropImageData: pendingZoomCrop?.jpegData,
                     zoomedCropNote: pendingZoomCrop?.cropSummary,
@@ -1466,6 +1472,18 @@ public actor AgentSession {
                 break
             }
         }
+    }
+
+    public static func goalNeedsCoordinateGrid(_ goal: String) -> Bool {
+        let lower = goal.lowercased()
+        let gridKeywords = [
+            "chart", "graph", "plot", "candlestick", "candle",
+            "peak", "trough", "top and bottom", "top and button",
+            "support", "resistance", "trendline", "heatmap",
+            "draw", "sketch", "circle", "triangle", "arrow", "diagram",
+            "annotate", "point to", "point at", "highlight", "mark",
+        ]
+        return gridKeywords.contains { lower.contains($0) }
     }
 
     private static func correctionFeedback(for error: ActionParseError) -> String {

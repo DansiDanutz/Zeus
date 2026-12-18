@@ -71,17 +71,20 @@ public protocol ScreenCapturing: Sendable {
     /// Marks the point immediately after an action changed the UI. A streaming
     /// capturer must not return a pre-action sample on the next capture.
     func invalidateCachedFrame() async
+    /// Clears any lingering sample barrier at the start of an independent session.
+    func clearFrameBarrier() async
 }
 
 public extension ScreenCapturing {
     func invalidateCachedFrame() async {}
+    func clearFrameBarrier() async {}
 }
 
 public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable {
     public init() {}
 
     public func capture(
-        maxDimension: Int = 1920,
+        maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
         try await capture(
@@ -92,7 +95,7 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
     }
 
     public func capture(
-        maxDimension: Int = 1920,
+        maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         displayID: UInt32?
     ) async throws -> CapturedFrame {
@@ -118,7 +121,7 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
             from: cgImage,
             baseGeometry: target.baseGeometry,
             excludedAppCount: target.excludedBlackoutAppCount,
-            compressionQuality: 0.82
+            compressionQuality: 0.72
         )
     }
 
@@ -191,10 +194,10 @@ public actor LiveScreenStream: ScreenCapturing {
 
         public init(
             displayID: UInt32? = nil,
-            maxDimension: Int = 1920,
+            maxDimension: Int = 1280,
             blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
             frameRate: Int = 20,
-            compressionQuality: Double = 0.82
+            compressionQuality: Double = 0.72
         ) {
             self.displayID = displayID
             self.maxDimension = maxDimension
@@ -362,10 +365,10 @@ public actor LiveScreenStream: ScreenCapturing {
 
     public func start(
         displayID: UInt32? = nil,
-        maxDimension: Int = 1920,
+        maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         frameRate: Int = 10,
-        compressionQuality: Double = 0.82
+        compressionQuality: Double = 0.72
     ) async throws {
         await stop()
         lifecycleGeneration &+= 1
@@ -483,6 +486,11 @@ public actor LiveScreenStream: ScreenCapturing {
         cachedSampleID = relay?.latestSample()?.id
     }
 
+    public func clearFrameBarrier() async {
+        cachedSampleID = nil
+        cachedFrame = nil
+    }
+
     public func stop() async {
         lifecycleGeneration &+= 1
         let activeStream = stream
@@ -504,7 +512,7 @@ public actor LiveScreenStream: ScreenCapturing {
     }
 
     public func capture(
-        maxDimension: Int = 1440,
+        maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
         if stream != nil,
@@ -706,7 +714,7 @@ public enum ScreenCaptureUtilities {
     /// Encodes a `CGImage` to JPEG directly via `CGImageDestination` (`ImageIO`).
     public static func encodeJPEG(
         _ image: CGImage,
-        compressionQuality: Double = 0.82
+        compressionQuality: Double = 0.72
     ) throws -> Data {
         let mutableData = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(

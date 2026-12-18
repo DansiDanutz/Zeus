@@ -9,6 +9,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | Phase | Config / Highlight | Fast-Path p50 / p95 | Warm `cap` p50 | Warm `TTFT` p50 / p95 | Warm `first_action` p50 / p95 | Warm `step` p50 / p95 | Mean In Tokens | Multi-Turn Turn-4 Cache Hit |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **P0** *(baseline on `4a13123`)* | `1920px`, `grid=true`, `URLSession.shared`, `detail="high"`, stateless | 0.7 ms / 1.3 ms | 222.5 ms | 1208 ms / 2811 ms | 1554 ms / 3127 ms | 1630 ms / 3205 ms | 2092 in (39% cached) | **12%** (256 / 2189) |
+| **P1** *(Fast Actor + Warm H2)* | `1280px q=0.72`, `grid=false`, `WarmHTTPTransport`, `detail="auto"`, `max_tokens=512`, compact prompt | 0.7 ms / 1.0 ms | **2.4 ms** | **877 ms / 1240 ms** | **991 ms / 1354 ms** | **1070 ms / 1432 ms** | **1330 in** (79% single-turn cached) | **9%** (128 / 1427) |
 
 ---
 
@@ -41,3 +42,34 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
   1. `cap p50 = 222.5 ms` (`LiveScreenStream` re-capturing/encoding `1920px` + synchronous `CoordinateGridOverlay` grid drawing inside `chatPayload` on every step).
   2. `first_action p50 = 1554 ms` (`> 2x` slower than Skydive's ~500-700 ms Fast range), with ~2092 input tokens per request (`detail: "high"`, `1920px`, verbose prompt).
   3. Multi-turn KV-cache hit plateaus at **12%** (`256` tokens) because requests are stateless single-turn messages with changing prompt prefixes.
+
+---
+
+## Phase P1 — Compact Fast Actor + Warm HTTP/2 + Non-UI Bugfix Ports
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Model / Capture**: `deepseek/deepseek-flash`, `streamCmds=true`, `grid=false`, `LiveScreenStream (1280px q=0.72)`, `detail="auto"`, `max_tokens=512`, `WarmHTTPTransport`
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
+  - `ActionParser` flat-point (2,000 parses): `5.97 ms`
+  - `ScreenCaptureKit` cold (`1280x540`, `147.2 KB`): `209.53 ms` (`-50%` bytes vs P0)
+  - `LiveScreenStream` warm post-barrier (`5` samples): `p50=201.5 ms | p95=214.4 ms`
+  - `Apple Vision OCR` (`5` tokens): `96.58 ms`
+- **Fast-Path Router (`10` trials)**: `first_action p50=0.7 ms | p95=1.0 ms`
+- **Live Cold Turn**:
+  - `capture=5.6ms | reqBuild=0.0ms | ttft=926ms | first_action=1082ms | safety=0.1ms | dispatch=0.0ms | settle=51.7ms | total=1172.9ms`
+  - `tokens`: `in=1334 cached=0 (0%) out=5`
+- **Live Warm Trials (`10/10 ok`)**:
+  - `ttft`: `p50=877 ms | p95=1240 ms | min=711 | max=1317` (`-27%` p50, `-56%` p95 vs P0)
+  - `first_action`: `p50=991 ms | p95=1354 ms | min=791 | max=1401` (`-36%` p50, `-57%` p95 vs P0)
+  - `total_step`: `p50=1070 ms | p95=1432 ms | min=869 | max=1478` (`-34%` p50, `-55%` p95 vs P0)
+  - `stages p50`: `cap=2.4ms | diff=0.00ms | enc=0.0ms | build=0.0ms | safety=0.21ms | disp=0.0ms | settle=52.4ms`
+  - `tokens mean`: `in=1330 cached=1050 (79%) out=5` (`-36%` prompt tokens vs P0)
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=706ms | first=792ms | settle=53ms | total=872ms | in=1382 cached=128 (9%) out=5`
+  - `step 2`: `ttft=1087ms | first=1383ms | settle=53ms | total=1461ms | in=1401 cached=128 (9%) out=5`
+  - `step 3`: `ttft=1002ms | first=1334ms | settle=53ms | total=1416ms | in=1414 cached=128 (9%) out=5`
+  - `step 4`: `ttft=806ms | first=1201ms | settle=0ms | total=1201ms | in=1427 cached=128 (9%) out=32`
+- **Next Target Bottlenecks (for P2 & P3)**:
+  1. Multi-turn KV-cache is still stateless (`9%` hit on steps 2–4) → addressed in **P2** (`AppendOnlyTurn`).
+  2. Multi-step `invalidateCachedFrame()` barrier adds ~`201.5 ms` fallback capture penalty between steps → addressed in **P3** (20 fps raw ring + lazy JPEG + `waitForSettledFrame`).

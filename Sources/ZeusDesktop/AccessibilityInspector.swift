@@ -367,7 +367,7 @@ public enum AccessibilityInspector {
                frame.width >= 4, frame.height >= 4 {
                 let title = copyString(current, attribute: "AXTitle") ?? ""
                 let label = copyString(current, attribute: "AXDescription") ?? ""
-                let value = copyString(current, attribute: "AXValue") ?? ""
+                let value = copyValueState(current, role: role)
 
                 if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || role == "AXSecureTextField" {
                     let cx = Double(frame.midX)
@@ -424,6 +424,29 @@ public enum AccessibilityInspector {
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success else { return nil }
         return value as? String
+    }
+
+    private static func copyValueState(_ element: AXUIElement, role: String) -> String {
+        guard role != "AXSecureTextField" else { return "" }
+        var rawValue: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &rawValue) == .success, let rawValue {
+            if let str = rawValue as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return String(trimmed.prefix(40))
+                }
+            } else if let num = rawValue as? NSNumber,
+                      role == "AXCheckBox" || role == "AXSwitch" || role == "AXRadioButton" {
+                return num.intValue != 0 ? "checked" : "unchecked"
+            }
+        }
+        var selectedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXSelected" as CFString, &selectedRef) == .success,
+           let num = selectedRef as? NSNumber,
+           num.intValue != 0 {
+            return "selected"
+        }
+        return ""
     }
 
     private static func copyFrame(_ element: AXUIElement) -> CGRect? {

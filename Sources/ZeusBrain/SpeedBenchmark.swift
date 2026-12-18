@@ -11,7 +11,7 @@ public struct SpeedBenchmarkOptions: Sendable {
     public var model: String?
     public var coordinateGridOverride: Bool?
     public var useStreamCapture: Bool = true
-    public var captureDimension: Int = 1920
+    public var captureDimension: Int = 1280
 
     public init(
         live: Bool = false,
@@ -21,7 +21,7 @@ public struct SpeedBenchmarkOptions: Sendable {
         model: String? = nil,
         coordinateGridOverride: Bool? = nil,
         useStreamCapture: Bool = true,
-        captureDimension: Int = 1920
+        captureDimension: Int = 1280
     ) {
         self.live = live
         self.trials = max(1, min(50, trials))
@@ -234,7 +234,8 @@ public enum SpeedBenchmark {
                 }
                 coldTrace = await coldSession.lastTranscript?.latencyTraces.first
 
-                // Warm trials reuse one planner instance across N sequential 1-step runs.
+                // Prewarm persistent HTTP/2 transport before warm trials (cold trial stayed genuinely cold).
+                await WarmHTTPTransport.prewarm(baseURL: config.resolvedBaseURL())
                 let warmClient = ProviderFactory.makeClient(config: config)
                 var warmTraces: [LatencyTrace] = []
                 var warmErrors: [String] = []
