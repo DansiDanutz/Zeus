@@ -55,7 +55,7 @@ flowchart LR
 
 ### 1. Download Release or Build & Run Tests
 
-Install the prebuilt signed Apple Silicon release (`Developer ID Application` signed; strip quarantine if downloaded from GitHub if prompted) or build from source:
+Install the prebuilt Developer ID signed & Apple Notarized Apple Silicon release (`spctl` Gatekeeper verified) or build from source:
 
 ```sh
 swift test --enable-swift-testing --disable-xctest
@@ -72,14 +72,16 @@ swift test --enable-swift-testing --disable-xctest
 
 > Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`) and move `build/Zeus.app` to `/Applications/Zeus.app` if `/Volumes/XS1000/Applications` is not mounted.
 
-### 2. Build & Install Signed `Zeus.app`
+### 2. Build, Notarize & Install Signed `Zeus.app`
 
 ```sh
 ./scripts/build-app.sh
+# Or build + Apple notarize + staple (requires ZEUS_NOTARY_PROFILE or ~/.appstoreconnect/semeos-signing/notary.env):
+./scripts/build-app.sh --notarize   # or: make notarize
 open /Volumes/XS1000/Applications/Zeus.app
 ```
 
-> Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID signed (not notarized); `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
+> Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID Application signed, Apple Notarized, and stapled (`xcrun stapler validate Zeus.app` and `spctl -a -vvv -t exec Zeus.app` pass out of the box). `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
 
 ### 3. Attach Zeus via 15-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 

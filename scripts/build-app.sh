@@ -7,10 +7,12 @@ APP_BUNDLE="$BUILD_DIR/Zeus.app"
 INSTALL_ROOT="/Volumes/XS1000/Applications"
 INSTALL_APP="$INSTALL_ROOT/Zeus.app"
 NO_INSTALL=0
+NOTARIZE=0
 
 for arg in "$@"; do
   case "$arg" in
     --no-install) NO_INSTALL=1 ;;
+    --notarize) NOTARIZE=1 ;;
   esac
 done
 
@@ -125,6 +127,82 @@ fi
 
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
+if [[ "$NOTARIZE" -eq 1 ]]; then
+  if [[ "$SIGN_IDENTITY" != "Developer ID Application:"* ]]; then
+    echo "Notarization requires a Developer ID Application signing identity (found: $SIGN_IDENTITY)" >&2
+    exit 1
+  fi
+
+  NOTARY_ZIP="$BUILD_DIR/.Zeus-notarize-$$.zip"
+  trap 'rm -f "$NOTARY_ZIP"' EXIT
+  rm -f "$NOTARY_ZIP"
+  echo "==> Archiving bundle for Apple notarization..."
+  ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
+
+  SUBMIT_JSON=""
+  if [[ -n "${ZEUS_NOTARY_PROFILE:-}" ]]; then
+    echo "==> Submitting to Apple notary service via keychain profile..."
+    SUBMIT_JSON="$(xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$ZEUS_NOTARY_PROFILE" --wait --output-format json)"
+    SUBMISSION_ARGS=(--keychain-profile "$ZEUS_NOTARY_PROFILE")
+  else
+    NOTARY_ENV="${ZEUS_NOTARY_ENV:-$HOME/.appstoreconnect/semeos-signing/notary.env}"
+    if [[ ! -f "$NOTARY_ENV" ]]; then
+      echo "Missing notarization env file at $NOTARY_ENV (set ZEUS_NOTARY_PROFILE or ZEUS_NOTARY_ENV)" >&2
+      exit 1
+    fi
+    NOTARY_ENV_DIR="$(cd "$(dirname "$NOTARY_ENV")" && pwd)"
+    # Load credentials in a subshell so unset local vars stay scoped cleanly
+    NOTARY_EXPORTS="$(
+      set -a
+      source "$NOTARY_ENV"
+      RAW_KEY="${NOTARY_KEY_PATH:-${key:-}}"
+      RAW_KEY_ID="${NOTARY_KEY_ID:-${key_id:-}}"
+      RAW_ISSUER="${NOTARY_ISSUER_ID:-${issuer:-}}"
+      if [[ -z "$RAW_KEY" || -z "$RAW_KEY_ID" || -z "$RAW_ISSUER" ]]; then
+        echo "Incomplete credentials in $NOTARY_ENV" >&2
+        exit 1
+      fi
+      if [[ "$RAW_KEY" != /* ]]; then
+        RAW_KEY="$NOTARY_ENV_DIR/$RAW_KEY"
+      fi
+      printf 'NOTARY_KEY_ABS=%q\nNOTARY_KEY_ID=%q\nNOTARY_ISSUER=%q\n' "$RAW_KEY" "$RAW_KEY_ID" "$RAW_ISSUER"
+    )"
+    eval "$NOTARY_EXPORTS"
+    if [[ ! -f "$NOTARY_KEY_ABS" ]]; then
+      echo "Notary API private key not found: $NOTARY_KEY_ABS" >&2
+      exit 1
+    fi
+    echo "==> Submitting to Apple notary service..."
+    SUBMIT_JSON="$(xcrun notarytool submit "$NOTARY_ZIP" --key "$NOTARY_KEY_ABS" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --output-format json)"
+    SUBMISSION_ARGS=(--key "$NOTARY_KEY_ABS" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+  fi
+
+  rm -f "$NOTARY_ZIP"
+  trap - EXIT
+
+  NOTARY_PARSE="$(printf '%s' "$SUBMIT_JSON" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d.get("status", ""))
+print(d.get("id", ""))
+')"
+  NOTARY_STATUS="$(printf '%s\n' "$NOTARY_PARSE" | sed -n '1p')"
+  NOTARY_ID="$(printf '%s\n' "$NOTARY_PARSE" | sed -n '2p')"
+  echo "Notary submission ${NOTARY_ID}: ${NOTARY_STATUS}"
+  if [[ "$NOTARY_STATUS" != "Accepted" ]]; then
+    if [[ -n "$NOTARY_ID" ]]; then
+      xcrun notarytool log "$NOTARY_ID" "${SUBMISSION_ARGS[@]}" >&2 || true
+    fi
+    exit 1
+  fi
+
+  echo "==> Stapling and verifying Gatekeeper status..."
+  xcrun stapler staple "$APP_BUNDLE"
+  xcrun stapler validate "$APP_BUNDLE"
+  codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+  spctl -a -vvv -t exec "$APP_BUNDLE"
+fi
+
 if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   if command -v danslab-workflow >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/danslab-workflow" ]]; then
     WORKFLOW_BIN="$(command -v danslab-workflow || echo "$HOME/.local/bin/danslab-workflow")"
@@ -152,6 +230,10 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   mkdir -p "$HOME/Applications"
   ln -sfn "$INSTALL_APP" "$HOME/Applications/Zeus.app"
   touch "$INSTALL_APP"
+  if [[ "$NOTARIZE" -eq 1 ]]; then
+    xcrun stapler validate "$INSTALL_APP"
+    spctl -a -vvv -t exec "$INSTALL_APP"
+  fi
   echo "Installed verified bundle at $INSTALL_APP"
 else
   echo "Built verified bundle at $APP_BUNDLE"

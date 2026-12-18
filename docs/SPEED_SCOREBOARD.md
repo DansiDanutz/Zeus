@@ -438,3 +438,8 @@ Measured against signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0
 - **Signed In-App Smoke & Voice E2E Checks (`ZERO_ORPHANS`)**:
   - `Zeus --smoke-test`: `"ok" : true`, `"version" : "2.0.0"`, `"useOpenAIResponsesAPI" : true`, `"enableLocalROIGrounder" : false`, `"enableVisualActionVerifier" : true`.
   - `Zeus --voice-e2e-test`: **`"ok" : true`**, `"speechBackendUsed" : "whisper-server-primed"`, `"appleSpeechAuthorized" : false` (`"appleSpeechStatus" : "notDetermined"`), `"whisperModeMs" : 122.5` (`"Switch to Guide Mode"`), `"whisperCmdMs" : 122.5` (`"Preview the target area"`), `"partialCheckOK" : true`, `"modeSwitchOK" : true`, `"sessionCompletedOK" : true`, `"visualOutputOK" : true`, `"annotationsCount" : 1`, `"conversationTurns" : 2`, `"stepLogsCount" : 6`.
+- **Apple Notarization & Gatekeeper Release Verification (`./scripts/build-app.sh --notarize`)**:
+  - Submission `10729467-6a8a-4193-b83f-5fb64bf195ea`: **`Accepted`**.
+  - `xcrun stapler validate` (`build/Zeus.app`, `/Volumes/XS1000/Applications/Zeus.app`, and unzipped `Zeus-2.0.0-macos-arm64.zip`): `The validate action worked!`.
+  - `spctl -a -vvv -t exec`: `accepted` (`source=Notarized Developer ID`, `origin=Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
+  - Release `v2.0.0` `Zeus-2.0.0-macos-arm64.zip` SHA-256: `0b16b99777cc08a7b7ccdc83ec64deb7c2aca98b3a2a7dfd68243c7f2a55e5d2`.
