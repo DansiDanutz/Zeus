@@ -1,0 +1,1075 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import ZeusCore
+import ZeusDesktop
+
+public struct EvalOptions: Sendable, Equatable {
+    public var live: Bool
+    public var provider: ProviderKind?
+    public var model: String?
+    public var json: Bool
+
+    public init(
+        live: Bool = false,
+        provider: ProviderKind? = nil,
+        model: String? = nil,
+        json: Bool = false
+    ) {
+        self.live = live
+        self.provider = provider
+        self.model = model
+        self.json = json
+    }
+
+    public static func parse(_ args: [String]) -> EvalOptions {
+        var options = EvalOptions()
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "--live":
+                options.live = true
+            case "--json":
+                options.json = true
+            case "--provider":
+                if idx + 1 < args.count {
+                    options.provider = ProviderKind(rawValue: args[idx + 1].lowercased())
+                    idx += 1
+                }
+            case "--model":
+                if idx + 1 < args.count {
+                    options.model = args[idx + 1]
+                    idx += 1
+                }
+            default:
+                break
+            }
+            idx += 1
+        }
+        return options
+    }
+}
+
+public struct EvalCaseResult: Codable, Sendable, Equatable {
+    public let name: String
+    public let passed: Bool
+    public let durationMs: Double
+    public let details: String
+    public let metrics: [String: Double]
+
+    public init(
+        name: String,
+        passed: Bool,
+        durationMs: Double,
+        details: String,
+        metrics: [String: Double] = [:]
+    ) {
+        self.name = name
+        self.passed = passed
+        self.durationMs = durationMs
+        self.details = details
+        self.metrics = metrics
+    }
+}
+
+public struct EvalReport: Codable, Sendable, Equatable {
+    public let version: String
+    public let timestampISO8601: String
+    public let live: Bool
+    public let provider: String
+    public let model: String
+    public let passed: Bool
+    public let cases: [EvalCaseResult]
+
+    public init(
+        version: String = zeusVersion,
+        timestampISO8601: String = ISO8601DateFormatter().string(from: Date()),
+        live: Bool,
+        provider: String,
+        model: String,
+        passed: Bool,
+        cases: [EvalCaseResult]
+    ) {
+        self.version = version
+        self.timestampISO8601 = timestampISO8601
+        self.live = live
+        self.provider = provider
+        self.model = model
+        self.passed = passed
+        self.cases = cases
+    }
+}
+
+public struct BenchmarkChartFixture: @unchecked Sendable {
+    public let image: CGImage
+    public let width: Int
+    public let height: Int
+    /// Ground-truth highest peak upper-wick tip in 0..1000 top-down screen space.
+    public let peakNormX: Double
+    public let peakNormY: Double
+    /// Ground-truth deepest trough lower-wick tip in 0..1000 top-down screen space.
+    public let troughNormX: Double
+    public let troughNormY: Double
+    public let peakPrice: String
+    public let troughPrice: String
+
+    public init(
+        image: CGImage,
+        width: Int,
+        height: Int,
+        peakNormX: Double,
+        peakNormY: Double,
+        troughNormX: Double,
+        troughNormY: Double,
+        peakPrice: String,
+        troughPrice: String
+    ) {
+        self.image = image
+        self.width = width
+        self.height = height
+        self.peakNormX = peakNormX
+        self.peakNormY = peakNormY
+        self.troughNormX = troughNormX
+        self.troughNormY = troughNormY
+        self.peakPrice = peakPrice
+        self.troughPrice = troughPrice
+    }
+}
+
+/// Deterministic Skydive-parity eval suite covering steering cancellation latency, 0-VLM semantic/anchor
+/// fast-paths, safety/stability gates, and live chart peak/trough precision grounding.
+public enum SkydiveEvalHarness {
+    public static let chartToleranceGridUnits: Double = 55.0
+
+    public static func run(args: [String]) async -> (exitCode: Int32, output: String) {
+        let options = EvalOptions.parse(args)
+        var config = ConfigStore().load()
+        if let provider = options.provider {
+            config.provider = provider
+            config.model = provider.defaultModel
+            // Keep explicit per-provider evals deterministic rather than masking failures via fallback.
+            config.autoFallbackEnabled = false
+        }
+        if let model = options.model {
+            config.model = model
+        }
+        config.showVLMCoordinateGrid = true
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-eval-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var cases: [EvalCaseResult] = []
+        cases.append(await runSteeringCancelEval(baseConfig: config, tempDir: tempDir))
+        cases.append(await runSemanticAXEval(baseConfig: config, tempDir: tempDir))
+        cases.append(await runVerifiedAnchorEval(baseConfig: config, tempDir: tempDir))
+        cases.append(await runSafetyGuardsEval(baseConfig: config, tempDir: tempDir))
+
+        if options.live {
+            cases.append(await runLiveChartPeakTroughEval(config: config, tempDir: tempDir))
+        }
+
+        let allPassed = cases.allSatisfy(\.passed)
+        let report = EvalReport(
+            live: options.live,
+            provider: config.provider.rawValue,
+            model: config.model,
+            passed: allPassed,
+            cases: cases
+        )
+
+        let output: String
+        if options.json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = (try? encoder.encode(report)) ?? Data("{}".utf8)
+            output = String(data: data, encoding: .utf8) ?? "{}"
+        } else {
+            output = formatReport(report)
+        }
+        return (allPassed ? 0 : 1, output)
+    }
+
+    // MARK: - Deterministic Candlestick Chart Fixture
+
+    /// Renders a dark trading chart fixture with crisp candles, axes, price labels, and unambiguous
+    /// peak upper-wick tip `(340, 185)` and trough lower-wick tip `(720, 775)` in `0..1000` space.
+    public static func renderBenchmarkCandlestickChart(width: Int = 1280, height: Int = 720) -> BenchmarkChartFixture {
+        let peakNormX = 340.0
+        let peakNormY = 185.0
+        let troughNormX = 720.0
+        let troughNormY = 775.0
+        let peakPrice = "$3,642.50"
+        let troughPrice = "$3,218.00"
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            fatalError("Failed to allocate CGContext for benchmark candlestick chart")
+        }
+
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+
+        func pt(normX: Double, normY: Double) -> CGPoint {
+            CGPoint(x: w * CGFloat(normX / 1000.0), y: h * CGFloat(1.0 - normY / 1000.0))
+        }
+
+        // Background
+        ctx.setFillColor(CGColor(red: 0.055, green: 0.071, blue: 0.094, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Top toolbar & plot frame
+        ctx.setFillColor(CGColor(red: 0.082, green: 0.102, blue: 0.133, alpha: 1.0))
+        let topBarBottom = pt(normX: 0, normY: 75).y
+        ctx.fill(CGRect(x: 0, y: topBarBottom, width: w, height: h - topBarBottom))
+
+        let plotLeft = pt(normX: 55, normY: 0).x
+        let plotRight = pt(normX: 890, normY: 0).x
+        let plotTop = pt(normX: 0, normY: 95).y
+        let plotBottom = pt(normX: 0, normY: 825).y
+
+        // Horizontal price gridlines (keep normY cleanly spaced outside candles)
+        let priceLevels: [(normY: Double, label: String)] = [
+            (160, "$3,660"),
+            (295, "$3,560"),
+            (430, "$3,460"),
+            (565, "$3,360"),
+            (700, "$3,260"),
+            (810, "$3,180"),
+        ]
+        ctx.setLineWidth(1.0)
+        for level in priceLevels {
+            let y = pt(normX: 0, normY: level.normY).y
+            ctx.setStrokeColor(CGColor(red: 0.16, green: 0.20, blue: 0.26, alpha: 0.75))
+            ctx.move(to: CGPoint(x: plotLeft, y: y))
+            ctx.addLine(to: CGPoint(x: plotRight, y: y))
+            ctx.strokePath()
+            drawText(
+                level.label,
+                at: CGPoint(x: plotRight + 10, y: y - 5),
+                size: 13,
+                color: CGColor(red: 0.65, green: 0.71, blue: 0.80, alpha: 1.0),
+                in: ctx
+            )
+        }
+
+        // Vertical time gridlines + axis border
+        let timeTicks: [(normX: Double, label: String)] = [
+            (120, "08:00"), (260, "10:00"), (400, "12:00"),
+            (540, "14:00"), (680, "16:00"), (820, "18:00"),
+        ]
+        for tick in timeTicks {
+            let x = pt(normX: tick.normX, normY: 0).x
+            ctx.setStrokeColor(CGColor(red: 0.14, green: 0.18, blue: 0.24, alpha: 0.65))
+            ctx.move(to: CGPoint(x: x, y: plotBottom))
+            ctx.addLine(to: CGPoint(x: x, y: plotTop))
+            ctx.strokePath()
+            drawText(
+                tick.label,
+                at: CGPoint(x: x - 18, y: pt(normX: 0, normY: 945).y),
+                size: 13,
+                color: CGColor(red: 0.65, green: 0.71, blue: 0.80, alpha: 1.0),
+                in: ctx
+            )
+        }
+
+        ctx.setStrokeColor(CGColor(red: 0.24, green: 0.29, blue: 0.37, alpha: 1.0))
+        ctx.setLineWidth(1.5)
+        ctx.stroke(CGRect(x: plotLeft, y: plotBottom, width: plotRight - plotLeft, height: plotTop - plotBottom))
+
+        drawText(
+            "ETHUSDT  15m  Binance   O 3,412.00  H 3,642.50  L 3,218.00  C 3,489.20  +2.26%",
+            at: CGPoint(x: plotLeft, y: h - 34),
+            size: 16,
+            color: CGColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0),
+            in: ctx
+        )
+
+        struct CandleSpec {
+            let normX: Double
+            let highY: Double
+            let openY: Double
+            let closeY: Double
+            let lowY: Double
+            let bullish: Bool
+        }
+
+        // 30 candles across normX = 85..865. Only x=340 reaches y=185 (top) and x=720 reaches y=775 (bottom).
+        let candles: [CandleSpec] = [
+            CandleSpec(normX: 90, highY: 455, openY: 520, closeY: 480, lowY: 550, bullish: true),
+            CandleSpec(normX: 115, highY: 420, openY: 480, closeY: 445, lowY: 505, bullish: true),
+            CandleSpec(normX: 140, highY: 410, openY: 445, closeY: 470, lowY: 510, bullish: false),
+            CandleSpec(normX: 165, highY: 425, openY: 470, closeY: 440, lowY: 495, bullish: true),
+            CandleSpec(normX: 190, highY: 385, openY: 440, closeY: 405, lowY: 460, bullish: true),
+            CandleSpec(normX: 215, highY: 365, openY: 405, closeY: 385, lowY: 430, bullish: true),
+            CandleSpec(normX: 240, highY: 375, openY: 385, closeY: 415, lowY: 445, bullish: false),
+            CandleSpec(normX: 265, highY: 350, openY: 415, closeY: 370, lowY: 435, bullish: true),
+            CandleSpec(normX: 290, highY: 310, openY: 370, closeY: 330, lowY: 390, bullish: true),
+            CandleSpec(normX: 315, highY: 270, openY: 330, closeY: 295, lowY: 355, bullish: true),
+            // PEAK CANDLE: upper wick tip sits at exact (340, 185)
+            CandleSpec(normX: peakNormX, highY: peakNormY, openY: 295, closeY: 235, lowY: 325, bullish: true),
+            CandleSpec(normX: 365, highY: 255, openY: 235, closeY: 305, lowY: 340, bullish: false),
+            CandleSpec(normX: 390, highY: 290, openY: 305, closeY: 350, lowY: 385, bullish: false),
+            CandleSpec(normX: 415, highY: 330, openY: 350, closeY: 390, lowY: 425, bullish: false),
+            CandleSpec(normX: 440, highY: 355, openY: 390, closeY: 370, lowY: 415, bullish: true),
+            CandleSpec(normX: 465, highY: 360, openY: 370, closeY: 420, lowY: 455, bullish: false),
+            CandleSpec(normX: 490, highY: 405, openY: 420, closeY: 465, lowY: 495, bullish: false),
+            CandleSpec(normX: 515, highY: 445, openY: 465, closeY: 505, lowY: 540, bullish: false),
+            CandleSpec(normX: 540, highY: 475, openY: 505, closeY: 485, lowY: 530, bullish: true),
+            CandleSpec(normX: 565, highY: 480, openY: 485, closeY: 535, lowY: 570, bullish: false),
+            CandleSpec(normX: 590, highY: 515, openY: 535, closeY: 565, lowY: 600, bullish: false),
+            CandleSpec(normX: 615, highY: 545, openY: 565, closeY: 600, lowY: 630, bullish: false),
+            CandleSpec(normX: 645, highY: 575, openY: 600, closeY: 630, lowY: 655, bullish: false),
+            CandleSpec(normX: 670, highY: 595, openY: 630, closeY: 610, lowY: 650, bullish: true),
+            CandleSpec(normX: 695, highY: 605, openY: 610, closeY: 655, lowY: 695, bullish: false),
+            // TROUGH CANDLE: lower wick tip sits at exact (720, 775)
+            CandleSpec(normX: troughNormX, highY: 625, openY: 655, closeY: 710, lowY: troughNormY, bullish: false),
+            CandleSpec(normX: 745, highY: 615, openY: 705, closeY: 645, lowY: 725, bullish: true),
+            CandleSpec(normX: 775, highY: 565, openY: 645, closeY: 595, lowY: 660, bullish: true),
+            CandleSpec(normX: 805, highY: 515, openY: 595, closeY: 545, lowY: 615, bullish: true),
+            CandleSpec(normX: 835, highY: 475, openY: 545, closeY: 505, lowY: 565, bullish: true),
+        ]
+
+        let bullColor = CGColor(red: 0.13, green: 0.80, blue: 0.54, alpha: 1.0)
+        let bearColor = CGColor(red: 0.94, green: 0.30, blue: 0.35, alpha: 1.0)
+        let bodyWidth = w * 0.015
+
+        for candle in candles {
+            let color = candle.bullish ? bullColor : bearColor
+            let x = pt(normX: candle.normX, normY: 0).x
+            let yHigh = pt(normX: candle.normX, normY: candle.highY).y
+            let yLow = pt(normX: candle.normX, normY: candle.lowY).y
+            let yOpen = pt(normX: candle.normX, normY: candle.openY).y
+            let yClose = pt(normX: candle.normX, normY: candle.closeY).y
+
+            // Wick
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(candle.normX == peakNormX || candle.normX == troughNormX ? 2.8 : 2.0)
+            ctx.move(to: CGPoint(x: x, y: yLow))
+            ctx.addLine(to: CGPoint(x: x, y: yHigh))
+            ctx.strokePath()
+
+            // Body
+            let bodyBottom = min(yOpen, yClose)
+            let bodyHeight = max(3.0, abs(yOpen - yClose))
+            ctx.setFillColor(color)
+            ctx.fill(CGRect(x: x - bodyWidth / 2.0, y: bodyBottom, width: bodyWidth, height: bodyHeight))
+
+            // Volume bar in lower strip (normY 845..900)
+            let spanNorm = abs(candle.highY - candle.lowY)
+            let volNormHeight = min(58.0, max(16.0, spanNorm * 0.35))
+            let volBaseY = pt(normX: 0, normY: 905).y
+            let volTopY = pt(normX: 0, normY: 905 - volNormHeight).y
+            ctx.setFillColor(
+                candle.bullish
+                    ? CGColor(red: 0.13, green: 0.80, blue: 0.54, alpha: 0.35)
+                    : CGColor(red: 0.94, green: 0.30, blue: 0.35, alpha: 0.35)
+            )
+            ctx.fill(CGRect(x: x - bodyWidth / 2.0, y: volBaseY, width: bodyWidth, height: volTopY - volBaseY))
+        }
+
+        // Subtle high/low price tags near wicks
+        let peakPt = pt(normX: peakNormX, normY: peakNormY)
+        drawText(
+            peakPrice,
+            at: CGPoint(x: peakPt.x + 10, y: peakPt.y - 4),
+            size: 13,
+            color: CGColor(red: 0.42, green: 0.96, blue: 0.72, alpha: 1.0),
+            in: ctx
+        )
+        let troughPt = pt(normX: troughNormX, normY: troughNormY)
+        drawText(
+            troughPrice,
+            at: CGPoint(x: troughPt.x + 10, y: troughPt.y - 4),
+            size: 13,
+            color: CGColor(red: 0.98, green: 0.52, blue: 0.56, alpha: 1.0),
+            in: ctx
+        )
+
+        guard let cgImage = ctx.makeImage() else {
+            fatalError("Failed to render benchmark candlestick chart image")
+        }
+        return BenchmarkChartFixture(
+            image: cgImage,
+            width: width,
+            height: height,
+            peakNormX: peakNormX,
+            peakNormY: peakNormY,
+            troughNormX: troughNormX,
+            troughNormY: troughNormY,
+            peakPrice: peakPrice,
+            troughPrice: troughPrice
+        )
+    }
+
+    // MARK: - Offline Evals
+
+    private static func runSteeringCancelEval(baseConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
+        let frame = makeFixtureFrame(fixture: fixture)
+        let planner = EvalSteeringPlanner()
+        let driver = DryRunInputDriver()
+
+        var cfg = baseConfig
+        cfg.provider = .demo
+        cfg.model = "mock-eval"
+        cfg.interactionMode = .act
+        cfg.reviewMode = .never
+        cfg.fastCommandRoutingEnabled = false
+        cfg.selfLearningEnabled = false
+        cfg.useStreamingCommands = true
+        cfg.maxSteps = 4
+
+        let session = AgentSession(
+            goal: "Wait slowly then click",
+            config: cfg,
+            planner: planner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-steer.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("steer-sessions"),
+            closeButtonInspector: { _ in nil }
+        )
+
+        let runTask = Task { await session.run(autoDenyConfirmations: true) }
+        await planner.waitUntilTurn1Started()
+
+        let steerStart = ContinuousClock.now
+        await session.steer("Click top-left instead")
+        let result = await runTask.value
+        let cancelLatencyMs = await planner.cancelDelayMsSince(steerStart) ?? steerStart.elapsedMilliseconds
+        let calls = await planner.callCount
+        let ops = await driver.recordedOperations
+
+        let succeeded: Bool
+        if case .success = result { succeeded = true } else { succeeded = false }
+        let passed = succeeded && calls == 2 && cancelLatencyMs < 120.0 && ops.contains { $0.contains("click(") }
+        let cancelStr = String(format: "%.2f", cancelLatencyMs)
+        return EvalCaseResult(
+            name: "steering_cancel_latency",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "cancel_to_reobserve=\(cancelStr)ms calls=\(calls) ops=\(ops.count) ok=\(succeeded)",
+            metrics: [
+                "cancel_to_reobserve_ms": cancelLatencyMs,
+                "planner_calls": Double(calls),
+            ]
+        )
+    }
+
+    private static func runSemanticAXEval(baseConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let frame = makeFixtureFrame(width: 1000, height: 1000)
+        let planner = EvalFailIfCalledPlanner()
+        let driver = DryRunInputDriver()
+
+        let elements = [
+            UIElementSummary(
+                elementID: 1, role: "AXButton", title: "Export", label: "Export",
+                frameX: 180, frameY: 380, frameWidth: 80, frameHeight: 40,
+                normalizedCenterX: 220, normalizedCenterY: 400
+            ),
+            UIElementSummary(
+                elementID: 2, role: "AXButton", title: "Export", label: "Export",
+                frameX: 580, frameY: 380, frameWidth: 80, frameHeight: 40,
+                normalizedCenterX: 620, normalizedCenterY: 400
+            ),
+        ]
+
+        var cfg = baseConfig
+        cfg.provider = .demo
+        cfg.interactionMode = .act
+        cfg.reviewMode = .never
+        cfg.fastCommandRoutingEnabled = true
+        cfg.selfLearningEnabled = false
+        cfg.maxSteps = 2
+
+        let session = AgentSession(
+            goal: "click the second Export button",
+            config: cfg,
+            planner: planner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-ax.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: elements) },
+            sessionsDirectory: tempDir.appendingPathComponent("ax-sessions"),
+            closeButtonInspector: { _ in nil }
+        )
+        let result = await session.run(autoDenyConfirmations: true)
+        let calls = await planner.callCount
+        let ops = await driver.recordedOperations
+        let succeeded: Bool
+        if case .success = result { succeeded = true } else { succeeded = false }
+        let passed = succeeded && calls == 0 && ops.contains { $0.contains("click(620, 400") }
+        return EvalCaseResult(
+            name: "semantic_ax_zero_vlm",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "planner_calls=\(calls) ops=\(ops.joined(separator: ","))",
+            metrics: [
+                "planner_calls": Double(calls),
+                "duration_ms": start.elapsedMilliseconds,
+            ]
+        )
+    }
+
+    private static func runVerifiedAnchorEval(baseConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let frame = makeFixtureFrame(width: 1000, height: 1000)
+        let planner = EvalFailIfCalledPlanner()
+        let driver = DryRunInputDriver()
+        let store = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("anchor-memory.json"))
+        store.recordUIAnchor(
+            appBundleID: "com.example.App",
+            label: "Publish",
+            normalizedX: 760,
+            normalizedY: 140,
+            strategy: "ax",
+            succeeded: true
+        )
+        store.recordUIAnchor(
+            appBundleID: "com.example.App",
+            label: "Publish",
+            normalizedX: 760,
+            normalizedY: 140,
+            strategy: "ax",
+            succeeded: true
+        )
+
+        let windowCtx = WindowContextSnapshot(frontmostAppName: "Publisher", frontmostBundleID: "com.example.App")
+        let elements = [
+            UIElementSummary(
+                elementID: 1, role: "AXButton", title: "Publish Preview", label: "Publish Preview",
+                frameX: 200, frameY: 120, frameWidth: 80, frameHeight: 40,
+                normalizedCenterX: 240, normalizedCenterY: 140
+            ),
+            UIElementSummary(
+                elementID: 2, role: "AXButton", title: "Publish Draft Changes", label: "Publish Draft Changes",
+                frameX: 720, frameY: 120, frameWidth: 80, frameHeight: 40,
+                normalizedCenterX: 760, normalizedCenterY: 140
+            ),
+        ]
+
+        var cfg = baseConfig
+        cfg.provider = .demo
+        cfg.interactionMode = .act
+        cfg.reviewMode = .never
+        cfg.fastCommandRoutingEnabled = true
+        cfg.selfLearningEnabled = true
+        cfg.maxSteps = 2
+
+        let session = AgentSession(
+            goal: "click Publish",
+            config: cfg,
+            planner: planner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-anchor.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: windowCtx, elements: elements) },
+            sessionsDirectory: tempDir.appendingPathComponent("anchor-sessions"),
+            learningStore: store,
+            closeButtonInspector: { _ in nil }
+        )
+        let result = await session.run(autoDenyConfirmations: true)
+        let calls = await planner.callCount
+        let ops = await driver.recordedOperations
+        let succeeded: Bool
+        if case .success = result { succeeded = true } else { succeeded = false }
+        let passed = succeeded && calls == 0 && ops.contains { $0.contains("click(760, 140") }
+        return EvalCaseResult(
+            name: "verified_anchor_zero_vlm",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "planner_calls=\(calls) ops=\(ops.joined(separator: ","))",
+            metrics: [
+                "planner_calls": Double(calls),
+                "duration_ms": start.elapsedMilliseconds,
+            ]
+        )
+    }
+
+    private static func runSafetyGuardsEval(baseConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let frame = makeFixtureFrame(width: 1000, height: 1000)
+
+        var safeCfg = baseConfig
+        safeCfg.provider = .demo
+        safeCfg.interactionMode = .act
+        safeCfg.reviewMode = .safe
+        safeCfg.fastCommandRoutingEnabled = false
+        safeCfg.selfLearningEnabled = false
+        safeCfg.maxSteps = 6
+
+        // 1. Window close button requires confirmation and blocks when denied.
+        let closeDriver = DryRunInputDriver()
+        let closePlanner = EvalScriptedPlanner(turns: [[
+            .click(target: .point(PointSpec(x: 20, y: 40, unit: .grid1000)), button: .left, clicks: 1),
+        ]])
+        let closeSession = AgentSession(
+            goal: "Click red button",
+            config: safeCfg,
+            planner: closePlanner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: closeDriver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-close.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("close-sessions"),
+            closeButtonInspector: { _ in "AXCloseButton" }
+        )
+        let closeRes = await closeSession.run(autoDenyConfirmations: true)
+        let closeBlocked: Bool
+        if case .failure = closeRes { closeBlocked = true } else { closeBlocked = false }
+        let closeNoClick = await closeDriver.recordedOperations.isEmpty
+
+        // 2. 3 consecutive all-refused turns auto-stop cleanly.
+        var guideCfg = safeCfg
+        guideCfg.interactionMode = .guide
+        let repeatedClick = DesktopAction.click(
+            target: .point(PointSpec(x: 100, y: 100, unit: .grid1000)),
+            button: .left,
+            clicks: 1
+        )
+        let refusePlanner = EvalScriptedPlanner(turns: Array(repeating: [repeatedClick], count: 6))
+        let refuseSession = AgentSession(
+            goal: "Stuck loop test",
+            config: guideCfg,
+            planner: refusePlanner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-refuse.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("refuse-sessions"),
+            closeButtonInspector: { _ in nil }
+        )
+        let refuseRes = await refuseSession.run()
+        let refuseCalls = await refusePlanner.callCount
+        let refuseStopped: Bool
+        if case .failure(let err) = refuseRes {
+            refuseStopped = err.localizedDescription.contains("3 consecutive")
+        } else {
+            refuseStopped = false
+        }
+
+        // 3. Mid-batch major layout mutation aborts trailing typeText.
+        var batchCfg = safeCfg
+        batchCfg.reviewMode = .never
+        let batchDriver = DryRunInputDriver()
+        let batchPlanner = EvalScriptedPlanner(turns: [
+            [
+                .click(target: .point(PointSpec(x: 200, y: 200, unit: .grid1000)), button: .left, clicks: 1),
+                .typeText(text: "must-not-run", submit: false),
+            ],
+            [.done(summary: "Re-observed cleanly")],
+        ])
+        let batchSession = AgentSession(
+            goal: "Batch click then type",
+            config: batchCfg,
+            planner: batchPlanner,
+            capturer: EvalMutatingCapturer(frame: frame, driver: batchDriver, delta: 0.28, tileFraction: 0.5),
+            inputDriver: batchDriver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-batch.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("batch-sessions"),
+            closeButtonInspector: { _ in nil }
+        )
+        _ = await batchSession.run()
+        let batchOps = await batchDriver.recordedOperations
+        let batchAbortedType = batchOps.contains { $0.contains("click(") } && !batchOps.contains { $0.contains("must-not-run") }
+
+        let passed = closeBlocked && closeNoClick && refuseStopped && refuseCalls == 3 && batchAbortedType
+        return EvalCaseResult(
+            name: "safety_guards_end_to_end",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "close_blocked=\(closeBlocked) refuse_stop_calls=\(refuseCalls) batch_abort=\(batchAbortedType)",
+            metrics: [
+                "close_blocked": closeBlocked ? 1 : 0,
+                "refuse_stop_calls": Double(refuseCalls),
+                "batch_abort": batchAbortedType ? 1 : 0,
+            ]
+        )
+    }
+
+    // MARK: - Live Chart Grounding Eval
+
+    private static func runLiveChartPeakTroughEval(config liveConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        if liveConfig.provider.requiresAPIKey,
+           !KeychainStore().resolveCredential(for: liveConfig.provider).isPresent {
+            return EvalCaseResult(
+                name: "live_chart_peak_trough",
+                passed: false,
+                durationMs: 0,
+                details: "Missing credential for \(liveConfig.provider.rawValue)"
+            )
+        }
+
+        var cfg = liveConfig
+        cfg.interactionMode = .guide
+        cfg.reviewMode = .safe
+        cfg.maxSteps = 3
+        cfg.fastCommandRoutingEnabled = false
+        cfg.selfLearningEnabled = false
+        cfg.showVLMCoordinateGrid = true
+
+        let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
+        let geom = DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: Double(fixture.width),
+            logicalHeight: Double(fixture.height),
+            pixelWidth: fixture.width,
+            pixelHeight: fixture.height,
+            backingScaleFactor: 1.0,
+            imageWidth: fixture.width,
+            imageHeight: fixture.height
+        )
+        let frame = makeFixtureFrame(fixture: fixture, geometry: geom)
+        let planner = ProviderFactory.makeClient(config: cfg)
+
+        let session = AgentSession(
+            goal: "Point out the top and the button on this chart",
+            config: cfg,
+            planner: planner,
+            capturer: EvalStaticCapturer(frame: frame),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-live-chart.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempDir.appendingPathComponent("live-chart-sessions"),
+            closeButtonInspector: { _ in nil }
+        )
+
+        let collector = Task<[ScreenAnnotation], Never> {
+            var collected: [ScreenAnnotation] = []
+            for await event in session.events {
+                if case .annotated(let annotation) = event {
+                    collected.append(annotation)
+                }
+            }
+            return collected
+        }
+
+        let result = await session.run(autoDenyConfirmations: true)
+        let annotations = await collector.value
+        let trace = await session.lastTranscript?.latencyTraces.first
+        let modelUsed = trace?.modelUsed ?? cfg.model
+
+        let candidates: [(index: Int, normX: Double, normY: Double, label: String)] = annotations.enumerated().map { idx, ann in
+            let targetX = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalX ?? ann.logicalX) : ann.logicalX
+            let targetY = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalY ?? ann.logicalY) : ann.logicalY
+            let normX = ((targetX - geom.logicalOriginX) / max(1.0, geom.logicalWidth)) * 1000.0
+            let normY = ((targetY - geom.logicalOriginY) / max(1.0, geom.logicalHeight)) * 1000.0
+            return (idx, normX, normY, ann.label)
+        }
+
+        if case let .failure(err) = result {
+            return EvalCaseResult(
+                name: "live_chart_peak_trough",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) error=\(err.localizedDescription) annotations=\(candidates.count)"
+            )
+        }
+
+        guard candidates.count >= 2 else {
+            return EvalCaseResult(
+                name: "live_chart_peak_trough",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) expected >=2 annotations, got \(candidates.count)"
+            )
+        }
+
+        var bestPeak = candidates[0]
+        var bestTrough = candidates[1]
+        var bestPeakDist = Double.greatestFiniteMagnitude
+        var bestTroughDist = Double.greatestFiniteMagnitude
+        var bestScore = Double.greatestFiniteMagnitude
+
+        for p in candidates {
+            let pDist = hypot(p.normX - fixture.peakNormX, p.normY - fixture.peakNormY)
+            for t in candidates where t.index != p.index {
+                let tDist = hypot(t.normX - fixture.troughNormX, t.normY - fixture.troughNormY)
+                if pDist + tDist < bestScore {
+                    bestScore = pDist + tDist
+                    bestPeak = p
+                    bestTrough = t
+                    bestPeakDist = pDist
+                    bestTroughDist = tDist
+                }
+            }
+        }
+
+        let peakPxErr = hypot(
+            (bestPeak.normX - fixture.peakNormX) * Double(fixture.width) / 1000.0,
+            (bestPeak.normY - fixture.peakNormY) * Double(fixture.height) / 1000.0
+        )
+        let troughPxErr = hypot(
+            (bestTrough.normX - fixture.troughNormX) * Double(fixture.width) / 1000.0,
+            (bestTrough.normY - fixture.troughNormY) * Double(fixture.height) / 1000.0
+        )
+        let passed = bestPeakDist <= chartToleranceGridUnits && bestTroughDist <= chartToleranceGridUnits
+
+        let ttftStr = String(format: "%.0f", trace?.ttftMs ?? start.elapsedMilliseconds)
+        let peakStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestPeak.normX, bestPeak.normY, bestPeakDist, peakPxErr)
+        let troughStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestTrough.normX, bestTrough.normY, bestTroughDist, troughPxErr)
+        let details = "model=\(modelUsed) ttft=\(ttftStr)ms peak=\(peakStr) | trough=\(troughStr)"
+        return EvalCaseResult(
+            name: "live_chart_peak_trough",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: details,
+            metrics: [
+                "peak_err_grid": bestPeakDist,
+                "peak_err_px": peakPxErr,
+                "trough_err_grid": bestTroughDist,
+                "trough_err_px": troughPxErr,
+                "ttft_ms": trace?.ttftMs ?? 0,
+                "first_action_ms": trace?.firstActionMs ?? 0,
+            ]
+        )
+    }
+
+    // MARK: - Helpers
+
+    private static func makeFixtureFrame(
+        fixture: BenchmarkChartFixture,
+        geometry: DisplayGeometry? = nil
+    ) -> CapturedFrame {
+        let geom = geometry ?? DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: Double(fixture.width),
+            logicalHeight: Double(fixture.height),
+            pixelWidth: fixture.width,
+            pixelHeight: fixture.height,
+            backingScaleFactor: 1.0,
+            imageWidth: fixture.width,
+            imageHeight: fixture.height
+        )
+        let jpeg = (try? ScreenCaptureUtilities.encodeJPEG(fixture.image, compressionQuality: 0.78)) ?? Data()
+        return CapturedFrame(
+            geometry: geom,
+            imageData: jpeg,
+            mimeType: "image/jpeg",
+            cgImage: fixture.image,
+            thumbnail16x16: ScreenCaptureUtilities.computeThumbnail16x16(from: fixture.image),
+            epoch: 1
+        )
+    }
+
+    private static func makeFixtureFrame(width: Int, height: Int) -> CapturedFrame {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(CGColor(red: 0.10, green: 0.12, blue: 0.16, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let img = ctx.makeImage()!
+        let geom = DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: Double(width),
+            logicalHeight: Double(height),
+            pixelWidth: width,
+            pixelHeight: height,
+            backingScaleFactor: 1.0,
+            imageWidth: width,
+            imageHeight: height
+        )
+        return CapturedFrame(
+            geometry: geom,
+            imageData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            mimeType: "image/jpeg",
+            cgImage: img,
+            thumbnail16x16: Array(repeating: 0, count: 256),
+            epoch: 1
+        )
+    }
+
+    private static func drawText(_ text: String, at origin: CGPoint, size: CGFloat, color: CGColor, in ctx: CGContext) {
+        let font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+        ]
+        let attr = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attr)
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.textPosition = origin
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
+    }
+
+    private static func formatReport(_ report: EvalReport) -> String {
+        var lines: [String] = []
+        lines.append("Zeus Skydive Eval Harness v\(report.version) [\(report.live ? "LIVE" : "OFFLINE")] (\(report.provider) / \(report.model))")
+        for item in report.cases {
+            let status = item.passed ? "PASS" : "FAIL"
+            let paddedName = item.name.padding(toLength: 26, withPad: " ", startingAt: 0)
+            let msStr = String(format: "%6.1f", item.durationMs)
+            lines.append("  [\(status)] \(paddedName) (\(msStr) ms) — \(item.details)")
+        }
+        lines.append("Result: \(report.passed ? "ALL PASSED" : "FAILED") (\(report.cases.filter(\.passed).count)/\(report.cases.count))")
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - Deterministic Mock Drivers
+
+private actor EvalStaticCapturer: ScreenCapturing {
+    let frame: CapturedFrame
+    init(frame: CapturedFrame) { self.frame = frame }
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
+    func invalidateCachedFrame() async {}
+    func clearFrameBarrier() async {}
+    func currentFrameEpoch() async -> UInt64 { frame.epoch }
+    func waitForSettledFrame(afterEpoch: UInt64, maxWaitMs: Int, maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
+}
+
+private actor EvalMutatingCapturer: ScreenCapturing {
+    let frame: CapturedFrame
+    let driver: DryRunInputDriver
+    let delta: Double
+    let tileFraction: Double
+
+    init(frame: CapturedFrame, driver: DryRunInputDriver, delta: Double, tileFraction: Double) {
+        self.frame = frame
+        self.driver = driver
+        self.delta = delta
+        self.tileFraction = tileFraction
+    }
+
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
+    func invalidateCachedFrame() async {}
+    func clearFrameBarrier() async {}
+    func currentFrameEpoch() async -> UInt64 { frame.epoch }
+    func waitForSettledFrame(afterEpoch: UInt64, maxWaitMs: Int, maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
+    func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
+        let ops = await driver.recordedOperations
+        guard !ops.isEmpty, baselineEpoch == frame.epoch else { return nil }
+        return (delta, tileFraction)
+    }
+}
+
+private actor EvalFailIfCalledPlanner: VisionPlannerClient {
+    private(set) var callCount = 0
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .demo, model: "fail-if-called", latencyMs: 0, message: "OK")
+    }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        callCount += 1
+        throw AgentSessionError.blocked("0-VLM fast-path expected zero planner calls")
+    }
+}
+
+private actor EvalScriptedPlanner: VisionPlannerClient {
+    private(set) var callCount = 0
+    private let turns: [[DesktopAction]]
+    init(turns: [[DesktopAction]]) { self.turns = turns }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .demo, model: "scripted", latencyMs: 1, message: "OK")
+    }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        PlannerResponse(toolCalls: [], assistantText: nil, modelUsed: "scripted", latencyMs: 1)
+    }
+    nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        AsyncThrowingStream { cont in
+            Task {
+                let idx = await self.nextIndex()
+                let actions = idx < self.turns.count ? self.turns[idx] : []
+                for action in actions {
+                    cont.yield(.action(action))
+                }
+                cont.yield(.completed(modelUsed: "scripted", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
+                cont.finish()
+            }
+        }
+    }
+    private func nextIndex() -> Int {
+        defer { callCount += 1 }
+        return callCount
+    }
+}
+
+private actor EvalSteeringPlanner: VisionPlannerClient {
+    private(set) var callCount = 0
+    private var turn1Waiter: CheckedContinuation<Void, Never>?
+    private var turn1Started = false
+    private var turn2StartInstant: ContinuousClock.Instant?
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .demo, model: "steer-mock", latencyMs: 1, message: "OK")
+    }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        PlannerResponse(toolCalls: [], assistantText: nil, modelUsed: "steer-mock", latencyMs: 1)
+    }
+    func waitUntilTurn1Started() async {
+        if turn1Started { return }
+        await withCheckedContinuation { cont in
+            turn1Waiter = cont
+        }
+    }
+    func cancelDelayMsSince(_ instant: ContinuousClock.Instant) -> Double? {
+        guard let turn2StartInstant else { return nil }
+        let dur = instant.duration(to: turn2StartInstant)
+        return Double(dur.components.seconds) * 1000.0 + Double(dur.components.attoseconds) / 1e15
+    }
+    nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        AsyncThrowingStream { cont in
+            let task = Task {
+                let turn = await self.beginTurn()
+                if turn == 0 {
+                    do {
+                        try await Task.sleep(for: .milliseconds(2_000))
+                        cont.yield(.action(.done(summary: "Unsteered slow turn")))
+                        cont.yield(.completed(modelUsed: "steer-mock", latencyMs: 2000, ttftMs: 2000, usage: nil, rawAssistantText: nil))
+                        cont.finish()
+                    } catch {
+                        cont.finish(throwing: error)
+                    }
+                } else {
+                    cont.yield(.action(.click(target: .point(PointSpec(x: 80, y: 80, unit: .grid1000)), button: .left, clicks: 1)))
+                    cont.yield(.action(.done(summary: "Steered cleanly")))
+                    cont.yield(.completed(modelUsed: "steer-mock", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
+                    cont.finish()
+                }
+            }
+            cont.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+    private func beginTurn() -> Int {
+        let idx = callCount
+        callCount += 1
+        if idx == 0 {
+            turn1Started = true
+            turn1Waiter?.resume()
+            turn1Waiter = nil
+        } else if turn2StartInstant == nil {
+            turn2StartInstant = .now
+        }
+        return idx
+    }
+}

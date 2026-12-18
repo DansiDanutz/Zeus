@@ -19,15 +19,41 @@ public struct LiveSpeechEndpointTracker: Sendable {
     public private(set) var partial = ""
     private var deadline: TimeInterval = .infinity
     private var hold: TimeInterval = 0
+    private let shortCommandHold: TimeInterval?
+    private let completeHold: TimeInterval
+    private let incompleteHold: TimeInterval
 
-    public init() {}
+    public init(
+        shortCommandHold: TimeInterval? = nil,
+        completeHold: TimeInterval = 0.95,
+        incompleteHold: TimeInterval = 1.65
+    ) {
+        self.shortCommandHold = shortCommandHold
+        self.completeHold = completeHold
+        self.incompleteHold = incompleteHold
+    }
+
+    public static func skydiveFast() -> LiveSpeechEndpointTracker {
+        LiveSpeechEndpointTracker(
+            shortCommandHold: 0.42,
+            completeHold: 0.65,
+            incompleteHold: 1.35
+        )
+    }
 
     @discardableResult
     public mutating func update(partial text: String, at now: TimeInterval) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != partial else { return false }
         partial = trimmed
-        hold = VoiceTurnAssembler.looksIncomplete(trimmed) ? 1.65 : 0.95
+        if VoiceTurnAssembler.looksIncomplete(trimmed) {
+            hold = incompleteHold
+        } else if let shortHold = shortCommandHold,
+                  trimmed.split(whereSeparator: \.isWhitespace).count <= 5 {
+            hold = shortHold
+        } else {
+            hold = completeHold
+        }
         noteSpeech(at: now)
         return true
     }
@@ -83,7 +109,7 @@ public final class LiveSpeechRecognizer: ObservableObject {
     private var session = UUID()
     private var generation = UUID()
     private var rolloverAt: TimeInterval = .infinity
-    private var endpoint = LiveSpeechEndpointTracker()
+    private var endpoint = LiveSpeechEndpointTracker.skydiveFast()
     private var prefix = ""
     private var tapInstalled = false
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }

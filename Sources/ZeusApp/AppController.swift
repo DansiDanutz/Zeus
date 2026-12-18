@@ -1179,7 +1179,7 @@ public final class AppController: ObservableObject {
             guard let self else { return }
             do {
                 try await self.audioRecorder.startContinuousVAD(
-                    config: VADConfig(),
+                    config: VADConfig.forSpeedProfile(self.config.speedProfile),
                     inputDeviceUID: self.config.voiceInputDeviceUID,
                     enableHardwareAEC: self.config.enableHardwareAEC,
                     onLevel: { [weak self] level in

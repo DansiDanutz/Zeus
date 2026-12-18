@@ -179,6 +179,7 @@ public final class OverlayWindowController {
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screenChangeObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
     private var isProgrammaticResize: Bool = false
     private var isHUDGhosted: Bool = false
@@ -192,6 +193,9 @@ public final class OverlayWindowController {
     deinit {
         if let moveObserver {
             NotificationCenter.default.removeObserver(moveObserver)
+        }
+        if let screenChangeObserver {
+            NotificationCenter.default.removeObserver(screenChangeObserver)
         }
     }
 
@@ -309,6 +313,21 @@ public final class OverlayWindowController {
 
             DispatchQueue.main.async { [weak self] in
                 self?.resizeHUDToFit(animated: false)
+            }
+
+            if screenChangeObserver == nil {
+                screenChangeObserver = NotificationCenter.default.addObserver(
+                    forName: NSApplication.didChangeScreenParametersNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                        self.canvasPanel?.setFrame(screenFrame, display: true)
+                        self.resizeHUDToFit(animated: false)
+                    }
+                }
             }
         }
     }

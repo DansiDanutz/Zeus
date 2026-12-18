@@ -111,6 +111,7 @@ public actor AgentSession {
 
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
     private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
+    private var inFlightPlannerCancel: (@Sendable () -> Void)?
 
     public init(
         sessionID: String = UUID().uuidString,
@@ -169,6 +170,7 @@ public actor AgentSession {
         let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         interruptionEpoch &+= 1
+        inFlightPlannerCancel?()
 
         if let requestedMode = Self.detectModeSwitch(in: trimmed), requestedMode != interactionMode {
             interactionMode = requestedMode
@@ -235,6 +237,7 @@ public actor AgentSession {
 
     public func setInteractionMode(_ mode: InteractionMode) {
         interruptionEpoch &+= 1
+        inFlightPlannerCancel?()
         interactionMode = mode
         pendingSteering.append("Switched interaction mode to \(mode.displayName).")
         eventContinuation.yield(.steered("Mode -> \(mode.displayName)"))
@@ -243,6 +246,7 @@ public actor AgentSession {
     public func pause(reason: String = "Paused by user") {
         guard !isPaused else { return }
         interruptionEpoch &+= 1
+        inFlightPlannerCancel?()
         isPaused = true
         let driver = inputDriver
         Task { await driver.releaseAllHeld() }
@@ -265,6 +269,7 @@ public actor AgentSession {
         interruptionEpoch &+= 1
         stopReason = reason
         isPaused = false
+        inFlightPlannerCancel?()
         let driver = inputDriver
         Task { await driver.releaseAllHeld() }
         let waiters = pauseWaiters
@@ -769,17 +774,32 @@ public actor AgentSession {
                     appExists: appExistsProvider
                 ) {
                     fastPathHit = (localAction, "Fast-path contextual routing (0ms VLM overhead)", "fast-path")
-                } else if FastCommandRouter.looksLikeSingleTargetClickOrPoint(goal, interactionMode: interactionMode),
-                          let cgImage = frame.cgImage {
-                    let ocrStart = ContinuousClock.now
-                    let ocrItems = (try? await ocrProvider(cgImage, frame.geometry)) ?? []
-                    requestBuildMs += ocrStart.elapsedMilliseconds
+                } else if FastCommandRouter.looksLikeSingleTargetClickOrPoint(goal, interactionMode: interactionMode) {
+                    let ocrItems: [OCRTextItem]
+                    if let cgImage = frame.cgImage {
+                        let ocrStart = ContinuousClock.now
+                        ocrItems = (try? await ocrProvider(cgImage, frame.geometry)) ?? []
+                        requestBuildMs += ocrStart.elapsedMilliseconds
+                    } else {
+                        ocrItems = []
+                    }
                     if let ocrAction = FastCommandRouter.matchContextualOCR(
                         goal: goal,
                         interactionMode: interactionMode,
                         ocrItems: ocrItems
                     ) {
                         fastPathHit = (ocrAction, "Fast-path local OCR routing (0ms VLM overhead)", "fast-path-ocr")
+                    } else if config.selfLearningEnabled,
+                              let anchorAction = FastCommandRouter.matchVerifiedAnchor(
+                                  goal: goal,
+                                  interactionMode: interactionMode,
+                                  windowContext: axSnapshot.windowContext,
+                                  geometry: frame.geometry,
+                                  learningStore: learningStore,
+                                  elements: axSnapshot.elements,
+                                  ocrItems: ocrItems
+                              ) {
+                        fastPathHit = (anchorAction, "Fast-path verified learned-anchor routing (0ms VLM overhead)", "fast-path-anchor")
                     } else {
                         fastPathHit = nil
                     }
@@ -813,18 +833,22 @@ public actor AgentSession {
                 let streamRequest = plannerRequest(attempt: 0, streaming: true)
                 sentUserTextForTurn = streamRequest.formattedUserText()
                 requestBuildMs = axMs + buildStart.elapsedMilliseconds
-                var iterator = planner.streamNextStep(request: streamRequest)
-                    .makeAsyncIterator()
+                let bridge = Self.cancellablePlannerStream(planner.streamNextStep(request: streamRequest))
+                inFlightPlannerCancel = bridge.cancel
+                var iterator = bridge.stream.makeAsyncIterator()
                 do {
                     let first = try await nextStreamedAction(&iterator, meta: &streamMeta)
                     await waitIfPaused()
                     if let reason = stopReason {
+                        inFlightPlannerCancel = nil
                         return .failure(AgentSessionError.stopped(reason))
                     }
                     if Task.isCancelled {
+                        inFlightPlannerCancel = nil
                         return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                     }
                     if interruptionEpoch != planEpoch {
+                        inFlightPlannerCancel = nil
                         history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
                         planInvalidated = true
                     } else if let first {
@@ -833,8 +857,11 @@ public actor AgentSession {
                         queuedActions = [first]
                         commandStream = iterator
                         pendingZoomCrop = nil
+                    } else {
+                        inFlightPlannerCancel = nil
                     }
                 } catch let parseError as ActionParseError {
+                    inFlightPlannerCancel = nil
                     await waitIfPaused()
                     if let reason = stopReason {
                         return .failure(AgentSessionError.stopped(reason))
@@ -850,6 +877,7 @@ public actor AgentSession {
                         firstAttempt = 1
                     }
                 } catch let sessionError as AgentSessionError {
+                    inFlightPlannerCancel = nil
                     await waitIfPaused()
                     if let reason = stopReason {
                         return .failure(AgentSessionError.stopped(reason))
@@ -878,14 +906,46 @@ public actor AgentSession {
                         return .failure(sessionError)
                     }
                 } catch is CancellationError {
-                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
-                } catch {
-                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    inFlightPlannerCancel = nil
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
                     }
                     if interruptionEpoch != planEpoch {
-                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        await waitIfPaused()
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
                         planInvalidated = true
+                    } else {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                } catch {
+                    inFlightPlannerCancel = nil
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        await waitIfPaused()
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
+                        planInvalidated = true
+                    } else if (error as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
                     } else {
                         eventContinuation.yield(.fallbackActivated(
                             from: "\(config.model) (streaming)",
@@ -895,9 +955,11 @@ public actor AgentSession {
                     }
                 }
                 if let reason = stopReason {
+                    inFlightPlannerCancel = nil
                     return .failure(AgentSessionError.stopped(reason))
                 }
                 if Task.isCancelled {
+                    inFlightPlannerCancel = nil
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 }
             }
@@ -908,7 +970,17 @@ public actor AgentSession {
                     let buildStart = ContinuousClock.now
                     let req = plannerRequest(attempt: attempt, streaming: false)
                     requestBuildMs = buildStart.elapsedMilliseconds
-                    let response = try await planner.planNextStep(request: req)
+                    let activePlanner = planner
+                    let planTask = Task {
+                        try await activePlanner.planNextStep(request: req)
+                    }
+                    inFlightPlannerCancel = { planTask.cancel() }
+                    defer { inFlightPlannerCancel = nil }
+                    let response = try await withTaskCancellationHandler {
+                        try await planTask.value
+                    } onCancel: {
+                        planTask.cancel()
+                    }
                     await waitIfPaused()
                     if let reason = stopReason {
                         return .failure(AgentSessionError.stopped(reason))
@@ -976,10 +1048,46 @@ public actor AgentSession {
                 } catch let parseErr as ActionParseError where attempt < 2 {
                     correctionFeedback = Self.correctionFeedback(for: parseErr)
                 } catch is CancellationError {
-                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        await waitIfPaused()
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
+                        planInvalidated = true
+                        break
+                    }
+                    return .failure(AgentSessionError.stopped("Stopped by user."))
                 } catch {
-                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        await waitIfPaused()
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
+                        planInvalidated = true
+                        break
+                    }
+                    if (error as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
                     }
                     transcript.append(TranscriptStep(
                         step: step,
@@ -1058,10 +1166,48 @@ public actor AgentSession {
                         eventContinuation.yield(.failed(error: sessionError.localizedDescription))
                         return .failure(sessionError)
                     } catch is CancellationError {
-                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                        inFlightPlannerCancel = nil
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        if interruptionEpoch != planEpoch {
+                            await waitIfPaused()
+                            if let reason = stopReason {
+                                return .failure(AgentSessionError.stopped(reason))
+                            }
+                            if Task.isCancelled {
+                                return .failure(AgentSessionError.stopped("Stopped by user."))
+                            }
+                            history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
+                            planInvalidated = true
+                            break
+                        }
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
                     } catch {
-                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                            return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                        inFlightPlannerCancel = nil
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        if interruptionEpoch != planEpoch {
+                            await waitIfPaused()
+                            if let reason = stopReason {
+                                return .failure(AgentSessionError.stopped(reason))
+                            }
+                            if Task.isCancelled {
+                                return .failure(AgentSessionError.stopped("Stopped by user."))
+                            }
+                            history.append("Step \(step): Aborted in-flight planner call immediately on live steering/pause — re-observing.")
+                            planInvalidated = true
+                            break
+                        }
+                        if (error as? URLError)?.code == .cancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
                         }
                         // Executed actions cannot be replayed; re-observe on the next step instead.
                         history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
@@ -1689,6 +1835,7 @@ public actor AgentSession {
                 return .failure(AgentSessionError.blocked(reason))
             }
             let settledChangeMs: Double
+            inFlightPlannerCancel = nil
             let maxStepCount = max(1, config.maxSteps)
             if step < maxStepCount {
                 let settleStart = ContinuousClock.now
@@ -1737,6 +1884,47 @@ public actor AgentSession {
     }
 
     // MARK: - Private Resolution & Execution
+
+    private final class StreamCancellationBridge: @unchecked Sendable {
+        let lock = NSLock()
+        var task: Task<Void, Never>?
+        var continuation: AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation?
+    }
+
+    private static func cancellablePlannerStream(
+        _ upstream: AsyncThrowingStream<PlannerStreamEvent, Error>
+    ) -> (stream: AsyncThrowingStream<PlannerStreamEvent, Error>, cancel: @Sendable () -> Void) {
+        let bridge = StreamCancellationBridge()
+        let stream = AsyncThrowingStream<PlannerStreamEvent, Error> { cont in
+            let producer = Task {
+                do {
+                    for try await event in upstream {
+                        if Task.isCancelled {
+                            cont.finish(throwing: CancellationError())
+                            return
+                        }
+                        cont.yield(event)
+                    }
+                    cont.finish()
+                } catch {
+                    cont.finish(throwing: error)
+                }
+            }
+            bridge.lock.withLock {
+                bridge.task = producer
+                bridge.continuation = cont
+            }
+            cont.onTermination = { _ in
+                producer.cancel()
+            }
+        }
+        let cancelFn: @Sendable () -> Void = {
+            let (task, cont) = bridge.lock.withLock { (bridge.task, bridge.continuation) }
+            cont?.finish(throwing: CancellationError())
+            task?.cancel()
+        }
+        return (stream, cancelFn)
+    }
 
     /// Advances the planner stream to its next action, surfacing fallback notices and collecting metadata.
     private func nextStreamedAction(

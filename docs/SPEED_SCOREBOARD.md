@@ -16,6 +16,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P5** *(Warm Whisper + 960px + OCR + Drawing)* | Warm `whisper-server` (`149ms` p50), `960px q=0.65` non-grid, bounded AX (`25`), delta turns, OCR fast-path, `draw_circle`/`draw_arc`/`draw_path` | 0.8 ms / 1.0 ms *(PTT: **152ms**)* | **4.7 ms** (`0ms` prefetch) | **756 ms / 1011 ms** | **876 ms / 1119 ms** *(real PTT: **1147ms / 1393ms**)* | **897 ms / 1142 ms** *(multi step2: **1003ms**)* | **1305 in** (81% single-turn cached) | **76%** (3200 / 4204) |
 | **P6** *(Semantic AX/OCR + Duplex Socket + CLI Runners + 5 trials)* | `@"target"` Semantic AX/OCR (`33.7ms`/`44.9ms`), `codex`/`claude` CLI runners, Gemini/OpenAI live WebSocket + Dexter-1 `/ws` client, AX background typing | 1.0 ms / 2.0 ms *(PTT: **119ms**)* | **4.8 ms** (`0ms` prefetch) | **768 ms / 881 ms** | **876 ms / 973 ms** *(real PTT: **951ms / 1128ms**)* | **902 ms / 995 ms** *(multi step2: **876ms**)* | **1350 in** (72% single-turn cached) | **76%** (3328 / 4372) |
 | **P7** *(VPIO AEC + HUD Ghost + Mid-Batch Guard + Mouse Speed + Close Guard + 5 trials)* | Apple VPIO AEC (`enableHardwareAEC`), HUD ghost passthrough, 4x4 mid-batch guard (`0.004ms`), `MouseSpeed` glide, `AXCloseButton` hit-test (`2.92ms` safety), 3-turn refused stop, Live PCM player | 0.8 ms / 2.7 ms *(PTT: **125ms**)* | **3.2 ms** (`0ms` prefetch) | **778 ms / 1029 ms** | **869 ms / 1106 ms** *(real PTT: **1077ms / 2008ms**)* | **886 ms / 1130 ms** *(multi step2: **913ms**)* | **1309 in** (76% single-turn cached) | **76%** (3200 / 4208) |
+| **P8** *(In-Flight Cancel + Tri-Regime VAD + 0-VLM AX/Anchor + 4-Edge Chart Grid & Eval Harness + 5 trials)* | True HTTP/CLI stream cancel (`17.6–25.6ms` steer), `520/720/1200ms` VAD + `.skydiveFast()`, 0-VLM Semantic AX (`7.0ms`) & Verified Anchor (`51.6ms`), 4-edge grid + `zeus eval` (`claudecode` **3.6–7.2px**, `deepseek` **10.8–16.7px**), Codex CUA lockdown | **0.7 ms / 1.4 ms** *(PTT: **121ms**)* | **4.5 ms** (`0ms` prefetch) | **681 ms / 1350 ms** | **777 ms / 1468 ms** *(real PTT: **991ms / 1066ms**)* | **805 ms / 1493 ms** *(multi step2: **900ms**)* | **1309 in** (**84%** single-turn cached) | **76%** (3200 / 4208) |
 
 ---
 
@@ -277,3 +278,45 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
   - `step 2`: `ttft=638ms | first=802ms | settle=88ms | total=913ms | in=2310 cached=1280 (55%) out=5`
   - `step 3`: `ttft=881ms | first=960ms | settle=93ms | total=1071ms | in=3259 cached=2304 (71%) out=5`
   - `step 4`: `ttft=867ms | first=987ms | settle=0ms | total=987ms | in=4208 cached=3200 (76%) out=29`
+
+---
+
+## Phase P8 — In-Flight Cancellation, Tri-Regime Voice Endpointing, 0-VLM AX/Anchor Routing, 4-Edge Grid Calibration & `zeus eval` Harness
+
+Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials + cross-provider `zeus eval --live` chart peak/trough grounding):
+
+- **Model / Architecture**: True in-flight HTTP/CLI task/stream cancellation on `steer`/`pause`/`setInteractionMode`/`emergencyStop` (`AgentSession`), tri-regime VAD (`520 / 720 / 1200 ms`) & `LiveSpeechEndpointTracker.skydiveFast()` (`0.42s / 0.65s / 1.35s`), 0-VLM `SemanticTargetResolver.rankAX` & verified `SelfLearningStore` anchor fast-paths, 4-edge numeric calibration grid (`100..900` rulers on all 4 edges + `(200..800)` crosshairs), multi-display screen parameter sync (`OverlayWindowController`), `CodexCLIClient` internal `cua_repl`/MCP tool lockdown + JSON fallback, and `SkydiveEvalHarness` (`zeus eval [--live]`).
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
+  - `ActionParser` flat-point (2,000 parses): `7.51 ms` (`0.0038 ms/parse`)
+  - `ScreenCaptureKit` cold (`1280x540`, `128.7 KB`): `145.81 ms`
+  - `LiveScreenStream` warm (`5` samples): `p50=86.6 ms | p95=90.1 ms`
+  - `FrameLumaFingerprint 160x100 diff`: `0.0039 ms/diff`
+  - `Lazy JPEG encode (q=0.72)`: `1.81 ms`
+  - `Apple Vision OCR` (`1` tokens): `38.98 ms`
+  - `AX bounded snapshot` (`21` elements): `31.40 ms`
+- **Fast-Path Router (`5` trials)**: `first_action p50=0.7 ms | p95=1.4 ms | max=1.5 ms` | `total_step p50=0.7 ms | p95=1.7 ms | max=1.9 ms`
+- **Speculative Partial Pre-Fetch (`10` cases + live probe)**:
+  - `pre_final_dispatches`: **`0`** | `reuse_hits`: **`7/7 (100%)`** (`20.5 ms` mean, **`47.8 ms` `live_parked_to_action`**) | `negated_discards`: **`3/3`**
+- **Real Whisper PTT Bench (warm server, `ggml-large-v3-turbo-q5_0.bin`, `5` trials)**:
+  - `whisper_warm`: **`p50=121 ms | p95=135 ms | min=115 | max=139`**
+  - `fast_path_ptt`: **`p50=121 ms | p95=136 ms | min=120 | max=139`** (`heard="Scroll down."`)
+  - `live_vlm_ptt`: **`p50=991 ms | p95=1066 ms | min=859 | max=1067`** (`heard="Click near the center of the top menu bar"`)
+- **Live Cold Turn (`deepseek-flash`)**:
+  - `capture=5.1ms | reqBuild=20.9ms | ttft=927ms | first_action=1049ms | safety=21.3ms | dispatch=0.0ms | settle=0.0ms | total=1089.0ms` (`in=1313 cached=896 [68%] out=5`)
+- **Live Warm Trials (`5/5 ok`)**:
+  - `ttft`: **`p50=681 ms | p95=1350 ms`** (`min=635 | max=1515`)
+  - `first_action`: **`p50=777 ms | p95=1468 ms`** (`min=754 | max=1637`)
+  - `total_step`: **`p50=805 ms | p95=1493 ms`** (`min=774 | max=1662`)
+  - `stages p50`: `cap=4.5ms | diff=2.13ms | enc=1.8ms | build=18.5ms | safety=2.77ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: `in=1309 cached=1101 (84%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=718ms | first=787ms | settle=94ms | total=900ms | in=1361 cached=896 (66%) out=5`
+  - `step 2`: `ttft=795ms | first=900ms | settle=93ms | total=1016ms | in=2310 cached=1280 (55%) out=5`
+  - `step 3`: `ttft=775ms | first=868ms | settle=95ms | total=986ms | in=3259 cached=2304 (71%) out=5`
+  - `step 4`: `ttft=775ms | first=969ms | settle=0ms | total=969ms | in=4208 cached=3200 (76%) out=29`
+- **Live Chart Peak/Trough Precision Eval (`zeus eval --live`, `1280x720`, ground truth Peak `(340, 185)`, Trough `(720, 775)`, pass tolerance `<= 55` grid units)**:
+  - `claudecode / sonnet` **(PASS 5/5)**: `peak=(340.0,195.0) err=10.0 grid/7.2px | trough=(720.0,765.0) err=10.0 grid/7.2px` (`ttft=2526ms`, `total=6243.1ms`; earlier run also `5.0 grid/3.6px` on both).
+  - `deepseek / deepseek-flash` **(PASS 5/5)**: `peak=(340.0,200.0) err=15.0 grid/10.8px | trough=(730.0,760.0) err=18.0 grid/16.7px` (`ttft=921ms`, `total=3049.9ms`; earlier run `20.0 grid/14.4px` & `22.4 grid/19.3px`, `total=1273.2ms`).
+  - `chatgpt / gpt-6-luna` **(FAIL 4/5)**: `peak=(340.0,184.0) err=1.0 grid/0.7px | trough=(720.0,710.0) err=65.0 grid/46.8px` (`ttft=7887ms`, `total=19885.4ms`). Post-fix `gpt-6-luna` placed Peak within `0.7px` and hit exact Trough X (`720.0`), but marked the candle body bottom (`y=710`) instead of the lower wick tip (`y=775`).
+  - Offline checks (all providers): `steering_cancel_latency` (`17.55–25.56 ms`), `semantic_ax_zero_vlm` (`0` VLM calls, `~7.0 ms`), `verified_anchor_zero_vlm` (`0` VLM calls, `~51.6–53.8 ms`), `safety_guards_end_to_end` (`PASS`).

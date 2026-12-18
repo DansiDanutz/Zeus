@@ -77,11 +77,27 @@ public enum SemanticTargetResolver {
         "press", "tap", "result", "entry", "row",
     ]
 
+    public struct RankedAXMatch: Sendable, Equatable {
+        public let target: ResolvedSemanticTarget
+        public let isOrdinal: Bool
+        public let scoreMargin: Double
+    }
+
     public static func resolveAX(
         query: String,
         in elements: [UIElementSummary],
         threshold: Double = 0.5
     ) -> ResolvedSemanticTarget? {
+        rankAX(query: query, in: elements, threshold: threshold)?.target
+    }
+
+    /// Scores live Accessibility elements and also reports whether an ordinal was specified
+    /// and how much the top score beat the runner-up (for safe 0-VLM routing).
+    public static func rankAX(
+        query: String,
+        in elements: [UIElementSummary],
+        threshold: Double = 0.5
+    ) -> RankedAXMatch? {
         let parsed = parseQuery(query)
         guard !parsed.contentWords.isEmpty || parsed.desiredRoles != nil || parsed.ordinal != nil else {
             return nil
@@ -117,31 +133,34 @@ public enum SemanticTargetResolver {
                 picked = nil
             }
             guard let chosen = picked else { return nil }
-            return ResolvedSemanticTarget(
+            let resolved = ResolvedSemanticTarget(
                 logicalPoint: CGPoint(x: chosen.element.logicalCenterX, y: chosen.element.logicalCenterY),
                 label: chosen.element.bestLabel,
                 via: "ax",
                 score: chosen.score,
                 elementID: chosen.element.elementID
             )
+            return RankedAXMatch(target: resolved, isOrdinal: true, scoreMargin: 1.0)
         }
 
-        let best = scored.max { lhs, rhs in
+        let sorted = scored.sorted { lhs, rhs in
             if abs(lhs.score - rhs.score) > 0.001 {
-                return lhs.score < rhs.score
+                return lhs.score > rhs.score
             }
             let lhsArea = lhs.element.frameWidth * lhs.element.frameHeight
             let rhsArea = rhs.element.frameWidth * rhs.element.frameHeight
-            return lhsArea > rhsArea
+            return lhsArea < rhsArea
         }
-        guard let best else { return nil }
-        return ResolvedSemanticTarget(
+        guard let best = sorted.first else { return nil }
+        let secondScore = sorted.count > 1 ? sorted[1].score : 0.0
+        let resolved = ResolvedSemanticTarget(
             logicalPoint: CGPoint(x: best.element.logicalCenterX, y: best.element.logicalCenterY),
             label: best.element.bestLabel,
             via: "ax",
             score: best.score,
             elementID: best.element.elementID
         )
+        return RankedAXMatch(target: resolved, isOrdinal: false, scoreMargin: best.score - secondScore)
     }
 
     public static func resolveOCR(

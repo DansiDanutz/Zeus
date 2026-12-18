@@ -79,6 +79,12 @@ public enum CLISubscriptionHelpers {
             "--ephemeral",
             "--skip-git-repo-check",
             "--sandbox", "read-only",
+            "--disable", "computer_use",
+            "--disable", "browser_use",
+            "--disable", "shell_tool",
+            "--disable", "apps",
+            "--disable", "unified_exec",
+            "-c", "model_reasoning_effort=\"low\"",
             "--json",
             "-i", framePath,
         ]
@@ -88,6 +94,14 @@ public enum CLISubscriptionHelpers {
         }
         args.append("-")
         return args
+    }
+
+    static func systemPrompt(for request: PlannerRequest) -> String {
+        if request.useStreamingCommands {
+            return PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+        }
+        return PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+            + "\n\nRespond with a single raw JSON object (no markdown fences or prose) containing {\"actions\": [{\"action\": \"...\", ...}]} matching Zeus tool calls."
     }
 
     public static func claudeArguments(systemPrompt: String, model: String) -> [String] {
@@ -141,6 +155,9 @@ public enum CLISubscriptionHelpers {
         if let item = obj["item"] as? [String: Any] {
             let itemType = (item["type"] as? String) ?? ""
             if itemType == "agent_message" || itemType == "message" {
+                if let phase = (item["phase"] as? String)?.lowercased(), phase == "commentary" {
+                    return CodexLineParse(textDelta: nil, completedText: nil, errorMessage: nil)
+                }
                 if let text = item["text"] as? String, !text.isEmpty {
                     return CodexLineParse(textDelta: nil, completedText: text, errorMessage: nil)
                 }
@@ -297,7 +314,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     return
                 }
 
-                let systemPrompt = PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let combinedPrompt = """
                 \(systemPrompt)
 
@@ -353,15 +370,19 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                             receivedDelta = true
                             streamedText += delta
                             if ttftMs == nil { ttftMs = start.elapsedMilliseconds }
-                            for action in decoder.ingest(delta) {
-                                continuation.yield(.action(action))
+                            if request.useStreamingCommands {
+                                for action in decoder.ingest(delta) {
+                                    continuation.yield(.action(action))
+                                }
                             }
                         } else if let full = parsed.completedText, !full.isEmpty {
                             lastCompletedText = full
                             if !receivedDelta {
                                 if ttftMs == nil { ttftMs = start.elapsedMilliseconds }
-                                for action in decoder.ingest(full + "\n") {
-                                    continuation.yield(.action(action))
+                                if request.useStreamingCommands {
+                                    for action in decoder.ingest(full + "\n") {
+                                        continuation.yield(.action(action))
+                                    }
                                 }
                             }
                         }
@@ -389,8 +410,10 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     return
                 }
 
-                for action in decoder.finish() {
-                    continuation.yield(.action(action))
+                if request.useStreamingCommands {
+                    for action in decoder.finish() {
+                        continuation.yield(.action(action))
+                    }
                 }
                 let finalText = streamedText.isEmpty ? lastCompletedText : streamedText
                 continuation.yield(.completed(
@@ -499,7 +522,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                let systemPrompt = PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
                 proc.arguments = CLISubscriptionHelpers.claudeArguments(systemPrompt: systemPrompt, model: resolvedModel)
@@ -551,15 +574,19 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                             receivedDelta = true
                             streamedText += delta
                             if ttftMs == nil { ttftMs = start.elapsedMilliseconds }
-                            for action in decoder.ingest(delta) {
-                                continuation.yield(.action(action))
+                            if request.useStreamingCommands {
+                                for action in decoder.ingest(delta) {
+                                    continuation.yield(.action(action))
+                                }
                             }
                         } else if let full = parsed.completedText, !full.isEmpty {
                             fallbackFullText = full
                             if !receivedDelta {
                                 if ttftMs == nil { ttftMs = start.elapsedMilliseconds }
-                                for action in decoder.ingest(full + "\n") {
-                                    continuation.yield(.action(action))
+                                if request.useStreamingCommands {
+                                    for action in decoder.ingest(full + "\n") {
+                                        continuation.yield(.action(action))
+                                    }
                                 }
                             }
                         }
@@ -587,8 +614,10 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                for action in decoder.finish() {
-                    continuation.yield(.action(action))
+                if request.useStreamingCommands {
+                    for action in decoder.finish() {
+                        continuation.yield(.action(action))
+                    }
                 }
                 let finalText = streamedText.isEmpty ? fallbackFullText : streamedText
                 continuation.yield(.completed(

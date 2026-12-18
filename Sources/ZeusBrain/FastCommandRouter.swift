@@ -61,17 +61,34 @@ public enum FastCommandRouter {
         guard trimmed.count <= maxGoalLength, !isCompound(trimmed) else { return nil }
 
         let normalized = normalize(stripTerminalPunctuation(trimmed))
-        if let targetIntent = contextualTargetPrefix(in: normalized, interactionMode: interactionMode),
-           let element = uniqueElement(named: targetIntent.rawTarget, in: elements) {
-            if targetIntent.isPoint {
-                return .annotate(
-                    target: .elementID(element.elementID),
-                    style: .circle,
-                    label: element.bestLabel,
-                    durationSeconds: nil
-                )
+        if let targetIntent = contextualTargetPrefix(in: normalized, interactionMode: interactionMode) {
+            if let element = uniqueElement(named: targetIntent.rawTarget, in: elements) {
+                if targetIntent.isPoint {
+                    return .annotate(
+                        target: .elementID(element.elementID),
+                        style: .circle,
+                        label: element.bestLabel,
+                        durationSeconds: nil
+                    )
+                }
+                return .click(target: .elementID(element.elementID), button: .left, clicks: 1)
             }
-            return .click(target: .elementID(element.elementID), button: .left, clicks: 1)
+
+            if let ranked = SemanticTargetResolver.rankAX(
+                query: targetIntent.rawTarget,
+                in: elements,
+                threshold: 0.85
+            ), let elemID = ranked.target.elementID, (ranked.isOrdinal || ranked.scoreMargin >= 0.25) {
+                if targetIntent.isPoint {
+                    return .annotate(
+                        target: .elementID(elemID),
+                        style: .circle,
+                        label: ranked.target.label,
+                        durationSeconds: nil
+                    )
+                }
+                return .click(target: .elementID(elemID), button: .left, clicks: 1)
+            }
         }
         return nil
     }
@@ -112,6 +129,78 @@ public enum FastCommandRouter {
             return .annotate(target: point, style: .circle, label: hit.text, durationSeconds: nil)
         }
         return .click(target: point, button: .left, clicks: 1)
+    }
+
+    /// Resolves a single-target intent using a verified high-confidence `LearnedUIAnchor` whose
+    /// normalized position still matches a live Accessibility element or OCR text nearby.
+    public static func matchVerifiedAnchor(
+        goal: String,
+        interactionMode: InteractionMode,
+        windowContext: WindowContextSnapshot,
+        geometry: DisplayGeometry,
+        learningStore: SelfLearningStore,
+        elements: [UIElementSummary],
+        ocrItems: [OCRTextItem]
+    ) -> DesktopAction? {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maxGoalLength, !isCompound(trimmed) else {
+            return nil
+        }
+        let normalized = normalize(stripTerminalPunctuation(trimmed))
+        guard let targetIntent = contextualTargetPrefix(in: normalized, interactionMode: interactionMode),
+              let anchor = learningStore.bestVerifiedAnchor(
+                  matchingLabel: targetIntent.rawTarget,
+                  appBundleID: windowContext.frontmostBundleID
+              ) else {
+            return nil
+        }
+
+        let targetWords = SelfLearningStore.tokenize(targetIntent.rawTarget)
+        let logicalWidth = max(1.0, geometry.logicalWidth)
+        let logicalHeight = max(1.0, geometry.logicalHeight)
+
+        if let elem = elements.first(where: { el in
+            let elNormX = el.frameWidth > 0 && logicalWidth > 1
+                ? ((el.logicalCenterX - geometry.logicalOriginX) / logicalWidth) * 1000.0
+                : el.normalizedCenterX
+            let elNormY = el.frameHeight > 0 && logicalHeight > 1
+                ? ((el.logicalCenterY - geometry.logicalOriginY) / logicalHeight) * 1000.0
+                : el.normalizedCenterY
+            let dist = hypot(elNormX - anchor.normalizedX, elNormY - anchor.normalizedY)
+            guard dist <= 60.0 else { return false }
+            let elWords = SelfLearningStore.tokenize(el.bestLabel)
+            return !targetWords.isDisjoint(with: elWords)
+        }) {
+            let normX = elem.frameWidth > 0 && logicalWidth > 1
+                ? ((elem.logicalCenterX - geometry.logicalOriginX) / logicalWidth) * 1000.0
+                : elem.normalizedCenterX
+            let normY = elem.frameHeight > 0 && logicalHeight > 1
+                ? ((elem.logicalCenterY - geometry.logicalOriginY) / logicalHeight) * 1000.0
+                : elem.normalizedCenterY
+            let pt = ActionTarget.point(PointSpec(x: normX, y: normY, unit: .grid1000))
+            if targetIntent.isPoint {
+                return .annotate(target: pt, style: .circle, label: elem.bestLabel, durationSeconds: nil)
+            }
+            return .click(target: pt, button: .left, clicks: 1)
+        }
+
+        if let ocr = ocrItems.first(where: { item in
+            guard item.confidence > 0 else { return false }
+            let ocrX = item.normalizedCenterX * 1000.0
+            let ocrY = item.normalizedCenterY * 1000.0
+            let dist = hypot(ocrX - anchor.normalizedX, ocrY - anchor.normalizedY)
+            guard dist <= 60.0 else { return false }
+            let itemWords = SelfLearningStore.tokenize(item.text)
+            return !targetWords.isDisjoint(with: itemWords)
+        }) {
+            let pt = ActionTarget.point(PointSpec(x: ocr.normalizedCenterX, y: ocr.normalizedCenterY, unit: .unit01))
+            if targetIntent.isPoint {
+                return .annotate(target: pt, style: .circle, label: ocr.text, durationSeconds: nil)
+            }
+            return .click(target: pt, button: .left, clicks: 1)
+        }
+
+        return nil
     }
 
     public static func defaultAppExists(_ name: String) -> Bool {

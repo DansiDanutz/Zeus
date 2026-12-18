@@ -100,7 +100,7 @@ public enum CoordinateGridOverlay {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Numeric ruler badges along top edge & left edge
+        // Numeric ruler badges along all four edges (top, bottom, left, right)
         for step in stride(from: 100, through: 900, by: 100) {
             let label = "\(step)"
             let norm = CGFloat(step) / 1000.0
@@ -115,15 +115,49 @@ public enum CoordinateGridOverlay {
                 isHighlight: step == 500,
                 in: ctx
             )
+            // Bottom edge badge
+            drawBadge(
+                label,
+                center: CGPoint(x: min(max(x, 22), w - 22), y: 13),
+                font: tickFont,
+                isHighlight: step == 500,
+                in: ctx
+            )
             // Left edge badge
             drawBadge(
                 label,
-                center: CGPoint(x: 20, y: min(max(cgY, 13), h - 28)),
+                center: CGPoint(x: 20, y: min(max(cgY, 26), h - 28)),
+                font: tickFont,
+                isHighlight: step == 500,
+                in: ctx
+            )
+            // Right edge badge
+            drawBadge(
+                label,
+                center: CGPoint(x: w - 20, y: min(max(cgY, 26), h - 28)),
                 font: tickFont,
                 isHighlight: step == 500,
                 in: ctx
             )
         }
+
+        // Subtle crosshair ticks at (200,200)..(800,800) intersections for chart extrema grounding
+        ctx.saveGState()
+        ctx.setLineWidth(1.2)
+        ctx.setStrokeColor(CGColor(red: 0.35, green: 0.94, blue: 1.0, alpha: 0.42))
+        let crossRadius: CGFloat = 5.0
+        for gx in stride(from: 200, through: 800, by: 200) {
+            let cx = (CGFloat(gx) / 1000.0) * w
+            for gy in stride(from: 200, through: 800, by: 200) {
+                let cy = h - (CGFloat(gy) / 1000.0) * h
+                ctx.move(to: CGPoint(x: cx - crossRadius, y: cy))
+                ctx.addLine(to: CGPoint(x: cx + crossRadius, y: cy))
+                ctx.move(to: CGPoint(x: cx, y: cy - crossRadius))
+                ctx.addLine(to: CGPoint(x: cx, y: cy + crossRadius))
+            }
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
 
         return ctx.makeImage() ?? sourceImage
     }

@@ -35,6 +35,8 @@ struct ZeusCLI {
             runMemory(args: rest)
         case "bench", "benchmark-speed":
             await runBench(args: rest)
+        case "eval":
+            await runEval(args: rest)
         case "models":
             await runModels(args: rest)
         case "version", "--version", "-v":
@@ -547,6 +549,14 @@ struct ZeusCLI {
         }
     }
 
+    private static func runEval(args: [String]) async {
+        let result = await SkydiveEvalHarness.run(args: args)
+        print(result.output)
+        if result.exitCode != 0 {
+            exit(result.exitCode)
+        }
+    }
+
     private static func runModels(args: [String]) async {
         let includeAll = args.contains("--all")
         let ollama = await OllamaDiscovery.discover()
@@ -899,6 +909,7 @@ struct ZeusCLI {
           zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
+          zeus eval [--live] [--provider <p>] [--model <m>] [--json]
           zeus models [--provider <p>] [--all]
           zeus version
         """)

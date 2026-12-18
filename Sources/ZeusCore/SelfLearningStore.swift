@@ -259,6 +259,46 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
     }
 
+    /// Finds the highest-confidence remembered UI anchor matching `query` within `appBundleID`.
+    public func bestVerifiedAnchor(
+        matchingLabel query: String,
+        appBundleID: String,
+        minHits: Int = 2,
+        minConfidence: Double = 0.75
+    ) -> LearnedUIAnchor? {
+        let normalizedBundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalizedBundle.isEmpty else { return nil }
+        let ignoredWords: Set<String> = [
+            "click", "tap", "press", "point", "highlight", "where",
+            "button", "link", "tab", "field", "menu", "checkbox",
+        ]
+        let queryTokens = Self.tokenize(query).subtracting(ignoredWords)
+        guard !queryTokens.isEmpty else { return nil }
+
+        return lock.withLock {
+            let memory = loadUnlocked()
+            return memory.uiAnchors
+                .filter { anchor in
+                    guard anchor.appBundleID.lowercased() == normalizedBundle,
+                          anchor.hitCount >= minHits,
+                          anchor.confidence >= minConfidence else {
+                        return false
+                    }
+                    let anchorTokens = Self.tokenize(anchor.label).subtracting(ignoredWords)
+                    guard !anchorTokens.isEmpty else { return false }
+                    return anchorTokens == queryTokens
+                        || queryTokens.isSubset(of: anchorTokens)
+                        || Self.jaccardSimilarity(queryTokens, anchorTokens) >= 0.6
+                }
+                .max { lhs, rhs in
+                    if abs(lhs.confidence - rhs.confidence) > 0.001 {
+                        return lhs.confidence < rhs.confidence
+                    }
+                    return lhs.hitCount < rhs.hitCount
+                }
+        }
+    }
+
     @discardableResult
     public func recordSessionOutcome(
         goal: String,

@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import os
+import ZeusCore
 
 public enum AudioRecorderError: Error, LocalizedError, Sendable {
     case permissionDenied
@@ -41,6 +42,17 @@ public struct VADConfig: Sendable, Equatable {
         self.endSilenceDurationMs = endSilenceDurationMs
         self.maxUtteranceDurationMs = maxUtteranceDurationMs
         self.echoCooldownMs = echoCooldownMs
+    }
+
+    public static func forSpeedProfile(_ profile: SpeedProfile) -> VADConfig {
+        switch profile {
+        case .fastest:
+            return VADConfig(endSilenceDurationMs: 520)
+        case .balanced:
+            return VADConfig(endSilenceDurationMs: 720)
+        case .careful:
+            return VADConfig(endSilenceDurationMs: 1200)
+        }
     }
 }
 
