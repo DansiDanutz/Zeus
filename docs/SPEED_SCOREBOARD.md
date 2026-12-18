@@ -10,6 +10,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **P0** *(baseline on `4a13123`)* | `1920px`, `grid=true`, `URLSession.shared`, `detail="high"`, stateless | 0.7 ms / 1.3 ms | 222.5 ms | 1208 ms / 2811 ms | 1554 ms / 3127 ms | 1630 ms / 3205 ms | 2092 in (39% cached) | **12%** (256 / 2189) |
 | **P1** *(Fast Actor + Warm H2)* | `1280px q=0.72`, `grid=false`, `WarmHTTPTransport`, `detail="auto"`, `max_tokens=512`, compact prompt | 0.7 ms / 1.0 ms | **2.4 ms** | **877 ms / 1240 ms** | **991 ms / 1354 ms** | **1070 ms / 1432 ms** | **1330 in** (79% single-turn cached) | **9%** (128 / 1427) |
+| **P2** *(Append-Only KV-Cache)* | Append-only multimodal prefix (`≤3` prior + `1` current), single-encode reuse, Anthropic `ephemeral` | 0.7 ms / 0.9 ms | **2.2 ms** | **838 ms / 1587 ms** | **953 ms / 1687 ms** | **1029 ms / 1764 ms** | **1330 in** (84% single-turn cached) | **75%** (3456 / 4610) |
 
 ---
 
@@ -73,3 +74,25 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 - **Next Target Bottlenecks (for P2 & P3)**:
   1. Multi-turn KV-cache is still stateless (`9%` hit on steps 2–4) → addressed in **P2** (`AppendOnlyTurn`).
   2. Multi-step `invalidateCachedFrame()` barrier adds ~`201.5 ms` fallback capture penalty between steps → addressed in **P3** (20 fps raw ring + lazy JPEG + `waitForSettledFrame`).
+
+---
+
+## Phase P2 — Append-Only Multimodal History for DeepSeek KV-Cache Reuse
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Model / Config**: `deepseek/deepseek-flash`, `AppendOnlyTurn` (max `3` prior + `1` current = `4` hot images), byte-identical system + prior messages, single-encode JPEG reuse
+- **Live Cold Turn**:
+  - `capture=4.6ms | reqBuild=0.1ms | ttft=878ms | first_action=1057ms | safety=0.2ms | dispatch=0.0ms | settle=53.2ms | total=1148.8ms`
+  - `tokens`: `in=1334 cached=768 (58%) out=5`
+- **Live Warm Trials (`10/10 ok`)**:
+  - `ttft`: `p50=838 ms | p95=1587 ms | min=614 | max=2010`
+  - `first_action`: `p50=953 ms | p95=1687 ms | min=758 | max=2113`
+  - `total_step`: `p50=1029 ms | p95=1764 ms | min=836 | max=2191`
+  - `stages p50`: `cap=2.2ms | diff=0.00ms | enc=0.0ms | build=0.0ms | safety=0.18ms | disp=0.0ms | settle=52.4ms`
+  - `tokens mean`: `in=1330 cached=1114 (84%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=870ms | first=958ms | settle=53ms | total=1034ms | in=1382 cached=768 (56%) out=5`
+  - `step 2`: `ttft=1153ms | first=1465ms | settle=53ms | total=1544ms | in=2458 cached=1280 (52%) out=5`
+  - `step 3`: `ttft=1086ms | first=1387ms | settle=52ms | total=1469ms | in=3534 cached=2432 (69%) out=5`
+  - `step 4`: `ttft=1318ms | first=1634ms | settle=0ms | total=1634ms | in=4610 cached=3456 (75%) out=23`
+- **Observed Result**: Turn-4 KV-cache hit jumped from **9% → 75%** (`+66 pp`), hitting the P2 stretch gate cleanly. Steps 2–4 still carry `~300ms` capture/barrier gap (`LiveScreenStream.invalidateCachedFrame` sleeps 120ms + 100ms cold SCK fallback = `212.9ms` p50), targeted directly in **P3**.

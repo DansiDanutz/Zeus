@@ -107,6 +107,25 @@ public enum ProviderClientError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct AppendOnlyTurn: Sendable, Equatable {
+    public let userText: String
+    public let frameJPEGData: Data
+    public let frameMimeType: String
+    public let assistantText: String
+
+    public init(
+        userText: String,
+        frameJPEGData: Data,
+        frameMimeType: String = "image/jpeg",
+        assistantText: String
+    ) {
+        self.userText = userText
+        self.frameJPEGData = frameJPEGData
+        self.frameMimeType = frameMimeType
+        self.assistantText = assistantText
+    }
+}
+
 public struct PlannerRequest: Sendable {
     public let goal: String
     public let step: Int
@@ -128,6 +147,9 @@ public struct PlannerRequest: Sendable {
     public let zoomedCropNote: String?
     public let conversationContext: [ConversationTurn]
     public let useStreamingCommands: Bool
+    public let priorTurns: [AppendOnlyTurn]
+    public let preEncodedFrameData: Data?
+    public let preEncodedFrameMimeType: String?
 
     public init(
         goal: String,
@@ -149,7 +171,10 @@ public struct PlannerRequest: Sendable {
         zoomedCropImageData: Data? = nil,
         zoomedCropNote: String? = nil,
         conversationContext: [ConversationTurn] = [],
-        useStreamingCommands: Bool = false
+        useStreamingCommands: Bool = false,
+        priorTurns: [AppendOnlyTurn] = [],
+        preEncodedFrameData: Data? = nil,
+        preEncodedFrameMimeType: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -171,6 +196,13 @@ public struct PlannerRequest: Sendable {
         self.zoomedCropNote = zoomedCropNote
         self.conversationContext = conversationContext
         self.useStreamingCommands = useStreamingCommands
+        self.priorTurns = priorTurns
+        self.preEncodedFrameData = preEncodedFrameData
+        self.preEncodedFrameMimeType = preEncodedFrameMimeType
+    }
+
+    public func formattedUserText() -> String {
+        frameText(for: self)
     }
 }
 
@@ -528,7 +560,15 @@ private func relayCommandStream(
 }
 
 private func frameText(for request: PlannerRequest) -> String {
-    PlannerPrompt.frameUserMessage(
+    let effectiveHistory: [String]
+    if request.priorTurns.isEmpty {
+        effectiveHistory = request.history
+    } else {
+        effectiveHistory = request.history.filter {
+            $0.contains("Deferred") || $0.contains("interrupted") || $0.contains("steered") || $0.contains("Paused") || $0.contains("truncated")
+        }
+    }
+    return PlannerPrompt.frameUserMessage(
         goal: request.goal,
         step: request.step,
         maxSteps: request.maxSteps,
@@ -536,7 +576,7 @@ private func frameText(for request: PlannerRequest) -> String {
         windowContext: request.windowContext,
         elements: request.elements,
         excludedBlackoutApps: request.frame.excludedAppCount,
-        recentHistory: request.history,
+        recentHistory: effectiveHistory,
         steeringDirectives: request.steeringDirectives,
         correctionFeedback: request.correctionFeedback,
         recoveryHint: request.recoveryHint,
@@ -665,7 +705,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             payload["think"] = false
             payload["reasoning_effort"] = "none"
         }
-        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
         let start = ContinuousClock.now
         let bytes = try await HTTPTransportHelper.openStreamWithRetry(
@@ -724,25 +764,52 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         return urlRequest
     }
 
-    private func chatPayload(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
+    public static func buildOpenAIMessages(
+        request: PlannerRequest,
+        systemPrompt: String
+    ) -> [[String: Any]] {
         func imageBlock(_ bytes: Data, mime: String, detail: String) -> [String: Any] {
             ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(bytes.base64EncodedString())", "detail": detail]]
         }
-        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-        let frameMime = request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType
+
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": systemPrompt],
+        ]
+        for turn in request.priorTurns.suffix(3) {
+            messages.append([
+                "role": "user",
+                "content": [
+                    ["type": "text", "text": turn.userText],
+                    imageBlock(turn.frameJPEGData, mime: turn.frameMimeType, detail: "auto"),
+                ],
+            ])
+            messages.append([
+                "role": "assistant",
+                "content": turn.assistantText,
+            ])
+        }
+
+        let frameData = request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+        let frameMime = request.preEncodedFrameMimeType
+            ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
         var images = [imageBlock(frameData, mime: frameMime, detail: "auto")]
         var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
             images.append(imageBlock(crop, mime: "image/jpeg", detail: "high"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
         }
+        messages.append([
+            "role": "user",
+            "content": [["type": "text", "text": userText]] + images,
+        ])
+        return messages
+    }
+
+    private func chatPayload(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
         var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": [["type": "text", "text": userText]] + images],
-            ],
+            "messages": Self.buildOpenAIMessages(request: request, systemPrompt: systemPrompt),
         ]
         if provider == .openai {
             payload["prompt_cache_key"] = "zeus-\(request.interactionMode.rawValue)"
@@ -777,7 +844,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             payload["tool_choice"] = "auto"
         }
 
-        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let data = try await HTTPTransportHelper.sendWithRetry(
             urlRequest: urlRequest,
             session: session,
@@ -940,7 +1007,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
         )
         body["stream"] = true
-        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         let bytes = try await HTTPTransportHelper.openStreamWithRetry(
             urlRequest: urlRequest,
@@ -998,19 +1065,44 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
             ["type": "image", "source": ["type": "base64", "media_type": mime, "data": bytes.base64EncodedString()]]
         }
-        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-        var content = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+
+        let prior = Array(request.priorTurns.suffix(3))
+        var messages: [[String: Any]] = []
+        for (idx, turn) in prior.enumerated() {
+            var textBlock: [String: Any] = ["type": "text", "text": turn.userText]
+            if idx == prior.count - 1 {
+                textBlock["cache_control"] = ["type": "ephemeral"]
+            }
+            messages.append([
+                "role": "user",
+                "content": [
+                    imageBlock(turn.frameJPEGData, mime: turn.frameMimeType),
+                    textBlock,
+                ],
+            ])
+            messages.append([
+                "role": "assistant",
+                "content": turn.assistantText,
+            ])
+        }
+
+        let frameData = request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+        let frameMime = request.preEncodedFrameMimeType
+            ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
+        var content = [imageBlock(frameData, mime: frameMime)]
         var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
             content.append(imageBlock(crop, mime: "image/jpeg"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
         }
         content.append(["type": "text", "text": userText])
+        messages.append(["role": "user", "content": content])
+
         return [
             "model": model,
             "max_tokens": 4096,
-            "system": systemPrompt,
-            "messages": [["role": "user", "content": content]],
+            "system": [["type": "text", "text": systemPrompt, "cache_control": ["type": "ephemeral"]]],
+            "messages": messages,
         ]
     }
 

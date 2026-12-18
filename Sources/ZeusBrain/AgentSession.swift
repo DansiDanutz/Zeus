@@ -327,6 +327,7 @@ public actor AgentSession {
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
+        var appendOnlyTurns: [AppendOnlyTurn] = []
         await capturer.clearFrameBarrier()
 
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
@@ -577,6 +578,15 @@ public actor AgentSession {
             var turnThought = ""
             var firstAttempt = 0
             var isContextualFastPath = false
+            let stepUseGrid = config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal)
+            let encodedFrameData = CoordinateGridOverlay.jpegData(for: frame, drawGrid: stepUseGrid)
+            let encodedFrameMime = (stepUseGrid && frame.cgImage != nil) ? "image/jpeg" : frame.mimeType
+            let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
+                ? Array(appendOnlyTurns.suffix(3))
+                : []
+            let stepUsedZoomCrop = (pendingZoomCrop != nil)
+            var sentUserTextForTurn: String?
+            var nonStreamingAssistantText: String?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
                 PlannerRequest(
@@ -594,12 +604,15 @@ public actor AgentSession {
                     activeAnnotations: activeAnnotations,
                     learnedMemorySection: guidanceSection,
                     reviewMode: reviewMode,
-                    useCoordinateGrid: config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal),
+                    useCoordinateGrid: stepUseGrid,
                     deepSeekFastMode: config.deepSeekFastMode,
                     zoomedCropImageData: pendingZoomCrop?.jpegData,
                     zoomedCropNote: pendingZoomCrop?.cropSummary,
                     conversationContext: conversationContext,
-                    useStreamingCommands: streaming
+                    useStreamingCommands: streaming,
+                    priorTurns: (config.deepSeekFastMode && attempt == 0) ? activePriorTurns : [],
+                    preEncodedFrameData: encodedFrameData,
+                    preEncodedFrameMimeType: encodedFrameMime
                 )
             }
 
@@ -659,6 +672,7 @@ public actor AgentSession {
             } else if config.useStreamingCommands {
                 let buildStart = ContinuousClock.now
                 let streamRequest = plannerRequest(attempt: 0, streaming: true)
+                sentUserTextForTurn = streamRequest.formattedUserText()
                 requestBuildMs = buildStart.elapsedMilliseconds
                 var iterator = planner.streamNextStep(request: streamRequest)
                     .makeAsyncIterator()
@@ -807,6 +821,9 @@ public actor AgentSession {
                         eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
+                    sentUserTextForTurn = req.formattedUserText()
+                    nonStreamingAssistantText = response.assistantText
+                        ?? response.toolCalls.map { "\($0.name)(\($0.argumentsJSON))" }.joined(separator: "\n")
                     firstActionMs = stepStart.elapsedMilliseconds
                     stepTTFTMs = response.ttftMs
                     stepUsage = response.usage
@@ -1416,6 +1433,21 @@ public actor AgentSession {
                 : config.speedProfile.stepSettleMilliseconds
             try? await Task.sleep(for: .milliseconds(settleMs))
             let settledChangeMs = settleStart.elapsedMilliseconds
+            if config.deepSeekFastMode,
+               !isContextualFastPath,
+               !planInvalidated,
+               !stepUsedZoomCrop,
+               interruptionEpoch == planEpoch,
+               let turnUserText = sentUserTextForTurn,
+               let rawAssistant = streamMeta.rawAssistantText ?? nonStreamingAssistantText,
+               !rawAssistant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appendOnlyTurns.append(AppendOnlyTurn(
+                    userText: turnUserText,
+                    frameJPEGData: encodedFrameData,
+                    frameMimeType: encodedFrameMime,
+                    assistantText: rawAssistant
+                ))
+            }
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
 
