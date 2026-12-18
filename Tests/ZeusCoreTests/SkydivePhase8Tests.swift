@@ -194,9 +194,9 @@ struct SkydivePhase8Tests {
             sessionsDirectory: streamTemp,
             closeButtonInspector: { _ in nil }
         )
-        let streamClock = ContinuousClock.now
         let streamTask = Task { await streamSession.run(autoDenyConfirmations: true) }
         await streamPlanner.waitUntilTurn1Started()
+        let streamClock = ContinuousClock.now
         await streamSession.steer("Click top-left instead")
         let streamRes = await streamTask.value
         let streamElapsed = streamClock.elapsedMilliseconds
@@ -226,9 +226,9 @@ struct SkydivePhase8Tests {
             sessionsDirectory: nonStreamTemp,
             closeButtonInspector: { _ in nil }
         )
-        let nonStreamClock = ContinuousClock.now
         let nonStreamTask = Task { await nonStreamSession.run(autoDenyConfirmations: true) }
         await nonStreamPlanner.waitUntilTurn1Started()
+        let nonStreamClock = ContinuousClock.now
         await nonStreamSession.steer("Click top-left instead")
         let nonStreamRes = await nonStreamTask.value
         let nonStreamElapsed = nonStreamClock.elapsedMilliseconds
