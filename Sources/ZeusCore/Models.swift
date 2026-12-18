@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "0.4.0"
+public let zeusVersion = "1.0.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -21,6 +21,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     case openai
     case anthropic
     case gemini
+    case kimi
+    case freellmapi
     case openrouter
     case custom
     case demo
@@ -34,6 +36,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openai: "OpenAI"
         case .anthropic: "Anthropic"
         case .gemini: "Gemini"
+        case .kimi: "Kimi (Moonshot AI)"
+        case .freellmapi: "FreeLLMAPI (Local :31415)"
         case .openrouter: "OpenRouter"
         case .custom: "Custom OpenAI-Compatible"
         case .demo: "Demo (Offline)"
@@ -47,6 +51,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openai: "https://api.openai.com/v1"
         case .anthropic: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
+        case .kimi: "https://api.moonshot.ai/v1"
+        case .freellmapi: "http://127.0.0.1:31415/v1"
         case .openrouter: "https://openrouter.ai/api/v1"
         case .custom: "http://127.0.0.1:8080/v1"
         case .demo: "local://demo"
@@ -57,9 +63,11 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "deepseek-flash"
         case .ollama: "qwen3-vl:8b-instruct"
-        case .openai: "gpt-5.4"
-        case .anthropic: "claude-sonnet-4-6"
+        case .openai: "gpt-6-luna"
+        case .anthropic: "claude-sonnet-5-5"
         case .gemini: "gemini-2.5-flash"
+        case .kimi: "kimi-k2.5"
+        case .freellmapi: "auto:free-first"
         case .openrouter: "deepseek/deepseek-flash"
         case .custom: "gpt-4o"
         case .demo: "demo-scripted"
@@ -73,6 +81,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openai: "OPENAI_API_KEY"
         case .anthropic: "ANTHROPIC_API_KEY"
         case .gemini: "GEMINI_API_KEY"
+        case .kimi: "MOONSHOT_API_KEY"
+        case .freellmapi: "FREELMAPI_API_KEY"
         case .openrouter: "OPENROUTER_API_KEY"
         case .custom: "ZEUS_CUSTOM_API_KEY"
         case .demo: nil
@@ -81,8 +91,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .ollama, .demo: false
-        case .deepseek, .openai, .anthropic, .gemini, .openrouter, .custom: true
+        case .ollama, .demo, .freellmapi: false
+        case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .custom: true
         }
     }
 
@@ -105,6 +115,10 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Screenshots, prompts, and UI metadata are sent to api.anthropic.com. Privacy-blackout apps are excluded before capture."
         case .gemini:
             "Screenshots, prompts, and UI metadata are sent to Google Gemini API. Privacy-blackout apps are excluded before capture."
+        case .kimi:
+            "Screenshots, prompts, and UI metadata are sent to api.moonshot.ai (Kimi). Privacy-blackout apps are excluded before capture."
+        case .freellmapi:
+            "Routed through your local FreeLLMAPI gateway (127.0.0.1:31415). Free upstream providers or local models are selected according to the pool alias."
         case .openrouter:
             "Screenshots, prompts, and UI metadata are sent to openrouter.ai. Privacy-blackout apps are excluded before capture."
         case .custom:
@@ -196,11 +210,35 @@ public enum ModelCatalog {
 
         // OpenAI
         ModelDescriptor(
+            id: "gpt-6-luna",
+            displayName: "GPT-6 Luna (Fast Computer Use)",
+            provider: .openai,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Ultra-fast OpenAI multimodal vision model for interactive control."
+        ),
+        ModelDescriptor(
+            id: "gpt-6.1-terra",
+            displayName: "GPT-6.1 Terra (Skydive Class Vision)",
+            provider: .openai,
+            supportsVision: true,
+            isDefault: false,
+            notes: "High-precision Skydive-generation computer use model."
+        ),
+        ModelDescriptor(
+            id: "gpt-6.3-astra",
+            displayName: "GPT-6.3 Astra (Flagship Vision)",
+            provider: .openai,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Frontier OpenAI multimodal reasoning model."
+        ),
+        ModelDescriptor(
             id: "gpt-5.4",
             displayName: "GPT-5.4 (Vision)",
             provider: .openai,
             supportsVision: true,
-            isDefault: true,
+            isDefault: false,
             notes: "OpenAI multimodal model."
         ),
         ModelDescriptor(
@@ -214,20 +252,36 @@ public enum ModelCatalog {
 
         // Anthropic
         ModelDescriptor(
+            id: "claude-sonnet-5-5",
+            displayName: "Claude Sonnet 5.5 (Computer Use Flagship)",
+            provider: .anthropic,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Fast, accurate Anthropic computer use model."
+        ),
+        ModelDescriptor(
+            id: "claude-opus-5-5",
+            displayName: "Claude Opus 5.5 (Frontier Vision)",
+            provider: .anthropic,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Deepest Anthropic multimodal planning model."
+        ),
+        ModelDescriptor(
+            id: "claude-haiku-5-5",
+            displayName: "Claude Haiku 5.5 (Ultra-Low Latency)",
+            provider: .anthropic,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Sub-second Anthropic lightweight vision model."
+        ),
+        ModelDescriptor(
             id: "claude-sonnet-4-6",
             displayName: "Claude Sonnet 4.6 (Vision)",
             provider: .anthropic,
             supportsVision: true,
-            isDefault: true,
-            notes: "Anthropic multimodal model."
-        ),
-        ModelDescriptor(
-            id: "claude-opus-4-6",
-            displayName: "Claude Opus 4.6 (Vision)",
-            provider: .anthropic,
-            supportsVision: true,
             isDefault: false,
-            notes: "Anthropic flagship model."
+            notes: "Anthropic multimodal model."
         ),
 
         // Gemini
@@ -248,6 +302,106 @@ public enum ModelCatalog {
             notes: "High-accuracy Gemini multimodal model."
         ),
 
+        // Kimi (Moonshot AI)
+        ModelDescriptor(
+            id: "kimi-k2.5",
+            displayName: "Kimi K2.5 (Multimodal Vision)",
+            provider: .kimi,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Moonshot AI native multimodal model with visual GUI grounding."
+        ),
+        ModelDescriptor(
+            id: "kimi-k3",
+            displayName: "Kimi K3 (Flagship)",
+            provider: .kimi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "High-capacity Moonshot AI frontier model."
+        ),
+        ModelDescriptor(
+            id: "kimi-latest",
+            displayName: "Kimi Latest (Auto)",
+            provider: .kimi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Automatically resolves to the latest Moonshot AI vision model."
+        ),
+
+        // FreeLLMAPI (:31415 router & free pools)
+        ModelDescriptor(
+            id: "auto:free-first",
+            displayName: "FreeLLMAPI Auto (Free First Pool)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Tries zero-cost upstream models first via 127.0.0.1:31415."
+        ),
+        ModelDescriptor(
+            id: "auto:free-only",
+            displayName: "FreeLLMAPI Free-Only ($0 Strict)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Strict $0 free upstream pool via 127.0.0.1:31415."
+        ),
+        ModelDescriptor(
+            id: "auto:coding",
+            displayName: "FreeLLMAPI Auto Coding Pool",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Routes technical and coding desktop workflows via :31415."
+        ),
+        ModelDescriptor(
+            id: "auto:local",
+            displayName: "FreeLLMAPI Local Pool",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Routes exclusively to local LAN/Ollama workers via :31415."
+        ),
+        ModelDescriptor(
+            id: "kimi-subscription-k3-256k",
+            displayName: "Kimi Subscription K3 256K (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Kimi K3 256K via FreeLLMAPI subscription bridge."
+        ),
+        ModelDescriptor(
+            id: "kimi-subscription-k3",
+            displayName: "Kimi Subscription K3 (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Kimi K3 via FreeLLMAPI subscription bridge."
+        ),
+        ModelDescriptor(
+            id: "kimi-subscription-kimi-for-coding",
+            displayName: "Kimi Subscription For Coding (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Kimi Coding via FreeLLMAPI subscription bridge."
+        ),
+        ModelDescriptor(
+            id: "z.ai-subscription-glm-5.3",
+            displayName: "Z.ai GLM 5.3 (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "GLM 5.3 routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "z.ai-subscription-glm-5.3-flash",
+            displayName: "Z.ai GLM 5.3 Flash (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast GLM 5.3 Flash routed via FreeLLMAPI."
+        ),
+
         // OpenRouter
         ModelDescriptor(
             id: "deepseek/deepseek-flash",
@@ -256,6 +410,30 @@ public enum ModelCatalog {
             supportsVision: true,
             isDefault: true,
             notes: "DeepSeek Flash routed via OpenRouter."
+        ),
+        ModelDescriptor(
+            id: "anthropic/claude-sonnet-5.5",
+            displayName: "Claude Sonnet 5.5 via OpenRouter",
+            provider: .openrouter,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Anthropic Sonnet 5.5 via OpenRouter."
+        ),
+        ModelDescriptor(
+            id: "openai/gpt-6-luna",
+            displayName: "GPT-6 Luna via OpenRouter",
+            provider: .openrouter,
+            supportsVision: true,
+            isDefault: false,
+            notes: "OpenAI GPT-6 Luna via OpenRouter."
+        ),
+        ModelDescriptor(
+            id: "moonshotai/kimi-k2.5",
+            displayName: "Kimi K2.5 via OpenRouter",
+            provider: .openrouter,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Moonshot Kimi K2.5 via OpenRouter."
         ),
         ModelDescriptor(
             id: "anthropic/claude-sonnet-4-6",
@@ -290,7 +468,8 @@ public enum ModelCatalog {
     public static func models(
         for provider: ProviderKind,
         includeNonVision: Bool = false,
-        discoveredOllamaModels: [OllamaModelInfo] = []
+        discoveredOllamaModels: [OllamaModelInfo] = [],
+        discoveredFreeLLMModels: [String] = []
     ) -> [ModelDescriptor] {
         var list = allBuiltIn.filter { $0.provider == provider }
 
@@ -310,6 +489,22 @@ public enum ModelCatalog {
             }
         }
 
+        if provider == .freellmapi && !discoveredFreeLLMModels.isEmpty {
+            let existingIDs = Set(list.map(\.id))
+            for modelID in discoveredFreeLLMModels where !existingIDs.contains(modelID) {
+                list.append(
+                    ModelDescriptor(
+                        id: modelID,
+                        displayName: "\(modelID) (:31415 Live)",
+                        provider: .freellmapi,
+                        supportsVision: isLikelyVisionModel(name: modelID) || modelID.hasPrefix("auto:"),
+                        isDefault: false,
+                        notes: "Auto-discovered from FreeLLMAPI (127.0.0.1:31415)."
+                    )
+                )
+            }
+        }
+
         if includeNonVision {
             return list
         }
@@ -318,7 +513,11 @@ public enum ModelCatalog {
 
     public static func isLikelyVisionModel(name: String) -> Bool {
         let lower = name.lowercased()
-        let markers = ["-vl", "vl:", "vision", "llava", "minicpm-v", "pixtral", "moondream", "gemma3", "flash", "gpt-4o", "gpt-5", "claude", "gemini"]
+        let markers = [
+            "-vl", "vl:", "vision", "llava", "minicpm-v", "pixtral", "moondream",
+            "gemma3", "flash", "gpt-4o", "gpt-5", "gpt-6", "luna", "terra", "astra",
+            "claude", "sonnet", "opus", "haiku", "gemini", "kimi", "glm-5", "auto:",
+        ]
         if lower.contains("reasoner") || lower.contains("v4-pro") || lower.contains("embed") {
             return false
         }
@@ -350,8 +549,13 @@ public enum InteractionMode: String, CaseIterable, Codable, Sendable, Identifiab
 public enum AnnotationStyle: String, CaseIterable, Codable, Sendable {
     case circle
     case box
+    case highlight
     case arrow
+    case line
     case callout
+    case step
+    case card
+    case stroke
 }
 
 public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
@@ -359,6 +563,10 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
     public let style: AnnotationStyle
     public let logicalX: Double
     public let logicalY: Double
+    public let endLogicalX: Double?
+    public let endLogicalY: Double?
+    public let points: [[Double]]?
+    public let stepNumber: Int?
     public let width: Double
     public let height: Double
     public let label: String
@@ -370,21 +578,46 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         style: AnnotationStyle,
         logicalX: Double,
         logicalY: Double,
+        endLogicalX: Double? = nil,
+        endLogicalY: Double? = nil,
+        points: [[Double]]? = nil,
+        stepNumber: Int? = nil,
         width: Double = 140,
         height: Double = 48,
         label: String,
         colorHex: String = "#F5B82E",
-        ttlSeconds: Double = 12.0
+        ttlSeconds: Double = 20.0
     ) {
         self.id = id
         self.style = style
         self.logicalX = logicalX
         self.logicalY = logicalY
+        self.endLogicalX = endLogicalX
+        self.endLogicalY = endLogicalY
+        self.points = points
+        self.stepNumber = stepNumber
         self.width = width
         self.height = height
         self.label = label
         self.colorHex = colorHex
         self.ttlSeconds = ttlSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        style = try c.decode(AnnotationStyle.self, forKey: .style)
+        logicalX = try c.decode(Double.self, forKey: .logicalX)
+        logicalY = try c.decode(Double.self, forKey: .logicalY)
+        endLogicalX = try c.decodeIfPresent(Double.self, forKey: .endLogicalX)
+        endLogicalY = try c.decodeIfPresent(Double.self, forKey: .endLogicalY)
+        points = try c.decodeIfPresent([[Double]].self, forKey: .points)
+        stepNumber = try c.decodeIfPresent(Int.self, forKey: .stepNumber)
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 140
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 48
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F5B82E"
+        ttlSeconds = try c.decodeIfPresent(Double.self, forKey: .ttlSeconds) ?? 20.0
     }
 }
 
@@ -527,14 +760,43 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case openApp(name: String)
     case wait(seconds: Double)
     case inspect(reason: String)
-    case annotate(target: ActionTarget, style: AnnotationStyle, label: String, durationSeconds: Double?)
+    case zoomInspect(box: Box2D, reason: String)
+    case say(text: String)
+    case annotate(
+        target: ActionTarget,
+        style: AnnotationStyle,
+        label: String,
+        durationSeconds: Double?,
+        toTarget: ActionTarget?,
+        colorHex: String?,
+        stepNumber: Int?,
+        points: [PointSpec]?
+    )
     case clearAnnotations
     case done(summary: String)
     case askUser(question: String)
 
+    public static func annotate(
+        target: ActionTarget,
+        style: AnnotationStyle,
+        label: String,
+        durationSeconds: Double?
+    ) -> DesktopAction {
+        .annotate(
+            target: target,
+            style: style,
+            label: label,
+            durationSeconds: durationSeconds,
+            toTarget: nil,
+            colorHex: nil,
+            stepNumber: nil,
+            points: nil
+        )
+    }
+
     public var isMutating: Bool {
         switch self {
-        case .wait, .inspect, .annotate, .clearAnnotations, .done, .askUser:
+        case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser:
             false
         case .click, .doubleClick, .tripleClick, .rightClick, .move, .drag, .typeText, .hotkey, .scroll, .openApp:
             true
@@ -555,6 +817,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .openApp: "open_app"
         case .wait: "wait"
         case .inspect: "inspect"
+        case .zoomInspect: "zoom_inspect"
+        case .say: "say"
         case .annotate: "annotate"
         case .clearAnnotations: "clear_annotations"
         case .done: "done"
@@ -569,7 +833,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
              let .tripleClick(target),
              let .rightClick(target),
              let .move(target),
-             let .annotate(target, _, _, _):
+             let .annotate(target, _, _, _, _, _, _, _):
             target
         case let .drag(from, _):
             from
@@ -608,8 +872,14 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return String(format: "wait %.1fs", seconds)
         case let .inspect(reason):
             return "inspect (\(reason))"
-        case let .annotate(target, style, label, _):
-            return "annotate[\(style.rawValue)] \(target.displaySummary): \"\(label)\""
+        case let .zoomInspect(box, reason):
+            return "zoom inspect [\(Int(box.xmin)),\(Int(box.ymin))→\(Int(box.xmax)),\(Int(box.ymax))]: \(reason)"
+        case let .say(text):
+            return "say \"\(text)\""
+        case let .annotate(target, style, label, _, toTarget, _, stepNumber, _):
+            let stepTag = stepNumber.map { "#\($0) " } ?? ""
+            let endTag = toTarget.map { " → \($0.displaySummary)" } ?? ""
+            return "annotate[\(style.rawValue)] \(stepTag)\(target.displaySummary)\(endTag): \"\(label)\""
         case .clearAnnotations:
             return "clear annotations"
         case let .done(summary):
@@ -921,6 +1191,158 @@ public struct ReadinessReport: Codable, Sendable, Equatable {
     }
 }
 
+public enum SpeedProfile: String, CaseIterable, Codable, Sendable, Identifiable {
+    case careful
+    case balanced
+    case fastest
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .careful: "Careful (400ms settle)"
+        case .balanced: "Balanced (160ms settle)"
+        case .fastest: "Fastest (50ms Skydive pace)"
+        }
+    }
+
+    public var stepSettleMilliseconds: Int {
+        switch self {
+        case .careful: 400
+        case .balanced: 160
+        case .fastest: 50
+        }
+    }
+}
+
+public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
+    case fishS2Local = "fish_s2_local"
+    case kokoroLocal = "kokoro_local"
+    case chatterboxLocal = "chatterbox_local"
+    case fishRealtimeCloud = "fish_realtime_cloud"
+    case fishStudioCloud = "fish_studio_cloud"
+    case systemApple = "system_apple"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fishS2Local: "Fish Audio S2 Pro 8-bit (Local MLX · 44.1kHz)"
+        case .kokoroLocal: "Kokoro 82M Instant (Local MLX · 100ms)"
+        case .chatterboxLocal: "Chatterbox Expressive (Local MLX)"
+        case .fishRealtimeCloud: "Fish Audio Realtime1-Mini (Cloud WebSocket)"
+        case .fishStudioCloud: "Fish Studio Cloud TTS (S2 / S3 Pro)"
+        case .systemApple: "Kokoro Neural Fallback (Local)"
+        }
+    }
+
+    public var shortBadgeName: String {
+        switch self {
+        case .fishS2Local: "Fish S2"
+        case .kokoroLocal: "Kokoro"
+        case .chatterboxLocal: "Chatterbox"
+        case .fishRealtimeCloud: "Realtime1"
+        case .fishStudioCloud: "Fish Cloud"
+        case .systemApple: "Kokoro Fallback"
+        }
+    }
+
+    public var hfModelID: String? {
+        switch self {
+        case .fishS2Local: "mlx-community/fish-audio-s2-pro-8bit"
+        case .kokoroLocal: "mlx-community/Kokoro-82M-bf16"
+        case .chatterboxLocal: "mlx-community/chatterbox-8bit"
+        case .fishRealtimeCloud, .fishStudioCloud, .systemApple: nil
+        }
+    }
+
+    public var isLocalMLX: Bool {
+        hfModelID != nil
+    }
+}
+
+public struct NeuralVoicePreset: Sendable, Identifiable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let styleNote: String
+
+    public init(id: String, displayName: String, styleNote: String) {
+        self.id = id
+        self.displayName = displayName
+        self.styleNote = styleNote
+    }
+
+    public static let all: [NeuralVoicePreset] = [
+        NeuralVoicePreset(id: "af_heart", displayName: "Heart (Warm Studio Female)", styleNote: "Natural conversational US female"),
+        NeuralVoicePreset(id: "af_bella", displayName: "Bella (Crisp Assistant Female)", styleNote: "Clear, bright US female"),
+        NeuralVoicePreset(id: "af_sky", displayName: "Sky (Skydive-Style Airy Female)", styleNote: "Friendly, fast US female"),
+        NeuralVoicePreset(id: "af_nova", displayName: "Nova (Rich Editorial Female)", styleNote: "Warm, steady US female"),
+        NeuralVoicePreset(id: "am_michael", displayName: "Michael (Warm Studio Male)", styleNote: "Grounded, human US male"),
+        NeuralVoicePreset(id: "am_fenrir", displayName: "Fenrir (Energetic Male)", styleNote: "Expressive US male"),
+        NeuralVoicePreset(id: "am_echo", displayName: "Echo (Calm Assistant Male)", styleNote: "Balanced US male"),
+        NeuralVoicePreset(id: "bf_emma", displayName: "Emma (Studio British Female)", styleNote: "Warm UK female"),
+        NeuralVoicePreset(id: "bm_george", displayName: "George (Studio British Male)", styleNote: "Crisp UK male"),
+    ]
+}
+
+public struct NeuralVoiceStatus: Codable, Sendable, Equatable {
+    public let venvPythonPath: String?
+    public let workerScriptPath: String?
+    public let kokoroCached: Bool
+    public let fishS2Cached: Bool
+    public let chatterboxCached: Bool
+    public let fishCloudKeyPresent: Bool
+
+    public init(
+        venvPythonPath: String?,
+        workerScriptPath: String?,
+        kokoroCached: Bool,
+        fishS2Cached: Bool,
+        chatterboxCached: Bool,
+        fishCloudKeyPresent: Bool
+    ) {
+        self.venvPythonPath = venvPythonPath
+        self.workerScriptPath = workerScriptPath
+        self.kokoroCached = kokoroCached
+        self.fishS2Cached = fishS2Cached
+        self.chatterboxCached = chatterboxCached
+        self.fishCloudKeyPresent = fishCloudKeyPresent
+    }
+
+    public var isLocalNeuralReady: Bool {
+        venvPythonPath != nil && workerScriptPath != nil && (kokoroCached || fishS2Cached || chatterboxCached)
+    }
+}
+
+public struct ModelFallbackTarget: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var provider: ProviderKind
+    public var model: String
+    public var enabled: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        provider: ProviderKind,
+        model: String,
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.provider = provider
+        self.model = model
+        self.enabled = enabled
+    }
+
+    public static let defaults: [ModelFallbackTarget] = [
+        ModelFallbackTarget(id: "fallback-sonnet-55", provider: .anthropic, model: "claude-sonnet-5-5", enabled: true),
+        ModelFallbackTarget(id: "fallback-gpt6-luna", provider: .openai, model: "gpt-6-luna", enabled: true),
+        ModelFallbackTarget(id: "fallback-freellm-kimi-k3", provider: .freellmapi, model: "kimi-subscription-k3-256k", enabled: true),
+        ModelFallbackTarget(id: "fallback-kimi-direct", provider: .kimi, model: "kimi-k2.5", enabled: true),
+        ModelFallbackTarget(id: "fallback-freellm-free-first", provider: .freellmapi, model: "auto:free-first", enabled: true),
+        ModelFallbackTarget(id: "fallback-freellm-free-only", provider: .freellmapi, model: "auto:free-only", enabled: true),
+        ModelFallbackTarget(id: "fallback-ollama-vision", provider: .ollama, model: "qwen3-vl:8b-instruct", enabled: true),
+    ]
+}
+
 public struct ZeusConfig: Codable, Sendable, Equatable {
     public var provider: ProviderKind
     public var model: String
@@ -942,6 +1364,21 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var voiceSpeakBackEnabled: Bool
     public var fastCommandRoutingEnabled: Bool
     public var preferBackgroundAXClicks: Bool
+    public var voiceEngine: VoiceEngineKind
+    public var voiceName: String
+    public var voiceSpeechRate: Double
+    public var voiceLiveAutoEndpoint: Bool
+    public var voiceCustomReferenceAudioPath: String
+    public var voiceCustomReferenceText: String
+    public var fishAudioModel: String
+    public var fishAudioVoiceID: String
+    public var speedProfile: SpeedProfile
+    public var deepSeekFastMode: Bool
+    public var showVLMCoordinateGrid: Bool
+    public var letModelSeeDrawings: Bool
+    public var showCompanionPointer: Bool
+    public var autoFallbackEnabled: Bool
+    public var fallbackChain: [ModelFallbackTarget]
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -963,7 +1400,22 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         selfLearningEnabled: Bool = true,
         voiceSpeakBackEnabled: Bool = false,
         fastCommandRoutingEnabled: Bool = true,
-        preferBackgroundAXClicks: Bool = false
+        preferBackgroundAXClicks: Bool = false,
+        voiceEngine: VoiceEngineKind = .fishS2Local,
+        voiceName: String = "af_heart",
+        voiceSpeechRate: Double = 1.05,
+        voiceLiveAutoEndpoint: Bool = true,
+        voiceCustomReferenceAudioPath: String = "",
+        voiceCustomReferenceText: String = "",
+        fishAudioModel: String = "s2-pro",
+        fishAudioVoiceID: String = "",
+        speedProfile: SpeedProfile = .balanced,
+        deepSeekFastMode: Bool = true,
+        showVLMCoordinateGrid: Bool = true,
+        letModelSeeDrawings: Bool = true,
+        showCompanionPointer: Bool = true,
+        autoFallbackEnabled: Bool = true,
+        fallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.defaults
     ) {
         self.provider = provider
         self.model = model
@@ -985,6 +1437,21 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.voiceSpeakBackEnabled = voiceSpeakBackEnabled
         self.fastCommandRoutingEnabled = fastCommandRoutingEnabled
         self.preferBackgroundAXClicks = preferBackgroundAXClicks
+        self.voiceEngine = voiceEngine
+        self.voiceName = voiceName
+        self.voiceSpeechRate = voiceSpeechRate
+        self.voiceLiveAutoEndpoint = voiceLiveAutoEndpoint
+        self.voiceCustomReferenceAudioPath = voiceCustomReferenceAudioPath
+        self.voiceCustomReferenceText = voiceCustomReferenceText
+        self.fishAudioModel = fishAudioModel
+        self.fishAudioVoiceID = fishAudioVoiceID
+        self.speedProfile = speedProfile
+        self.deepSeekFastMode = deepSeekFastMode
+        self.showVLMCoordinateGrid = showVLMCoordinateGrid
+        self.letModelSeeDrawings = letModelSeeDrawings
+        self.showCompanionPointer = showCompanionPointer
+        self.autoFallbackEnabled = autoFallbackEnabled
+        self.fallbackChain = fallbackChain
     }
 
     public init(from decoder: Decoder) throws {
@@ -1009,6 +1476,21 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         voiceSpeakBackEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceSpeakBackEnabled) ?? false
         fastCommandRoutingEnabled = try container.decodeIfPresent(Bool.self, forKey: .fastCommandRoutingEnabled) ?? true
         preferBackgroundAXClicks = try container.decodeIfPresent(Bool.self, forKey: .preferBackgroundAXClicks) ?? false
+        voiceEngine = try container.decodeIfPresent(VoiceEngineKind.self, forKey: .voiceEngine) ?? .fishS2Local
+        voiceName = try container.decodeIfPresent(String.self, forKey: .voiceName) ?? "af_heart"
+        voiceSpeechRate = try container.decodeIfPresent(Double.self, forKey: .voiceSpeechRate) ?? 1.05
+        voiceLiveAutoEndpoint = try container.decodeIfPresent(Bool.self, forKey: .voiceLiveAutoEndpoint) ?? true
+        voiceCustomReferenceAudioPath = try container.decodeIfPresent(String.self, forKey: .voiceCustomReferenceAudioPath) ?? ""
+        voiceCustomReferenceText = try container.decodeIfPresent(String.self, forKey: .voiceCustomReferenceText) ?? ""
+        fishAudioModel = try container.decodeIfPresent(String.self, forKey: .fishAudioModel) ?? "s2-pro"
+        fishAudioVoiceID = try container.decodeIfPresent(String.self, forKey: .fishAudioVoiceID) ?? ""
+        speedProfile = try container.decodeIfPresent(SpeedProfile.self, forKey: .speedProfile) ?? .balanced
+        deepSeekFastMode = try container.decodeIfPresent(Bool.self, forKey: .deepSeekFastMode) ?? true
+        showVLMCoordinateGrid = try container.decodeIfPresent(Bool.self, forKey: .showVLMCoordinateGrid) ?? true
+        letModelSeeDrawings = try container.decodeIfPresent(Bool.self, forKey: .letModelSeeDrawings) ?? true
+        showCompanionPointer = try container.decodeIfPresent(Bool.self, forKey: .showCompanionPointer) ?? true
+        autoFallbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoFallbackEnabled) ?? true
+        fallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .fallbackChain) ?? ModelFallbackTarget.defaults
     }
 
     public func resolvedBaseURL() -> String {

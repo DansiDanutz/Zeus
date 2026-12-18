@@ -26,6 +26,8 @@ public enum SessionEvent: Sendable {
     case resumed
     case stopped(reason: String)
     case learned(String)
+    case spoke(String)
+    case fallbackActivated(from: String, to: String, reason: String)
     case completed(summary: String)
     case failed(error: String)
 }
@@ -282,7 +284,9 @@ public actor AgentSession {
         var stuckActionBaseline: ExecutedMutatingRecord?
         var consecutiveUnchangedSimilarCount = 0
         var activeAnnotations: [ScreenAnnotation] = []
-        var consecutiveGuideAnnotationSteps = 0
+        var consecutiveAnnotationSteps = 0
+        var pendingZoomCrop: CoordinateGridOverlay.ZoomedCropResult?
+        var consecutiveZoomCount = 0
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
@@ -376,7 +380,7 @@ public actor AgentSession {
             let frame: CapturedFrame
             do {
                 frame = try await capturer.capture(
-                    maxDimension: 1440,
+                    maxDimension: 1920,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs
                 )
             } catch {
@@ -412,7 +416,7 @@ public actor AgentSession {
             lastExecutedMutatingAction = nil
 
             let recoveryHint: String?
-            if interactionMode == .guide && consecutiveGuideAnnotationSteps >= 2 {
+            if consecutiveAnnotationSteps >= 2 {
                 recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
             } else if reviewMode == .dryRun, let lastPreview = dryRunPreviewedSummaries.last {
                 recoveryHint = PlannerPrompt.dryRunFinishHint(
@@ -490,11 +494,26 @@ public actor AgentSession {
                         recoveryHint: recoveryHint,
                         activeAnnotations: activeAnnotations,
                         learnedMemorySection: guidanceSection,
-                        reviewMode: reviewMode
+                        reviewMode: reviewMode,
+                        useCoordinateGrid: config.showVLMCoordinateGrid,
+                        deepSeekFastMode: config.deepSeekFastMode,
+                        zoomedCropImageData: pendingZoomCrop?.jpegData,
+                        zoomedCropNote: pendingZoomCrop?.cropSummary
                     )
                     let response = try await planner.planNextStep(request: request)
+                    pendingZoomCrop = nil
+                    if let notice = response.fallbackNotice {
+                        eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
+                    }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
                     break
+                } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty {
+                    let summary = "Highlighted \(activeAnnotations.count) target(s) on screen."
+                    completedExplicitly = true
+                    eventContinuation.yield(.completed(summary: summary))
+                    return .success(summary)
+                } catch ActionParseError.missingActionName where attempt < 2 {
+                    correctionFeedback = "Keep reasoning brief and emit a valid tool call immediately (e.g. annotate or done)."
                 } catch let parseErr as ActionParseError where attempt < 2 {
                     correctionFeedback = "\(parseErr.localizedDescription) Return valid JSON matching one of the declared tools."
                 } catch {
@@ -527,6 +546,8 @@ public actor AgentSession {
                 return .failure(err)
             }
 
+            var drewAnnotation = false
+            var requestedZoom = false
             for (actionIndex, action) in turn.actions.enumerated() {
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
@@ -765,15 +786,20 @@ public actor AgentSession {
                     switch action {
                     case .clearAnnotations:
                         activeAnnotations.removeAll()
-                        if interactionMode == .guide {
-                            consecutiveGuideAnnotationSteps += 1
-                        }
                     case .annotate:
-                        if interactionMode == .guide {
-                            consecutiveGuideAnnotationSteps += 1
+                        drewAnnotation = true
+                    case let .zoomInspect(box, reason):
+                        let duplicate = requestedZoom
+                        requestedZoom = true
+                        if consecutiveZoomCount >= 2 || duplicate {
+                            history.append("Step \(step): Zoom limit reached. Use the existing frame.")
+                        } else {
+                            pendingZoomCrop = frame.cgImage.flatMap {
+                                CoordinateGridOverlay.cropAndCalibrate(from: $0, box: box, geometry: frame.geometry)
+                            }
+                            history.append("Step \(step): \(reason) — \(pendingZoomCrop?.cropSummary ?? "Crop unavailable")")
                         }
-                    default:
-                        consecutiveGuideAnnotationSteps = 0
+                    default: break
                     }
                 } catch {
                     transcript.append(TranscriptStep(
@@ -849,7 +875,9 @@ public actor AgentSession {
             }
 
             previousFrame = frame
-            try? await Task.sleep(for: .milliseconds(160))
+            consecutiveAnnotationSteps = drewAnnotation ? consecutiveAnnotationSteps + 1 : 0
+            consecutiveZoomCount = requestedZoom ? min(2, consecutiveZoomCount + 1) : 0
+            try? await Task.sleep(for: .milliseconds(config.speedProfile.stepSettleMilliseconds))
         }
 
         let msg = "Reached max steps (\(config.maxSteps))."
@@ -942,6 +970,7 @@ public actor AgentSession {
         let secondaryPoint: CGPoint?
         let boxRect: ResolvedRect?
         let resolvedLabel: String?
+        var points: [[Double]]? = nil
     }
 
     private func resolveActionTargets(
@@ -958,9 +987,18 @@ public actor AgentSession {
             let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
             return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
 
-        case let .annotate(target, _, _, _):
+        case let .annotate(target, _, _, _, toTarget, _, _, points):
             let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
-            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
+            var end: CGPoint?
+            if let toTarget {
+                end = try await resolveSingleTarget(toTarget, frame: frame, axElements: axElements).point
+            }
+            let path = try points?.map { spec in
+                let point = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
+                return [point.logicalX, point.logicalY]
+            }
+            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: end, boxRect: res.rect,
+                                   resolvedLabel: res.label, points: path)
 
         case let .drag(from, to):
             let resFrom = try await resolveSingleTarget(from, frame: frame, axElements: axElements)
@@ -1063,16 +1101,25 @@ public actor AgentSession {
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
         case .inspect:
             break
-        case let .annotate(_, style, label, duration):
+        case .zoomInspect:
+            break
+        case let .say(text):
+            eventContinuation.yield(.spoke(text))
+        case let .annotate(_, style, label, duration, _, colorHex, stepNumber, _):
             guard let pt = resolution.primaryPoint else { return nil }
             let annotation = ScreenAnnotation(
                 style: style,
                 logicalX: pt.x,
                 logicalY: pt.y,
+                endLogicalX: resolution.secondaryPoint.map { Double($0.x) },
+                endLogicalY: resolution.secondaryPoint.map { Double($0.y) },
+                points: resolution.points,
+                stepNumber: stepNumber,
                 width: resolution.boxRect?.logicalWidth ?? 160,
                 height: resolution.boxRect?.logicalHeight ?? 52,
                 label: label,
-                ttlSeconds: duration ?? 12.0
+                colorHex: colorHex ?? "#F5B82E",
+                ttlSeconds: duration.map { min(max($0, 3.0), 45.0) } ?? 20.0
             )
             eventContinuation.yield(.annotated(annotation))
             return annotation

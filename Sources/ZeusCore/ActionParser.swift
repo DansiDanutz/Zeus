@@ -156,13 +156,51 @@ public enum ActionParser {
             let reason = (args["reason"] as? String) ?? "Refreshing screen state"
             return .inspect(reason: reason)
 
-        case "annotate", "highlight", "callout":
-            let target = try extractTarget(from: args)
-            let rawStyle = ((args["style"] as? String) ?? "callout").lowercased()
-            let style = AnnotationStyle(rawValue: rawStyle) ?? .callout
+        case "zoom_inspect", "inspect_region", "zoom":
+            let rawBox = args["box_2d"] ?? args["box"] ?? args["target"]
+            if let rawBox {
+                let target = try parseTarget(from: rawBox is [Any] ? ["box_2d": rawBox] : rawBox)
+                if case let .box(box) = target {
+                    let reason = (args["reason"] as? String) ?? "Inspecting zoomed detail"
+                    return .zoomInspect(box: box, reason: reason)
+                }
+            }
+            throw ActionParseError.missingRequiredArgument("box_2d")
+
+        case "say", "speak":
+            guard let text = (args["text"] as? String) ?? (args["message"] as? String),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ActionParseError.missingRequiredArgument("text")
+            }
+            return .say(text: text.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        case "annotate", "highlight", "callout", "draw":
+            let rawStyle = ((args["style"] as? String) ?? (name == "highlight" ? "highlight" : "callout")).lowercased()
+            let style = parseAnnotationStyle(rawStyle)
+            let parsedPoints = try parsePointsArray(args["points"])
+            let target: ActionTarget
+            if let firstPt = parsedPoints?.first, args["target"] == nil && args["x"] == nil && args["point"] == nil && args["box_2d"] == nil && args["element_id"] == nil && args["query"] == nil {
+                target = .point(firstPt)
+            } else {
+                target = try extractTarget(from: args)
+            }
+            let toTarget = args["to"] != nil
+                ? try extractTarget(from: args, key: "to", allowTopLevelFallback: false)
+                : nil
             let label = (args["label"] as? String) ?? (args["text"] as? String) ?? ""
             let duration = doubleValue(args["duration_seconds"] ?? args["duration"])
-            return .annotate(target: target, style: style, label: label, durationSeconds: duration)
+            let colorHex = parseAnnotationColor(args["color"] as? String)
+            let stepNum = intValue(args["step"] ?? args["step_number"])
+            return .annotate(
+                target: target,
+                style: style,
+                label: label,
+                durationSeconds: duration,
+                toTarget: toTarget,
+                colorHex: colorHex,
+                stepNumber: stepNum,
+                points: parsedPoints
+            )
 
         case "clear_annotations":
             return .clearAnnotations
@@ -432,5 +470,55 @@ public enum ActionParser {
         default:
             return nil
         }
+    }
+
+    private static func parseAnnotationStyle(_ raw: String) -> AnnotationStyle {
+        if let direct = AnnotationStyle(rawValue: raw) {
+            return direct
+        }
+        switch raw {
+        case "rect", "rectangle": return .box
+        case "pen", "marker", "polyline", "path": return .stroke
+        case "badge": return .step
+        case "answer", "note", "bubble": return .card
+        default: return .callout
+        }
+    }
+
+    private static func parseAnnotationColor(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("#") && (trimmed.count == 7 || trimmed.count == 9) {
+            return trimmed.uppercased()
+        }
+        switch trimmed.lowercased() {
+        case "gold", "amber", "yellow": return "#F5B82E"
+        case "green", "emerald", "mint": return "#10D97B"
+        case "red", "crimson", "warning": return "#FF4D5A"
+        case "cyan", "aqua": return "#3CE5FF"
+        case "blue", "sky": return "#38BDF8"
+        case "orange": return "#F97316"
+        case "purple", "violet": return "#A855F7"
+        case "pink": return "#EC4899"
+        case "white": return "#F8FAFC"
+        default: return nil
+        }
+    }
+
+    private static func parsePointsArray(_ raw: Any?) throws -> [PointSpec]? {
+        guard let list = raw as? [Any], !list.isEmpty else { return nil }
+        var out: [PointSpec] = []
+        out.reserveCapacity(list.count)
+        for item in list.prefix(48) {
+            if let pair = item as? [Any], case let .point(pt) = try parseCoordinateArray(pair, unit: .auto) {
+                out.append(pt)
+            } else if let dict = item as? [String: Any], case let .point(pt) = try parseFlatPoint(dict, fallbackUnit: .auto) {
+                out.append(pt)
+            } else {
+                throw ActionParseError.invalidTarget("Each entry in points must be [x, y] or {x, y}.")
+            }
+        }
+        return out.isEmpty ? nil : out
     }
 }

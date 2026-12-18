@@ -4,11 +4,59 @@ import ZeusBrain
 import ZeusCore
 import ZeusMCP
 
+public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
+    case general
+    case voice
+    case models
+    case safety
+    case memory
+    case mcp
+    case history
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .general: "General & Speed"
+        case .voice: "Voice & Audio"
+        case .models: "Models & Fallbacks"
+        case .safety: "Safety & Shield"
+        case .memory: "Memory & Workflows"
+        case .mcp: "MCP & Diagnostics"
+        case .history: "History & Audit"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .general: "gearshape.fill"
+        case .voice: "mic.fill"
+        case .models: "cpu"
+        case .safety: "shield.lefthalf.filled"
+        case .memory: "brain.head.profile"
+        case .mcp: "terminal"
+        case .history: "clock.arrow.circlepath"
+        }
+    }
+}
+
 @MainActor
 public final class SettingsUIState: ObservableObject {
+    @Published public var selectedPane: SettingsPane = .general
+
     @Published public var apiKeyField: String = ""
+    @Published public var keyStatusMessage: String? = nil
+    @Published public var fishAPIKeyField: String = ""
+    @Published public var fishKeyStatusMessage: String? = nil
+
+    @Published public var newFallbackProvider: ProviderKind = .freellmapi
+    @Published public var newFallbackModel: String = "auto:free-first"
+
     @Published public var newBlackoutBundleID: String = ""
     @Published public var copiedMCP: Bool = false
+    @Published public var copiedMCPClient: String? = nil
+    @Published public var smokeSummaryOutput: String? = nil
+    @Published public var isRunningSmoke: Bool = false
 
     @Published public var editingWorkflowID: String? = nil
     @Published public var newWorkflowName: String = ""
@@ -91,6 +139,12 @@ public struct SettingsView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var uiState: SettingsUIState
 
+    private static let fishCloudModels: [(id: String, label: String)] = [
+        ("s2-pro", "Fish S2 Pro (Flagship Expressive)"),
+        ("s3-pro", "Fish S3 Pro (Next-Gen Studio)"),
+        ("s1", "Fish S1 (Fast Conversational)"),
+    ]
+
     public init(controller: AppController, uiState: SettingsUIState = SettingsUIState()) {
         self.controller = controller
         self.uiState = uiState
@@ -101,29 +155,29 @@ public struct SettingsView: View {
             settingsHeader
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
-            TabView {
-                modelsTab
-                    .tabItem { Label("Models & Keys", systemImage: "cpu") }
-                safetyPrivacyTab
-                    .tabItem { Label("Safety & Shield", systemImage: "shield.lefthalf.filled") }
-                voiceWorkflowsTab
-                    .tabItem { Label("Voice & Workflows", systemImage: "mic") }
-                mcpDiagnosticsTab
-                    .tabItem { Label("MCP & Diagnostics", systemImage: "terminal") }
+
+            NavigationSplitView {
+                sidebarView
+                    .navigationSplitViewColumnWidth(min: 192, ideal: 208, max: 232)
+            } detail: {
+                detailPaneContainer
             }
-            .tint(ZeusTheme.electricGold)
-            .padding(14)
+            .navigationSplitViewStyle(.balanced)
         }
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
-        .frame(width: 680, height: 575)
+        .tint(ZeusTheme.electricGold)
+        .frame(minWidth: 740, idealWidth: 780, minHeight: 540, idealHeight: 580)
         .task {
             await controller.refreshReadiness()
             uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
+            uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio") ?? ""
             await uiState.refreshAuditLog()
             uiState.refreshLearningMemory(using: controller.learningStore)
         }
     }
+
+    // MARK: - Top Control Center Header
 
     private var settingsHeader: some View {
         HStack(spacing: 12) {
@@ -151,9 +205,10 @@ public struct SettingsView: View {
                         .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.18)))
                         .foregroundStyle(ZeusTheme.electricGold)
                 }
-                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.interactionMode.displayName)")
+                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.voiceEngine.shortBadgeName) · \(controller.config.interactionMode.displayName)")
                     .font(.system(size: 11))
                     .foregroundStyle(ZeusTheme.textSecondary)
+                    .lineLimit(1)
             }
 
             Spacer()
@@ -167,179 +222,640 @@ public struct SettingsView: View {
                         .font(.system(size: 10, weight: .heavy, design: .monospaced))
                         .foregroundStyle(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(Capsule().fill(ZeusTheme.obsidianSurface))
-                .overlay(Capsule().stroke(ZeusTheme.obsidianBorder, lineWidth: 1))
+                .overlay(Capsule().stroke(ZeusTheme.cardGlassBorder, lineWidth: 1))
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(ZeusTheme.obsidianSurface.opacity(0.72))
+        .background(ZeusTheme.obsidianSurface.opacity(0.85))
     }
 
-    // MARK: - Models & Keys
+    // MARK: - Sidebar
 
-    private var modelsTab: some View {
-        Form {
-            Picker("Provider", selection: Binding(
-                get: { controller.config.provider },
-                set: { prov in
-                    controller.selectProvider(prov)
-                    uiState.apiKeyField = controller.keychainStore.loadKey(for: prov) ?? ""
+    private var sidebarView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(SettingsPane.allCases) { pane in
+                let isSelected = uiState.selectedPane == pane
+                Button {
+                    uiState.selectedPane = pane
+                    if pane == .history {
+                        Task { await uiState.refreshAuditLog() }
+                    } else if pane == .memory {
+                        uiState.refreshLearningMemory(using: controller.learningStore)
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: pane.icon)
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 18)
+                            .foregroundStyle(isSelected ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
+
+                        Text(pane.title)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? ZeusTheme.textPrimary : ZeusTheme.textSecondary)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(isSelected ? ZeusTheme.sidebarHighlight : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(isSelected ? ZeusTheme.sidebarHighlightBorder : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
                 }
-            )) {
-                ForEach(ProviderKind.allCases) { p in
-                    Text(p.displayName).tag(p)
-                }
+                .buttonStyle(.plain)
             }
 
-            let available = ModelCatalog.models(
-                for: controller.config.provider,
-                includeNonVision: controller.config.showNonVisionModels,
-                discoveredOllamaModels: controller.ollamaModels
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(controller.neuralVoiceStatus.isLocalNeuralReady ? ZeusTheme.guide : ZeusTheme.dryRun)
+                        .frame(width: 6, height: 6)
+                    Text(controller.neuralVoiceStatus.isLocalNeuralReady ? "Neural Voice Ready" : "System Voice Mode")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                }
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(controller.freeLLMReachable ? ZeusTheme.guide : ZeusTheme.textMuted)
+                        .frame(width: 6, height: 6)
+                    Text(controller.freeLLMReachable ? "FreeLLMAPI :31415 Live" : "FreeLLMAPI Offline")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(ZeusTheme.obsidianNight.opacity(0.75))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                    )
             )
-            Picker("Model", selection: $controller.config.model) {
-                ForEach(available) { m in
-                    Text("\(m.id) — \(m.displayName)").tag(m.id)
-                }
-            }
-            .onChange(of: controller.config.model) { _, _ in controller.saveConfig() }
+        }
+        .padding(10)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(ZeusTheme.sidebarSurface)
+    }
 
-            Toggle("Show text-only / non-vision models", isOn: $controller.config.showNonVisionModels)
-                .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
+    // MARK: - Detail Pane Dispatcher
 
-            if controller.config.provider == .custom {
-                TextField("Custom Base URL", text: $controller.config.customBaseURL)
-                    .onSubmit { controller.saveConfig() }
-            }
-
-            if controller.config.provider.requiresAPIKey {
+    private var detailPaneContainer: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    SecureField("API Key (Keychain)", text: $uiState.apiKeyField)
-                    Button("Save") {
-                        try? controller.keychainStore.saveKey(uiState.apiKeyField, for: controller.config.provider)
-                    }
-                    Button("Clear") {
-                        uiState.apiKeyField = ""
-                        try? controller.keychainStore.deleteKey(for: controller.config.provider)
-                    }
+                    Label(uiState.selectedPane.title, systemImage: uiState.selectedPane.icon)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(ZeusTheme.textPrimary)
+                    Spacer()
+                }
+
+                switch uiState.selectedPane {
+                case .general: generalSpeedPane
+                case .voice: voiceAudioPane
+                case .models: modelsFallbacksPane
+                case .safety: safetyShieldPane
+                case .memory: memoryWorkflowsPane
+                case .mcp: mcpDiagnosticsPane
+                case .history: historyAuditPane
                 }
             }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(ZeusTheme.obsidianNight)
+    }
 
-            HStack {
-                Button("Test Connection") {
-                    Task { await controller.testProviderPing() }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(ZeusTheme.electricGold)
+    // MARK: - 1. General & Speed
 
-                if let msg = controller.lastPingMessage {
-                    Text(msg)
-                        .font(.system(size: 12))
-                        .foregroundStyle(msg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
+    private var generalSpeedPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Execution & Pace", subtitle: "Control how Zeus interacts with macOS and how fast each step settles.") {
+                Picker("Interaction Mode", selection: $controller.config.interactionMode) {
+                    ForEach(InteractionMode.allCases) { mode in
+                        Text("\(mode.displayName) — \(mode.summary)").tag(mode)
+                    }
                 }
+                .onChange(of: controller.config.interactionMode) { _, _ in controller.saveConfig() }
+
+                Picker("Speed Profile", selection: $controller.config.speedProfile) {
+                    ForEach(SpeedProfile.allCases) { profile in
+                        Text(profile.displayName).tag(profile)
+                    }
+                }
+                .onChange(of: controller.config.speedProfile) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.deepSeekFastMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("DeepSeek Fast Mode (`thinking: disabled`)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Skips long hidden chain-of-thought for sub-second interactive clicks and guidance.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.deepSeekFastMode) { _, _ in controller.saveConfig() }
             }
 
-            Text(controller.config.provider.privacyDisclosure)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            settingsCard(title: "Skydive Visual Canvas & Grounding", subtitle: "Tune visual overlays, companion pointer, and VLM spatial grounding.") {
+                Toggle(isOn: $controller.config.showCompanionPointer) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show Zeus Companion Pointer")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Displays an animated golden lightning cursor tracking Zeus's resolved target.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.showCompanionPointer) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.letModelSeeDrawings) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let Model See Its Own Drawings")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Shares the transparent drawing canvas with ScreenCaptureKit so Zeus can refine sketches & callouts (HUD remains always hidden).")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.letModelSeeDrawings) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.showVLMCoordinateGrid) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Inject VLM Calibration Coordinate Grid")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Composites a lightweight 0–1000 calibration grid onto screenshots sent to the model for pinpoint accuracy.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.showVLMCoordinateGrid) { _, _ in controller.saveConfig() }
+            }
+
+            settingsCard(title: "Global Hotkey Cheat Sheet", subtitle: "Instant macOS shortcuts available in any Space or full-screen app.") {
+                hotkeyRow(keys: "⌥Space", title: "Toggle Zeus Command Bar", detail: "Show or hide the floating HUD anywhere")
+                hotkeyRow(keys: "⌃Space", title: "Talk to Zeus (Live Voice / Mic)", detail: "Toggle hands-free VAD voice conversation or push-to-talk")
+                hotkeyRow(keys: "Esc × 2", title: "Instant Emergency Stop", detail: "Immediately halts active automation and releases control")
+                hotkeyRow(keys: "Esc", title: "Clear On-Screen Drawings", detail: "Clears active Skydive annotations when idle")
+            }
         }
     }
 
-    // MARK: - Safety & Privacy Shield
+    // MARK: - 2. Voice & Audio
 
-    private var safetyPrivacyTab: some View {
-        Form {
-            Picker("Interaction Mode", selection: $controller.config.interactionMode) {
-                ForEach(InteractionMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .onChange(of: controller.config.interactionMode) { _, _ in controller.saveConfig() }
-
-            Picker("Review Gate", selection: $controller.config.reviewMode) {
-                ForEach(ReviewMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .onChange(of: controller.config.reviewMode) { _, _ in controller.saveConfig() }
-
-            Stepper("Max Steps per Task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
-                .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
-
-            Toggle("Include Accessibility Tree Context", isOn: $controller.config.includeAccessibilityContext)
-                .onChange(of: controller.config.includeAccessibilityContext) { _, _ in controller.saveConfig() }
-
-            Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
-                .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
-
-            Toggle("Enable Self-Learning Memory (Playbooks, UI Anchors, Corrections)", isOn: $controller.config.selfLearningEnabled)
-                .onChange(of: controller.config.selfLearningEnabled) { _, _ in controller.saveConfig() }
-
-            Toggle("Fast-Path Local Command Routing (0 ms open/scroll/hotkey)", isOn: $controller.config.fastCommandRoutingEnabled)
-                .onChange(of: controller.config.fastCommandRoutingEnabled) { _, _ in controller.saveConfig() }
-
-            Toggle("Background AX Clicks (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
-                .onChange(of: controller.config.preferBackgroundAXClicks) { _, _ in controller.saveConfig() }
-
-            Section("Self-Learning Memory (\(uiState.learningMemory.playbooks.count) playbooks · \(uiState.learningMemory.uiAnchors.count) anchors · \(uiState.learningMemory.lessons.count) rules)") {
-                HStack {
-                    TextField("Teach Zeus a rule (e.g. Always press C first in Calculator)", text: $uiState.newLessonRule)
-                    TextField("Bundle ID (optional)", text: $uiState.newLessonAppBundleID)
-                        .frame(width: 150)
-                    Button("Teach") {
-                        let rule = uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !rule.isEmpty else { return }
-                        _ = try? controller.learningStore.teachLesson(rule, appBundleID: uiState.newLessonAppBundleID)
-                        uiState.newLessonRule = ""
-                        uiState.newLessonAppBundleID = ""
-                        uiState.refreshLearningMemory(using: controller.learningStore)
+    private var voiceAudioPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Skydive Neural Voice Engine", subtitle: "Choose local MLX synthesis on Apple Silicon, Fish Audio Cloud, or Apple System Voice.") {
+                Picker("Voice Engine", selection: $controller.config.voiceEngine) {
+                    ForEach(VoiceEngineKind.allCases) { engine in
+                        Text(engine.displayName).tag(engine)
                     }
-                    .disabled(uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Reset") {
-                        try? controller.learningStore.reset()
-                        uiState.refreshLearningMemory(using: controller.learningStore)
+                }
+                .onChange(of: controller.config.voiceEngine) { _, _ in controller.saveConfig() }
+
+                Picker("Voice Preset", selection: $controller.config.voiceName) {
+                    ForEach(NeuralVoicePreset.all) { preset in
+                        Text("\(preset.displayName) — \(preset.styleNote)").tag(preset.id)
                     }
-                    .disabled(uiState.learningMemory.playbooks.isEmpty && uiState.learningMemory.uiAnchors.isEmpty && uiState.learningMemory.lessons.isEmpty)
+                }
+                .onChange(of: controller.config.voiceName) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 12) {
+                    Text("Speech Speed")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Slider(value: $controller.config.voiceSpeechRate, in: 0.80...1.35, step: 0.05)
+                        .onChange(of: controller.config.voiceSpeechRate) { _, _ in controller.saveConfig() }
+                    Text(String(format: "%.2f×", controller.config.voiceSpeechRate))
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                        .frame(width: 48, alignment: .trailing)
                 }
 
-                if !uiState.learningMemory.lessons.isEmpty || !uiState.learningMemory.playbooks.isEmpty {
-                    List {
-                        ForEach(uiState.learningMemory.lessons.prefix(6)) { lesson in
-                            HStack {
-                                Text("[\(lesson.appBundleID ?? "global")] \(lesson.rule)")
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("Remove") {
-                                    try? controller.learningStore.deleteLesson(id: lesson.id)
-                                    uiState.refreshLearningMemory(using: controller.learningStore)
-                                }
-                                .buttonStyle(.borderless)
+                Toggle(isOn: $controller.config.voiceLiveAutoEndpoint) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live Auto-Endpoint VAD & Instant Barge-In")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Keep mic open hands-free: speak naturally to steer, approve, or interrupt Zeus mid-sentence.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.voiceLiveAutoEndpoint) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.voiceSpeakBackEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto Speak-Back (TTS Answers & Confirmations)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Speaks completed answers, spoken tool updates, and approval prompts aloud.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.voiceSpeakBackEnabled) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await controller.testCurrentVoice() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if controller.isTestingVoice {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "play.fill")
                             }
-                        }
-                        ForEach(uiState.learningMemory.playbooks.prefix(6)) { pb in
-                            HStack {
-                                Text("[\(pb.appName) · \(pb.successCount)x] \(pb.goalPattern)")
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("Remove") {
-                                    try? controller.learningStore.deletePlaybook(id: pb.id)
-                                    uiState.refreshLearningMemory(using: controller.learningStore)
-                                }
-                                .buttonStyle(.borderless)
-                            }
+                            Text("Test Voice")
                         }
                     }
-                    .frame(height: 110)
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .disabled(controller.isTestingVoice)
+
+                    if controller.isSpeakingVoice {
+                        Button("Stop") {
+                            controller.interruptSpeaking()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(ZeusTheme.speakingCyan)
+                    }
+
+                    if let msg = controller.lastVoiceTestMessage {
+                        Text(msg)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(msg.hasPrefix("Error") ? ZeusTheme.warning : ZeusTheme.guide)
+                            .lineLimit(2)
+                    }
                 }
             }
 
-            Section("Privacy Blackout Shield (Excluded at ScreenCaptureKit Compositor)") {
+            settingsCard(title: "Custom Voice Cloning Reference (Optional)", subtitle: "Supply a short 5–15s reference WAV and its exact transcript for local Fish S2 / Chatterbox cloning.") {
+                TextField("Reference WAV path (e.g. /Volumes/XS1000/Voices/ref.wav)", text: $controller.config.voiceCustomReferenceAudioPath)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { controller.saveConfig() }
+                    .onChange(of: controller.config.voiceCustomReferenceAudioPath) { _, _ in controller.saveConfig() }
+
+                TextField("Reference audio transcript text…", text: $controller.config.voiceCustomReferenceText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { controller.saveConfig() }
+                    .onChange(of: controller.config.voiceCustomReferenceText) { _, _ in controller.saveConfig() }
+            }
+
+            settingsCard(title: "Fish Audio Studio & Realtime1 Cloud", subtitle: "Stored securely in macOS Keychain under account `fish_audio`.") {
+                HStack(spacing: 8) {
+                    SecureField("Fish Audio API Key (Keychain)", text: $uiState.fishAPIKeyField)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save") {
+                        do {
+                            try controller.keychainStore.saveSecret(uiState.fishAPIKeyField, account: "fish_audio")
+                            uiState.fishKeyStatusMessage = "Saved in Keychain."
+                            controller.refreshNeuralVoiceStatus()
+                        } catch {
+                            uiState.fishKeyStatusMessage = error.localizedDescription
+                        }
+                    }
+                    .disabled(uiState.fishAPIKeyField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("Clear") {
+                        uiState.fishAPIKeyField = ""
+                        try? controller.keychainStore.deleteSecret(account: "fish_audio")
+                        uiState.fishKeyStatusMessage = "Cleared."
+                        controller.refreshNeuralVoiceStatus()
+                    }
+                }
+
+                if let msg = uiState.fishKeyStatusMessage {
+                    Text(msg)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.guide)
+                }
+
+                HStack(spacing: 12) {
+                    Picker("Cloud Model", selection: $controller.config.fishAudioModel) {
+                        ForEach(Self.fishCloudModels, id: \.id) { item in
+                            Text(item.label).tag(item.id)
+                        }
+                    }
+                    .onChange(of: controller.config.fishAudioModel) { _, _ in controller.saveConfig() }
+
+                    TextField("Reference Voice ID (optional)", text: $controller.config.fishAudioVoiceID)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
+                }
+            }
+
+            settingsCard(title: "SSD Neural Voice & Whisper Readiness", subtitle: "Live inspection of local MLX runtime, cached Hugging Face weights on XS1000, and speech recognition.") {
+                let status = controller.neuralVoiceStatus
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
+                    statusPill(label: "MLX Python", ok: status.venvPythonPath != nil)
+                    statusPill(label: "TTS Worker", ok: status.workerScriptPath != nil)
+                    statusPill(label: "Fish S2 8-bit", ok: status.fishS2Cached)
+                    statusPill(label: "Kokoro 82M", ok: status.kokoroCached)
+                    statusPill(label: "Chatterbox 8-bit", ok: status.chatterboxCached)
+                    statusPill(label: "Fish Cloud Key", ok: status.fishCloudKeyPresent)
+                    statusPill(label: "Whisper CLI", ok: controller.whisperStatus.cliPath != nil)
+                    statusPill(label: "Whisper Models (\(controller.whisperStatus.modelPaths.count))", ok: !controller.whisperStatus.modelPaths.isEmpty)
+                    statusPill(label: "Apple Speech", ok: controller.whisperStatus.appleSpeechAvailable)
+                }
+
                 HStack {
+                    Button("Refresh Voice Status") {
+                        Task { await controller.refreshReadiness() }
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Models & Fallbacks
+
+    private var modelsFallbacksPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Primary Vision Model", subtitle: "Select your primary multimodal planner and store credentials in macOS Keychain.") {
+                Picker("Primary Provider", selection: Binding(
+                    get: { controller.config.provider },
+                    set: { prov in
+                        controller.selectProvider(prov)
+                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov) ?? ""
+                        uiState.keyStatusMessage = nil
+                    }
+                )) {
+                    ForEach(ProviderKind.allCases) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+
+                let available = ModelCatalog.models(
+                    for: controller.config.provider,
+                    includeNonVision: controller.config.showNonVisionModels,
+                    discoveredOllamaModels: controller.ollamaModels,
+                    discoveredFreeLLMModels: controller.freeLLMModels
+                )
+                Picker("Primary Model", selection: $controller.config.model) {
+                    ForEach(available) { m in
+                        Text("\(m.id) — \(m.displayName)").tag(m.id)
+                    }
+                    if !available.contains(where: { $0.id == controller.config.model }) {
+                        Text(controller.config.model).tag(controller.config.model)
+                    }
+                }
+                .onChange(of: controller.config.model) { _, _ in controller.saveConfig() }
+
+                Toggle("Show text-only / non-vision models", isOn: $controller.config.showNonVisionModels)
+                    .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
+
+                if controller.config.provider == .custom {
+                    TextField("Custom Base URL", text: $controller.config.customBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { controller.saveConfig() }
+                        .onChange(of: controller.config.customBaseURL) { _, _ in controller.saveConfig() }
+                }
+
+                if controller.config.provider.requiresAPIKey {
+                    HStack(spacing: 8) {
+                        SecureField("API Key (Keychain)", text: $uiState.apiKeyField)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Save") {
+                            do {
+                                try controller.keychainStore.saveKey(uiState.apiKeyField, for: controller.config.provider)
+                                uiState.keyStatusMessage = "Saved in Keychain."
+                            } catch {
+                                uiState.keyStatusMessage = error.localizedDescription
+                            }
+                        }
+                        Button("Clear") {
+                            uiState.apiKeyField = ""
+                            try? controller.keychainStore.deleteKey(for: controller.config.provider)
+                            uiState.keyStatusMessage = "Cleared."
+                        }
+                    }
+                    if let keyMsg = uiState.keyStatusMessage {
+                        Text(keyMsg)
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.guide)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await controller.testProviderPing() }
+                    } label: {
+                        if controller.isPinging {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Test Connection")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .disabled(controller.isPinging)
+
+                    if let msg = controller.lastPingMessage {
+                        Text(msg)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(msg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
+                            .lineLimit(2)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    statusPill(
+                        label: "Ollama (\(controller.ollamaModels.filter(\.supportsVision).count) VL)",
+                        ok: controller.ollamaReachable
+                    )
+                    statusPill(
+                        label: "FreeLLMAPI :31415 (\(controller.freeLLMModels.count))",
+                        ok: controller.freeLLMReachable
+                    )
+                    Spacer()
+                    Button("Rediscover") {
+                        Task { await controller.refreshReadiness() }
+                    }
+                    .controlSize(.small)
+                }
+
+                Text(controller.config.provider.privacyDisclosure)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+            }
+
+            settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
+                HStack {
+                    Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
+                        .onChange(of: controller.config.autoFallbackEnabled) { _, _ in controller.saveConfig() }
+                    Spacer()
+                    Button("Restore Defaults") {
+                        controller.restoreDefaultFallbacks()
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.config.fallbackChain == ModelFallbackTarget.defaults)
+                }
+
+                VStack(spacing: 6) {
+                    ForEach(Array(controller.config.fallbackChain.enumerated()), id: \.element.id) { index, target in
+                        HStack(spacing: 8) {
+                            Text("#\(index + 1)")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(target.enabled ? ZeusTheme.electricGold : ZeusTheme.textMuted)
+                                .frame(width: 24, alignment: .leading)
+
+                            Toggle("", isOn: Binding(
+                                get: { target.enabled },
+                                set: { _ in controller.toggleFallback(id: target.id) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(target.provider.displayName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(target.enabled ? ZeusTheme.textPrimary : ZeusTheme.textMuted)
+                                Text(target.model)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(ZeusTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                controller.moveFallback(from: index, to: index - 1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0)
+
+                            Button {
+                                controller.moveFallback(from: index, to: index + 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == controller.config.fallbackChain.count - 1)
+
+                            Button(role: .destructive) {
+                                controller.removeFallback(id: target.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(ZeusTheme.warning)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(ZeusTheme.obsidianNight.opacity(0.75))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(ZeusTheme.obsidianBorder, lineWidth: 0.9)
+                                )
+                        )
+                    }
+                }
+
+                Divider()
+                    .overlay(ZeusTheme.obsidianBorder)
+
+                HStack(spacing: 8) {
+                    Picker("Provider", selection: Binding(
+                        get: { uiState.newFallbackProvider },
+                        set: { prov in
+                            uiState.newFallbackProvider = prov
+                            uiState.newFallbackModel = prov.defaultModel
+                        }
+                    )) {
+                        ForEach(ProviderKind.allCases.filter { $0 != .demo }) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+
+                    let quickModels = ModelCatalog.models(
+                        for: uiState.newFallbackProvider,
+                        includeNonVision: false,
+                        discoveredOllamaModels: controller.ollamaModels,
+                        discoveredFreeLLMModels: controller.freeLLMModels
+                    )
+                    if !quickModels.isEmpty {
+                        Picker("Model", selection: $uiState.newFallbackModel) {
+                            ForEach(quickModels) { m in
+                                Text(m.id).tag(m.id)
+                            }
+                            if !quickModels.contains(where: { $0.id == uiState.newFallbackModel }) {
+                                Text(uiState.newFallbackModel).tag(uiState.newFallbackModel)
+                            }
+                        }
+                        .labelsHidden()
+                    } else {
+                        TextField("Model ID", text: $uiState.newFallbackModel)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    Button("Add") {
+                        controller.addFallback(provider: uiState.newFallbackProvider, model: uiState.newFallbackModel)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .disabled(uiState.newFallbackModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: - 4. Safety & Shield
+
+    private var safetyShieldPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Safety Gate & Automation Guardrails", subtitle: "Configure confirmation gates, step budgets, and perception channels.") {
+                Picker("Review Gate", selection: $controller.config.reviewMode) {
+                    ForEach(ReviewMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: controller.config.reviewMode) { _, _ in controller.saveConfig() }
+
+                Stepper("Max Steps per Task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
+                    .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
+
+                Toggle("Include Accessibility Tree Context", isOn: $controller.config.includeAccessibilityContext)
+                    .onChange(of: controller.config.includeAccessibilityContext) { _, _ in controller.saveConfig() }
+
+                Toggle("Include Apple Vision OCR Context", isOn: $controller.config.includeOCRContext)
+                    .onChange(of: controller.config.includeOCRContext) { _, _ in controller.saveConfig() }
+
+                Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
+                    .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
+
+                Toggle("Background AX Clicks (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
+                    .onChange(of: controller.config.preferBackgroundAXClicks) { _, _ in controller.saveConfig() }
+
+                Toggle("Fast-Path 0ms Command Routing (Open / Scroll / Hotkey)", isOn: $controller.config.fastCommandRoutingEnabled)
+                    .onChange(of: controller.config.fastCommandRoutingEnabled) { _, _ in controller.saveConfig() }
+            }
+
+            settingsCard(title: "Privacy Blackout Shield", subtitle: "Excluded at the ScreenCaptureKit compositor level so sensitive apps never appear in captures.") {
+                HStack(spacing: 8) {
                     TextField("Add bundle ID (e.g. com.apple.Notes)", text: $uiState.newBlackoutBundleID)
+                        .textFieldStyle(.roundedBorder)
                     Button("Add") {
                         let trimmed = uiState.newBlackoutBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty && !controller.config.privacyBlackoutBundleIDs.contains(trimmed) {
@@ -348,13 +864,15 @@ public struct SettingsView: View {
                             uiState.newBlackoutBundleID = ""
                         }
                     }
+                    .disabled(uiState.newBlackoutBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
                     Button("Restore Defaults") {
                         controller.restoreDefaultPrivacyBlackoutBundleIDs()
                     }
                     .disabled(controller.config.privacyBlackoutBundleIDs == defaultPrivacyBlackoutBundleIDs)
                 }
 
-                List {
+                VStack(spacing: 5) {
                     ForEach(controller.config.privacyBlackoutBundleIDs, id: \.self) { bundleID in
                         HStack {
                             Image(systemName: "shield.lefthalf.filled")
@@ -362,38 +880,125 @@ public struct SettingsView: View {
                                 .foregroundStyle(ZeusTheme.shield)
                             Text(bundleID)
                                 .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(ZeusTheme.textPrimary)
                             Spacer()
                             Button("Remove") {
                                 controller.config.privacyBlackoutBundleIDs.removeAll { $0 == bundleID }
                                 controller.saveConfig()
                             }
                             .buttonStyle(.borderless)
+                            .foregroundStyle(ZeusTheme.warning)
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(ZeusTheme.obsidianNight.opacity(0.75))
+                        )
                     }
                 }
-                .frame(height: 150)
             }
         }
     }
 
-    // MARK: - Voice & Workflows CRUD
+    // MARK: - 5. Memory & Workflows
 
-    private var voiceWorkflowsTab: some View {
-        Form {
-            Section("Local Voice Pipeline") {
-                LabeledContent("Whisper CLI", value: controller.whisperStatus.cliPath ?? "Not found")
-                LabeledContent("Models Found", value: "\(controller.whisperStatus.modelPaths.count)")
-                LabeledContent("Apple Speech Fallback", value: controller.whisperStatus.appleSpeechAvailable ? "Available" : "Unavailable")
-                LabeledContent("Command Bar Hotkey", value: "⌥Space")
-                LabeledContent("Voice Talk Hotkey", value: "⌃Space")
-                Toggle("Voice Speak-Back (TTS Status & Answers)", isOn: $controller.config.voiceSpeakBackEnabled)
-                    .onChange(of: controller.config.voiceSpeakBackEnabled) { _, _ in controller.saveConfig() }
+    private var memoryWorkflowsPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(
+                title: "Self-Learning Memory",
+                subtitle: "\(uiState.learningMemory.playbooks.count) playbooks · \(uiState.learningMemory.uiAnchors.count) UI anchors · \(uiState.learningMemory.lessons.count) taught rules"
+            ) {
+                Toggle("Enable Self-Learning Memory (Playbooks, UI Anchors, Corrections)", isOn: $controller.config.selfLearningEnabled)
+                    .onChange(of: controller.config.selfLearningEnabled) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 8) {
+                    TextField("Teach Zeus a rule (e.g. Always press C first in Calculator)", text: $uiState.newLessonRule)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Bundle ID (opt)", text: $uiState.newLessonAppBundleID)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 135)
+                    Button("Teach") {
+                        let rule = uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !rule.isEmpty else { return }
+                        _ = try? controller.learningStore.teachLesson(rule, appBundleID: uiState.newLessonAppBundleID)
+                        uiState.newLessonRule = ""
+                        uiState.newLessonAppBundleID = ""
+                        uiState.refreshLearningMemory(using: controller.learningStore)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .disabled(uiState.newLessonRule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("Reset") {
+                        try? controller.learningStore.reset()
+                        uiState.refreshLearningMemory(using: controller.learningStore)
+                    }
+                    .disabled(uiState.learningMemory.playbooks.isEmpty && uiState.learningMemory.uiAnchors.isEmpty && uiState.learningMemory.lessons.isEmpty)
+                }
+
+                if uiState.learningMemory.lessons.isEmpty && uiState.learningMemory.playbooks.isEmpty {
+                    Text("No learned playbooks or rules yet. Teach a rule above or complete tasks to build memory.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                } else {
+                    VStack(spacing: 5) {
+                        ForEach(uiState.learningMemory.lessons.prefix(8)) { lesson in
+                            HStack {
+                                Text("RULE")
+                                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.20)))
+                                    .foregroundStyle(ZeusTheme.electricGold)
+                                Text("[\(lesson.appBundleID ?? "global")] \(lesson.rule)")
+                                    .font(.system(size: 11.5))
+                                    .lineLimit(2)
+                                Spacer()
+                                Button("Remove") {
+                                    try? controller.learningStore.deleteLesson(id: lesson.id)
+                                    uiState.refreshLearningMemory(using: controller.learningStore)
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(ZeusTheme.warning)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.obsidianNight.opacity(0.72)))
+                        }
+
+                        ForEach(uiState.learningMemory.playbooks.prefix(8)) { pb in
+                            HStack {
+                                Text("PLAYBOOK")
+                                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(ZeusTheme.guide.opacity(0.20)))
+                                    .foregroundStyle(ZeusTheme.guide)
+                                Text("[\(pb.appName) · \(pb.successCount)×] \(pb.goalPattern)")
+                                    .font(.system(size: 11.5))
+                                    .lineLimit(2)
+                                Spacer()
+                                Button("Remove") {
+                                    try? controller.learningStore.deletePlaybook(id: pb.id)
+                                    uiState.refreshLearningMemory(using: controller.learningStore)
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(ZeusTheme.warning)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.obsidianNight.opacity(0.72)))
+                        }
+                    }
+                }
             }
 
-            Section("Saved Workflows") {
+            settingsCard(title: "Saved Workflows", subtitle: "One-click workflows shown directly on the Zeus Command Bar and Menu Bar.") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         TextField("Workflow name", text: $uiState.newWorkflowName)
+                            .textFieldStyle(.roundedBorder)
                             .frame(width: 170)
                         Picker("Mode", selection: $uiState.newWorkflowMode) {
                             ForEach(InteractionMode.allCases) { mode in
@@ -409,11 +1014,13 @@ public struct SettingsView: View {
                             uiState.resetWorkflowDraft()
                             controller.restoreDefaultWorkflows()
                         }
+                        .controlSize(.small)
                         .disabled(controller.config.workflows == SavedWorkflow.defaults)
                     }
 
                     HStack(spacing: 8) {
                         TextField("Prompt for Zeus when triggered…", text: $uiState.newWorkflowPrompt)
+                            .textFieldStyle(.roundedBorder)
                         if uiState.editingWorkflowID != nil {
                             Button("Cancel") {
                                 uiState.resetWorkflowDraft()
@@ -448,22 +1055,22 @@ public struct SettingsView: View {
                     }
                 }
 
-                List {
+                VStack(spacing: 6) {
                     ForEach(controller.config.workflows) { wf in
                         HStack(alignment: .top, spacing: 8) {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(wf.name)
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .font(.system(size: 12.5, weight: .semibold))
                                     Text(wf.mode.displayName)
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 9.5, weight: .bold))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Capsule().fill((wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act).opacity(0.18)))
                                         .foregroundStyle(wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act)
                                     if wf.reviewMode == .dryRun {
                                         Text("Dry Run")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .font(.system(size: 9.5, weight: .bold))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Capsule().fill(ZeusTheme.dryRun.opacity(0.18)))
@@ -472,7 +1079,7 @@ public struct SettingsView: View {
                                 }
                                 Text(wf.prompt)
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(ZeusTheme.textSecondary)
                                     .lineLimit(2)
                             }
                             Spacer()
@@ -497,29 +1104,26 @@ public struct SettingsView: View {
                             .buttonStyle(.borderless)
                             .help("Delete workflow")
                         }
-                        .padding(.vertical, 2)
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.obsidianNight.opacity(0.72)))
                     }
                 }
-                .frame(height: 150)
             }
         }
     }
 
-    // MARK: - MCP & Diagnostics + Audit Log
+    // MARK: - 6. MCP & Diagnostics
 
-    private var mcpDiagnosticsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Stdio MCP Configuration (Claude Code, Codex, Cursor, OpenCode, T3 Code)")
-                    .font(.headline)
+    private var mcpDiagnosticsPane: some View {
+        let binaryPath = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/zeus").path
+        let genericJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
 
-                let binaryPath = Bundle.main.bundleURL
-                    .appendingPathComponent("Contents/Helpers/zeus").path
-                let mcpJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
-
+        return VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Stdio MCP Server Configuration", subtitle: "Copy ready-to-paste client configs for Claude Code, Codex, Cursor, OpenCode, or generic MCP hosts.") {
                 ScrollView {
-                    Text(mcpJSON)
-                        .font(.system(size: 12, design: .monospaced))
+                    Text(genericJSON)
+                        .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(ZeusTheme.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
@@ -527,32 +1131,86 @@ public struct SettingsView: View {
                 .frame(height: 108)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(ZeusTheme.obsidianSurface)
+                        .fill(ZeusTheme.obsidianNight.opacity(0.85))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
                         )
                 )
 
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
+                    mcpCopyButton(title: "Copy Claude", payload: genericJSON)
+                    mcpCopyButton(
+                        title: "Copy Codex",
+                        payload: """
+                        [mcp_servers.zeus]
+                        command = "\(binaryPath)"
+                        args = ["mcp"]
+                        """
+                    )
+                    mcpCopyButton(title: "Copy Cursor", payload: genericJSON)
+                    mcpCopyButton(
+                        title: "Copy OpenCode",
+                        payload: """
+                        {
+                          "mcp": {
+                            "zeus": {
+                              "type": "local",
+                              "command": ["\(binaryPath)", "mcp"],
+                              "enabled": true
+                            }
+                          }
+                        }
+                        """
+                    )
+                    mcpCopyButton(title: "Generic JSON", payload: genericJSON)
+                }
+
+                if let copied = uiState.copiedMCPClient {
+                    Text("✓ Copied \(copied) config to clipboard.")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ZeusTheme.guide)
+                }
+            }
+
+            settingsCard(title: "Doctor & Smoke Readiness Checklist", subtitle: "Inspect macOS permissions, local neural voice readiness, and full JSON diagnostics.") {
                 HStack(spacing: 8) {
-                    Button(uiState.copiedMCP ? "Copied!" : "Copy MCP JSON") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(mcpJSON, forType: .string)
-                        uiState.copiedMCP = true
-                    }
                     Button("Refresh Doctor") {
                         Task { await controller.refreshReadiness() }
                     }
+                    Button {
+                        Task {
+                            uiState.isRunningSmoke = true
+                            uiState.smokeSummaryOutput = await controller.smokeSummaryJSON()
+                            uiState.isRunningSmoke = false
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if uiState.isRunningSmoke {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text("Test Smoke Readiness")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .disabled(uiState.isRunningSmoke)
                 }
 
                 if let readiness = controller.readiness {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
-                            .frame(width: 8, height: 8)
-                        Text("Doctor Status: \(readiness.ready ? "READY" : "\(readiness.problems.count) problem(s)") — macOS \(readiness.permissions.macOSVersion)")
-                            .font(.system(size: 12, weight: .semibold))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 8)], spacing: 8) {
+                        statusPill(label: "Screen Recording", ok: readiness.permissions.screenRecording == .granted)
+                        statusPill(label: "Accessibility", ok: readiness.permissions.accessibility == .granted)
+                        statusPill(label: "Microphone", ok: readiness.permissions.microphone == .granted)
+                        statusPill(label: "Provider Key", ok: readiness.credentialPresent || !readiness.provider.requiresAPIKey)
+                        statusPill(label: "Whisper STT", ok: readiness.whisper.isReady)
+                        statusPill(label: "Local Neural TTS", ok: controller.neuralVoiceStatus.isLocalNeuralReady)
                     }
+
+                    Text("macOS \(readiness.permissions.macOSVersion) · \(readiness.ready ? "All checks passed" : "\(readiness.problems.count) item(s) need attention")")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
+
                     ForEach(readiness.problems, id: \.self) { problem in
                         Text("• \(problem)")
                             .font(.system(size: 11))
@@ -560,45 +1218,34 @@ public struct SettingsView: View {
                     }
                 }
 
-                Divider()
-
-                HStack {
-                    Text("Recent Sessions (Last 8)")
-                        .font(.headline)
-                    Spacer()
-                    Button("Refresh") {
-                        Task { await uiState.refreshAuditLog() }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    if uiState.recentSessions.isEmpty {
-                        Text("No persisted session transcripts yet.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ZeusTheme.textMuted)
+                if let smoke = uiState.smokeSummaryOutput {
+                    ScrollView {
+                        Text(smoke)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(ZeusTheme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    } else {
-                        ForEach(uiState.recentSessions, id: \.sessionID) { session in
-                            sessionRow(session)
-                        }
+                            .padding(8)
                     }
+                    .frame(height: 120)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(ZeusTheme.obsidianNight.opacity(0.85))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                            )
+                    )
                 }
-                .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(ZeusTheme.obsidianSurface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
-                        )
-                )
+            }
+        }
+    }
 
-                Divider()
+    // MARK: - 7. History & Audit
 
+    private var historyAuditPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Recent Sessions (Last 8)", subtitle: "Persisted Zeus session transcripts with mode, model, and outcome.") {
                 HStack {
-                    Text("Live Sanitized Audit Log (Recent 20)")
-                        .font(.headline)
                     Spacer()
                     if uiState.isLoadingAudit {
                         ProgressView().controlSize(.small)
@@ -606,36 +1253,141 @@ public struct SettingsView: View {
                     Button("Refresh") {
                         Task { await uiState.refreshAuditLog() }
                     }
+                    .controlSize(.small)
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    if uiState.auditEntries.isEmpty {
-                        Text("No sanitized audit entries recorded yet.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ZeusTheme.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                    } else {
+                if uiState.recentSessions.isEmpty {
+                    Text("No persisted session transcripts yet.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(uiState.recentSessions, id: \.sessionID) { session in
+                            sessionRow(session)
+                        }
+                    }
+                }
+            }
+
+            settingsCard(title: "Redacted Audit Log (Recent 20)", subtitle: "API keys, bearer tokens, and secrets are automatically redacted before display.") {
+                if uiState.auditEntries.isEmpty {
+                    Text("No sanitized audit entries recorded yet.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                } else {
+                    VStack(spacing: 6) {
                         ForEach(Array(uiState.auditEntries.enumerated()), id: \.offset) { _, entry in
                             auditEntryRow(entry)
                         }
                     }
                 }
-                .padding(8)
+            }
+        }
+    }
+
+    // MARK: - Shared UI Components
+
+    private func settingsCard<Content: View>(
+        title: String,
+        subtitle: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+            }
+
+            Divider()
+                .overlay(ZeusTheme.obsidianBorder)
+
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(ZeusTheme.cardGlassFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(ZeusTheme.cardGlassBorder, lineWidth: 1)
+        )
+    }
+
+    private func hotkeyRow(keys: String, title: String, detail: String) -> some View {
+        HStack(spacing: 12) {
+            Text(keys)
+                .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                .foregroundStyle(ZeusTheme.electricGold)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(width: 78)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(ZeusTheme.obsidianSurface)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(ZeusTheme.obsidianNight)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(ZeusTheme.goldBorder, lineWidth: 1)
                         )
                 )
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ZeusTheme.textSecondary)
             }
-            .padding(.trailing, 4)
+            Spacer()
         }
-        .onAppear {
-            Task { await uiState.refreshAuditLog() }
+    }
+
+    private func statusPill(label: String, ok: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(ok ? ZeusTheme.guide : ZeusTheme.textMuted)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ok ? ZeusTheme.textPrimary : ZeusTheme.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ok ? ZeusTheme.guide.opacity(0.11) : ZeusTheme.obsidianNight.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ok ? ZeusTheme.guide.opacity(0.35) : ZeusTheme.obsidianBorder, lineWidth: 0.9)
+        )
+    }
+
+    private func mcpCopyButton(title: String, payload: String) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(payload, forType: .string)
+            uiState.copiedMCP = true
+            uiState.copiedMCPClient = title
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 10.5))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+        }
+        .buttonStyle(.bordered)
     }
 
     private func auditEntryRow(_ entry: AuditEntry) -> some View {
@@ -687,10 +1439,10 @@ public struct SettingsView: View {
                     .lineLimit(2)
             }
         }
-        .padding(7)
+        .padding(8)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(ZeusTheme.obsidianNight.opacity(0.70))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ZeusTheme.obsidianNight.opacity(0.75))
         )
     }
 
@@ -724,14 +1476,14 @@ public struct SettingsView: View {
             }
 
             Text(SettingsUIState.sanitizeAuditText(session.goal))
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(ZeusTheme.textPrimary)
                 .lineLimit(1)
         }
-        .padding(7)
+        .padding(8)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(ZeusTheme.obsidianNight.opacity(0.70))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ZeusTheme.obsidianNight.opacity(0.75))
         )
     }
 

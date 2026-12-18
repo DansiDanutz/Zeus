@@ -33,63 +33,106 @@ struct ZeusSwiftUIApp: App {
 
     var body: some Scene {
         MenuBarExtra("Zeus", systemImage: "bolt.fill") {
-            Button("Show / Hide Command Bar (⌥Space)") {
-                appDelegate.overlayController?.toggleCommandBar()
-            }
-            Button("Hold / Toggle Voice Talk (⌃Space)") {
-                appDelegate.controller.toggleVoiceRecording()
-            }
-            Divider()
-            Picker("Mode", selection: Binding(
-                get: { appDelegate.controller.config.interactionMode },
-                set: { mode in
-                    appDelegate.controller.config.interactionMode = mode
-                    appDelegate.controller.saveConfig()
-                }
-            )) {
-                Text("Act (Control Desktop)").tag(InteractionMode.act)
-                Text("Guide (Annotate Only)").tag(InteractionMode.guide)
-            }
-            Toggle("Dry-Run Preview", isOn: Binding(
-                get: { appDelegate.controller.config.reviewMode == .dryRun },
-                set: { enabled in
-                    appDelegate.controller.config.reviewMode = enabled ? .dryRun : .safe
-                    appDelegate.controller.saveConfig()
-                }
-            ))
-            Toggle("Show # Element Numbers", isOn: Binding(
-                get: { appDelegate.controller.config.showSetOfMarksOverlay },
-                set: { enabled in
-                    appDelegate.controller.config.showSetOfMarksOverlay = enabled
-                    appDelegate.controller.saveConfig()
-                }
-            ))
-            Divider()
-            Menu("Workflows") {
-                ForEach(appDelegate.controller.config.workflows) { wf in
-                    Button(wf.name) {
-                        appDelegate.overlayController?.showCommandBar()
-                        appDelegate.controller.runWorkflow(wf)
-                    }
-                }
-            }
-            Button("Safe Dry-Run Preview") {
-                appDelegate.overlayController?.showCommandBar()
-                appDelegate.controller.runSafeDemoPreview()
-            }
-            Divider()
-            Button("Setup & Onboarding…") {
-                appDelegate.overlayController?.showOnboarding()
-            }
-            Button("Settings…") {
-                appDelegate.overlayController?.showSettings()
-            }
-            Divider()
-            Button("Quit Zeus") {
-                NSApplication.shared.terminate(nil)
-            }
-            .keyboardShortcut("q")
+            ZeusMenuBarContentView(
+                controller: appDelegate.controller,
+                onToggleCommandBar: { appDelegate.overlayController?.toggleCommandBar() },
+                onShowCommandBar: { appDelegate.overlayController?.showCommandBar() },
+                onShowOnboarding: { appDelegate.overlayController?.showOnboarding() },
+                onShowSettings: { appDelegate.overlayController?.showSettings() }
+            )
         }
+    }
+}
+
+private struct ZeusMenuBarContentView: View {
+    @ObservedObject var controller: AppController
+    let onToggleCommandBar: () -> Void
+    let onShowCommandBar: () -> Void
+    let onShowOnboarding: () -> Void
+    let onShowSettings: () -> Void
+
+    private var voiceMenuTitle: String {
+        if controller.isLiveVoiceMode {
+            return "Mute Live Voice (⌃Space)"
+        }
+        if controller.config.voiceLiveAutoEndpoint {
+            return "Start Live Voice — Talk to Act (⌃Space)"
+        }
+        return controller.isListeningVoice
+            ? "Stop Voice Recording (⌃Space)"
+            : "Hold / Toggle Voice Talk (⌃Space)"
+    }
+
+    var body: some View {
+        Button("Show / Hide Command Bar (⌥Space)") {
+            onToggleCommandBar()
+        }
+        Button(voiceMenuTitle) {
+            onShowCommandBar()
+            controller.toggleVoiceRecording()
+        }
+        Button("Clear On-Screen Drawings") {
+            controller.clearAnnotations()
+        }
+        .disabled(controller.annotations.isEmpty && controller.reticleHighlight == nil)
+
+        Divider()
+
+        Picker("Mode", selection: Binding(
+            get: { controller.config.interactionMode },
+            set: { mode in
+                controller.config.interactionMode = mode
+                controller.saveConfig()
+            }
+        )) {
+            Text("Act (Control Desktop)").tag(InteractionMode.act)
+            Text("Guide (Annotate Only)").tag(InteractionMode.guide)
+        }
+        Toggle("Dry-Run Preview", isOn: Binding(
+            get: { controller.config.reviewMode == .dryRun },
+            set: { enabled in
+                controller.config.reviewMode = enabled ? .dryRun : .safe
+                controller.saveConfig()
+            }
+        ))
+        Toggle("Show # Element Numbers", isOn: Binding(
+            get: { controller.config.showSetOfMarksOverlay },
+            set: { enabled in
+                controller.config.showSetOfMarksOverlay = enabled
+                controller.saveConfig()
+            }
+        ))
+
+        Divider()
+
+        Menu("Workflows") {
+            ForEach(controller.config.workflows) { wf in
+                Button(wf.name) {
+                    onShowCommandBar()
+                    controller.runWorkflow(wf)
+                }
+            }
+        }
+        Button("Safe Dry-Run Preview") {
+            onShowCommandBar()
+            controller.runSafeDemoPreview()
+        }
+
+        Divider()
+
+        Button("Setup & Onboarding…") {
+            onShowOnboarding()
+        }
+        Button("Control Center Settings…") {
+            onShowSettings()
+        }
+
+        Divider()
+
+        Button("Quit Zeus") {
+            NSApplication.shared.terminate(nil)
+        }
+        .keyboardShortcut("q")
     }
 }
 
@@ -133,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        controller.shutdownVoice()
         takeoverGuard.stop()
         if let globalHotkeyMonitor { NSEvent.removeMonitor(globalHotkeyMonitor) }
         if let localHotkeyMonitor { NSEvent.removeMonitor(localHotkeyMonitor) }
@@ -155,6 +199,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in
                     self.overlayController?.showCommandBar()
                     self.controller.toggleVoiceRecording()
+                }
+            } else if event.keyCode == 53 && flags.isEmpty {
+                Task { @MainActor in
+                    if !self.controller.annotations.isEmpty && !self.controller.isRunning {
+                        self.controller.clearAnnotations()
+                    }
                 }
             }
         }

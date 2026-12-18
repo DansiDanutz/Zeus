@@ -1,0 +1,432 @@
+import Foundation
+import os
+import ZeusCore
+
+public enum LocalMLXVoiceError: Error, LocalizedError, Sendable {
+    case pythonRuntimeMissing
+    case workerScriptMissing
+    case synthesisFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .pythonRuntimeMissing:
+            "Local MLX Python runtime not found at /Volumes/XS1000/Models/zeus-voice/.venv/bin/python."
+        case .workerScriptMissing:
+            "zeus_tts_worker.py not found in Zeus bundle or /Volumes/XS1000/Models/zeus-voice/."
+        case let .synthesisFailed(msg):
+            "Local MLX TTS failed: \(msg)"
+        }
+    }
+}
+
+private let mlxLog = Logger(subsystem: "com.danslab.zeus", category: "voice-mlx")
+
+/// Splits a byte stream into lines. Guarded by `lock` because pipe callbacks are `@Sendable`.
+private final class LineAssembler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffered = Data()
+
+    func append(_ data: Data) -> [String] {
+        lock.withLock {
+            buffered.append(data)
+            var lines: [String] = []
+            while let newline = buffered.firstIndex(of: 0x0A) {
+                lines.append(String(decoding: buffered[buffered.startIndex..<newline], as: UTF8.self))
+                buffered = Data(buffered[buffered.index(after: newline)...])
+            }
+            return lines
+        }
+    }
+}
+
+/// Owns one warm `zeus_tts_worker.py` process and speaks its JSONL protocol.
+/// The worker is single threaded and holds one model at a time.
+public actor LocalMLXVoiceBackend {
+    private struct Synthesis {
+        let modelID: String
+        let continuation: AsyncThrowingStream<URL, Error>.Continuation
+        var yielded: [URL] = []
+    }
+
+    private struct WarmupReply {
+        let modelID: String
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let pythonOverride: String?
+    private let workerOverride: String?
+    private var process: Process?
+    private var input: FileHandle?
+    private var syntheses: [String: Synthesis] = [:]
+    private var warmupReplies: [String: WarmupReply] = [:]
+    private var warmupsInFlight: [String: Task<Void, Error>] = [:]
+    private var warmedModels: Set<String> = []
+    private var lastRequestedModel: String?
+
+    public init() {
+        pythonOverride = nil
+        workerOverride = nil
+    }
+
+    /// Test seam: run a specific interpreter and worker script.
+    init(pythonPath: String, workerScriptPath: String) {
+        pythonOverride = pythonPath
+        workerOverride = workerScriptPath
+    }
+
+    public static func inspectStatus(fishCloudKeyPresent: Bool) -> NeuralVoiceStatus {
+        let python = locatePythonExecutable()
+        let worker = locateWorkerScript()
+        return NeuralVoiceStatus(
+            venvPythonPath: python,
+            workerScriptPath: worker,
+            kokoroCached: isModelCached("mlx-community/Kokoro-82M-bf16"),
+            fishS2Cached: isModelCached("mlx-community/fish-audio-s2-pro-8bit"),
+            chatterboxCached: isModelCached("mlx-community/chatterbox-8bit"),
+            fishCloudKeyPresent: fishCloudKeyPresent
+        )
+    }
+
+    public static func locatePythonExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        let candidates = [
+            environment["ZEUS_VOICE_PYTHON"],
+            "/Volumes/XS1000/Models/zeus-voice/.venv/bin/python",
+            "/Volumes/XS1000/Models/zeus-voice/.venv/bin/python3",
+        ].compactMap { $0 }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    public static func locateWorkerScript() -> String? {
+        let bundlePath = Bundle.main.resourceURL?.appendingPathComponent("zeus_tts_worker.py").path
+        let candidates = [
+            bundlePath,
+            "/Volumes/XS1000/Models/zeus-voice/zeus_tts_worker.py",
+            FileManager.default.currentDirectoryPath + "/scripts/zeus_tts_worker.py",
+        ].compactMap { $0 }
+        return candidates.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    public static func isModelCached(_ modelID: String) -> Bool {
+        let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let bases = [
+            "/Volumes/XS1000/Cache/huggingface/hub",
+            "\(home)/.cache/huggingface/hub",
+        ]
+        for base in bases {
+            let snapshotsDir = "\(base)/\(folder)/snapshots"
+            if let entries = try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir), !entries.isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func isModelWarmed(_ modelID: String) -> Bool {
+        warmedModels.contains(modelID)
+    }
+
+    /// Loads a model into the worker. Concurrent calls for the same model share one request.
+    public func warmup(modelID: String) async throws {
+        if warmedModels.contains(modelID) { return }
+        if let inFlight = warmupsInFlight[modelID] {
+            return try await inFlight.value
+        }
+        let task = Task { try await requestWarmup(modelID: modelID) }
+        warmupsInFlight[modelID] = task
+        defer { warmupsInFlight[modelID] = nil }
+        try await task.value
+    }
+
+    /// Yields one WAV file URL per generated chunk, as soon as each is written.
+    /// The consumer owns (and deletes) yielded files.
+    public func synthesizeStream(
+        modelID: String,
+        text: String,
+        voice: String,
+        speed: Double,
+        refAudioPath: String? = nil,
+        refText: String? = nil,
+        stream: Bool = true
+    ) -> AsyncThrowingStream<URL, Error> {
+        let (output, continuation) = AsyncThrowingStream<URL, Error>.makeStream()
+        let id = UUID().uuidString
+        var command: [String: Any] = [
+            "cmd": "synthesize",
+            "id": id,
+            "model": modelID,
+            "text": text,
+            "voice": voice,
+            "speed": speed,
+            "stream": stream,
+            "out_dir": FileManager.default.temporaryDirectory.path,
+        ]
+        if let refAudioPath, !refAudioPath.isEmpty { command["ref_audio"] = refAudioPath }
+        if let refText, !refText.isEmpty { command["ref_text"] = refText }
+
+        do {
+            try ensureRunning()
+            syntheses[id] = Synthesis(modelID: modelID, continuation: continuation)
+            markRequested(modelID)
+            try send(command)
+        } catch {
+            syntheses[id] = nil
+            continuation.finish(throwing: error)
+            return output
+        }
+
+        continuation.onTermination = { [weak self] reason in
+            guard case .cancelled = reason else { return }
+            Task { await self?.abandon(requestID: id) }
+        }
+        return output
+    }
+
+    public func shutdown() async {
+        guard let running = process else { return }
+        do {
+            try send(["cmd": "quit"])
+            try input?.close()
+        } catch {
+            mlxLog.notice("Worker already gone at shutdown: \(error.localizedDescription)")
+        }
+        // Detach first so calls arriving while we wait start a fresh worker.
+        discardProcess(reason: CancellationError())
+
+        await Self.waitForExit(running, timeout: .seconds(2))
+        if running.isRunning {
+            running.terminate()
+            await Self.waitForExit(running, timeout: .seconds(1))
+        }
+        if running.isRunning {
+            kill(running.processIdentifier, SIGKILL)
+        }
+    }
+
+    // MARK: - Process
+
+    private func ensureRunning() throws {
+        if let process, process.isRunning, input != nil { return }
+        discardProcess(reason: LocalMLXVoiceError.synthesisFailed("Voice worker exited."))
+
+        guard let python = pythonOverride ?? Self.locatePythonExecutable() else {
+            throw LocalMLXVoiceError.pythonRuntimeMissing
+        }
+        guard let script = workerOverride ?? Self.locateWorkerScript() else {
+            throw LocalMLXVoiceError.workerScriptMissing
+        }
+
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: python)
+        child.arguments = ["-u", script]
+        child.environment = Self.workerEnvironment()
+        let stdin = Pipe()
+        let stdout = Pipe()
+        child.standardInput = stdin
+        child.standardOutput = stdout
+        child.standardError = FileHandle.nullDevice
+        // A dead worker must surface as a write error, not as SIGPIPE killing the app.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+        let (lines, lineContinuation) = AsyncStream<String>.makeStream()
+        let assembler = LineAssembler()
+        stdout.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                lineContinuation.finish()
+                return
+            }
+            for line in assembler.append(data) {
+                lineContinuation.yield(line)
+            }
+        }
+
+        do {
+            try child.run()
+        } catch {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            throw LocalMLXVoiceError.synthesisFailed("Could not start worker: \(error.localizedDescription)")
+        }
+
+        process = child
+        input = stdin.fileHandleForWriting
+        let token = ObjectIdentifier(child)
+        Task { [weak self] in
+            for await line in lines {
+                await self?.handle(line: line)
+            }
+            await self?.workerClosed(token)
+        }
+    }
+
+    private static func workerEnvironment() -> [String: String] {
+        // Explicit allowlist so API keys (DeepSeek, Anthropic, OpenAI, Fish, etc.)
+        // never leak from the host app environment into the Python MLX subprocess.
+        let allowedKeys: Set<String> = [
+            "PATH",
+            "HOME",
+            "USER",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "HF_HOME",
+            "HF_HUB_OFFLINE",
+            "TRANSFORMERS_OFFLINE",
+            "ZEUS_VOICES_DIR",
+            "ZEUS_VOICE_CACHE_DIR",
+            "PYTHONUTF8",
+            "SSL_CERT_FILE",
+            "MLX_METAL_CACHE",
+        ]
+        var env: [String: String] = [
+            "HF_HOME": "/Volumes/XS1000/Cache/huggingface",
+            "ZEUS_VOICES_DIR": "/Volumes/XS1000/Models/zeus-voice/voices",
+            "PYTHONUTF8": "1",
+        ]
+        for (key, value) in ProcessInfo.processInfo.environment where allowedKeys.contains(key) {
+            env[key] = value
+        }
+        return env
+    }
+
+    private static func waitForExit(_ process: Process, timeout: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while process.isRunning && clock.now < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(50))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func workerClosed(_ token: ObjectIdentifier) {
+        guard let process, ObjectIdentifier(process) == token else { return }
+        discardProcess(reason: LocalMLXVoiceError.synthesisFailed("Voice worker exited."))
+    }
+
+    /// Forgets the current process and fails everything that was waiting on it.
+    private func discardProcess(reason: Error) {
+        process = nil
+        input = nil
+        warmedModels = []
+        lastRequestedModel = nil
+
+        let abandonedSyntheses = syntheses.values
+        let abandonedWarmups = warmupReplies.values
+        syntheses = [:]
+        warmupReplies = [:]
+        for synthesis in abandonedSyntheses {
+            synthesis.continuation.finish(throwing: reason)
+        }
+        for reply in abandonedWarmups {
+            reply.continuation.resume(throwing: reason)
+        }
+    }
+
+    // MARK: - Protocol
+
+    private func requestWarmup(modelID: String) async throws {
+        try ensureRunning()
+        let id = UUID().uuidString
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            warmupReplies[id] = WarmupReply(modelID: modelID, continuation: continuation)
+            markRequested(modelID)
+            do {
+                try send(["cmd": "warmup", "id": id, "model": modelID])
+            } catch {
+                warmupReplies[id] = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    /// Anything sent after this runs with `modelID` loaded, so other models are no longer warm.
+    private func markRequested(_ modelID: String) {
+        lastRequestedModel = modelID
+        warmedModels.formIntersection([modelID])
+    }
+
+    private func markWarmed(_ modelID: String) {
+        guard modelID == lastRequestedModel else { return }
+        warmedModels.insert(modelID)
+    }
+
+    private func send(_ command: [String: Any]) throws {
+        guard let input else {
+            throw LocalMLXVoiceError.synthesisFailed("Voice worker is not running.")
+        }
+        var data = try JSONSerialization.data(withJSONObject: command)
+        data.append(0x0A)
+        try input.write(contentsOf: data)
+    }
+
+    private func handle(line: String) {
+        guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let event = json["event"] as? String else {
+            mlxLog.notice("Ignoring non-protocol worker output.")
+            return
+        }
+        guard let id = json["id"] as? String else { return }
+
+        switch event {
+        case "warmed":
+            guard let reply = warmupReplies.removeValue(forKey: id) else { return }
+            markWarmed(reply.modelID)
+            reply.continuation.resume()
+        case "chunk":
+            guard let path = json["wav"] as? String else { return }
+            deliver(chunk: URL(fileURLWithPath: path), requestID: id)
+        case "done":
+            complete(requestID: id, chunkCount: (json["chunks"] as? Int) ?? 0)
+        case "error":
+            fail(requestID: id, message: (json["error"] as? String) ?? "Unknown worker error")
+        default:
+            break
+        }
+    }
+
+    private func deliver(chunk url: URL, requestID: String) {
+        guard var synthesis = syntheses[requestID] else {
+            Self.discardChunk(url)
+            return
+        }
+        synthesis.yielded.append(url)
+        syntheses[requestID] = synthesis
+        synthesis.continuation.yield(url)
+    }
+
+    private func complete(requestID: String, chunkCount: Int) {
+        guard let synthesis = syntheses.removeValue(forKey: requestID) else { return }
+        guard chunkCount > 0 else {
+            synthesis.continuation.finish(throwing: LocalMLXVoiceError.synthesisFailed("Worker produced no audio."))
+            return
+        }
+        markWarmed(synthesis.modelID)
+        synthesis.continuation.finish()
+    }
+
+    private func fail(requestID: String, message: String) {
+        let error = LocalMLXVoiceError.synthesisFailed(message)
+        warmupReplies.removeValue(forKey: requestID)?.continuation.resume(throwing: error)
+        syntheses.removeValue(forKey: requestID)?.continuation.finish(throwing: error)
+    }
+
+    /// The consumer cancelled. The worker cannot abort mid-generation, so later chunks are discarded.
+    private func abandon(requestID: String) {
+        guard let synthesis = syntheses.removeValue(forKey: requestID) else { return }
+        synthesis.yielded.forEach(Self.discardChunk)
+    }
+
+    private static func discardChunk(_ url: URL) {
+        guard url.lastPathComponent.hasPrefix("zeus-tts-"),
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            mlxLog.error("Could not delete speech chunk: \(error.localizedDescription)")
+        }
+    }
+}

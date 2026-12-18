@@ -28,6 +28,7 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreText"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Vision"),
             ]

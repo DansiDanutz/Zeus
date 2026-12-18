@@ -98,16 +98,20 @@ public final class OverlayWindowController {
             panel.backgroundColor = .clear
             panel.ignoresMouseEvents = true
             panel.hasShadow = false
-            panel.sharingType = .none // Excluded from macOS screen capture
+            panel.sharingType = controller.config.letModelSeeDrawings ? .readOnly : .none
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             panel.contentView = NSHostingView(rootView: ReticleOverlayView(controller: controller))
             panel.orderFrontRegardless()
             canvasPanel = panel
+
+            controller.onDrawingVisibilityChanged = { [weak panel] visible in
+                panel?.sharingType = visible ? .readOnly : .none
+            }
         }
 
         if hudPanel == nil {
-            let width: CGFloat = 680
-            let height: CGFloat = 232
+            let width: CGFloat = 716
+            let height: CGFloat = 252
             let initialOrigin = restoredHUDOrigin(width: width, height: height)
 
             let panel = KeyableHUDPanel(
@@ -122,7 +126,7 @@ public final class OverlayWindowController {
             panel.hasShadow = true
             panel.isMovable = true
             panel.isMovableByWindowBackground = true
-            panel.sharingType = .none // Invisible to all vision captures
+            panel.sharingType = .none // HUD is ALWAYS invisible to vision captures
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             panel.contentView = DraggableHostingView(
                 rootView: CommandBarView(
@@ -226,12 +230,13 @@ public final class OverlayWindowController {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 575),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 580),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Zeus Settings"
+        window.title = "Zeus Control Center"
+        window.minSize = NSSize(width: 740, height: 540)
         window.center()
         window.isReleasedWhenClosed = false
         let uiState = SettingsUIState()

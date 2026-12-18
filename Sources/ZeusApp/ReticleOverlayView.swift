@@ -14,10 +14,12 @@ public struct ReticleOverlayView: View {
 
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                if controller.isListeningVoice {
+                if controller.isListeningVoice || controller.isSpeakingVoice {
                     edgeListeningGlow(
                         size: geo.size,
                         micLevel: CGFloat(controller.micLevel),
+                        isLiveVoice: controller.isLiveVoiceMode,
+                        isSpeaking: controller.isSpeakingVoice,
                         reduceMotion: reduceMotion
                     )
                 }
@@ -44,14 +46,13 @@ public struct ReticleOverlayView: View {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
                         let pulse = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: 2.2)
                         ZStack(alignment: .topLeading) {
-                            ForEach(controller.annotations) { annotation in
-                                let pt = toViewPoint(
-                                    logicalX: annotation.logicalX,
-                                    logicalY: annotation.logicalY,
+                            ForEach(Array(controller.annotations.enumerated()), id: \.element.id) { index, annotation in
+                                annotationLayer(
+                                    annotation,
+                                    index: index,
+                                    pulse: pulse,
                                     in: geo.size
                                 )
-                                guideAnnotationShape(annotation, pulse: pulse)
-                                    .position(pt)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -69,6 +70,16 @@ public struct ReticleOverlayView: View {
                             .position(pt)
                     }
                 }
+
+                if controller.config.showCompanionPointer, let rawPoint = controller.companionPoint {
+                    let pt = toViewPoint(logicalX: rawPoint.x, logicalY: rawPoint.y, in: geo.size)
+                    companionPointerView()
+                        .position(pt)
+                        .animation(
+                            ZeusTheme.animation(.spring(response: 0.28, dampingFraction: 0.78)),
+                            value: pt
+                        )
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -76,23 +87,38 @@ public struct ReticleOverlayView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - Voice Listening Edge Glow
+    // MARK: - Voice Listening & Speaking Edge Glow
 
     @ViewBuilder
-    private func edgeListeningGlow(size: CGSize, micLevel: CGFloat, reduceMotion: Bool) -> some View {
+    private func edgeListeningGlow(
+        size: CGSize,
+        micLevel: CGFloat,
+        isLiveVoice: Bool,
+        isSpeaking: Bool,
+        reduceMotion: Bool
+    ) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
-            let wave = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: 2.6)
+            let wave = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: isSpeaking ? 3.2 : 2.4)
             let levelBoost = min(1.0, max(0.0, micLevel))
-            let opacity = 0.28 + (0.16 * wave) + (0.34 * levelBoost)
-            let lineWidth: CGFloat = 3.0 + (4.0 * levelBoost)
+            let opacity = (isSpeaking ? 0.24 : 0.26) + (0.16 * wave) + (0.34 * levelBoost)
+            let lineWidth: CGFloat = (isLiveVoice ? 3.2 : 2.8) + (4.0 * levelBoost)
 
-            let edgeGradient = LinearGradient(
-                colors: [
+            let colors: [Color] = isSpeaking
+                ? [
+                    ZeusTheme.speakingCyan.opacity(opacity),
+                    ZeusTheme.electricGold.opacity(opacity * 0.80),
+                    ZeusTheme.guide.opacity(opacity * 0.75),
+                    ZeusTheme.speakingCyan.opacity(opacity),
+                ]
+                : [
                     ZeusTheme.electricGold.opacity(opacity),
                     ZeusTheme.actCyan.opacity(opacity * 0.85),
-                    ZeusTheme.warning.opacity(opacity * 0.75),
+                    (isLiveVoice ? ZeusTheme.liveVoice : ZeusTheme.warning).opacity(opacity * 0.78),
                     ZeusTheme.electricGold.opacity(opacity),
-                ],
+                ]
+
+            let edgeGradient = LinearGradient(
+                colors: colors,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -108,94 +134,662 @@ public struct ReticleOverlayView: View {
         }
     }
 
-    // MARK: - Guide (Emerald-Gold Skydive Highlight & Callout)
+    // MARK: - Zeus Companion Pointer
+
+    private func companionPointerView() -> some View {
+        ZStack(alignment: .topLeading) {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            ZeusTheme.companionGold.opacity(0.45),
+                            ZeusTheme.actCyan.opacity(0.18),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 20
+                    )
+                )
+                .frame(width: 38, height: 38)
+                .offset(x: -19, y: -19)
+
+            Image(systemName: "cursorarrow.fill")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [ZeusTheme.goldBright, ZeusTheme.companionGold],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .shadow(color: ZeusTheme.obsidianNight, radius: 2, x: 0, y: 1)
+                .shadow(color: ZeusTheme.companionGold.opacity(0.70), radius: 7)
+                .offset(x: -2, y: -2)
+
+            ZStack {
+                Circle()
+                    .fill(ZeusTheme.obsidianNight.opacity(0.95))
+                    .frame(width: 15, height: 15)
+                Circle()
+                    .stroke(ZeusTheme.electricGold, lineWidth: 1.2)
+                    .frame(width: 15, height: 15)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 8, weight: .black))
+                    .foregroundStyle(ZeusTheme.electricGold)
+            }
+            .shadow(color: ZeusTheme.electricGold.opacity(0.60), radius: 5)
+            .offset(x: 11, y: 11)
+        }
+        .frame(width: 1, height: 1)
+    }
+
+    // MARK: - Rich Skydive 9-Shape Annotation Dispatcher
 
     @ViewBuilder
-    private func guideAnnotationShape(_ annotation: ScreenAnnotation, pulse: Double) -> some View {
-        let skydiveGradient = LinearGradient(
-            colors: [ZeusTheme.guide, ZeusTheme.electricGold],
+    private func annotationLayer(
+        _ annotation: ScreenAnnotation,
+        index: Int,
+        pulse: Double,
+        in screenSize: CGSize
+    ) -> some View {
+        let accent = ZeusTheme.color(fromHex: annotation.colorHex, fallback: ZeusTheme.electricGold)
+
+        switch annotation.style {
+        case .arrow where annotation.endLogicalX != nil && annotation.endLogicalY != nil:
+            vectorArrowAnnotation(annotation, accent: accent, pulse: pulse, in: screenSize)
+
+        case .line:
+            vectorLineAnnotation(annotation, accent: accent, pulse: pulse, in: screenSize)
+
+        case .stroke:
+            freehandStrokeAnnotation(annotation, accent: accent, pulse: pulse, in: screenSize)
+
+        case .card:
+            floatingAnswerCardAnnotation(annotation, accent: accent, in: screenSize)
+
+        case .callout:
+            let pt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+            calloutAnnotation(annotation, accent: accent, pulse: pulse, at: pt, in: screenSize)
+
+        case .step:
+            let pt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+            stepBadgeAnnotation(annotation, fallbackStep: index + 1, accent: accent, pulse: pulse, at: pt, in: screenSize)
+                .position(pt)
+
+        case .circle, .box, .highlight, .arrow:
+            let pt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+            pointAnchoredAnnotation(annotation, accent: accent, pulse: pulse, at: pt, in: screenSize)
+                .position(pt)
+        }
+    }
+
+    // MARK: - 1, 2, 3, 4a: Point-Anchored Shapes (circle, box, highlight, point-arrow)
+
+    private func pointAnchoredAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        at pt: CGPoint,
+        in screenSize: CGSize
+    ) -> some View {
+        let gradient = LinearGradient(
+            colors: [accent, ZeusTheme.goldBright],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
         let haloScale = 1.0 + (0.08 * pulse)
-        let haloOpacity = 0.35 + (0.35 * (1.0 - pulse))
+        let haloOpacity = 0.30 + (0.35 * (1.0 - pulse))
 
-        VStack(spacing: 8) {
-            ZStack {
-                switch annotation.style {
-                case .circle:
-                    let diameter = max(52, min(annotation.width, 220))
-                    Circle()
-                        .stroke(ZeusTheme.guide.opacity(haloOpacity), lineWidth: 5)
-                        .frame(width: diameter * haloScale, height: diameter * haloScale)
-                    Circle()
-                        .stroke(skydiveGradient, lineWidth: 3)
-                        .background(Circle().fill(ZeusTheme.guide.opacity(0.08)))
-                        .frame(width: diameter, height: diameter)
-                        .shadow(color: ZeusTheme.guide.opacity(0.55), radius: 10)
+        let anchorWidth: CGFloat
+        let anchorHeight: CGFloat
+        switch annotation.style {
+        case .circle:
+            let d = max(48, min(annotation.width, 240))
+            anchorWidth = d
+            anchorHeight = d
+        case .box, .highlight:
+            anchorWidth = max(64, min(annotation.width, 520))
+            anchorHeight = max(32, min(annotation.height, 340))
+        default:
+            anchorWidth = 44
+            anchorHeight = 44
+        }
 
-                case .box:
-                    let boxW = max(68, min(annotation.width, 400))
-                    let boxH = max(36, min(annotation.height, 260))
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(ZeusTheme.guide.opacity(haloOpacity), lineWidth: 4)
-                        .frame(width: boxW + 6, height: boxH + 6)
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(skydiveGradient, lineWidth: 2.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(ZeusTheme.guide.opacity(0.12))
-                        )
-                        .frame(width: boxW, height: boxH)
-                        .shadow(color: ZeusTheme.guide.opacity(0.45), radius: 10)
+        let showAbove = pt.y > (anchorHeight / 2.0 + 72.0)
+        let labelOffsetY: CGFloat = showAbove ? -(anchorHeight / 2.0 + 28.0) : (anchorHeight / 2.0 + 28.0)
+        let horizontalMargin: CGFloat = 155.0
+        let rawLabelOffsetX = clampedHorizontalOffset(forX: pt.x, margin: horizontalMargin, screenWidth: screenSize.width)
 
-                case .arrow:
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundStyle(skydiveGradient)
-                        .shadow(color: ZeusTheme.obsidianNight.opacity(0.85), radius: 6)
-                        .scaleEffect(1.0 + (0.06 * pulse))
+        return ZStack {
+            switch annotation.style {
+            case .circle:
+                Circle()
+                    .stroke(accent.opacity(haloOpacity), lineWidth: 5)
+                    .frame(width: anchorWidth * haloScale, height: anchorHeight * haloScale)
+                Circle()
+                    .stroke(gradient, lineWidth: 3)
+                    .background(Circle().fill(accent.opacity(0.08)))
+                    .frame(width: anchorWidth, height: anchorHeight)
+                    .shadow(color: accent.opacity(0.55), radius: 10)
+                Circle()
+                    .fill(accent)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: ZeusTheme.obsidianNight, radius: 2)
 
-                case .callout:
-                    Circle()
-                        .stroke(ZeusTheme.guide.opacity(haloOpacity), lineWidth: 4)
-                        .frame(width: 44 * haloScale, height: 44 * haloScale)
-                    Circle()
-                        .stroke(skydiveGradient, lineWidth: 2.5)
-                        .frame(width: 34, height: 34)
-                    Circle()
-                        .fill(ZeusTheme.electricGold)
-                        .frame(width: 8, height: 8)
-                }
+            case .box:
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(accent.opacity(haloOpacity), lineWidth: 4.5)
+                    .frame(width: anchorWidth + 6, height: anchorHeight + 6)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(gradient, lineWidth: 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(accent.opacity(0.10))
+                    )
+                    .frame(width: anchorWidth, height: anchorHeight)
+                    .shadow(color: accent.opacity(0.45), radius: 10)
+
+            case .highlight:
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(accent.opacity(0.24 + 0.06 * pulse))
+                    .frame(width: anchorWidth, height: anchorHeight)
+                    .shadow(color: accent.opacity(0.45), radius: 12)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(gradient, lineWidth: 2.2)
+                    .frame(width: anchorWidth, height: anchorHeight)
+
+            default: // Point-only arrow
+                Circle()
+                    .stroke(accent.opacity(haloOpacity), lineWidth: 3.5)
+                    .frame(width: 34 * haloScale, height: 34 * haloScale)
+                Circle()
+                    .stroke(gradient, lineWidth: 2.2)
+                    .frame(width: 24, height: 24)
+                Rectangle()
+                    .fill(accent.opacity(0.90))
+                    .frame(width: 14, height: 1.5)
+                Rectangle()
+                    .fill(accent.opacity(0.90))
+                    .frame(width: 1.5, height: 14)
+                Circle()
+                    .fill(ZeusTheme.goldBright)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: ZeusTheme.obsidianNight, radius: 2)
+                Image(systemName: showAbove ? "arrow.down.circle.fill" : "arrow.up.circle.fill")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(gradient)
+                    .shadow(color: ZeusTheme.obsidianNight.opacity(0.9), radius: 5)
+                    .offset(y: showAbove ? -26 : 26)
             }
+        }
+        .frame(width: anchorWidth, height: anchorHeight)
+        .overlay(alignment: .center) {
+            if !annotation.label.isEmpty {
+                annotationPill(
+                    badge: annotation.stepNumber.map { "#\($0)" } ?? "GUIDE",
+                    text: annotation.label,
+                    accent: accent
+                )
+                .offset(x: rawLabelOffsetX, y: labelOffsetY)
+            }
+        }
+    }
+
+    // MARK: - 4b: Vector A -> B Arrow Annotation
+
+    private func vectorArrowAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        in screenSize: CGSize
+    ) -> some View {
+        let start = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+        let end = toViewPoint(
+            logicalX: annotation.endLogicalX ?? annotation.logicalX,
+            logicalY: annotation.endLogicalY ?? annotation.logicalY,
+            in: screenSize
+        )
+
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        let normalX = distance > 1 ? -dy / distance : 0
+        let normalY = distance > 1 ? dx / distance : 0
+        let curveLift = min(56.0, distance * 0.16)
+        let control = CGPoint(
+            x: (start.x + end.x) / 2.0 + normalX * curveLift,
+            y: (start.y + end.y) / 2.0 + normalY * curveLift
+        )
+
+        // Midpoint on quadratic Bezier at t = 0.5
+        let midPoint = CGPoint(
+            x: 0.25 * start.x + 0.5 * control.x + 0.25 * end.x,
+            y: 0.25 * start.y + 0.5 * control.y + 0.25 * end.y
+        )
+        let clampedLabelPt = clampedPoint(midPoint, marginX: 155, marginY: 44, in: screenSize)
+
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                var shaft = Path()
+                shaft.move(to: start)
+                shaft.addQuadCurve(to: end, control: control)
+
+                // Soft outer glow
+                ctx.stroke(
+                    shaft,
+                    with: .color(accent.opacity(0.32 + 0.16 * pulse)),
+                    style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
+                )
+                // Crisp vector shaft
+                ctx.stroke(
+                    shaft,
+                    with: .color(accent),
+                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
+                )
+
+                // Origin dot
+                let originRect = CGRect(x: start.x - 4.5, y: start.y - 4.5, width: 9, height: 9)
+                ctx.fill(Path(ellipseIn: originRect), with: .color(ZeusTheme.obsidianNight))
+                ctx.stroke(Path(ellipseIn: originRect), with: .color(accent), lineWidth: 2.2)
+
+                // Arrowhead aligned with curve tangent at t = 1.0 (end - control)
+                let tangentX = end.x - control.x
+                let tangentY = end.y - control.y
+                let angle = atan2(tangentY, tangentX)
+                let headLength: CGFloat = 15
+                let spread: CGFloat = .pi / 6.5
+
+                let leftWing = CGPoint(
+                    x: end.x - headLength * cos(angle - spread),
+                    y: end.y - headLength * sin(angle - spread)
+                )
+                let rightWing = CGPoint(
+                    x: end.x - headLength * cos(angle + spread),
+                    y: end.y - headLength * sin(angle + spread)
+                )
+                var head = Path()
+                head.move(to: end)
+                head.addLine(to: leftWing)
+                head.addLine(to: rightWing)
+                head.closeSubpath()
+
+                ctx.fill(head, with: .color(accent))
+                ctx.stroke(head, with: .color(ZeusTheme.obsidianNight.opacity(0.8)), lineWidth: 1)
+            }
+            .frame(width: screenSize.width, height: screenSize.height)
 
             if !annotation.label.isEmpty {
-                HStack(spacing: 6) {
-                    Text("GUIDE")
-                        .font(.system(size: 9, weight: .heavy, design: .rounded))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(ZeusTheme.guide))
-                        .foregroundStyle(ZeusTheme.obsidianNight)
+                annotationPill(badge: "ARROW", text: annotation.label, accent: accent)
+                    .position(clampedLabelPt)
+            }
+        }
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
+    }
 
-                    Text(annotation.label)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ZeusTheme.textPrimary)
-                        .lineLimit(2)
+    // MARK: - 5: Trendline / Support / Resistance Line Annotation
+
+    private func vectorLineAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        in screenSize: CGSize
+    ) -> some View {
+        let start = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+        let fallbackEndX = annotation.logicalX + max(120, annotation.width)
+        let end = toViewPoint(
+            logicalX: annotation.endLogicalX ?? fallbackEndX,
+            logicalY: annotation.endLogicalY ?? annotation.logicalY,
+            in: screenSize
+        )
+        let midPoint = CGPoint(x: (start.x + end.x) / 2.0, y: (start.y + end.y) / 2.0)
+        let labelY = midPoint.y > 60 ? midPoint.y - 24 : midPoint.y + 24
+        let clampedLabelPt = clampedPoint(CGPoint(x: midPoint.x, y: labelY), marginX: 155, marginY: 36, in: screenSize)
+
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                var linePath = Path()
+                linePath.move(to: start)
+                linePath.addLine(to: end)
+
+                ctx.stroke(
+                    linePath,
+                    with: .color(accent.opacity(0.30 + 0.14 * pulse)),
+                    style: StrokeStyle(lineWidth: 7.5, lineCap: .round)
+                )
+                ctx.stroke(
+                    linePath,
+                    with: .color(accent),
+                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                )
+
+                for pt in [start, end] {
+                    let ring = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
+                    ctx.fill(Path(ellipseIn: ring), with: .color(ZeusTheme.obsidianNight))
+                    ctx.stroke(Path(ellipseIn: ring), with: .color(accent), lineWidth: 2.2)
+                    let core = CGRect(x: pt.x - 2, y: pt.y - 2, width: 4, height: 4)
+                    ctx.fill(Path(ellipseIn: core), with: .color(ZeusTheme.goldBright))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            }
+            .frame(width: screenSize.width, height: screenSize.height)
+
+            if !annotation.label.isEmpty {
+                annotationPill(badge: "LINE", text: annotation.label, accent: accent)
+                    .position(clampedLabelPt)
+            }
+        }
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
+    }
+
+    // MARK: - 6: Callout Annotation (Anchor Pin + Leader Line + Glass Bubble)
+
+    private func calloutAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        at pt: CGPoint,
+        in screenSize: CGSize
+    ) -> some View {
+        let placeRight = pt.x < screenSize.width * 0.62
+        let placeAbove = pt.y > 120
+        let bubbleCenter = clampedPoint(
+            CGPoint(
+                x: pt.x + (placeRight ? 128 : -128),
+                y: pt.y + (placeAbove ? -58 : 58)
+            ),
+            marginX: 165,
+            marginY: 54,
+            in: screenSize
+        )
+        let haloScale = 1.0 + (0.12 * pulse)
+
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                var leader = Path()
+                leader.move(to: pt)
+                let elbow = CGPoint(x: bubbleCenter.x, y: pt.y + (placeAbove ? -26 : 26))
+                leader.addQuadCurve(to: bubbleCenter, control: elbow)
+                ctx.stroke(
+                    leader,
+                    with: .color(accent.opacity(0.32)),
+                    style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                )
+                ctx.stroke(
+                    leader,
+                    with: .color(accent),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [5, 3])
+                )
+            }
+            .frame(width: screenSize.width, height: screenSize.height)
+
+            // Dead-locked anchor pin at exact (logicalX, logicalY)
+            ZStack {
+                Circle()
+                    .stroke(accent.opacity(0.45), lineWidth: 3)
+                    .frame(width: 24 * haloScale, height: 24 * haloScale)
+                Circle()
+                    .fill(ZeusTheme.obsidianNight)
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .stroke(accent, lineWidth: 2.2)
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .fill(accent)
+                    .frame(width: 6, height: 6)
+            }
+            .position(pt)
+
+            if !annotation.label.isEmpty {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(accent)
+                        .frame(width: 3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(annotation.stepNumber.map { "STEP \($0)" } ?? "CALLOUT")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundStyle(accent)
+                        Text(cleanMarkdownText(annotation.label))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(ZeusTheme.textPrimary)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: 290, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(ZeusTheme.obsidianGlass)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(skydiveGradient, lineWidth: 1.25)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(accent.opacity(0.75), lineWidth: 1.3)
                 )
-                .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                .shadow(color: .black.opacity(0.55), radius: 12, y: 5)
+                .position(bubbleCenter)
             }
         }
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
+    }
+
+    // MARK: - 7: Numbered Step Badge Annotation (① ② ③)
+
+    private func stepBadgeAnnotation(
+        _ annotation: ScreenAnnotation,
+        fallbackStep: Int,
+        accent: Color,
+        pulse: Double,
+        at pt: CGPoint,
+        in screenSize: CGSize
+    ) -> some View {
+        let num = max(1, annotation.stepNumber ?? fallbackStep)
+        let haloScale = 1.0 + (0.10 * pulse)
+        let showAbove = pt.y > 76
+        let labelOffsetY: CGFloat = showAbove ? -38 : 38
+        let rawLabelOffsetX = clampedHorizontalOffset(forX: pt.x, margin: 155, screenWidth: screenSize.width)
+
+        return ZStack {
+            Circle()
+                .stroke(accent.opacity(0.38 + 0.25 * (1.0 - pulse)), lineWidth: 4.5)
+                .frame(width: 36 * haloScale, height: 36 * haloScale)
+            Circle()
+                .fill(ZeusTheme.obsidianNight.opacity(0.95))
+                .frame(width: 30, height: 30)
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [accent, ZeusTheme.goldBright],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2.5
+                )
+                .frame(width: 30, height: 30)
+                .shadow(color: accent.opacity(0.65), radius: 8)
+            Text("\(num)")
+                .font(.system(size: 14, weight: .black, design: .rounded))
+                .foregroundStyle(accent)
+        }
+        .frame(width: 36, height: 36)
+        .overlay(alignment: .center) {
+            if !annotation.label.isEmpty {
+                annotationPill(badge: "STEP \(num)", text: annotation.label, accent: accent)
+                    .offset(x: rawLabelOffsetX, y: labelOffsetY)
+            }
+        }
+    }
+
+    // MARK: - 8: Floating Markdown-Clean Answer Card
+
+    private func floatingAnswerCardAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        in screenSize: CGSize
+    ) -> some View {
+        let cardWidth = min(max(260, annotation.width), min(440, screenSize.width - 48))
+        let rawPt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+        let safePt = clampedPoint(rawPt, marginX: cardWidth / 2.0 + 20, marginY: 110, in: screenSize)
+        let cleaned = cleanMarkdownText(annotation.label)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(ZeusTheme.obsidianNight)
+                    .padding(4)
+                    .background(Circle().fill(accent))
+
+                Text("ZEUS ANSWER")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .tracking(0.6)
+                    .foregroundStyle(accent)
+
+                Spacer()
+
+                if let stepNum = annotation.stepNumber {
+                    Text("#\(stepNum)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(accent.opacity(0.18)))
+                        .foregroundStyle(accent)
+                }
+            }
+
+            Divider()
+                .overlay(accent.opacity(0.25))
+
+            Text(cleaned)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(ZeusTheme.textPrimary)
+                .lineSpacing(3)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: cardWidth, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(ZeusTheme.obsidianGlass)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [accent.opacity(0.85), ZeusTheme.cardGlassBorder],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.4
+                )
+        )
+        .shadow(color: .black.opacity(0.60), radius: 18, y: 8)
+        .position(safePt)
+    }
+
+    // MARK: - 9: Freehand Polyline Stroke Annotation
+
+    private func freehandStrokeAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        in screenSize: CGSize
+    ) -> some View {
+        let parsedPoints: [CGPoint] = (annotation.points ?? []).compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            return toViewPoint(logicalX: pair[0], logicalY: pair[1], in: screenSize)
+        }
+        let fallbackPt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+        let strokePoints = parsedPoints.count >= 2 ? parsedPoints : [fallbackPt]
+
+        let anchorPt: CGPoint = {
+            if strokePoints.isEmpty { return fallbackPt }
+            return strokePoints[strokePoints.count / 2]
+        }()
+        let clampedLabelPt = clampedPoint(
+            CGPoint(x: anchorPt.x, y: anchorPt.y > 60 ? anchorPt.y - 26 : anchorPt.y + 26),
+            marginX: 155,
+            marginY: 36,
+            in: screenSize
+        )
+
+        return ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                if strokePoints.count >= 2 {
+                    var path = Path()
+                    path.move(to: strokePoints[0])
+                    if strokePoints.count == 2 {
+                        path.addLine(to: strokePoints[1])
+                    } else {
+                        for i in 1..<(strokePoints.count - 1) {
+                            let mid = CGPoint(
+                                x: (strokePoints[i].x + strokePoints[i + 1].x) / 2.0,
+                                y: (strokePoints[i].y + strokePoints[i + 1].y) / 2.0
+                            )
+                            path.addQuadCurve(to: mid, control: strokePoints[i])
+                        }
+                        if let last = strokePoints.last {
+                            path.addLine(to: last)
+                        }
+                    }
+
+                    ctx.stroke(
+                        path,
+                        with: .color(accent.opacity(0.32 + 0.16 * pulse)),
+                        style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
+                    )
+                    ctx.stroke(
+                        path,
+                        with: .color(accent),
+                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round)
+                    )
+                } else {
+                    let dot = CGRect(x: fallbackPt.x - 10, y: fallbackPt.y - 10, width: 20, height: 20)
+                    ctx.stroke(Path(ellipseIn: dot), with: .color(accent), lineWidth: 2.5)
+                }
+            }
+            .frame(width: screenSize.width, height: screenSize.height)
+
+            if !annotation.label.isEmpty {
+                annotationPill(badge: "SKETCH", text: annotation.label, accent: accent)
+                    .position(clampedLabelPt)
+            }
+        }
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
+    }
+
+    // MARK: - Shared Annotation Label Pill
+
+    private func annotationPill(badge: String, text: String, accent: Color) -> some View {
+        HStack(spacing: 6) {
+            Text(badge)
+                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(accent))
+                .foregroundStyle(ZeusTheme.obsidianNight)
+
+            Text(cleanMarkdownText(text))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ZeusTheme.textPrimary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 290)
+        .fixedSize()
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(ZeusTheme.obsidianGlass)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(accent.opacity(0.80), lineWidth: 1.25)
+        )
+        .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
     }
 
     // MARK: - Reticle (Dry Run vs Act Pulse)
@@ -314,8 +908,43 @@ public struct ReticleOverlayView: View {
     }
 
     private func toViewPoint(logicalX: Double, logicalY: Double, in size: CGSize) -> CGPoint {
-        let clampedX = min(max(logicalX, 12), max(12, Double(size.width) - 12))
-        let clampedY = min(max(logicalY, 12), max(12, Double(size.height) - 12))
+        let clampedX = min(max(logicalX, 4), max(4, Double(size.width) - 4))
+        let clampedY = min(max(logicalY, 4), max(4, Double(size.height) - 4))
         return CGPoint(x: clampedX, y: clampedY)
+    }
+
+    private func clampedHorizontalOffset(forX x: CGFloat, margin: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        if x < margin {
+            return margin - x
+        }
+        let maxX = max(margin, screenWidth - margin)
+        if x > maxX {
+            return maxX - x
+        }
+        return 0
+    }
+
+    private func clampedPoint(_ pt: CGPoint, marginX: CGFloat, marginY: CGFloat, in size: CGSize) -> CGPoint {
+        let safeX = min(max(pt.x, marginX), max(marginX, size.width - marginX))
+        let safeY = min(max(pt.y, marginY), max(marginY, size.height - marginY))
+        return CGPoint(x: safeX, y: safeY)
+    }
+
+    private func cleanMarkdownText(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for token in ["```", "**", "__", "~~", "`"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        let lines = text.components(separatedBy: .newlines).map { line -> String in
+            var l = line.trimmingCharacters(in: .whitespaces)
+            while l.hasPrefix("#") {
+                l.removeFirst()
+            }
+            if l.hasPrefix("- ") || l.hasPrefix("* ") {
+                l = "• " + l.dropFirst(2)
+            }
+            return l.trimmingCharacters(in: .whitespaces)
+        }
+        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }

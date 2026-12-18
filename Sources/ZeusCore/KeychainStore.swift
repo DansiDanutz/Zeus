@@ -109,17 +109,121 @@ public final class KeychainStore: @unchecked Sendable {
         }
     }
 
-    public func resolveCredential(for provider: ProviderKind, environment: [String: String] = ProcessInfo.processInfo.environment) -> ResolvedCredential {
+    public func resolveCredential(
+        for provider: ProviderKind,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowKeychain: Bool = true
+    ) -> ResolvedCredential {
         if !provider.requiresAPIKey {
             return ResolvedCredential(apiKey: provider == .ollama ? "ollama" : nil, source: provider == .ollama ? "local-ollama" : "offline-demo")
         }
-        if let keychainVal = loadKey(for: provider) {
+        if allowKeychain, let keychainVal = loadKey(for: provider) {
             return ResolvedCredential(apiKey: keychainVal, source: "keychain")
         }
         if let envName = provider.envVarName,
            let envVal = environment[envName]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !envVal.isEmpty {
             return ResolvedCredential(apiKey: envVal, source: "env:\(envName)")
+        }
+        if provider == .freellmapi, let localKey = Self.loadOpenCodeFreeLLMKey() {
+            return ResolvedCredential(apiKey: localKey, source: "opencode-config")
+        }
+        return ResolvedCredential(apiKey: nil, source: "missing")
+    }
+
+    private static func loadOpenCodeFreeLLMKey() -> String? {
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/opencode/opencode.json")
+        guard let data = try? Data(contentsOf: path),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let providers = json["provider"] as? [String: Any],
+              let freellm = providers["freellm"] as? [String: Any],
+              let options = freellm["options"] as? [String: Any],
+              let key = options["apiKey"] as? String else {
+            return nil
+        }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func saveSecret(_ secret: String, account: String) throws {
+        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8) else {
+            throw KeychainError.encodingFailed
+        }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+        ]
+
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        if updateStatus != errSecItemNotFound {
+            throw KeychainError.osStatus(updateStatus)
+        }
+
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw KeychainError.osStatus(addStatus)
+        }
+    }
+
+    public func loadSecret(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    public func deleteSecret(account: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.osStatus(status)
+        }
+    }
+
+    public func resolveFishAudioAPIKey(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowKeychain: Bool = true
+    ) -> ResolvedCredential {
+        for envName in ["FISH_API_KEY", "FISH_AUDIO_API_KEY"] {
+            if let envVal = environment[envName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !envVal.isEmpty {
+                return ResolvedCredential(apiKey: envVal, source: "env:\(envName)")
+            }
+        }
+        if allowKeychain, let keychainVal = loadSecret(account: "fish_audio") {
+            return ResolvedCredential(apiKey: keychainVal, source: "keychain")
         }
         return ResolvedCredential(apiKey: nil, source: "missing")
     }

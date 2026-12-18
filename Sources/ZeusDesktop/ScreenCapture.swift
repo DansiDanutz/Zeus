@@ -74,7 +74,7 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
     public init() {}
 
     public func capture(
-        maxDimension: Int = 1440,
+        maxDimension: Int = 1920,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
         try await capture(
@@ -85,7 +85,7 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
     }
 
     public func capture(
-        maxDimension: Int = 1440,
+        maxDimension: Int = 1920,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         displayID: UInt32?
     ) async throws -> CapturedFrame {
@@ -184,7 +184,7 @@ public actor LiveScreenStream: ScreenCapturing {
 
         public init(
             displayID: UInt32? = nil,
-            maxDimension: Int = 1440,
+            maxDimension: Int = 1920,
             blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
             frameRate: Int = 10,
             compressionQuality: Double = 0.82
@@ -355,7 +355,7 @@ public actor LiveScreenStream: ScreenCapturing {
 
     public func start(
         displayID: UInt32? = nil,
-        maxDimension: Int = 1440,
+        maxDimension: Int = 1920,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         frameRate: Int = 10,
         compressionQuality: Double = 0.82
@@ -640,7 +640,7 @@ public final class SyntheticScreenCapture: ScreenCapturing, @unchecked Sendable 
         self.geometry = geometry
     }
 
-    public func capture(maxDimension: Int = 1440, blackoutBundleIDs: [String] = []) async throws -> CapturedFrame {
+    public func capture(maxDimension: Int = 1920, blackoutBundleIDs: [String] = []) async throws -> CapturedFrame {
         let width = max(64, min(maxDimension, geometry.imageWidth))
         let height = max(64, Int((Double(width) * Double(geometry.imageHeight) / Double(max(1, geometry.imageWidth))).rounded()))
         let colorSpace = CGColorSpaceCreateDeviceRGB()

@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import ZeusBrain
 import ZeusCore
@@ -35,7 +36,10 @@ public final class AppController: ObservableObject {
     @Published public var permissions: PermissionStatus
     @Published public var ollamaReachable: Bool = false
     @Published public var ollamaModels: [OllamaModelInfo] = []
+    @Published public var freeLLMReachable: Bool = false
+    @Published public var freeLLMModels: [String] = []
     @Published public var whisperStatus: WhisperStatus
+    @Published public var neuralVoiceStatus: NeuralVoiceStatus
     @Published public var readiness: ReadinessReport?
 
     @Published public var inputText: String = ""
@@ -47,6 +51,9 @@ public final class AppController: ObservableObject {
         didSet { onAgentActiveChanged?(isRunning && !isPaused) }
     }
     @Published public var isListeningVoice: Bool = false
+    @Published public var isLiveVoiceMode: Bool = false
+    @Published public var isSpeakingVoice: Bool = false
+    @Published public var lastSpokenText: String = ""
     @Published public var micLevel: Float = 0.0
     @Published public var stepLogs: [String] = []
     @Published public var isActivityExpanded: Bool = false
@@ -54,11 +61,16 @@ public final class AppController: ObservableObject {
     @Published public var reticleHighlight: ReticleHighlight?
     @Published public var annotations: [ScreenAnnotation] = []
     @Published public var setOfMarksElements: [UIElementSummary] = []
+    @Published public var companionPoint: CGPoint?
+    @Published public var activeFallbackNotice: String?
 
     @Published public var lastPingMessage: String?
     @Published public var isPinging: Bool = false
+    @Published public var isTestingVoice: Bool = false
+    @Published public var lastVoiceTestMessage: String?
 
     public var onAgentActiveChanged: ((Bool) -> Void)?
+    public var onDrawingVisibilityChanged: ((Bool) -> Void)?
 
     public let configStore: ConfigStore
     public let keychainStore: KeychainStore
@@ -66,10 +78,13 @@ public final class AppController: ObservableObject {
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 4)
+    private var fishRealtimeClient: FishRealtimeClient?
 
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
     private var reticleClearTask: Task<Void, Never>?
+    private var companionClearTask: Task<Void, Never>?
+    private var fallbackClearTask: Task<Void, Never>?
     private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
     private var activeRunMode: InteractionMode = .act
     private var activeRunReview: ReviewMode = .safe
@@ -86,15 +101,48 @@ public final class AppController: ObservableObject {
         self.config = configStore.load()
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
+        self.neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
+            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
+        )
         self.readiness = nil
+
+        let recorder = self.audioRecorder
+        self.voiceSpeaker.onSpeakingStateChanged = { [weak self] speaking in
+            recorder.setSpeakerActive(speaking)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSpeakingVoice = speaking
+            }
+        }
+        self.voiceSpeaker.onSpeechUnavailable = { [weak self] reason in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSpeakingVoice = false
+                if self.lastSpokenText.isEmpty {
+                    self.lastSpokenText = "Voice unavailable — captions active."
+                }
+                self.appendLog("Voice unavailable (captions active): \(reason)")
+            }
+        }
     }
 
     public func refreshReadiness() async {
         permissions = PermissionInspector.currentStatus()
         whisperStatus = VoiceTranscriber.inspectStatus()
-        let ollama = await OllamaDiscovery.discover()
+        neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
+            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
+        )
+
+        async let ollamaDiscovery = OllamaDiscovery.discover()
+        async let freeLLMDiscovery = FreeLLMAPIDiscovery.discover(
+            baseURL: ProviderKind.freellmapi.defaultBaseURL,
+            apiKey: keychainStore.resolveCredential(for: .freellmapi).apiKey
+        )
+        let (ollama, freeLLM) = await (ollamaDiscovery, freeLLMDiscovery)
         ollamaReachable = ollama.reachable
         ollamaModels = ollama.models
+        freeLLMReachable = freeLLM.reachable
+        freeLLMModels = freeLLM.models
 
         let cred = keychainStore.resolveCredential(for: config.provider)
         var problems: [String] = []
@@ -109,6 +157,9 @@ public final class AppController: ObservableObject {
         }
         if config.provider == .ollama && !ollama.reachable {
             problems.append("Start Ollama locally on port 11434")
+        }
+        if config.provider == .freellmapi && !freeLLM.reachable {
+            problems.append("Start FreeLLMAPI locally on port 31415")
         }
 
         let report = ReadinessReport(
@@ -131,8 +182,19 @@ public final class AppController: ObservableObject {
         try? ReadinessStore.write(report)
     }
 
+    public func refreshNeuralVoiceStatus() {
+        neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
+            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
+        )
+    }
+
     public func saveConfig() {
         try? configStore.save(config)
+        onDrawingVisibilityChanged?(config.letModelSeeDrawings)
+        if !config.showCompanionPointer {
+            companionClearTask?.cancel()
+            companionPoint = nil
+        }
     }
 
     public func selectProvider(_ provider: ProviderKind) {
@@ -157,6 +219,89 @@ public final class AppController: ObservableObject {
             lastPingMessage = "Error: \(error.localizedDescription)"
         }
     }
+
+    public func testCurrentVoice() async {
+        isTestingVoice = true
+        lastVoiceTestMessage = nil
+        defer { isTestingVoice = false }
+        let sample = "Zeus voice is active. Speak anytime and I will guide or act on your Mac."
+        let fishKey = keychainStore.resolveFishAudioAPIKey().apiKey
+        let result = await voiceSpeaker.previewSpeak(sample, config: config, fishAPIKey: fishKey)
+        if let err = result.error, !err.isEmpty {
+            lastVoiceTestMessage = "Error (\(result.engineLabel)): \(err)"
+        } else {
+            lastVoiceTestMessage = "✓ \(result.engineLabel) · \(result.latencyMs)ms"
+            lastSpokenText = sample
+        }
+        refreshNeuralVoiceStatus()
+    }
+
+    public func interruptSpeaking() {
+        voiceSpeaker.stop()
+        fishRealtimeClient?.interruptOutput()
+        isSpeakingVoice = false
+    }
+
+    public func shutdownVoice() {
+        if isLiveVoiceMode {
+            stopLiveVoiceMode()
+        } else if isListeningVoice {
+            _ = audioRecorder.stopRecording()
+            isListeningVoice = false
+            micLevel = 0
+        }
+        fishRealtimeClient?.disconnect()
+        fishRealtimeClient = nil
+        voiceSpeaker.stop()
+        isSpeakingVoice = false
+        let speaker = voiceSpeaker
+        Task { @MainActor in
+            await speaker.shutdown()
+        }
+    }
+
+    // MARK: - Fallback Chain Helpers
+
+    public func toggleFallback(id: String) {
+        guard let idx = config.fallbackChain.firstIndex(where: { $0.id == id }) else { return }
+        config.fallbackChain[idx].enabled.toggle()
+        saveConfig()
+    }
+
+    public func moveFallback(from sourceIndex: Int, to destinationIndex: Int) {
+        guard sourceIndex != destinationIndex,
+              config.fallbackChain.indices.contains(sourceIndex),
+              config.fallbackChain.indices.contains(destinationIndex) else {
+            return
+        }
+        let item = config.fallbackChain.remove(at: sourceIndex)
+        config.fallbackChain.insert(item, at: destinationIndex)
+        saveConfig()
+    }
+
+    public func addFallback(provider: ProviderKind, model: String) {
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty else { return }
+        if config.fallbackChain.contains(where: { $0.provider == provider && $0.model == cleanModel }) {
+            return
+        }
+        config.fallbackChain.append(
+            ModelFallbackTarget(provider: provider, model: cleanModel, enabled: true)
+        )
+        saveConfig()
+    }
+
+    public func removeFallback(id: String) {
+        config.fallbackChain.removeAll { $0.id == id }
+        saveConfig()
+    }
+
+    public func restoreDefaultFallbacks() {
+        config.fallbackChain = ModelFallbackTarget.defaults
+        saveConfig()
+    }
+
+    // MARK: - Sessions & Workflows
 
     public func submitOrSteer(text overrideText: String? = nil) {
         let prompt = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -281,7 +426,9 @@ public final class AppController: ObservableObject {
         forcedReview: ReviewMode? = nil
     ) {
         activeTask?.cancel()
+        companionClearTask?.cancel()
         pendingConfirmation = nil
+        activeFallbackNotice = nil
         isRunning = true
         isPaused = false
         lastPlannedIsAnnotation = false
@@ -319,7 +466,7 @@ public final class AppController: ObservableObject {
             guard let self else { return }
             if useLiveStream {
                 try? await self.liveScreenStream.start(
-                    maxDimension: 1440,
+                    maxDimension: 1920,
                     blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
                     frameRate: 10
                 )
@@ -341,15 +488,182 @@ public final class AppController: ObservableObject {
                 self.isPaused = false
                 self.pendingConfirmation = nil
                 self.activeSession = nil
+                self.scheduleCompanionClear()
+                if self.isLiveVoiceMode {
+                    self.statusLabel = "Live Voice…"
+                }
             }
         }
     }
 
+    // MARK: - Skydive Live Voice ("Talk to Zeus to Act")
+
     public func toggleVoiceRecording() {
-        if isListeningVoice {
-            stopVoiceAndSubmit()
+        if config.voiceLiveAutoEndpoint {
+            if isLiveVoiceMode {
+                stopLiveVoiceMode()
+            } else {
+                startLiveVoiceMode()
+            }
         } else {
-            startVoiceRecording()
+            if isLiveVoiceMode {
+                stopLiveVoiceMode()
+            } else if isListeningVoice {
+                stopVoiceAndSubmit()
+            } else {
+                startVoiceRecording()
+            }
+        }
+    }
+
+    public func startLiveVoiceMode() {
+        guard !isLiveVoiceMode else { return }
+        if isListeningVoice {
+            _ = audioRecorder.stopRecording()
+            isListeningVoice = false
+        }
+
+        isLiveVoiceMode = true
+        isListeningVoice = true
+        statusLabel = "Live Voice…"
+        appendLog("🎙 Live Voice Active — speak anytime (Ctrl+Space to mute)")
+        voiceSpeaker.warmup(config: config)
+
+        if config.voiceEngine == .fishRealtimeCloud {
+            let cred = keychainStore.resolveFishAudioAPIKey()
+            if cred.isPresent, let apiKey = cred.apiKey {
+                startFishRealtimeVoice(apiKey: apiKey)
+                return
+            } else {
+                appendLog("Fish Audio API key missing — falling back to local Live VAD.")
+            }
+        }
+
+        startLocalContinuousVAD()
+    }
+
+    public func stopLiveVoiceMode() {
+        audioRecorder.stopContinuousVAD()
+        fishRealtimeClient?.disconnect()
+        fishRealtimeClient = nil
+        isLiveVoiceMode = false
+        isListeningVoice = false
+        micLevel = 0
+        if !isRunning {
+            statusLabel = "Ready"
+        }
+        appendLog("🎙 Live Voice muted")
+    }
+
+    private func startFishRealtimeVoice(apiKey: String) {
+        let client = FishRealtimeClient()
+        let recorder = self.audioRecorder
+        client.onUserTranscript = { [weak self] transcript in
+            Task { @MainActor [weak self] in
+                self?.processVoiceTranscript(transcript)
+            }
+        }
+        client.onAssistantText = { [weak self] text in
+            Task { @MainActor [weak self] in
+                let clean = VoiceSpeaker.sanitizeForSpeech(text, maxChars: 200)
+                if !clean.isEmpty {
+                    self?.lastSpokenText = clean
+                }
+            }
+        }
+        client.onSpeakingChanged = { [weak self] speaking in
+            recorder.setSpeakerActive(speaking)
+            Task { @MainActor [weak self] in
+                self?.isSpeakingVoice = speaking
+            }
+        }
+        client.onLevel = { [weak self] level in
+            Task { @MainActor [weak self] in
+                self?.micLevel = level
+            }
+        }
+        client.onError = { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.appendLog("Fish Realtime: \(message)")
+            }
+        }
+        fishRealtimeClient = client
+
+        let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = "You are Zeus, a concise macOS desktop assistant. Acknowledge commands briefly and clearly."
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await client.connect(
+                    apiKey: apiKey,
+                    instructions: instructions,
+                    voiceReferenceID: voiceID.isEmpty ? nil : voiceID
+                )
+            } catch {
+                await MainActor.run {
+                    guard self.isLiveVoiceMode else { return }
+                    self.fishRealtimeClient?.disconnect()
+                    self.fishRealtimeClient = nil
+                    self.appendLog("Fish Realtime unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
+                    self.startLocalContinuousVAD()
+                }
+            }
+        }
+    }
+
+    private func startLocalContinuousVAD() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.audioRecorder.startContinuousVAD(
+                    config: VADConfig(),
+                    onLevel: { [weak self] level in
+                        Task { @MainActor [weak self] in
+                            self?.micLevel = level
+                        }
+                    },
+                    onSpeechStart: { [weak self] bargeIn in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.voiceSpeaker.stop()
+                            self.fishRealtimeClient?.interruptOutput()
+                            self.isSpeakingVoice = false
+                            self.statusLabel = bargeIn ? "Listening (Barge-In)…" : "Listening…"
+                        }
+                    },
+                    onUtteranceReady: { [weak self] url in
+                        Task { [weak self] in
+                            defer { try? FileManager.default.removeItem(at: url) }
+                            await MainActor.run {
+                                self?.statusLabel = "Transcribing…"
+                            }
+                            do {
+                                let text = try await VoiceTranscriber.transcribe(audioFileURL: url)
+                                await MainActor.run {
+                                    self?.processVoiceTranscript(text)
+                                }
+                            } catch {
+                                await MainActor.run {
+                                    guard let self else { return }
+                                    self.appendLog("Transcription error: \(error.localizedDescription)")
+                                    if self.isLiveVoiceMode && !self.isRunning {
+                                        self.statusLabel = "Live Voice…"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            } catch {
+                await MainActor.run {
+                    self.isLiveVoiceMode = false
+                    self.isListeningVoice = false
+                    self.micLevel = 0
+                    self.statusLabel = "Mic Error"
+                    self.appendLog("Mic error: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
@@ -383,26 +697,121 @@ public final class AppController: ObservableObject {
         guard let url = audioRecorder.stopRecording() else { return }
         statusLabel = "Transcribing…"
 
-        Task {
+        Task { [weak self] in
             defer { try? FileManager.default.removeItem(at: url) }
             do {
                 let text = try await VoiceTranscriber.transcribe(audioFileURL: url)
                 await MainActor.run {
-                    if text.isEmpty {
+                    guard let self else { return }
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         self.statusLabel = "No speech detected"
                     } else {
-                        self.appendLog("Voice: \"\(text)\"")
-                        self.submitOrSteer(text: text)
+                        self.processVoiceTranscript(text)
                     }
                 }
             } catch {
                 await MainActor.run {
-                    self.statusLabel = "Voice failed"
-                    self.appendLog("Transcription error: \(error.localizedDescription)")
+                    self?.statusLabel = "Voice failed"
+                    self?.appendLog("Transcription error: \(error.localizedDescription)")
                 }
             }
         }
     }
+
+    private func processVoiceTranscript(_ rawText: String) {
+        let intent = VoiceIntentRouter.classify(
+            rawText,
+            isRunning: isRunning,
+            isPaused: isPaused,
+            hasPendingConfirmation: pendingConfirmation != nil
+        )
+        handleVoiceIntent(intent)
+    }
+
+    private func handleVoiceIntent(_ intent: VoiceIntent) {
+        switch intent {
+        case .ignore:
+            if isLiveVoiceMode {
+                if !isRunning {
+                    statusLabel = "Live Voice…"
+                }
+            } else if !isRunning {
+                statusLabel = "Ready"
+            }
+
+        case .emergencyStop:
+            emergencyStop()
+            speakUpdate("Stopped.")
+
+        case .pause:
+            if let session = activeSession, isRunning, !isPaused {
+                Task {
+                    await session.pause(reason: "Paused by voice")
+                }
+            }
+            speakUpdate("Paused.")
+
+        case .resume:
+            if let session = activeSession, isRunning, isPaused {
+                Task {
+                    await session.resume()
+                }
+            }
+            speakUpdate("Resumed.")
+
+        case .approveOnce:
+            approveConfirmation(sessionWide: false)
+            speakUpdate("Allowed.")
+
+        case .approveSession:
+            approveConfirmation(sessionWide: true)
+            speakUpdate("Allowed for session.")
+
+        case .denyConfirmation:
+            denyConfirmation()
+            speakUpdate("Denied.")
+
+        case let .switchMode(mode):
+            config.interactionMode = mode
+            saveConfig()
+            if let session = activeSession, isRunning {
+                Task {
+                    await session.steer("Switch interaction mode to \(mode.displayName)")
+                }
+            }
+            appendLog("Mode → \(mode.displayName)")
+            speakUpdate("Switched to \(mode.displayName) mode.")
+            if isLiveVoiceMode && !isRunning {
+                statusLabel = "Live Voice…"
+            }
+
+        case let .command(clean):
+            appendLog("🗣 \"\(clean)\"")
+            submitOrSteer(text: clean)
+        }
+    }
+
+    private func speakUpdate(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
+        if !sanitized.isEmpty {
+            lastSpokenText = sanitized
+        }
+        guard config.voiceSpeakBackEnabled || isLiveVoiceMode else { return }
+
+        if let realtime = fishRealtimeClient, config.voiceEngine == .fishRealtimeCloud {
+            Task {
+                await realtime.sendAssistantPrompt(trimmed)
+            }
+            return
+        }
+
+        let fishKey = keychainStore.resolveFishAudioAPIKey().apiKey
+        voiceSpeaker.speak(trimmed, config: config, fishAPIKey: fishKey)
+    }
+
+    // MARK: - Controls
 
     public func approveConfirmation(sessionWide: Bool) {
         pendingConfirmation = nil
@@ -434,13 +843,15 @@ public final class AppController: ObservableObject {
     public func emergencyStop() {
         pendingConfirmation = nil
         voiceSpeaker.stop()
+        fishRealtimeClient?.interruptOutput()
+        isSpeakingVoice = false
         Task {
             await liveScreenStream.stop()
         }
         guard let session = activeSession else {
             isRunning = false
             isPaused = false
-            statusLabel = "Stopped"
+            statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
             return
         }
         Task {
@@ -464,6 +875,9 @@ public final class AppController: ObservableObject {
         reticleClearTask?.cancel()
         reticleClearTask = nil
         reticleHighlight = nil
+        companionClearTask?.cancel()
+        companionClearTask = nil
+        companionPoint = nil
     }
 
     public func removeAnnotation(id: String) {
@@ -483,7 +897,15 @@ public final class AppController: ObservableObject {
             "privacyBlackoutCount": config.privacyBlackoutBundleIDs.count,
             "ollamaReachable": ollamaReachable,
             "ollamaVisionModels": ollamaModels.filter(\.supportsVision).map(\.name),
+            "freeLLMReachable": freeLLMReachable,
             "whisperReady": whisperStatus.isReady,
+            "neuralVoiceReady": neuralVoiceStatus.isLocalNeuralReady,
+            "voiceEngine": config.voiceEngine.rawValue,
+            "kokoroCached": neuralVoiceStatus.kokoroCached,
+            "fishS2Cached": neuralVoiceStatus.fishS2Cached,
+            "showVLMCoordinateGrid": config.showVLMCoordinateGrid,
+            "deepSeekFastMode": config.deepSeekFastMode,
+            "autoFallbackEnabled": config.autoFallbackEnabled,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
@@ -515,6 +937,10 @@ public final class AppController: ObservableObject {
             statusLabel = "Step #\(step): \(action.toolName)"
 
         case let .resolvedTarget(_, lx, ly, label):
+            if config.showCompanionPointer {
+                companionClearTask?.cancel()
+                companionPoint = CGPoint(x: lx, y: ly)
+            }
             guard !lastPlannedIsAnnotation else { break }
             let isDry = (activeRunReview == .dryRun) || (activeRunMode == .guide)
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
@@ -543,13 +969,15 @@ public final class AppController: ObservableObject {
         case let .awaitingConfirmation(step, action, reason):
             statusLabel = "Approval Needed"
             pendingConfirmation = (step, action, reason)
-            if config.voiceSpeakBackEnabled {
-                voiceSpeaker.speak("Approval needed for \(action.summary).")
-            }
+            speakUpdate("Approval needed to \(action.summary). Say yes to allow, or no to deny.")
 
         case let .dryRunPreview(_, action, lx, ly, _):
             statusLabel = "Dry Run"
             if let lx, let ly {
+                if config.showCompanionPointer {
+                    companionClearTask?.cancel()
+                    companionPoint = CGPoint(x: lx, y: ly)
+                }
                 showReticle(x: lx, y: ly, label: action.summary, isDryRun: true, mode: activeRunMode)
             }
             appendLog("Dry Run: \(action.summary)")
@@ -564,8 +992,8 @@ public final class AppController: ObservableObject {
             isPaused = true
             statusLabel = "Paused"
             appendLog("Paused: \(reason)")
-            if config.voiceSpeakBackEnabled && !reason.localizedCaseInsensitiveContains("manual mouse") {
-                voiceSpeaker.speak(reason)
+            if !reason.localizedCaseInsensitiveContains("manual mouse") {
+                speakUpdate(reason)
             }
 
         case .resumed:
@@ -576,26 +1004,52 @@ public final class AppController: ObservableObject {
         case let .stopped(reason):
             isRunning = false
             isPaused = false
-            statusLabel = "Stopped"
+            statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
             appendLog("Stopped: \(reason)")
+            scheduleCompanionClear()
 
         case let .learned(summary):
             appendLog("🧠 \(summary)")
 
+        case let .spoke(utterance):
+            appendLog("🔊 \(utterance)")
+            speakUpdate(utterance)
+
+        case let .fallbackActivated(from, to, reason):
+            let notice = "\(from) → \(to) (\(reason))"
+            activeFallbackNotice = notice
+            appendLog("↻ Fallback: \(notice)")
+            fallbackClearTask?.cancel()
+            fallbackClearTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(7000))
+                guard !Task.isCancelled else { return }
+                self?.activeFallbackNotice = nil
+            }
+
         case let .completed(summary):
             isRunning = false
             isPaused = false
-            statusLabel = "Done"
+            statusLabel = isLiveVoiceMode ? "Live Voice…" : "Done"
             appendLog("✓ \(summary)")
-            if config.voiceSpeakBackEnabled {
-                voiceSpeaker.speak(summary)
-            }
+            speakUpdate(summary)
+            scheduleCompanionClear()
 
         case let .failed(error):
             isRunning = false
             isPaused = false
             statusLabel = "Error"
             appendLog("✗ \(error)")
+            scheduleCompanionClear()
+        }
+    }
+
+    private func scheduleCompanionClear() {
+        companionClearTask?.cancel()
+        guard companionPoint != nil else { return }
+        companionClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard !Task.isCancelled else { return }
+            self?.companionPoint = nil
         }
     }
 
@@ -603,8 +1057,8 @@ public final class AppController: ObservableObject {
         annotationExpirationTasks[annotation.id]?.cancel()
         annotations.removeAll { $0.id == annotation.id }
         annotations.append(annotation)
-        if annotations.count > 8 {
-            let overflow = annotations.count - 8
+        if annotations.count > 12 {
+            let overflow = annotations.count - 12
             for evicted in annotations.prefix(overflow) {
                 annotationExpirationTasks[evicted.id]?.cancel()
                 annotationExpirationTasks.removeValue(forKey: evicted.id)

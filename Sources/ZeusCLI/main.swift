@@ -21,6 +21,8 @@ struct ZeusCLI {
             await runDoctor(args: rest)
         case "run":
             await runTask(args: rest)
+        case "speak":
+            await runSpeak(args: rest)
         case "demo":
             await runDemo(args: rest)
         case "mcp":
@@ -68,10 +70,17 @@ struct ZeusCLI {
         }
 
         let keychain = KeychainStore()
-        let cred = keychain.resolveCredential(for: config.provider)
+        let cred = keychain.resolveCredential(for: config.provider, allowKeychain: false)
+        let fishCred = keychain.resolveFishAudioAPIKey(allowKeychain: false)
+        let freeLLMCred = keychain.resolveCredential(for: .freellmapi, allowKeychain: false)
+        let neuralVoice = LocalMLXVoiceBackend.inspectStatus(fishCloudKeyPresent: fishCred.isPresent)
         let perms = PermissionInspector.currentStatus()
         let whisper = VoiceTranscriber.inspectStatus()
         let ollama = await OllamaDiscovery.discover()
+        let freeLLM = await FreeLLMAPIDiscovery.discover(
+            baseURL: ProviderKind.freellmapi.defaultBaseURL,
+            apiKey: freeLLMCred.apiKey
+        )
 
         var problems: [String] = []
         if perms.screenRecording != .granted {
@@ -148,6 +157,10 @@ struct ZeusCLI {
         for m in ollama.models.prefix(5) {
             print("    - \(m.name) [\(m.supportsVision ? "vision" : "text")]")
         }
+        print("  FreeLLMAPI Router: \(freeLLM.reachable ? "reachable (\(freeLLM.models.count) models @ :31415)" : "offline")")
+        print("  Fallback Chain:    \(config.autoFallbackEnabled ? "enabled (\(config.fallbackChain.filter(\.enabled).count) active fallbacks)" : "disabled")")
+        print("  Voice Engine:      \(config.voiceEngine.displayName) (voice: \(config.voiceName))")
+        print("  Neural Voice SSD:  venv=\(neuralVoice.venvPythonPath != nil ? "ok" : "missing") | Fish S2=\(neuralVoice.fishS2Cached ? "cached" : "missing") | Kokoro=\(neuralVoice.kokoroCached ? "cached" : "missing") | Chatterbox=\(neuralVoice.chatterboxCached ? "cached" : "missing")")
         print("  Local Whisper:     \(whisper.cliPath ?? "not found") (\(whisper.modelPaths.count) models, Apple Speech: \(whisper.appleSpeechAvailable))")
         if checkBundle {
             let bundleStatus = bundleProblems.isEmpty
@@ -568,6 +581,11 @@ struct ZeusCLI {
     private static func runModels(args: [String]) async {
         let includeAll = args.contains("--all")
         let ollama = await OllamaDiscovery.discover()
+        let freeLLMKey = KeychainStore().resolveCredential(for: .freellmapi, allowKeychain: false).apiKey
+        let freeLLM = await FreeLLMAPIDiscovery.discover(
+            baseURL: ProviderKind.freellmapi.defaultBaseURL,
+            apiKey: freeLLMKey
+        )
         let filterProvider = flagValue("--provider", in: args).flatMap(ProviderKind.init(rawValue:))
         let providers = filterProvider.map { [$0] } ?? ProviderKind.allCases
 
@@ -576,7 +594,8 @@ struct ZeusCLI {
             let list = ModelCatalog.models(
                 for: provider,
                 includeNonVision: includeAll,
-                discoveredOllamaModels: ollama.models
+                discoveredOllamaModels: ollama.models,
+                discoveredFreeLLMModels: freeLLM.models
             )
             for item in list {
                 let badge = item.supportsVision ? "vision" : "text-only"
@@ -673,18 +692,237 @@ struct ZeusCLI {
     }
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
-        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps", "--limit", "--client", "--binary", "--app"]
+        let valuedFlags: Set<String> = [
+            "--provider", "--model", "--mode", "--review", "--max-steps", "--limit",
+            "--client", "--binary", "--app", "--engine", "--voice", "--rate", "--out",
+        ]
         guard let idx = args.firstIndex(of: value), idx > 0 else { return false }
         return valuedFlags.contains(args[idx - 1])
     }
 
+    private static func runSpeak(args: [String]) async {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        guard let text = positional.first, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            fputs("Usage: zeus speak \"<text>\" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]\n", stderr)
+            exit(2)
+        }
+
+        let config = ConfigStore().load()
+        let engine = parseVoiceEngineFlag(flagValue("--engine", in: args)) ?? config.voiceEngine
+        let voice = flagValue("--voice", in: args) ?? config.voiceName
+        let rate = flagValue("--rate", in: args).flatMap(Double.init) ?? config.voiceSpeechRate
+        let outPath = flagValue("--out", in: args)
+        let noPlay = args.contains("--no-play")
+
+        let overallStart = ContinuousClock.now
+        if let modelID = engine.hfModelID {
+            let backend = LocalMLXVoiceBackend()
+            var chunkURLs: [URL] = []
+            var firstChunkMs: Double?
+            do {
+                let refAudio = config.voiceCustomReferenceAudioPath.isEmpty ? nil : config.voiceCustomReferenceAudioPath
+                let refText = config.voiceCustomReferenceText.isEmpty ? nil : config.voiceCustomReferenceText
+                for try await chunkURL in await backend.synthesizeStream(
+                    modelID: modelID,
+                    text: text,
+                    voice: voice,
+                    speed: rate,
+                    refAudioPath: refAudio,
+                    refText: refText,
+                    stream: engine == .fishS2Local
+                ) {
+                    if firstChunkMs == nil {
+                        firstChunkMs = durationMs(since: overallStart)
+                    }
+                    chunkURLs.append(chunkURL)
+                }
+            } catch {
+                await backend.shutdown()
+                fputs("Speech synthesis failed (\(engine.displayName)): \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            await backend.shutdown()
+
+            guard !chunkURLs.isEmpty else {
+                fputs("Speech synthesis produced 0 audio chunks.\n", stderr)
+                exit(1)
+            }
+
+            let targetURL: URL
+            if let outPath, !outPath.isEmpty {
+                targetURL = URL(fileURLWithPath: outPath)
+                try? FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            } else {
+                targetURL = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-speak-\(UUID().uuidString).wav")
+            }
+
+            do {
+                try combineWAVChunks(chunkURLs, to: targetURL)
+            } catch {
+                fputs("Failed to write WAV output: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            for url in chunkURLs where url != targetURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+
+            let totalMs = durationMs(since: overallStart)
+            let attrs = (try? FileManager.default.attributesOfItem(atPath: targetURL.path)) ?? [:]
+            let byteCount = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            print(String(
+                format: "✓ %@ [voice=%@, chunks=%d, first_chunk=%.0fms, total=%.0fms, bytes=%d] -> %@",
+                engine.displayName,
+                voice,
+                chunkURLs.count,
+                firstChunkMs ?? totalMs,
+                totalMs,
+                byteCount,
+                targetURL.path
+            ))
+
+            if !noPlay {
+                playAudioFileSync(targetURL)
+            }
+            if outPath == nil {
+                try? FileManager.default.removeItem(at: targetURL)
+            }
+            return
+        }
+
+        if engine == .fishStudioCloud {
+            let cred = KeychainStore().resolveFishAudioAPIKey(allowKeychain: false)
+            guard let apiKey = cred.apiKey, !apiKey.isEmpty else {
+                fputs("Missing FISH_API_KEY / FISH_AUDIO_API_KEY environment variable for CLI Fish Studio Cloud TTS.\n", stderr)
+                exit(1)
+            }
+            do {
+                let refID = config.fishAudioVoiceID.isEmpty ? nil : config.fishAudioVoiceID
+                let audioURL = try await FishAudioTTSClient().synthesize(
+                    text: text,
+                    apiKey: apiKey,
+                    model: config.fishAudioModel,
+                    referenceID: refID,
+                    format: "mp3"
+                )
+                let finalURL: URL
+                if let outPath, !outPath.isEmpty {
+                    finalURL = URL(fileURLWithPath: outPath)
+                    try? FileManager.default.removeItem(at: finalURL)
+                    try FileManager.default.createDirectory(at: finalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: audioURL, to: finalURL)
+                } else {
+                    finalURL = audioURL
+                }
+                let totalMs = durationMs(since: overallStart)
+                print(String(format: "✓ Fish Studio Cloud [%@, %.0fms] -> %@", config.fishAudioModel, totalMs, finalURL.path))
+                if !noPlay {
+                    playAudioFileSync(finalURL)
+                }
+                if outPath == nil {
+                    try? FileManager.default.removeItem(at: finalURL)
+                }
+            } catch {
+                fputs("Fish Studio Cloud TTS failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            return
+        }
+
+        await MainActor.run {
+            let speaker = VoiceSpeaker()
+            speaker.speak(text, rate: Float(max(0.35, min(0.65, rate * 0.48))))
+        }
+        if !noPlay {
+            try? await Task.sleep(for: .milliseconds(1600))
+        }
+        print("✓ Kokoro Neural Fallback spoken.")
+    }
+
+    private static func parseVoiceEngineFlag(_ raw: String?) -> VoiceEngineKind? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return nil
+        }
+        if let direct = VoiceEngineKind(rawValue: raw) {
+            return direct
+        }
+        switch raw {
+        case "fish-s2", "fish_s2", "s2", "s2-pro", "fish":
+            return .fishS2Local
+        case "kokoro", "kokoro-82m":
+            return .kokoroLocal
+        case "chatterbox", "cb":
+            return .chatterboxLocal
+        case "fish-cloud", "fish-studio", "cloud":
+            return .fishStudioCloud
+        case "fish-realtime", "realtime":
+            return .fishRealtimeCloud
+        case "apple", "system":
+            return .systemApple
+        default:
+            return nil
+        }
+    }
+
+    private static func combineWAVChunks(_ urls: [URL], to destination: URL) throws {
+        guard let first = urls.first else { return }
+        if urls.count == 1 {
+            if first != destination {
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.copyItem(at: first, to: destination)
+            }
+            return
+        }
+
+        let firstData = try Data(contentsOf: first)
+        guard firstData.count > 44 else {
+            try? FileManager.default.removeItem(at: destination)
+            try firstData.write(to: destination, options: .atomic)
+            return
+        }
+
+        var combinedPCM = Data()
+        for url in urls {
+            let data = try Data(contentsOf: url)
+            if let dataMarker = "data".data(using: .ascii),
+               let range = data.range(of: dataMarker),
+               range.upperBound + 4 <= data.count {
+                let pcmStart = range.upperBound + 4
+                combinedPCM.append(data[pcmStart...])
+            } else if data.count > 44 {
+                combinedPCM.append(data.dropFirst(44))
+            }
+        }
+
+        var header = firstData.prefix(44)
+        var riffSize = UInt32(36 + combinedPCM.count).littleEndian
+        header.replaceSubrange(4..<8, with: Data(bytes: &riffSize, count: 4))
+        var dataSize = UInt32(combinedPCM.count).littleEndian
+        header.replaceSubrange(40..<44, with: Data(bytes: &dataSize, count: 4))
+
+        var merged = Data(header)
+        merged.append(combinedPCM)
+        try? FileManager.default.removeItem(at: destination)
+        try merged.write(to: destination, options: .atomic)
+    }
+
+    private static func playAudioFileSync(_ url: URL) {
+        let playerPath = "/usr/bin/afplay"
+        guard FileManager.default.isExecutableFile(atPath: playerPath) else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: playerPath)
+        proc.arguments = [url.path]
+        try? proc.run()
+        proc.waitUntilExit()
+    }
+
     private static func printUsage() {
         print("""
-        Zeus \(zeusVersion) — DeepSeek-first macOS Desktop Agent (CLI + MCP)
+        Zeus \(zeusVersion) — Skydive-Grade macOS Desktop & Voice Agent (CLI + MCP)
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|ollama|openai|anthropic|gemini|openrouter|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus demo [--mode act|guide]
           zeus mcp [--print-config] [--dry-run]
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]

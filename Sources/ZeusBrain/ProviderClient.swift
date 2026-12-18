@@ -122,6 +122,10 @@ public struct PlannerRequest: Sendable {
     public let activeAnnotations: [ScreenAnnotation]
     public let learnedMemorySection: String?
     public let reviewMode: ReviewMode
+    public let useCoordinateGrid: Bool
+    public let deepSeekFastMode: Bool
+    public let zoomedCropImageData: Data?
+    public let zoomedCropNote: String?
 
     public init(
         goal: String,
@@ -137,7 +141,11 @@ public struct PlannerRequest: Sendable {
         recoveryHint: String? = nil,
         activeAnnotations: [ScreenAnnotation] = [],
         learnedMemorySection: String? = nil,
-        reviewMode: ReviewMode = .safe
+        reviewMode: ReviewMode = .safe,
+        useCoordinateGrid: Bool = true,
+        deepSeekFastMode: Bool = true,
+        zoomedCropImageData: Data? = nil,
+        zoomedCropNote: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -153,6 +161,10 @@ public struct PlannerRequest: Sendable {
         self.activeAnnotations = activeAnnotations
         self.learnedMemorySection = learnedMemorySection
         self.reviewMode = reviewMode
+        self.useCoordinateGrid = useCoordinateGrid
+        self.deepSeekFastMode = deepSeekFastMode
+        self.zoomedCropImageData = zoomedCropImageData
+        self.zoomedCropNote = zoomedCropNote
     }
 }
 
@@ -161,12 +173,20 @@ public struct PlannerResponse: Sendable {
     public let assistantText: String?
     public let modelUsed: String
     public let latencyMs: Int
+    public let fallbackNotice: String?
 
-    public init(toolCalls: [ToolCallPayload], assistantText: String?, modelUsed: String, latencyMs: Int) {
+    public init(
+        toolCalls: [ToolCallPayload],
+        assistantText: String?,
+        modelUsed: String,
+        latencyMs: Int,
+        fallbackNotice: String? = nil
+    ) {
         self.toolCalls = toolCalls
         self.assistantText = assistantText
         self.modelUsed = modelUsed
         self.latencyMs = latencyMs
+        self.fallbackNotice = fallbackNotice
     }
 }
 
@@ -362,7 +382,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             systemPrompt += "\nRespond ONLY with a JSON object: {\"action\": \"...\", \"target\": {\"point\": {\"x\": 500, \"y\": 300}}, \"thought\": \"...\"}."
         }
 
-        let userText = PlannerPrompt.frameUserMessage(
+        var userText = PlannerPrompt.frameUserMessage(
             goal: request.goal,
             step: request.step,
             maxSteps: request.maxSteps,
@@ -379,24 +399,28 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             reviewMode: request.reviewMode
         )
 
-        let base64Image = request.frame.imageData.base64EncodedString()
-        let dataURL = "data:\(request.frame.mimeType);base64,\(base64Image)"
-
+        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+        func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
+            ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(bytes.base64EncodedString())", "detail": "high"]]
+        }
+        var images = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+        if let crop = request.zoomedCropImageData {
+            images.append(imageBlock(crop, mime: "image/jpeg"))
+            userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
+        }
         var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": 8192,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                [
-                    "role": "user",
-                    "content": [
-                        ["type": "text", "text": userText],
-                        ["type": "image_url", "image_url": ["url": dataURL]],
-                    ],
-                ],
+                ["role": "user", "content": [["type": "text", "text": userText]] + images],
             ],
         ]
+        if provider == .deepseek || model.lowercased().contains("deepseek") {
+            payload["thinking"] = ["type": request.deepSeekFastMode ? "disabled" : "enabled"]
+            if !request.deepSeekFastMode { payload["reasoning_effort"] = "low" }
+        }
         if includeTools {
             payload["tools"] = PlannerPrompt.openAIToolDefinitionsPayload
             payload["tool_choice"] = "auto"
@@ -499,7 +523,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
 
-        let userText = PlannerPrompt.frameUserMessage(
+        var userText = PlannerPrompt.frameUserMessage(
             goal: request.goal,
             step: request.step,
             maxSteps: request.maxSteps,
@@ -516,27 +540,22 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             reviewMode: request.reviewMode
         )
 
+        func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
+            ["type": "image", "source": ["type": "base64", "media_type": mime, "data": bytes.base64EncodedString()]]
+        }
+        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+        var content = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+        if let crop = request.zoomedCropImageData {
+            content.append(imageBlock(crop, mime: "image/jpeg"))
+            userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
+        }
+        content.append(["type": "text", "text": userText])
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 4096,
             "system": PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
             "tools": PlannerPrompt.anthropicToolsPayload(),
-            "messages": [
-                [
-                    "role": "user",
-                    "content": [
-                        [
-                            "type": "image",
-                            "source": [
-                                "type": "base64",
-                                "media_type": request.frame.mimeType,
-                                "data": request.frame.imageData.base64EncodedString(),
-                            ],
-                        ],
-                        ["type": "text", "text": userText],
-                    ],
-                ],
-            ],
+            "messages": [["role": "user", "content": content]],
         ]
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -678,37 +697,111 @@ public final class DemoScriptedClient: VisionPlannerClient, @unchecked Sendable 
     }
 }
 
+public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked Sendable {
+    private let primaryName: String
+    private let primary: VisionPlannerClient
+    private let fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)]
+
+    public init(primaryName: String, primary: VisionPlannerClient,
+                fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)]) {
+        self.primaryName = primaryName
+        self.primary = primary
+        self.fallbacks = fallbacks
+    }
+
+    public func ping() async throws -> PingResult { try await primary.ping() }
+
+    public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        try Task.checkCancellation()
+        do {
+            return try await primary.planNextStep(request: request)
+        } catch let err {
+            if err is CancellationError || (err as? URLError)?.code == .cancelled { throw err }
+            for cand in fallbacks {
+                try Task.checkCancellation()
+                do {
+                    let result = try await cand.client.planNextStep(request: request)
+                    return PlannerResponse(
+                        toolCalls: result.toolCalls, assistantText: result.assistantText,
+                        modelUsed: result.modelUsed, latencyMs: result.latencyMs,
+                        fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)"
+                    )
+                } catch {
+                    if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                }
+            }
+            try Task.checkCancellation()
+            throw err
+        }
+    }
+}
+
 public enum ProviderFactory {
+    public static func buildSingleClient(
+        provider: ProviderKind, model: String, baseURL: String, apiKey: String?, session: URLSession = .shared
+    ) -> VisionPlannerClient {
+        switch provider {
+        case .demo: return DemoScriptedClient()
+        case .anthropic: return AnthropicClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
+        default:
+            return OpenAICompatibleClient(provider: provider, baseURL: baseURL, model: model,
+                                          apiKey: provider.isLocalOnly ? nil : apiKey, session: session)
+        }
+    }
+
     public static func makeClient(
         config: ZeusConfig,
         keychain: KeychainStore = KeychainStore()
     ) -> VisionPlannerClient {
-        switch config.provider {
-        case .demo:
-            return DemoScriptedClient()
-        case .anthropic:
-            let cred = keychain.resolveCredential(for: .anthropic)
-            return AnthropicClient(
-                baseURL: config.resolvedBaseURL(),
-                model: config.model,
-                apiKey: cred.apiKey
-            )
-        case .ollama:
-            // Never fall back from local Ollama to cloud.
-            return OpenAICompatibleClient(
-                provider: .ollama,
-                baseURL: config.resolvedBaseURL(),
-                model: config.model,
-                apiKey: nil
-            )
-        case .deepseek, .openai, .gemini, .openrouter, .custom:
-            let cred = keychain.resolveCredential(for: config.provider)
-            return OpenAICompatibleClient(
-                provider: config.provider,
-                baseURL: config.resolvedBaseURL(),
-                model: config.model,
-                apiKey: cred.apiKey
-            )
+        let provider = config.provider
+        let key = provider.isLocalOnly || provider == .demo ? nil : keychain.resolveCredential(for: provider).apiKey
+        let primary = buildSingleClient(provider: provider, model: config.model, baseURL: config.resolvedBaseURL(), apiKey: key)
+        guard config.autoFallbackEnabled, provider != .demo, !provider.isLocalOnly,
+              !config.fallbackChain.isEmpty else { return primary }
+        var clients: [(provider: ProviderKind, model: String, client: VisionPlannerClient)] = []
+        for entry in config.fallbackChain where entry.enabled && (entry.provider != provider || entry.model != config.model) {
+            let credential = entry.provider.requiresAPIKey ? keychain.resolveCredential(for: entry.provider) : nil
+            guard !entry.provider.requiresAPIKey || credential?.isPresent == true else { continue }
+            let url = entry.provider == provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL
+            let client = buildSingleClient(provider: entry.provider, model: entry.model, baseURL: url, apiKey: credential?.apiKey)
+            clients.append((entry.provider, entry.model, client))
+        }
+        guard !clients.isEmpty else { return primary }
+        return FallbackVisionPlannerClient(primaryName: config.model, primary: primary, fallbacks: clients)
+    }
+}
+
+public enum FreeLLMAPIDiscovery {
+    public static func discover(
+        baseURL: String = ProviderKind.freellmapi.defaultBaseURL,
+        apiKey: String? = nil
+    ) async -> (reachable: Bool, models: [String]) {
+        let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        guard let url = URL(string: "\(trimmed)/models") else {
+            return (false, [])
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.8
+        if let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return (false, [])
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                return (true, [])
+            }
+            guard (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = json["data"] as? [[String: Any]] else {
+                return (false, [])
+            }
+            let ids = rows.compactMap { $0["id"] as? String }.sorted()
+            return (true, ids)
+        } catch {
+            return (false, [])
         }
     }
 }

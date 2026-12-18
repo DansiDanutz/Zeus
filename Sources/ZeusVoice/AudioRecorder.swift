@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 
 public enum AudioRecorderError: Error, LocalizedError, Sendable {
     case permissionDenied
@@ -15,11 +16,306 @@ public enum AudioRecorderError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct VADConfig: Sendable, Equatable {
+    public var speechStartThreshold: Float
+    public var bargeInThreshold: Float
+    public var speechMinDurationMs: Int
+    public var endSilenceDurationMs: Int
+    public var maxUtteranceDurationMs: Int
+    public var echoCooldownMs: Int
+
+    public init(
+        speechStartThreshold: Float = 0.085,
+        bargeInThreshold: Float = 0.24,
+        speechMinDurationMs: Int = 220,
+        endSilenceDurationMs: Int = 750,
+        maxUtteranceDurationMs: Int = 25_000,
+        echoCooldownMs: Int = 350
+    ) {
+        self.speechStartThreshold = speechStartThreshold
+        self.bargeInThreshold = bargeInThreshold
+        self.speechMinDurationMs = speechMinDurationMs
+        self.endSilenceDurationMs = endSilenceDurationMs
+        self.maxUtteranceDurationMs = maxUtteranceDurationMs
+        self.echoCooldownMs = echoCooldownMs
+    }
+}
+
+public enum VADAction: Equatable, Sendable {
+    case none
+    case speechStarted(bargeIn: Bool)
+    case utteranceEnded
+}
+
+/// Deterministic voice activity detector: idle → pendingSpeech → activeSpeech ↔ trailingSilence.
+/// While Zeus is speaking (and briefly afterwards) only loud input passes, so the
+/// speaker's own echo cannot start an utterance but a real interruption can.
+public struct VADStateMachine: Sendable {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case pendingSpeech
+        case activeSpeech
+        case trailingSilence
+    }
+
+    private static let bargeInSustainMs = 120
+
+    public let config: VADConfig
+    public private(set) var phase: Phase = .idle
+    public private(set) var speakerActive = false
+    public private(set) var lastSpeakerEndedMs: Int?
+    private var pendingMs = 0
+    private var silenceMs = 0
+    private var utteranceMs = 0
+
+    public var isSpeaking: Bool {
+        phase == .activeSpeech || phase == .trailingSilence
+    }
+
+    public init(config: VADConfig = VADConfig()) {
+        self.config = config
+    }
+
+    public mutating func setSpeakerActive(_ active: Bool, elapsedMs: Int) {
+        if speakerActive && !active {
+            lastSpeakerEndedMs = elapsedMs
+        }
+        speakerActive = active
+    }
+
+    public mutating func processFrame(rms: Float, durationMs: Int, totalElapsedMs: Int) -> VADAction {
+        isSpeaking
+            ? continueUtterance(rms: rms, durationMs: durationMs)
+            : detectOnset(rms: rms, durationMs: durationMs, totalElapsedMs: totalElapsedMs)
+    }
+
+    /// Drops the current utterance. Speaker/echo state is kept.
+    public mutating func reset() {
+        phase = .idle
+        pendingMs = 0
+        silenceMs = 0
+        utteranceMs = 0
+    }
+
+    private mutating func detectOnset(rms: Float, durationMs: Int, totalElapsedMs: Int) -> VADAction {
+        let inCooldown = !speakerActive
+            && lastSpeakerEndedMs.map { totalElapsedMs - $0 < config.echoCooldownMs } == true
+        let threshold = speakerActive || inCooldown ? config.bargeInThreshold : config.speechStartThreshold
+        guard rms >= threshold else {
+            reset()
+            return .none
+        }
+
+        pendingMs += durationMs
+        phase = .pendingSpeech
+        let requiredMs = speakerActive
+            ? min(Self.bargeInSustainMs, config.speechMinDurationMs)
+            : config.speechMinDurationMs
+        guard pendingMs >= requiredMs else { return .none }
+
+        phase = .activeSpeech
+        utteranceMs = pendingMs
+        silenceMs = 0
+        return .speechStarted(bargeIn: speakerActive)
+    }
+
+    private mutating func continueUtterance(rms: Float, durationMs: Int) -> VADAction {
+        utteranceMs += durationMs
+        let isSilent = rms < config.speechStartThreshold
+        silenceMs = isSilent ? silenceMs + durationMs : 0
+        phase = isSilent ? .trailingSilence : .activeSpeech
+
+        guard silenceMs >= config.endSilenceDurationMs || utteranceMs >= config.maxUtteranceDurationMs else {
+            return .none
+        }
+        reset()
+        return .utteranceEnded
+    }
+}
+
+/// Keeps at least `capacityMs` of the most recent audio so speech onsets are not clipped.
+struct PreRollBuffer<Element> {
+    let capacityMs: Int
+    private var items: [(element: Element, durationMs: Int)] = []
+    private var totalMs = 0
+
+    init(capacityMs: Int) {
+        self.capacityMs = capacityMs
+    }
+
+    mutating func append(_ element: Element, durationMs: Int) {
+        items.append((element, durationMs))
+        totalMs += durationMs
+        while let oldest = items.first, totalMs - oldest.durationMs >= capacityMs {
+            totalMs -= oldest.durationMs
+            items.removeFirst()
+        }
+    }
+
+    mutating func drain() -> [Element] {
+        let drained = items.map(\.element)
+        items = []
+        totalMs = 0
+        return drained
+    }
+}
+
+/// Converts tap buffers to mono Int16 PCM at a fixed sample rate. Confined to one tap thread.
+final class PCMResampler {
+    let outputFormat: AVAudioFormat
+    private let converter: AVAudioConverter
+    private let ratio: Double
+
+    init(inputFormat: AVAudioFormat, sampleRate: Double) throws {
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+              let outputFormat = AVAudioFormat(
+                  commonFormat: .pcmFormatInt16,
+                  sampleRate: sampleRate,
+                  channels: 1,
+                  interleaved: true
+              ),
+              let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+            throw AudioRecorderError.formatUnavailable
+        }
+        self.outputFormat = outputFormat
+        self.converter = converter
+        self.ratio = sampleRate / inputFormat.sampleRate
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 16)
+        guard let converted = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return nil }
+
+        var error: NSError?
+        var consumed = false
+        converter.convert(to: converted, error: &error) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, converted.frameLength > 0 else { return nil }
+        return converted
+    }
+}
+
+private let recorderLog = Logger(subsystem: "com.danslab.zeus", category: "voice-recorder")
+
+private func makeWAVFile(at url: URL, format: AVAudioFormat) throws -> AVAudioFile {
+    try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+}
+
+/// State of one continuous listening session. Every member is guarded by `lock`.
+private final class VADSession: @unchecked Sendable {
+    struct Event {
+        var startedBargeIn: Bool?
+        var finishedURL: URL?
+    }
+
+    private static let preRollLeadMs = 300
+
+    private let lock = NSLock()
+    private let format: AVAudioFormat
+    private var machine: VADStateMachine
+    private var preRoll: PreRollBuffer<AVAudioPCMBuffer>
+    private var file: AVAudioFile?
+    private var fileURL: URL?
+    private var elapsedMs = 0
+    private var isStopped = false
+
+    init(config: VADConfig, format: AVAudioFormat) {
+        self.format = format
+        self.machine = VADStateMachine(config: config)
+        // The detector needs `speechMinDurationMs` to trigger, so keep that on top of the lead-in.
+        self.preRoll = PreRollBuffer(capacityMs: Self.preRollLeadMs + config.speechMinDurationMs)
+    }
+
+    func setSpeakerActive(_ active: Bool) {
+        lock.withLock { machine.setSpeakerActive(active, elapsedMs: elapsedMs) }
+    }
+
+    func ingest(_ buffer: AVAudioPCMBuffer, rms: Float, durationMs: Int) -> Event {
+        lock.withLock {
+            guard !isStopped else { return Event() }
+            elapsedMs += durationMs
+
+            switch machine.processFrame(rms: rms, durationMs: durationMs, totalElapsedMs: elapsedMs) {
+            case let .speechStarted(bargeIn):
+                guard openFile() else { return Event() }
+                for earlier in preRoll.drain() {
+                    write(earlier)
+                }
+                write(buffer)
+                return Event(startedBargeIn: bargeIn)
+            case .utteranceEnded:
+                write(buffer)
+                return Event(finishedURL: closeFile())
+            case .none:
+                if file != nil {
+                    write(buffer)
+                } else {
+                    preRoll.append(buffer, durationMs: durationMs)
+                }
+                return Event()
+            }
+        }
+    }
+
+    /// Stops the session and deletes any half-recorded utterance.
+    func stop() {
+        lock.withLock {
+            isStopped = true
+            guard let url = closeFile() else { return }
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                recorderLog.error("Could not delete partial utterance: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func openFile() -> Bool {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-vad-\(UUID().uuidString).wav")
+        do {
+            file = try makeWAVFile(at: url, format: format)
+            fileURL = url
+            return true
+        } catch {
+            recorderLog.error("Could not create utterance file: \(error.localizedDescription)")
+            machine.reset()
+            return false
+        }
+    }
+
+    private func write(_ buffer: AVAudioPCMBuffer) {
+        do {
+            try file?.write(from: buffer)
+        } catch {
+            recorderLog.error("Could not write utterance audio: \(error.localizedDescription)")
+        }
+    }
+
+    private func closeFile() -> URL? {
+        let url = fileURL
+        file?.close()
+        file = nil
+        fileURL = nil
+        return url
+    }
+}
+
 public final class AudioRecorder: @unchecked Sendable {
     private let engine = AVAudioEngine()
+    private let vadEngine = AVAudioEngine()
     private var outputFile: AVAudioFile?
     private var outputURL: URL?
     private var levelCallback: (@Sendable (Float) -> Void)?
+    private var vadSession: VADSession?
+    private var isSpeakerActive = false
     private let lock = NSLock()
 
     public init() {}
@@ -32,27 +328,11 @@ public final class AudioRecorder: @unchecked Sendable {
 
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: true
-        ) else {
-            throw AudioRecorderError.formatUnavailable
-        }
-
-        guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-            throw AudioRecorderError.formatUnavailable
-        }
+        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-voice-\(UUID().uuidString).wav")
-        let audioFile = try AVAudioFile(
-            forWriting: url,
-            settings: targetFormat.settings,
-            commonFormat: .pcmFormatInt16,
-            interleaved: true
-        )
+        let audioFile = try makeWAVFile(at: url, format: resampler.outputFormat)
 
         lock.withLock {
             self.outputFile = audioFile
@@ -65,29 +345,16 @@ public final class AudioRecorder: @unchecked Sendable {
             guard let self else { return }
 
             let rms = Self.computeRMS(buffer: buffer)
-            self.lock.lock()
-            let cb = self.levelCallback
-            let file = self.outputFile
-            self.lock.unlock()
-            cb?(rms)
+            let callback = self.lock.withLock { self.levelCallback }
+            callback?(rms)
 
-            guard let file else { return }
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * (16_000.0 / max(1.0, inputFormat.sampleRate)) + 16)
-            guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
-
-            var error: NSError?
-            var consumed = false
-            converter.convert(to: converted, error: &error) { _, outStatus in
-                if consumed {
-                    outStatus.pointee = .noDataNow
-                    return nil
+            guard let converted = resampler.convert(buffer) else { return }
+            self.lock.withLock {
+                do {
+                    try self.outputFile?.write(from: converted)
+                } catch {
+                    recorderLog.error("Could not write recording: \(error.localizedDescription)")
                 }
-                consumed = true
-                outStatus.pointee = .haveData
-                return buffer
-            }
-            if error == nil && converted.frameLength > 0 {
-                try? file.write(from: converted)
             }
         }
 
@@ -104,16 +371,84 @@ public final class AudioRecorder: @unchecked Sendable {
     public func stopRecording() -> URL? {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        lock.lock()
-        let url = outputURL
-        outputFile = nil
-        outputURL = nil
-        levelCallback = nil
-        lock.unlock()
-        return url
+        return lock.withLock {
+            let url = outputURL
+            outputFile?.close()
+            outputFile = nil
+            outputURL = nil
+            levelCallback = nil
+            return url
+        }
     }
 
-    private static func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
+    /// Tells the continuous detector that Zeus is (or stopped) playing audio.
+    public func setSpeakerActive(_ active: Bool) {
+        let session = lock.withLock {
+            isSpeakerActive = active
+            return vadSession
+        }
+        session?.setSpeakerActive(active)
+    }
+
+    public func startContinuousVAD(
+        config: VADConfig = VADConfig(),
+        onLevel: (@Sendable (Float) -> Void)? = nil,
+        onSpeechStart: (@Sendable (Bool) -> Void)? = nil,
+        onUtteranceReady: @escaping @Sendable (URL) -> Void
+    ) async throws {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            throw AudioRecorderError.permissionDenied
+        }
+        stopContinuousVAD()
+
+        let inputNode = vadEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
+        let session = VADSession(config: config, format: resampler.outputFormat)
+        let speakerActive = lock.withLock {
+            vadSession = session
+            return isSpeakerActive
+        }
+        session.setSpeakerActive(speakerActive)
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { buffer, _ in
+            let rms = Self.computeRMS(buffer: buffer)
+            onLevel?(rms)
+
+            guard let converted = resampler.convert(buffer) else { return }
+            let durationMs = Int((Double(buffer.frameLength) * 1000 / inputFormat.sampleRate).rounded())
+            let event = session.ingest(converted, rms: rms, durationMs: durationMs)
+            if let bargeIn = event.startedBargeIn {
+                onSpeechStart?(bargeIn)
+            }
+            if let url = event.finishedURL {
+                onUtteranceReady(url)
+            }
+        }
+
+        vadEngine.prepare()
+        do {
+            try vadEngine.start()
+        } catch {
+            stopContinuousVAD()
+            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
+        }
+    }
+
+    public func stopContinuousVAD() {
+        let session = lock.withLock {
+            let current = vadSession
+            vadSession = nil
+            return current
+        }
+        guard let session else { return }
+        vadEngine.inputNode.removeTap(onBus: 0)
+        vadEngine.stop()
+        session.stop()
+    }
+
+    /// Level on the 0...1 meter scale shared by the UI and the VAD thresholds.
+    static func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
         guard let channelData = buffer.floatChannelData else { return 0 }
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0 else { return 0 }

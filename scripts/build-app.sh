@@ -55,6 +55,10 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDL
 cp "$GUI_BIN" "$APP_BUNDLE/Contents/MacOS/Zeus"
 cp "$CLI_BIN" "$APP_BUNDLE/Contents/Helpers/zeus"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/Zeus.icns"
+if [[ -f "$ROOT_DIR/scripts/zeus_tts_worker.py" ]]; then
+  cp "$ROOT_DIR/scripts/zeus_tts_worker.py" "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
+  chmod 755 "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
+fi
 chmod 755 "$APP_BUNDLE/Contents/MacOS/Zeus" "$APP_BUNDLE/Contents/Helpers/zeus"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
@@ -77,9 +81,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.4.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>10</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>

@@ -35,7 +35,7 @@ public enum SafetyGate {
         resolvedTargetLabel: String? = nil
     ) -> RiskLevel {
         switch action {
-        case .wait, .inspect, .annotate, .clearAnnotations, .done, .askUser, .move, .scroll:
+        case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser, .move, .scroll:
             return .low
 
         case .openApp:
