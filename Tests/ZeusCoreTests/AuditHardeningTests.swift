@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import ZeusCore
 import ZeusDesktop
+import ZeusMCP
 import ZeusVoice
 
 @Suite("AuditHardening")
@@ -102,5 +103,84 @@ struct AuditHardeningTests {
             environment: ["ZEUS_VOICE_PYTHON": fakePython.path]
         )
         #expect(resolved == fakePython.path)
+    }
+
+    @Test("AuditLogger redacts Bearer tokens and API key prefixes before persisting to disk")
+    func auditLoggerRedactsSecrets() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-audit-redact-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let logURL = tempDir.appendingPathComponent("audit.jsonl")
+        let logger = AuditLogger(logURL: logURL)
+        await logger.append(
+            sessionID: "test",
+            step: 1,
+            action: "type_text(\"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig\")",
+            risk: .low,
+            verdict: "dry_run",
+            durationMs: 1,
+            note: "keys: sk-ant-api03-1234567890abcdef and AIzaSyD1234567890abcdefghijk"
+        )
+
+        let raw = try String(contentsOf: logURL, encoding: .utf8)
+        #expect(!raw.contains("eyJhbGciOiJIUzI1NiJ9"))
+        #expect(!raw.contains("sk-ant-api03-1234567890abcdef"))
+        #expect(!raw.contains("AIzaSyD1234567890abcdefghijk"))
+        #expect(raw.contains("Bearer [REDACTED]"))
+        #expect(raw.contains("[REDACTED_KEY]"))
+    }
+
+    @Test("LocalMLXVoiceBackend.resolveHFHome selects the cache root containing the requested model snapshot")
+    func localMLXVoiceResolvesModelAwareHFHome() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-hf-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let emptyHomeCache = tempDir.appendingPathComponent("home-cache", isDirectory: true)
+        let externalCache = tempDir.appendingPathComponent("external-cache", isDirectory: true)
+        let snapshotDir = externalCache
+            .appendingPathComponent("hub/models--mlx-community--Kokoro-82M-bf16/snapshots/abc123", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyHomeCache, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+
+        let chosen = LocalMLXVoiceBackend.resolveHFHome(
+            for: "mlx-community/Kokoro-82M-bf16",
+            environment: [:],
+            candidateRoots: [emptyHomeCache.path, externalCache.path]
+        )
+        #expect(chosen == externalCache.path)
+    }
+
+    @Test("MCPServer respects Guide mode and previews mutating desktop actions instead of executing them")
+    func mcpServerRespectsGuideMode() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-mcp-guide-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let configURL = tempDir.appendingPathComponent("config.json")
+        let store = ConfigStore(configURL: configURL)
+        var config = ZeusConfig()
+        config.interactionMode = .guide
+        config.reviewMode = .safe
+        try store.save(config)
+
+        let driver = DryRunInputDriver()
+        let server = MCPServer(
+            configStore: store,
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            dryRunByDefault: false
+        )
+
+        let req = #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"zeus_click","arguments":{"x":500,"y":500}}}"#
+        let resp = await server.handleLine(req)
+        #expect(resp != nil)
+        #expect(resp?.contains("Guide mode active") == true)
+        #expect(await driver.recordedOperations.isEmpty)
     }
 }

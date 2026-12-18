@@ -757,7 +757,7 @@ public actor LiveScreenStream: ScreenCapturing {
 }
 
 private enum ScreenCaptureTargetBuilder {
-    struct PreparedTarget {
+    struct PreparedTarget: @unchecked Sendable {
         let filter: SCContentFilter
         let configuration: SCStreamConfiguration
         let baseGeometry: DisplayGeometry

@@ -17,6 +17,7 @@ public final class TakeoverGuard {
     private final class TapBox: @unchecked Sendable {
         let lock = NSLock()
         weak var target: TakeoverGuard?
+        var tap: CFMachPort?
         var isInvalidated: Bool = false
 
         init(target: TakeoverGuard) {
@@ -76,12 +77,22 @@ public final class TakeoverGuard {
             eventsOfInterest: CGEventMask(mask),
             callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
                 guard let refcon else { return Unmanaged.passUnretained(event) }
+                let boxRef = Unmanaged<TapBox>.fromOpaque(refcon).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    let tapToReenable: CFMachPort? = boxRef.lock.withLock {
+                        boxRef.isInvalidated ? nil : boxRef.tap
+                    }
+                    if let tapToReenable {
+                        CGEvent.tapEnable(tap: tapToReenable, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+
                 let userData = event.getIntegerValueField(.eventSourceUserData)
                 if userData == zeusEventMagic {
                     return Unmanaged.passUnretained(event)
                 }
 
-                let boxRef = Unmanaged<TapBox>.fromOpaque(refcon).takeUnretainedValue()
                 let weakTarget: TakeoverGuard? = boxRef.lock.withLock {
                     boxRef.isInvalidated ? nil : boxRef.target
                 }
@@ -99,6 +110,9 @@ public final class TakeoverGuard {
             },
             userInfo: unmanagedBox
         ) {
+            box.lock.withLock {
+                box.tap = tap
+            }
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
             resources.lock.withLock {
                 resources.eventTap = tap
@@ -215,6 +229,7 @@ public final class TakeoverGuard {
             box.lock.withLock {
                 box.isInvalidated = true
                 box.target = nil
+                box.tap = nil
             }
         }
         if let tap = payload.tap {

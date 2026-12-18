@@ -245,6 +245,10 @@ print(d.get("id", ""))
   spctl -a -vvv -t exec "$APP_BUNDLE"
 fi
 
+if [[ "$NO_INSTALL" -eq 0 && "$INSTALL_ROOT" == "$HOME/Applications" ]]; then
+  mkdir -p "$INSTALL_ROOT"
+fi
+
 if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   if command -v danslab-workflow >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/danslab-workflow" ]]; then
     WORKFLOW_BIN="$(command -v danslab-workflow || echo "$HOME/.local/bin/danslab-workflow")"
@@ -262,7 +266,7 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   ditto "$APP_BUNDLE" "$STAGING_APP"
   codesign --verify --deep --strict --verbose=2 "$STAGING_APP"
 
-  if [[ -e "$INSTALL_APP" ]]; then
+  if [[ -e "$INSTALL_APP" || -L "$INSTALL_APP" ]]; then
     mv "$INSTALL_APP" "$BACKUP_APP"
   fi
   mv "$STAGING_APP" "$INSTALL_APP"
@@ -270,8 +274,16 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   trap - EXIT
   codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
   mkdir -p "$HOME/Applications"
-  if [[ "$INSTALL_APP" != "$HOME/Applications/Zeus.app" ]]; then
-    ln -sfn "$INSTALL_APP" "$HOME/Applications/Zeus.app"
+  HOME_APP="$HOME/Applications/Zeus.app"
+  if [[ "$INSTALL_APP" != "$HOME_APP" ]]; then
+    if [[ -d "$HOME_APP" && ! -L "$HOME_APP" ]]; then
+      HOME_BACKUP="$HOME/Applications/.Zeus.app.home-backup.$$"
+      mv "$HOME_APP" "$HOME_BACKUP"
+      ln -sfn "$INSTALL_APP" "$HOME_APP"
+      rm -rf "$HOME_BACKUP"
+    else
+      ln -sfn "$INSTALL_APP" "$HOME_APP"
+    fi
   fi
   touch "$INSTALL_APP"
   if [[ "$NOTARIZE" -eq 1 ]]; then

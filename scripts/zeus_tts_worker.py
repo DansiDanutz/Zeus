@@ -114,8 +114,9 @@ def resolve_reference_prompt(
     chosen_audio: Optional[Path] = None
     chosen_text = ref_text.strip()
 
-    if ref_audio_path and Path(ref_audio_path).is_file():
-        chosen_audio = Path(ref_audio_path)
+    expanded_ref = Path(ref_audio_path).expanduser() if ref_audio_path else None
+    if expanded_ref is not None and expanded_ref.is_file():
+        chosen_audio = expanded_ref
     else:
         candidates = []
         if voice:

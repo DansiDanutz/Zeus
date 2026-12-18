@@ -95,7 +95,7 @@ Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers
 {
   "mcpServers": {
     "zeus": {
-      "command": "~/Applications/Zeus.app/Contents/Helpers/zeus",
+      "command": "/Users/<you>/Applications/Zeus.app/Contents/Helpers/zeus",
       "args": ["mcp"]
     }
   }

@@ -113,10 +113,8 @@ public actor LocalMLXVoiceBackend {
             "\(appSupportVoice)/.venv/bin/python",
             "\(appSupportVoice)/.venv/bin/python3",
         ])
-        for root in mountedVolumeSubpaths("Models/zeus-voice") {
-            candidates.append("\(root)/.venv/bin/python")
-            candidates.append("\(root)/.venv/bin/python3")
-        }
+        // Never auto-execute Python interpreters from arbitrary mounted /Volumes/* paths (CWE-426).
+        // External-volume runtimes must be explicitly configured via ZEUS_VOICE_PYTHON or ZEUS_VOICE_HOME.
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
@@ -130,9 +128,36 @@ public actor LocalMLXVoiceBackend {
         }
         candidates.append("\(home)/.local/share/zeus-voice/zeus_tts_worker.py")
         candidates.append("\(home)/Library/Application Support/Zeus/voice/zeus_tts_worker.py")
-        candidates.append(contentsOf: mountedVolumeSubpaths("Models/zeus-voice/zeus_tts_worker.py"))
+        // Never auto-execute worker scripts from arbitrary mounted /Volumes/* paths (CWE-426).
         candidates.append(FileManager.default.currentDirectoryPath + "/scripts/zeus_tts_worker.py")
         return candidates.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    public static func resolveHFHome(
+        for modelID: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        candidateRoots: [String]? = nil
+    ) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if let explicit = environment["HF_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            return explicit
+        }
+        let roots = candidateRoots ?? (
+            ["\(home)/.cache/huggingface"]
+                + mountedVolumeSubpaths("Cache/huggingface")
+        )
+        if let modelID, !modelID.isEmpty {
+            let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
+            for root in roots {
+                let snapshotsDir = "\(root)/hub/\(folder)/snapshots"
+                if let entries = try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir), !entries.isEmpty {
+                    return root
+                }
+            }
+        }
+        return roots.first { FileManager.default.fileExists(atPath: $0) }
+            ?? "\(home)/.cache/huggingface"
     }
 
     public static func isModelCached(
@@ -141,15 +166,15 @@ public actor LocalMLXVoiceBackend {
     ) -> Bool {
         let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var bases: [String] = []
+        var roots: [String] = []
         if let hfHome = environment["HF_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !hfHome.isEmpty {
-            bases.append("\(hfHome)/hub")
+            roots.append(hfHome)
         }
-        bases.append("\(home)/.cache/huggingface/hub")
-        bases.append(contentsOf: mountedVolumeSubpaths("Cache/huggingface/hub"))
-        for base in bases {
-            let snapshotsDir = "\(base)/\(folder)/snapshots"
+        roots.append("\(home)/.cache/huggingface")
+        roots.append(contentsOf: mountedVolumeSubpaths("Cache/huggingface"))
+        for root in roots {
+            let snapshotsDir = "\(root)/hub/\(folder)/snapshots"
             if let entries = try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir), !entries.isEmpty {
                 return true
             }
@@ -200,7 +225,7 @@ public actor LocalMLXVoiceBackend {
         if let refText, !refText.isEmpty { command["ref_text"] = refText }
 
         do {
-            try ensureRunning()
+            try ensureRunning(preferredModelID: modelID)
             syntheses[id] = Synthesis(modelID: modelID, continuation: continuation)
             markRequested(modelID)
             try send(command)
@@ -240,7 +265,7 @@ public actor LocalMLXVoiceBackend {
 
     // MARK: - Process
 
-    private func ensureRunning() throws {
+    private func ensureRunning(preferredModelID: String? = nil) throws {
         if let process, process.isRunning, input != nil { return }
         discardProcess(reason: LocalMLXVoiceError.synthesisFailed("Voice worker exited."))
 
@@ -254,7 +279,7 @@ public actor LocalMLXVoiceBackend {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: python)
         child.arguments = ["-u", script]
-        child.environment = Self.workerEnvironment()
+        child.environment = Self.workerEnvironment(preferredModelID: preferredModelID)
         let stdin = Pipe()
         let stdout = Pipe()
         child.standardInput = stdin
@@ -295,7 +320,7 @@ public actor LocalMLXVoiceBackend {
         }
     }
 
-    private static func workerEnvironment() -> [String: String] {
+    private static func workerEnvironment(preferredModelID: String? = nil) -> [String: String] {
         // Explicit allowlist so API keys (DeepSeek, Anthropic, OpenAI, Fish, etc.)
         // never leak from the host app environment into the Python MLX subprocess.
         let allowedKeys: Set<String> = [
@@ -316,11 +341,7 @@ public actor LocalMLXVoiceBackend {
         ]
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let processEnv = ProcessInfo.processInfo.environment
-        let defaultHFHome = (
-            ["\(home)/.cache/huggingface"]
-                + mountedVolumeSubpaths("Cache/huggingface")
-        ).first { FileManager.default.fileExists(atPath: $0) }
-            ?? "\(home)/.cache/huggingface"
+        let defaultHFHome = resolveHFHome(for: preferredModelID, environment: processEnv)
         let defaultVoicesDir = (
             ["\(home)/.local/share/zeus-voice/voices", "\(home)/Library/Application Support/Zeus/voices"]
                 + mountedVolumeSubpaths("Models/zeus-voice/voices")
@@ -377,7 +398,7 @@ public actor LocalMLXVoiceBackend {
     // MARK: - Protocol
 
     private func requestWarmup(modelID: String) async throws {
-        try ensureRunning()
+        try ensureRunning(preferredModelID: modelID)
         let id = UUID().uuidString
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             warmupReplies[id] = WarmupReply(modelID: modelID, continuation: continuation)
