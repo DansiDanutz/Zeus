@@ -81,9 +81,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>2.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>10</string>
+	<string>20</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -92,6 +92,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Zeus uses your microphone when you hold or press the voice shortcut to dictate desktop commands.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Zeus uses on-device Apple Speech recognition to stream your spoken commands live while you talk.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Zeus captures your screen (excluding Zeus HUD and Privacy Blackout apps) so your selected vision model can inspect and guide or automate tasks.</string>
 	<key>NSAppleEventsUsageDescription</key>

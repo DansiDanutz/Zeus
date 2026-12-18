@@ -5,6 +5,7 @@ import ZeusCore
 
 /// Monitors global user input so physical mouse movement or double-Escape immediately pauses
 /// or stops Zeus, while strictly ignoring Zeus's own `zeusEventMagic`-tagged events (Opensky #291 fix).
+/// The two Zeus shortcuts (⌃Space voice, ⌥Space command bar) are control input, not a takeover.
 @MainActor
 public final class TakeoverGuard {
     public var onEmergencyStop: (() -> Void)?
@@ -51,9 +52,10 @@ public final class TakeoverGuard {
 
                 let keyCode = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : -1
                 let location = event.location
+                let flags = type == .keyDown ? event.flags : []
                 let guardObj = Unmanaged<TakeoverGuard>.fromOpaque(refcon).takeUnretainedValue()
                 Task { @MainActor in
-                    guardObj.handlePhysicalEvent(type: type, keyCode: keyCode, location: location)
+                    guardObj.handlePhysicalEvent(type: type, keyCode: keyCode, location: location, flags: flags)
                 }
                 return Unmanaged.passUnretained(event)
             },
@@ -70,12 +72,17 @@ public final class TakeoverGuard {
         // Fallback if Accessibility tap cannot be created yet.
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             Task { @MainActor in
-                self?.handlePhysicalEvent(type: .keyDown, keyCode: Int64(event.keyCode), location: .zero)
+                var flags: CGEventFlags = []
+                if event.modifierFlags.contains(.control) { flags.insert(.maskControl) }
+                if event.modifierFlags.contains(.option) { flags.insert(.maskAlternate) }
+                if event.modifierFlags.contains(.command) { flags.insert(.maskCommand) }
+                if event.modifierFlags.contains(.shift) { flags.insert(.maskShift) }
+                self?.handlePhysicalEvent(type: .keyDown, keyCode: Int64(event.keyCode), location: .zero, flags: flags)
             }
         }
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             Task { @MainActor in
-                self?.handlePhysicalEvent(type: .leftMouseDown, keyCode: -1, location: event.locationInWindow)
+                self?.handlePhysicalEvent(type: .leftMouseDown, keyCode: -1, location: event.locationInWindow, flags: [])
             }
         }
     }
@@ -103,7 +110,22 @@ public final class TakeoverGuard {
         userData == zeusEventMagic
     }
 
-    private func handlePhysicalEvent(type: CGEventType, keyCode: Int64, location: CGPoint) {
+    /// ⌃Space and ⌥Space are Zeus's own global shortcuts (voice and command bar).
+    /// They must not pause the running session before its handler can turn the
+    /// spoken/text command into steering.
+    nonisolated public static func isReservedShortcut(keyCode: Int64, flags: CGEventFlags) -> Bool {
+        guard keyCode == 49 else { return false }
+        let mask = CGEventFlags.maskControl.rawValue | CGEventFlags.maskAlternate.rawValue
+            | CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue
+        let relevant = flags.rawValue & mask
+        return relevant == CGEventFlags.maskControl.rawValue
+            || relevant == CGEventFlags.maskAlternate.rawValue
+    }
+
+    private func handlePhysicalEvent(type: CGEventType, keyCode: Int64, location: CGPoint, flags: CGEventFlags) {
+        if type == .keyDown, Self.isReservedShortcut(keyCode: keyCode, flags: flags) {
+            return
+        }
         if type == .keyDown && keyCode == 53 {
             let now = Date()
             if let prev = lastEscTimestamp, now.timeIntervalSince(prev) < 0.6 {

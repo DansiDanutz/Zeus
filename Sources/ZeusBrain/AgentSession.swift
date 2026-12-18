@@ -60,6 +60,9 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var history: [String] = []
+    /// Bumped whenever user intent or execution control changes. A planner
+    /// response produced under an older epoch must be observed again, not run.
+    private var interruptionEpoch: UInt64 = 0
 
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
     private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
@@ -112,6 +115,7 @@ public actor AgentSession {
     public func steer(_ directive: String) {
         let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        interruptionEpoch &+= 1
 
         if let requestedMode = Self.detectModeSwitch(in: trimmed), requestedMode != interactionMode {
             interactionMode = requestedMode
@@ -177,6 +181,7 @@ public actor AgentSession {
     }
 
     public func setInteractionMode(_ mode: InteractionMode) {
+        interruptionEpoch &+= 1
         interactionMode = mode
         pendingSteering.append("Switched interaction mode to \(mode.displayName).")
         eventContinuation.yield(.steered("Mode -> \(mode.displayName)"))
@@ -184,12 +189,14 @@ public actor AgentSession {
 
     public func pause(reason: String = "Paused by user") {
         guard !isPaused else { return }
+        interruptionEpoch &+= 1
         isPaused = true
         eventContinuation.yield(.paused(reason: reason))
     }
 
     public func resume() {
         guard isPaused else { return }
+        interruptionEpoch &+= 1
         isPaused = false
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
@@ -200,6 +207,7 @@ public actor AgentSession {
     }
 
     public func emergencyStop(reason: String = "Stopped by user") {
+        interruptionEpoch &+= 1
         stopReason = reason
         isPaused = false
         let waiters = pauseWaiters
@@ -383,6 +391,9 @@ public actor AgentSession {
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
             }
+            if Task.isCancelled {
+                return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+            }
 
             let stepStart = ContinuousClock.now
             let frame: CapturedFrame
@@ -406,9 +417,13 @@ public actor AgentSession {
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
-            let axSnapshot = config.includeAccessibilityContext
+            let rawAXSnapshot = config.includeAccessibilityContext
                 ? contextProvider(frame.geometry)
                 : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+            let axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
+                rawAXSnapshot,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs
+            )
 
             let pixelChanged = previousFrame.map { frame.normalizedDifference(from: $0) > 0.015 } ?? false
             let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
@@ -487,6 +502,8 @@ public actor AgentSession {
 
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
+            let planEpoch = interruptionEpoch
+            var planInvalidated = false
 
             var correctionFeedback: String?
             var parsedTurn: ParsedPlannerTurn?
@@ -537,37 +554,140 @@ public actor AgentSession {
                 var iterator = planner.streamNextStep(request: plannerRequest(attempt: 0, streaming: true))
                     .makeAsyncIterator()
                 do {
-                    if let first = try await nextStreamedAction(&iterator) {
+                    let first = try await nextStreamedAction(&iterator)
+                    await waitIfPaused()
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        planInvalidated = true
+                    } else if let first {
                         queuedActions = [first]
                         commandStream = iterator
                         pendingZoomCrop = nil
                     }
                 } catch let parseError as ActionParseError {
-                    correctionFeedback = Self.correctionFeedback(for: parseError)
-                    firstAttempt = 1
-                } catch {
-                    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
-                        return .failure(error)
+                    await waitIfPaused()
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
                     }
-                    eventContinuation.yield(.fallbackActivated(
-                        from: "\(config.model) (streaming)",
-                        to: config.model,
-                        reason: error.localizedDescription
-                    ))
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        planInvalidated = true
+                    } else {
+                        correctionFeedback = Self.correctionFeedback(for: parseError)
+                        firstAttempt = 1
+                    }
+                } catch let sessionError as AgentSessionError {
+                    await waitIfPaused()
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        planInvalidated = true
+                    } else if case let .incompleteResponse(reason) = sessionError,
+                              reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
+                        correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
+                        firstAttempt = 1
+                    } else {
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: sessionError.localizedDescription,
+                            risk: RiskLevel.low.rawValue,
+                            verdict: "failed",
+                            frameChanged: frameChangedSincePreviousCapture,
+                            latencyMs: elapsedMs(since: stepStart),
+                            steeringDirectives: steeringNow
+                        ))
+                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        return .failure(sessionError)
+                    }
+                } catch is CancellationError {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        planInvalidated = true
+                    } else {
+                        eventContinuation.yield(.fallbackActivated(
+                            from: "\(config.model) (streaming)",
+                            to: config.model,
+                            reason: error.localizedDescription
+                        ))
+                    }
                 }
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
                 }
                 if Task.isCancelled {
-                    return .failure(CancellationError())
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 }
             }
 
             // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
-            for attempt in firstAttempt..<3 where queuedActions.isEmpty {
+            for attempt in firstAttempt..<3 where queuedActions.isEmpty && !planInvalidated {
                 do {
                     let response = try await planner.planNextStep(request: plannerRequest(attempt: attempt, streaming: false))
+                    await waitIfPaused()
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
+                        planInvalidated = true
+                        break
+                    }
+                    if let refusal = response.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !refusal.isEmpty {
+                        let error = AgentSessionError.providerRefused(refusal)
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: error.localizedDescription,
+                            risk: RiskLevel.low.rawValue,
+                            verdict: "failed",
+                            frameChanged: frameChangedSincePreviousCapture,
+                            latencyMs: elapsedMs(since: stepStart),
+                            steeringDirectives: steeringNow
+                        ))
+                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        return .failure(error)
+                    }
+                    if let finishReason = response.finishReason?.lowercased(),
+                       finishReason != "stop", finishReason != "tool_calls" {
+                        if finishReason == "length", attempt < 2 {
+                            correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
+                            continue
+                        }
+                        let error = AgentSessionError.incompleteResponse(finishReason)
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: error.localizedDescription,
+                            risk: RiskLevel.low.rawValue,
+                            verdict: "failed",
+                            frameChanged: frameChangedSincePreviousCapture,
+                            latencyMs: elapsedMs(since: stepStart),
+                            steeringDirectives: steeringNow
+                        ))
+                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        return .failure(error)
+                    }
                     pendingZoomCrop = nil
                     if let notice = response.fallbackNotice {
                         eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
@@ -581,7 +701,12 @@ public actor AgentSession {
                     return .success(summary)
                 } catch let parseErr as ActionParseError where attempt < 2 {
                     correctionFeedback = Self.correctionFeedback(for: parseErr)
+                } catch is CancellationError {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
                     transcript.append(TranscriptStep(
                         step: step,
                         actionSummary: "planner failed: \(error.localizedDescription)",
@@ -595,6 +720,8 @@ public actor AgentSession {
                     return .failure(error)
                 }
             }
+
+            if planInvalidated { continue }
 
             if queuedActions.isEmpty {
                 guard let turn = parsedTurn, !turn.actions.isEmpty else {
@@ -632,7 +759,29 @@ public actor AgentSession {
                     do {
                         guard let streamed = try await nextStreamedAction(&commandStream!) else { break }
                         action = streamed
+                    } catch let sessionError as AgentSessionError {
+                        if case let .incompleteResponse(reason) = sessionError,
+                           reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
+                            history.append("Step \(step): Command stream truncated after \(actionIndex + 1) action(s). Verify the screen before continuing.")
+                            break
+                        }
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: sessionError.localizedDescription,
+                            risk: RiskLevel.low.rawValue,
+                            verdict: "failed",
+                            frameChanged: frameChangedSincePreviousCapture,
+                            latencyMs: elapsedMs(since: stepStart),
+                            steeringDirectives: steeringNow
+                        ))
+                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        return .failure(sessionError)
+                    } catch is CancellationError {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                     } catch {
+                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                            return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                        }
                         // Executed actions cannot be replayed; re-observe on the next step instead.
                         history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
                         eventContinuation.yield(.fallbackActivated(
@@ -650,6 +799,13 @@ public actor AgentSession {
                 await waitIfPaused()
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
+                }
+                if Task.isCancelled {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                }
+                if interruptionEpoch != planEpoch {
+                    history.append("Step \(step): User steered or paused before this action — discarded the remaining stale actions and will observe the screen again.")
+                    break
                 }
                 // Coordinates streamed after an app switch were chosen on the previous app's screen.
                 if commandStream != nil && openedAppInTurn && action.isMutating {
@@ -726,6 +882,18 @@ public actor AgentSession {
                     ))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
+                }
+
+                await waitIfPaused()
+                if let reason = stopReason {
+                    return .failure(AgentSessionError.stopped(reason))
+                }
+                if Task.isCancelled {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                }
+                if interruptionEpoch != planEpoch {
+                    history.append("Step \(step): User steered or paused while the target was being resolved — discarded the stale action.")
+                    break
                 }
 
                 let logicalX = resolution.primaryPoint.map { Double($0.x) }
@@ -873,6 +1041,18 @@ public actor AgentSession {
                     break
                 }
 
+                await waitIfPaused()
+                if let reason = stopReason {
+                    return .failure(AgentSessionError.stopped(reason))
+                }
+                if Task.isCancelled {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                }
+                if interruptionEpoch != planEpoch {
+                    history.append("Step \(step): User steered or paused after confirming — discarded the stale action before execution.")
+                    break
+                }
+
                 // Hover-safe pre-flight stability check BEFORE moving pointer.
                 if action.isMutating {
                     let liveSnapshot = contextProvider(frame.geometry)
@@ -886,6 +1066,10 @@ public actor AgentSession {
                         await waitIfPaused()
                         if let stopped = stopReason {
                             return .failure(AgentSessionError.stopped(stopped))
+                        }
+                        if interruptionEpoch != planEpoch {
+                            history.append("Step \(step): The active app changed before acting — after resuming, re-observing the screen before planning again.")
+                            break
                         }
                     }
                 }
@@ -950,7 +1134,12 @@ public actor AgentSession {
                             break
                         }
                     }
+                } catch is CancellationError {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
                     transcript.append(TranscriptStep(
                         step: step,
                         actionSummary: "\(safeSummary) [error: \(error.localizedDescription)]",
@@ -964,6 +1153,10 @@ public actor AgentSession {
                     ))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
+                }
+
+                if action.isMutating && !skippedRedundantExecution {
+                    await capturer.invalidateCachedFrame()
                 }
 
                 let duration = elapsedMs(since: stepStart)
@@ -1441,6 +1634,8 @@ public enum AgentSessionError: Error, LocalizedError, Sendable {
     case blocked(String)
     case noValidAction
     case targetNotFound(String)
+    case incompleteResponse(String)
+    case providerRefused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -1448,6 +1643,10 @@ public enum AgentSessionError: Error, LocalizedError, Sendable {
         case let .blocked(reason): "Blocked by safety policy: \(reason)"
         case .noValidAction: "Model produced no valid action."
         case let .targetNotFound(msg): msg
+        case let .incompleteResponse(reason):
+            "The model stopped before completing its answer (finish_reason=\(reason)). No action was executed."
+        case let .providerRefused(reason):
+            "The model refused the request: \(reason)"
         }
     }
 }

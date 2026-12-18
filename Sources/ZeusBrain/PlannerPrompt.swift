@@ -71,7 +71,7 @@ public enum PlannerPrompt {
         double X Y | right X Y | move X Y | drag X1 Y1 X2 Y2
         hold mouse | release mouse (in-app drawing: move, hold, move..., release)
         scroll [X Y] DX DY (negative DY scrolls down)
-        type "text" [+enter] | press cmd+l
+        type "text" [+enter] | press cmd+l (for a new line, emit press enter BEFORE type)
         open "AppName" | open "https://..." (then end the turn)
         wait MS | zoom X1 Y1 X2 Y2 "reason" (tight region only)
         circle X Y "label" | box X Y W H "label" | arrow X1 Y1 X2 Y2 "label" | line X1 Y1 X2 Y2 "label"

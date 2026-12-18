@@ -79,6 +79,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 try await Task.sleep(for: .milliseconds(35))
             }
         }
+        try await Task.sleep(for: .milliseconds(25))
     }
 
     public func holdMouse(button: MouseButton) async throws {
@@ -183,6 +184,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                       let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                     throw InputExecutionError.eventCreationFailed("unicode key")
                 }
+                down.flags = []
+                up.flags = []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 tagAndPost(down)
@@ -304,6 +307,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         tagAndPost(down)
         try await Task.sleep(for: .milliseconds(16))
         tagAndPost(up)
+        if !flags.isEmpty {
+            try await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     public static func locateApplicationURL(named name: String) -> URL? {

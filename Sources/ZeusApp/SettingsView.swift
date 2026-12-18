@@ -205,7 +205,7 @@ public struct SettingsView: View {
                         .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.18)))
                         .foregroundStyle(ZeusTheme.electricGold)
                 }
-                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.voiceEngine.shortBadgeName) · \(controller.config.interactionMode.displayName)")
+                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.voiceSpeakBackEnabled ? controller.config.voiceEngine.shortBadgeName : "Silent Act") · \(controller.config.interactionMode.displayName)")
                     .font(.system(size: 11))
                     .foregroundStyle(ZeusTheme.textSecondary)
                     .lineLimit(1)

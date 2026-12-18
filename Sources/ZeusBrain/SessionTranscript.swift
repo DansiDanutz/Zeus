@@ -105,7 +105,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
                     resolvedOutcome = "stopped"
                 case .blocked:
                     resolvedOutcome = "blocked"
-                case .noValidAction, .targetNotFound:
+                case .noValidAction, .targetNotFound, .incompleteResponse, .providerRefused:
                     resolvedOutcome = "failed"
                 }
             } else {

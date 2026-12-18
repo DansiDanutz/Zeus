@@ -21,7 +21,7 @@ private final class FastModeProtocol: URLProtocol {
             }
             guard let body = raw as? [String: Any],
                   let thinking = body["thinking"] as? [String: String], thinking["type"] == "disabled",
-                  body["max_tokens"] as? Int == 8192,
+                  body["max_tokens"] == nil,
                   let messages = body["messages"] as? [[String: Any]],
                   let blocks = messages.last?["content"] as? [[String: Any]],
                   blocks.compactMap({ ($0["image_url"] as? [String: String])?["detail"] }) == ["high", "high"],

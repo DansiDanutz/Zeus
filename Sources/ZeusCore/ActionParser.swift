@@ -83,8 +83,10 @@ public enum ActionParser {
             throw ActionParseError.invalidJSON("Malformed JSON action block in assistant text.")
         }
 
-        // Plain-text conversational answer without JSON/tool call resolves safely as `done`.
-        return ParsedPlannerTurn(actions: [.done(summary: trimmed)], thought: trimmed)
+        // A prose answer is not proof that a desktop task completed. Only an explicit
+        // structured `done` action (or a valid JSON fallback) can finish a session.
+        // The caller feeds this error back to the model for a bounded correction retry.
+        throw ActionParseError.missingActionName
     }
 
     public static func parseAction(name rawName: String, args: [String: Any]) throws -> DesktopAction {

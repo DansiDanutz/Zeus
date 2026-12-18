@@ -159,7 +159,8 @@ public enum SafetyGate {
     }
 
     private static func normalizeChord(_ keys: [String]) -> String {
-        keys.map { key -> String in
+        let modifierOrder = ["cmd", "ctrl", "opt", "shift"]
+        let mapped = keys.map { key -> String in
             switch key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "command", "meta", "super", "⌘": "cmd"
             case "option", "alt", "⌥": "opt"
@@ -170,6 +171,8 @@ public enum SafetyGate {
             default: key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             }
         }
-        .joined(separator: "+")
+        let orderedModifiers = modifierOrder.filter { mapped.contains($0) }
+        let nonModifiers = mapped.filter { !modifierOrder.contains($0) }
+        return (orderedModifiers + nonModifiers).joined(separator: "+")
     }
 }

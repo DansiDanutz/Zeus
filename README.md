@@ -1,10 +1,12 @@
 <div align="center">
 
-# ⚡ Zeus
+# ⚡ Zeus v2.0 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 15-tool stdio MCP).**
 
-Unified parity with **OpenAI Skydive** (*live ScreenCaptureKit video feed, voice input & TTS speak-back, dual Guide annotations & Act dedicated cursor, fast-path local command routing, background AX clicks, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU-compositor App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, and architectural fixes for every known DeepSeek bug in Opensky, Open Skydive, Freefall, and DeskDive.
+Unified parity with **OpenAI Skydive** (*top-center liquid-glass morphing pill, 60fps arcing companion pointer & click ripples, living screen-edge aura, line-by-line SSE command streaming, live on-device speech streaming with "I talk, Zeus acts" silent audio cues, live ScreenCaptureKit video feed, Guide annotations & Act mode, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU + AX App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, **Fail-Closed DeepSeek Safety**, and **Multi-Model Fallback Chains**.
+
+See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 
 </div>
 
@@ -12,17 +14,19 @@ Unified parity with **OpenAI Skydive** (*live ScreenCaptureKit video feed, voice
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v0.4.0** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.0.0** |
 |---|---|---|---|---|---|---|
-| **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1)** |
+| **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
-| **Image + Display Dimension Prompting** | Native | Partial | PR #52 | Yes | Partial | **Always Embedded** |
-| **Hover-Safe Click Execution (Zero Self-Pause)** | Native | Bug #291 | Experimental Mac | Good | Good | **ZEUS-Tagged CGEvent + Optional Background AX** |
-| **Dual Guide (Annotations) + Act + Live Steer** | Yes | Partial | Yes | Partial | No | **Yes (`annotate` + `act` + `steer`)** |
-| **Live Video Stream + Fast-Path Local Routing** | Live Video | Smart Router | No | Streaming + Router | Fast Capture | **`LiveScreenStream` + `FastCommandRouter` (0 ms)** |
-| **Voice Input + Local Whisper + TTS Speak-Back** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **`whisper-cli` + Apple Speech + `AVSpeechSynthesizer`** |
+| **Image + Display Dimension Prompting** | Native | Partial | PR #52 | Yes | Partial | **0..1000 Grid + `zoom_inspect` Close-Up Crop** |
+| **Hover-Safe Click Execution (Zero Self-Pause)** | Native | Bug #291 | Experimental Mac | Good | Good | **ZEUS-Tagged CGEvent + Background AX + HUD Drop** |
+| **Dual Guide (Annotations) + Act + Live Steer** | Yes | Partial | Yes | Partial | No | **Yes (9 Annotation Styles + 60fps Companion Pointer)** |
+| **Live Video Stream + Streaming DSL + Fast Routing** | Live Video | Smart Router | No | Streaming + Router | Fast Capture | **`LiveScreenStream` + `StreamCommandParser` (SSE) + `FastCommandRouter` (0 ms)** |
+| **Voice Input + Silent-Act + Optional Neural TTS** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **Live On-Device Speech + `whisper-cli` + Native Cues (Optional Kokoro / Fish S2 Pro)** |
 | **Self-Learning Playbooks & UI Anchors** | No | No | No | No | No | **Yes (`SelfLearningStore` + `zeus_memory`)** |
-| **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter`)** |
+| **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter` + AX Redaction)** |
+| **Fail-Closed DeepSeek Finish / Refusal Handling** | N/A | Yes | Partial | Yes | Yes | **Yes (`finish_reason`, refusal, no prose→done)** |
+| **Pause / Steer Execution Fence** | Native | Steer | Partial | Native | Native | **Yes (`interruptionEpoch` + Post-Action Frame Barrier)** |
 | **Offline Local Vision (Ollama)** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` / Ollama)** |
 | **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **15-Tool MCP + Developer ID `.app`** |
 
@@ -88,7 +92,7 @@ Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `ze
 - `⌥Space`: Toggle floating Zeus Command Bar (invisible in all screenshots)
 - `⌃Space`: Hold/toggle Voice Command via local `whisper-cli` (falls back to Apple Speech)
 - `Esc` twice (`< 600ms`): Instant emergency stop
-- Move mouse or press any key: Pause autonomous control and hand back to you
+- Move the mouse or press another key: Pause autonomous control and hand back to you. `⌃Space` and `⌥Space` are reserved for voice/command bar and steer the run.
 
 ---
 

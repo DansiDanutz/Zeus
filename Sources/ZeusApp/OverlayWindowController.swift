@@ -180,6 +180,8 @@ public final class OverlayWindowController {
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
     private var isProgrammaticResize: Bool = false
+    private var anchoredCenterX: CGFloat = 0
+    private var anchoredTopY: CGFloat = 0
 
     public init(controller: AppController) {
         self.controller = controller
@@ -221,6 +223,8 @@ public final class OverlayWindowController {
             let initialWidth = clampedHUDWidth(controller.preferredPillWidth)
             let initialHeight = Self.minHUDHeight
             let initialOrigin = restoredHUDOrigin(width: initialWidth, height: initialHeight)
+            anchoredCenterX = initialOrigin.x + initialWidth / 2.0
+            anchoredTopY = initialOrigin.y + initialHeight
 
             let panel = KeyableHUDPanel(
                 contentRect: NSRect(x: initialOrigin.x, y: initialOrigin.y, width: initialWidth, height: initialHeight),
@@ -246,6 +250,10 @@ public final class OverlayWindowController {
             controller.onSnapHUDToCenter = { [weak self] in
                 self?.snapHUDToCenter()
             }
+            controller.onResignHUDFocus = { [weak panel] in
+                panel?.makeFirstResponder(panel?.contentView)
+                panel?.resignKey()
+            }
 
             let hosting = DraggableHostingView(
                 rootView: CommandBarView(
@@ -256,6 +264,7 @@ public final class OverlayWindowController {
                     onSnapToCenter: { [weak self] in self?.snapHUDToCenter() }
                 )
             )
+            hosting.sizingOptions = []
             hosting.translatesAutoresizingMaskIntoConstraints = false
             hosting.wantsLayer = true
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
@@ -279,6 +288,8 @@ public final class OverlayWindowController {
             ) { [weak self, weak panel] _ in
                 MainActor.assumeIsolated {
                     guard let self, !self.isProgrammaticResize, let frame = panel?.frame else { return }
+                    self.anchoredCenterX = frame.midX
+                    self.anchoredTopY = frame.maxY
                     UserDefaults.standard.set(Double(frame.midX), forKey: OverlayWindowController.centerXKey)
                     UserDefaults.standard.set(Double(frame.maxY), forKey: OverlayWindowController.topYKey)
                 }
@@ -307,6 +318,8 @@ public final class OverlayWindowController {
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let current = panel.frame
         let targetOrigin = defaultTopCenterOrigin(width: current.width, height: current.height, in: visible)
+        anchoredCenterX = targetOrigin.x + current.width / 2.0
+        anchoredTopY = targetOrigin.y + current.height
         let targetFrame = NSRect(origin: targetOrigin, size: current.size)
         applyHUDFrame(targetFrame, animated: !ZeusTheme.shouldReduceMotion)
     }
@@ -329,25 +342,31 @@ public final class OverlayWindowController {
         let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
         effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
 
-        let current = panel.frame
-        guard abs(current.width - desiredWidth) > 1.0 || abs(current.height - desiredHeight) > 1.5 else {
-            return
-        }
-
         let visible = panel.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
+        let centerX = anchoredCenterX > 0 ? anchoredCenterX : panel.frame.midX
+        let topY = anchoredTopY > 0 ? anchoredTopY : panel.frame.maxY
+
         // Smoothly anchor horizontal center AND top edge so expanding never jumps.
-        var newX = round(current.midX - desiredWidth / 2.0)
+        var newX = round(centerX - desiredWidth / 2.0)
         let minX = visible.minX + 8.0
         let maxX = max(minX, visible.maxX - desiredWidth - 8.0)
         newX = min(max(newX, minX), maxX)
 
-        var newY = round(current.maxY - desiredHeight)
+        var newY = round(topY - desiredHeight)
         let minY = visible.minY + 12.0
         let maxY = max(minY, visible.maxY - desiredHeight - 4.0)
         newY = min(max(newY, minY), maxY)
+
+        let current = panel.frame
+        guard abs(current.origin.x - newX) > 1.0
+                || abs(current.origin.y - newY) > 1.0
+                || abs(current.width - desiredWidth) > 1.0
+                || abs(current.height - desiredHeight) > 1.5 else {
+            return
+        }
 
         let targetFrame = NSRect(x: newX, y: newY, width: desiredWidth, height: desiredHeight)
         applyHUDFrame(targetFrame, animated: animated && !ZeusTheme.shouldReduceMotion)

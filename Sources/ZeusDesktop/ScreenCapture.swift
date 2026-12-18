@@ -68,6 +68,13 @@ public struct CapturedFrame: @unchecked Sendable {
 
 public protocol ScreenCapturing: Sendable {
     func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame
+    /// Marks the point immediately after an action changed the UI. A streaming
+    /// capturer must not return a pre-action sample on the next capture.
+    func invalidateCachedFrame() async
+}
+
+public extension ScreenCapturing {
+    func invalidateCachedFrame() async {}
 }
 
 public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable {
@@ -466,6 +473,14 @@ public actor LiveScreenStream: ScreenCapturing {
             activeConfiguration.blackoutBundleIDs,
             activeConfiguration.displayID
         )
+    }
+
+    /// Establishes a frame barrier after an action. The next capture waits for a
+    /// sample newer than the latest one visible now; if SCStream does not deliver
+    /// one (an idle screen), `latestFrame()` falls back to a fresh screenshot.
+    public func invalidateCachedFrame() async {
+        cachedFrame = nil
+        cachedSampleID = relay?.latestSample()?.id
     }
 
     public func stop() async {

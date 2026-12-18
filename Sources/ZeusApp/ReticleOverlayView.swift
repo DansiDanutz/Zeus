@@ -61,7 +61,8 @@ public struct ReticleOverlayView: View {
                     }
                 }
 
-                if let reticle = controller.reticleHighlight {
+                if let reticle = controller.reticleHighlight,
+                   (!controller.config.showCompanionPointer || reticle.mode == .guide) {
                     let pt = toViewPoint(
                         logicalX: reticle.logicalX,
                         logicalY: reticle.logicalY,

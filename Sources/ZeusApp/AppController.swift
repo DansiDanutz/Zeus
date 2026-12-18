@@ -87,6 +87,7 @@ public final class AppController: ObservableObject {
     public var onAgentActiveChanged: ((Bool) -> Void)?
     public var onDrawingVisibilityChanged: ((Bool) -> Void)?
     public var onSnapHUDToCenter: (() -> Void)?
+    public var onResignHUDFocus: (() -> Void)?
 
     /// Decoupled Lane 2 integration hooks (LiveSpeechRecognizer & ZeusSoundCues).
     public var startExternalLiveSpeechHandler: (() async throws -> Void)?
@@ -98,6 +99,8 @@ public final class AppController: ObservableObject {
     public let learningStore: SelfLearningStore
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
+    private let liveSpeechRecognizer = LiveSpeechRecognizer()
+    private let soundCues = ZeusSoundCues()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 4)
     private var fishRealtimeClient: FishRealtimeClient?
 
@@ -150,6 +153,41 @@ public final class AppController: ObservableObject {
                     self.lastSpokenText = "Voice unavailable — captions active."
                 }
                 self.appendLog("Voice unavailable (captions active): \(reason)")
+            }
+        }
+
+        // Wire Lane 2 LiveSpeechRecognizer + ZeusSoundCues into Lane 3 hooks.
+        self.liveSpeechRecognizer.onLevel = { [weak self] level in
+            self?.handleLiveAudioLevel(level)
+        }
+        self.liveSpeechRecognizer.onPartialTranscript = { [weak self] text in
+            self?.handleLivePartialTranscript(text)
+        }
+        self.liveSpeechRecognizer.onFinalUtterance = { [weak self] text in
+            self?.handleLiveUtterance(text)
+        }
+        self.liveSpeechRecognizer.onFallbackRequired = { [weak self] reason in
+            guard let self, self.isLiveVoiceMode else { return }
+            self.externalLiveSpeechActive = false
+            self.appendLog("Live on-device speech unavailable (\(reason)) — falling back to local VAD.")
+            self.startLocalContinuousVAD()
+        }
+        self.startExternalLiveSpeechHandler = { [weak self] in
+            guard let self else { return }
+            await self.liveSpeechRecognizer.start()
+        }
+        self.stopExternalLiveSpeechHandler = { [weak self] in
+            self?.liveSpeechRecognizer.stop()
+        }
+        self.playCueHandler = { [weak self] kind in
+            guard let self else { return }
+            switch kind {
+            case "listen_start": self.soundCues.play(.listenStart)
+            case "listen_stop": self.soundCues.play(.listenEnd)
+            case "action_click", "done": self.soundCues.play(.actionLanded)
+            case "confirm": self.soundCues.play(.confirmNeeded)
+            case "error": self.soundCues.play(.error)
+            default: break
             }
         }
     }
@@ -418,6 +456,7 @@ public final class AppController: ObservableObject {
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
+        liveSpeechRecognizer.stop()
         voiceSpeaker.stop()
         isSpeakingVoice = false
         let speaker = voiceSpeaker
@@ -475,6 +514,8 @@ public final class AppController: ObservableObject {
         if overrideText == nil {
             inputText = ""
         }
+        isInputFocused = false
+        onResignHUDFocus?()
 
         if let session = activeSession, isRunning {
             Task {
@@ -1157,6 +1198,7 @@ public final class AppController: ObservableObject {
 
     public func emergencyStop() {
         pendingConfirmation = nil
+        activeTask?.cancel()
         donePillResetTask?.cancel()
         donePillResetTask = nil
         isShowingDonePill = false
@@ -1481,8 +1523,12 @@ public final class AppController: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.isShowingDonePill = false
-                if !self.isRunning && !self.isLiveVoiceMode && self.pendingQuestion == nil {
-                    self.statusLabel = "Ready"
+                if !self.isRunning && !self.isLiveVoiceMode {
+                    self.isInputFocused = false
+                    self.isPillHovered = false
+                    if self.pendingQuestion == nil {
+                        self.statusLabel = "Ready"
+                    }
                 }
             }
         }

@@ -14,6 +14,29 @@ public struct AccessibilitySnapshot: Sendable {
 }
 
 public enum AccessibilityInspector {
+    /// The screenshot blacklist must also govern Accessibility context. Otherwise
+    /// a blacked-out app's window title or control text can still travel to the
+    /// model as text even though its pixels never left ScreenCaptureKit.
+    public static func privacyFilteredSnapshot(
+        _ snapshot: AccessibilitySnapshot,
+        blackoutBundleIDs: [String]
+    ) -> AccessibilitySnapshot {
+        let bundleID = snapshot.windowContext.frontmostBundleID
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !bundleID.isEmpty else { return snapshot }
+        let blocked = Set(blackoutBundleIDs.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        })
+        let ownBundleID = Bundle.main.bundleIdentifier?.lowercased()
+        if blocked.contains(bundleID)
+            || bundleID == zeusBundleIdentifier.lowercased()
+            || (ownBundleID?.isEmpty == false && bundleID == ownBundleID) {
+            return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+        }
+        return snapshot
+    }
+
     private static let interactiveRoles: Set<String> = [
         "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea",
         "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXTabButton",

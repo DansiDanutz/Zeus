@@ -180,19 +180,25 @@ public struct PlannerResponse: Sendable {
     public let modelUsed: String
     public let latencyMs: Int
     public let fallbackNotice: String?
+    public let finishReason: String?
+    public let refusal: String?
 
     public init(
         toolCalls: [ToolCallPayload],
         assistantText: String?,
         modelUsed: String,
         latencyMs: Int,
-        fallbackNotice: String? = nil
+        fallbackNotice: String? = nil,
+        finishReason: String? = nil,
+        refusal: String? = nil
     ) {
         self.toolCalls = toolCalls
         self.assistantText = assistantText
         self.modelUsed = modelUsed
         self.latencyMs = latencyMs
         self.fallbackNotice = fallbackNotice
+        self.finishReason = finishReason
+        self.refusal = refusal
     }
 }
 
@@ -230,6 +236,14 @@ public extension VisionPlannerClient {
     func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
         makePlannerStream { continuation in
             let response = try await self.planNextStep(request: request)
+            if let refusal = response.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !refusal.isEmpty {
+                throw AgentSessionError.providerRefused(refusal)
+            }
+            if let finishReason = response.finishReason?.lowercased(),
+               finishReason != "stop", finishReason != "tool_calls" {
+                throw AgentSessionError.incompleteResponse(finishReason)
+            }
             if let notice = response.fallbackNotice {
                 continuation.yield(.fallbackActivated(from: "", to: response.modelUsed, reason: notice))
             }
@@ -360,7 +374,9 @@ private enum HTTPTransportHelper {
 private struct SSEChunk {
     var text: String?
     var model: String?
-    /// `true` when the model stopped on its own, `false` when the output was cut off.
+    var finishReason: String?
+    var refusal: String?
+    /// `true` when the model stopped on its own, `false` when cut off or failed closed.
     var finishedCleanly: Bool?
     var endsStream = false
 }
@@ -376,13 +392,16 @@ private func relayCommandStream(
     defer { bytes.task.cancel() }
     var decoder = StreamCommandDecoder()
     var modelUsed = model
+    var finishReason: String?
     var finishedCleanly: Bool?
+    var emittedActions = 0
 
     for try await line in bytes.lines {
         try Task.checkCancellation()
         guard line.hasPrefix("data:") else { continue }
         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
         if payload == "[DONE]" {
+            finishReason = finishReason ?? "stop"
             finishedCleanly = finishedCleanly ?? true
             break
         }
@@ -396,11 +415,17 @@ private func relayCommandStream(
 
         let chunk = decode(json)
         modelUsed = chunk.model ?? modelUsed
+        if let refusal = chunk.refusal?.trimmingCharacters(in: .whitespacesAndNewlines), !refusal.isEmpty {
+            throw AgentSessionError.providerRefused(refusal)
+        }
         for action in decoder.ingest(chunk.text ?? "") {
+            emittedActions += 1
             continuation.yield(.action(action))
         }
+        finishReason = chunk.finishReason ?? finishReason
         finishedCleanly = chunk.finishedCleanly ?? finishedCleanly
         if decoder.isHalted {
+            finishReason = finishReason ?? "stop"
             finishedCleanly = finishedCleanly ?? true
             break
         }
@@ -410,9 +435,22 @@ private func relayCommandStream(
     guard let finishedCleanly else {
         throw ProviderClientError.malformedResponse("Stream ended before the model finished.")
     }
-    // A cut-off reply may end in half a command, so its last line is only used after a clean stop.
-    if finishedCleanly {
+    if !finishedCleanly {
+        let reason = (finishReason ?? "incomplete").lowercased()
+        if reason == "length" || reason == "max_tokens" {
+            // If zero complete actions streamed before truncation, fail the stream as incomplete
+            // so the caller triggers its bounded retry rather than silently finishing empty.
+            if emittedActions == 0 {
+                throw AgentSessionError.incompleteResponse("length")
+            }
+            // Otherwise, partial tail lines are discarded safely after already-emitted actions.
+        } else {
+            throw AgentSessionError.incompleteResponse(finishReason ?? reason)
+        }
+    } else {
+        // A cut-off reply may end in half a command, so its last line is only used after a clean stop.
         for action in decoder.finish() {
+            emittedActions += 1
             continuation.yield(.action(action))
         }
     }
@@ -569,11 +607,14 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             let choice = (json["choices"] as? [[String: Any]])?.first
             let delta = choice?["delta"] as? [String: Any]
             let finishReason = choice?["finish_reason"] as? String
+            let refusal = (delta?["refusal"] as? String) ?? (choice?["refusal"] as? String)
             // `reasoning_content` deltas are deliberately ignored: thoughts are never commands.
             return SSEChunk(
                 text: delta?["content"] as? String,
                 model: json["model"] as? String,
-                finishedCleanly: finishReason.map { $0 == "stop" }
+                finishReason: finishReason,
+                refusal: refusal,
+                finishedCleanly: finishReason.map { let lower = $0.lowercased(); return lower == "stop" || lower == "tool_calls" }
             )
         }
     }
@@ -610,15 +651,19 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 8192,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": [["type": "text", "text": userText]] + images],
             ],
         ]
-        if provider == .deepseek || model.lowercased().contains("deepseek") {
+        if provider == .deepseek {
             payload["thinking"] = ["type": request.deepSeekFastMode ? "disabled" : "enabled"]
             if !request.deepSeekFastMode { payload["reasoning_effort"] = "low" }
+            // DeepSeek defaults to 8K output tokens in non-thinking mode and 64K in
+            // thinking mode. Leaving max_tokens absent gives thinking mode the room
+            // it needs instead of truncating it at the 8K non-thinking limit.
+        } else {
+            payload["max_tokens"] = 8192
         }
         return payload
     }
@@ -659,6 +704,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
               let message = firstChoice["message"] as? [String: Any] else {
             throw ProviderClientError.malformedResponse("Missing choices[0].message")
         }
+        let finishReason = firstChoice["finish_reason"] as? String
+        let refusal = (message["refusal"] as? String) ?? (firstChoice["refusal"] as? String)
 
         var assistantText = message["content"] as? String
         var toolCalls: [ToolCallPayload] = []
@@ -684,7 +731,9 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             toolCalls: toolCalls,
             assistantText: assistantText,
             modelUsed: (json["model"] as? String) ?? model,
-            latencyMs: latencyMs
+            latencyMs: latencyMs,
+            finishReason: finishReason,
+            refusal: refusal
         )
     }
 }
@@ -747,6 +796,16 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
               let blocks = json["content"] as? [[String: Any]] else {
             throw ProviderClientError.malformedResponse("Missing content blocks")
         }
+        let rawStopReason = json["stop_reason"] as? String
+        let mappedFinishReason: String? = rawStopReason.map { reason in
+            switch reason.lowercased() {
+            case "end_turn", "stop_sequence": return "stop"
+            case "tool_use": return "tool_calls"
+            case "max_tokens": return "length"
+            case "refusal": return "content_filter"
+            default: return reason
+            }
+        }
 
         var texts: [String] = []
         var toolCalls: [ToolCallPayload] = []
@@ -766,7 +825,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             toolCalls: toolCalls,
             assistantText: texts.joined(separator: "\n"),
             modelUsed: (json["model"] as? String) ?? model,
-            latencyMs: latencyMs
+            latencyMs: latencyMs,
+            finishReason: mappedFinishReason
         )
     }
 
@@ -805,6 +865,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             return SSEChunk(
                 text: type == "content_block_delta" ? delta?["text"] as? String : nil,
                 model: (json["message"] as? [String: Any])?["model"] as? String,
+                finishReason: stopReason,
+                refusal: stopReason?.lowercased() == "refusal" ? "Anthropic refused the request." : nil,
                 finishedCleanly: stopReason.map { $0 == "end_turn" || $0 == "stop_sequence" },
                 endsStream: type == "message_stop"
             )
@@ -971,8 +1033,8 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
                 )
             } catch let primaryError {
                 // Once an action has been handed out another model must not replay the turn, and
-                // unparseable output is repaired by the session rather than by switching models.
-                if hasDeliveredAction || isCancellation(primaryError) || primaryError is ActionParseError {
+                // unparseable output or safety/length stop reasons are handled by the session rather than switching models.
+                if hasDeliveredAction || isCancellation(primaryError) || primaryError is ActionParseError || primaryError is AgentSessionError {
                     throw primaryError
                 }
                 for candidate in self.fallbacks {
@@ -989,7 +1051,7 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
                         )
                         return
                     } catch {
-                        if hasDeliveredAction || isCancellation(error) || error is ActionParseError { throw error }
+                        if hasDeliveredAction || isCancellation(error) || error is ActionParseError || error is AgentSessionError { throw error }
                     }
                 }
                 try Task.checkCancellation()
@@ -1030,7 +1092,9 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
                     return PlannerResponse(
                         toolCalls: result.toolCalls, assistantText: result.assistantText,
                         modelUsed: result.modelUsed, latencyMs: result.latencyMs,
-                        fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)"
+                        fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)",
+                        finishReason: result.finishReason,
+                        refusal: result.refusal
                     )
                 } catch {
                     if isCancellation(error) { throw error }
