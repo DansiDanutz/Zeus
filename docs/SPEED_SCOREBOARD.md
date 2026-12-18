@@ -12,6 +12,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P1** *(Fast Actor + Warm H2)* | `1280px q=0.72`, `grid=false`, `WarmHTTPTransport`, `detail="auto"`, `max_tokens=512`, compact prompt | 0.7 ms / 1.0 ms | **2.4 ms** | **877 ms / 1240 ms** | **991 ms / 1354 ms** | **1070 ms / 1432 ms** | **1330 in** (79% single-turn cached) | **9%** (128 / 1427) |
 | **P2** *(Append-Only KV-Cache)* | Append-only multimodal prefix (`≤3` prior + `1` current), single-encode reuse, Anthropic `ephemeral` | 0.7 ms / 0.9 ms | **2.2 ms** | **838 ms / 1587 ms** | **953 ms / 1687 ms** | **1029 ms / 1764 ms** | **1330 in** (84% single-turn cached) | **75%** (3456 / 4610) |
 | **P3** *(20fps Ring + Event Clock)* | `160x100` vDSP luma diff (`0.0041ms`), lazy JPEG (`2.2ms`), reactive settle & `prefetchedNextFrame` | 0.7 ms / 0.9 ms | **2.3 ms** (`0ms` prefetch) | **747 ms / 2643 ms** | **869 ms / 2762 ms** (multi step2: **867ms**) | **896 ms / 2787 ms** (multi step2: **982ms**) | **1448 in** (81% single-turn cached) | **76%** (3840 / 5082) |
+| **P4** *(Speculative Voice + Parallel PTT)* | Stable 2-decode clause pre-fetch (`100%` hit, `45.9ms` parked→act), late-negation discard, parallel PTT capture | 0.7 ms / 1.2 ms | **2.4 ms** | **843 ms / 1154 ms** | **952 ms / 1272 ms** *(parked: **45.9ms**)* | **981 ms / 1297 ms** | **1448 in** (82% single-turn cached) | **76%** (3840 / 5082) |
 
 ---
 
@@ -128,3 +129,36 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
   - `step 3`: `ttft=864ms | first=976ms | settle=87ms | total=1087ms | in=3888 cached=2688 (69%) out=5`
   - `step 4`: `ttft=1333ms | first=1601ms | settle=0ms | total=1601ms | in=5082 cached=3840 (76%) out=29`
 - **Observed Result**: Multi-turn post-action step 2 dropped from **`1465ms → 867ms` first action** and **`1544ms → 982ms` total step** (`settle=87-90ms`), with **76%** Turn-4 cache reuse.
+
+---
+
+## Phase P4 — Speculative Partial-Transcript Pre-Fetch & Parallel PTT Capture
+
+- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Architecture**: `StablePartialClauseDetector` (2 consecutive partials `≥ 3` words / `≥ 12` chars, zero trailing hesitation/negation), `SpeculativeTranscriptGuard.isFinalCompatible`, `AgentSession.prepareSpeculativePlan` (structurally isolated from `DesktopInputDriver`), frame-epoch + `2500ms` TTL validation, and parallel `async let` capture underneath `VoiceTranscriber.transcribe`.
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
+  - `ActionParser` flat-point (2,000 parses): `6.52 ms`
+  - `ScreenCaptureKit` cold (`1280x540`, `160.1 KB`): `179.52 ms`
+  - `LiveScreenStream` warm post-barrier (`5` samples): `p50=90.0 ms | p95=91.6 ms`
+  - `FrameLumaFingerprint 160x100 diff`: `0.0040 ms/diff`
+  - `Lazy JPEG encode (q=0.72)`: `2.33 ms`
+  - `Apple Vision OCR` (`14` tokens): `54.94 ms`
+- **Fast-Path Router (`10` trials)**: `first_action p50=0.7 ms | p95=1.2 ms | max=1.3 ms`
+- **Speculative Partial Pre-Fetch (`10` cases + live probe)**:
+  - `pre_final_dispatches`: **`0`** (zero input before final utterance)
+  - `reuse_hits`: **`7/7 (100%)`** on compatible finals (mean `21.1 ms` offline, **`45.9 ms` `live_parked_to_action`** against real DeepSeek parked plan)
+  - `negated_discards`: **`3/3 (100%)`** late-negation / pivot rejection (`"actually cancel"`, `"no wait don't"`, `"never mind stop"`)
+- **Live Cold Turn**:
+  - `capture=3.3ms | reqBuild=0.1ms | ttft=1621ms | first_action=1760ms | safety=0.2ms | dispatch=0.0ms | settle=0.0ms | total=1794.2ms` (`in=1452 cached=384 [26%] out=5`)
+- **Live Warm Trials (`10/10 ok`)**:
+  - `ttft`: `p50=843 ms | p95=1154 ms | min=673 | max=1269` (`-59%` p95 vs P0's `2811 ms`)
+  - `first_action`: `p50=952 ms | p95=1272 ms | min=744 | max=1355` (`-39%` p50, **`-59%` p95** vs P0's `1554 ms / 3127 ms`)
+  - `total_step`: `p50=981 ms | p95=1297 ms | min=773 | max=1379` (`-40%` p50, **`-60%` p95** vs P0's `1630 ms / 3205 ms`)
+  - `stages p50`: `cap=2.4ms | diff=1.97ms | enc=2.4ms | build=0.0ms | safety=0.17ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: `in=1448 cached=1190 (82%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=928ms | first=1021ms | settle=87ms | total=1132ms | in=1500 cached=512 (34%) out=5`
+  - `step 2`: `ttft=923ms | first=1025ms | settle=90ms | total=1138ms | in=2694 cached=1408 (52%) out=5`
+  - `step 3`: `ttft=939ms | first=1032ms | settle=89ms | total=1145ms | in=3888 cached=2688 (69%) out=5`
+  - `step 4`: `ttft=1015ms | first=1213ms | settle=0ms | total=1213ms | in=5082 cached=3840 (76%) out=29`

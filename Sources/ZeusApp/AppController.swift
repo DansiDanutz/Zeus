@@ -113,6 +113,11 @@ public final class AppController: ObservableObject {
     private var donePillResetTask: Task<Void, Never>?
     private var hoverExitTask: Task<Void, Never>?
     private var turnAssembler = VoiceTurnAssembler()
+    private var partialClauseDetector = StablePartialClauseDetector()
+    private var speculativeTask: Task<Void, Never>?
+    private var parkedPreplan: SpeculativePreplan?
+    private var parkedPrefetchedFrame: CapturedFrame?
+    private var voiceInterruptionEpoch: UInt64 = 0
     private var lastTurnTimestamp: Date?
     private var lastResolvedTargetPoint: CGPoint?
     private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
@@ -274,6 +279,59 @@ public final class AppController: ObservableObject {
                 donePillResetTask?.cancel()
             }
             statusLabel = "Listening…"
+            if let parked = parkedPreplan,
+               !SpeculativeTranscriptGuard.isFinalCompatible(speculative: parked.normalizedClause, final: trimmed) {
+                cancelSpeculativePreplan(resetDetector: false)
+            }
+            if !isRunning && !isPaused && config.deepSeekFastMode && config.useStreamingCommands,
+               let stableClause = partialClauseDetector.ingest(partial: trimmed),
+               FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
+                launchSpeculativePreplan(for: stableClause)
+            }
+        }
+    }
+
+    private func launchSpeculativePreplan(for clause: String) {
+        speculativeTask?.cancel()
+        let epochSnapshot = voiceInterruptionEpoch
+        let runConfig = config
+        let stream = liveScreenStream
+        let planner = ProviderFactory.makeClient(config: runConfig, keychain: keychainStore)
+        speculativeTask = Task { [weak self] in
+            if (await stream.status()).isRunning == false {
+                try? await stream.start(
+                    maxDimension: 1280,
+                    blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
+                    frameRate: 20
+                )
+            }
+            guard !Task.isCancelled else { return }
+            let preplan = await AgentSession.prepareSpeculativePlan(
+                partialTranscript: clause,
+                config: runConfig,
+                planner: planner,
+                capturer: stream,
+                interruptionEpoch: 0
+            )
+            await MainActor.run { [weak self] in
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isRunning,
+                      self.voiceInterruptionEpoch == epochSnapshot else {
+                    return
+                }
+                self.parkedPreplan = preplan
+            }
+        }
+    }
+
+    private func cancelSpeculativePreplan(resetDetector: Bool = true) {
+        voiceInterruptionEpoch &+= 1
+        speculativeTask?.cancel()
+        speculativeTask = nil
+        parkedPreplan = nil
+        if resetDetector {
+            partialClauseDetector.reset()
         }
     }
 
@@ -687,6 +745,14 @@ public final class AppController: ObservableObject {
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver()
 
+        let prePlan = parkedPreplan
+        parkedPreplan = nil
+        let preFrame = parkedPrefetchedFrame
+        parkedPrefetchedFrame = nil
+        speculativeTask?.cancel()
+        speculativeTask = nil
+        partialClauseDetector.reset()
+
         let session = AgentSession(
             goal: goal,
             config: runConfig,
@@ -694,7 +760,9 @@ public final class AppController: ObservableObject {
             capturer: capturer,
             inputDriver: driver,
             learningStore: learningStore,
-            conversationContext: priorTurns
+            conversationContext: priorTurns,
+            prefetchedFrame: useFakeDemo ? nil : preFrame,
+            prefetchedPlan: useFakeDemo ? nil : prePlan
         )
         activeSession = session
 
@@ -818,6 +886,8 @@ public final class AppController: ObservableObject {
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
+        cancelSpeculativePreplan()
+        parkedPrefetchedFrame = nil
         bufferedVoicePreview = ""
         livePartialTranscript = ""
 
@@ -922,17 +992,26 @@ public final class AppController: ObservableObject {
                     onUtteranceReady: { [weak self] url in
                         Task { [weak self] in
                             defer { try? FileManager.default.removeItem(at: url) }
-                            await MainActor.run {
-                                self?.statusLabel = "Transcribing…"
+                            guard let self else { return }
+                            let (stream, blackout) = await MainActor.run {
+                                self.statusLabel = "Transcribing…"
+                                return (self.liveScreenStream, self.config.privacyBlackoutBundleIDs)
                             }
                             do {
-                                let text = try await VoiceTranscriber.transcribe(audioFileURL: url)
+                                async let parallelFrame: CapturedFrame? = try? await stream.capture(
+                                    maxDimension: 1280,
+                                    blackoutBundleIDs: blackout
+                                )
+                                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url)
+                                let (text, preFrame) = try await (transcriptText, parallelFrame)
                                 await MainActor.run {
-                                    self?.handleLiveUtterance(text)
+                                    if preFrame != nil {
+                                        self.parkedPrefetchedFrame = preFrame
+                                    }
+                                    self.handleLiveUtterance(text)
                                 }
                             } catch {
                                 await MainActor.run {
-                                    guard let self else { return }
                                     self.appendLog("Transcription error: \(error.localizedDescription)")
                                     if self.isLiveVoiceMode && !self.isRunning {
                                         self.statusLabel = "Live Voice…"
@@ -999,13 +1078,23 @@ public final class AppController: ObservableObject {
         }
         guard let url = audioRecorder.stopRecording() else { return }
         statusLabel = "Transcribing…"
+        let stream = liveScreenStream
+        let blackout = config.privacyBlackoutBundleIDs
 
         Task { [weak self] in
             defer { try? FileManager.default.removeItem(at: url) }
             do {
-                let text = try await VoiceTranscriber.transcribe(audioFileURL: url)
+                async let parallelFrame: CapturedFrame? = try? await stream.capture(
+                    maxDimension: 1280,
+                    blackoutBundleIDs: blackout
+                )
+                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url)
+                let (text, preFrame) = try await (transcriptText, parallelFrame)
                 await MainActor.run {
                     guard let self else { return }
+                    if preFrame != nil {
+                        self.parkedPrefetchedFrame = preFrame
+                    }
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         self.statusLabel = "No speech detected"
                     } else {
@@ -1140,6 +1229,8 @@ public final class AppController: ObservableObject {
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
+        cancelSpeculativePreplan()
+        parkedPrefetchedFrame = nil
         bufferedVoicePreview = ""
     }
 
@@ -1194,17 +1285,23 @@ public final class AppController: ObservableObject {
 
     public func pauseOrResume() {
         guard let session = activeSession else { return }
+        let pausing = !isPaused
+        if pausing {
+            cancelSpeculativePreplan()
+        }
         Task {
-            if isPaused {
-                await session.resume()
-            } else {
+            if pausing {
                 await session.pause(reason: "Paused by user")
+            } else {
+                await session.resume()
             }
         }
     }
 
     public func emergencyStop() {
         pendingConfirmation = nil
+        cancelSpeculativePreplan()
+        parkedPrefetchedFrame = nil
         activeTask?.cancel()
         donePillResetTask?.cancel()
         donePillResetTask = nil

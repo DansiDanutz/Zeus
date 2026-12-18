@@ -2,6 +2,9 @@ import AVFoundation
 import Combine
 import os
 import Speech
+import ZeusCore
+
+public typealias StablePartialClauseDetector = ZeusCore.StablePartialClauseDetector
 
 public enum LiveSpeechMath {
     public static func perceptualLoudness(samples: some Collection<Float>) -> Float {
@@ -61,6 +64,10 @@ public final class LiveSpeechRecognizer: ObservableObject {
         "Zeus", "Skydive", "T3 Code", "DeepSeek", "Claude", "OpenAI", "Kimi", "Safari",
         "Chrome", "Terminal", "Finder", "TextEdit", "GitHub", "ETHUSDT", "Fish Audio", "Kokoro"
     ]
+
+    nonisolated public static func isFinalCompatible(speculative: String, final: String) -> Bool {
+        SpeculativeTranscriptGuard.isFinalCompatible(speculative: speculative, final: final)
+    }
 
     public var onLevel: @MainActor @Sendable (Float) -> Void = { _ in }
     public var onPartialTranscript: @MainActor @Sendable (String) -> Void = { _ in }

@@ -126,6 +126,18 @@ public struct MultiTurnStepMetric: Codable, Sendable {
     public let cacheHitPercent: Int
 }
 
+public struct SpeculativeBenchSummary: Codable, Sendable {
+    public let casesTested: Int
+    public let preFinalInputCalls: Int
+    public let compatibleCases: Int
+    public let compatibleReuseHits: Int
+    public let reuseHitPercent: Int
+    public let negatedCases: Int
+    public let negatedDiscards: Int
+    public let avgReuseFirstActionMs: Double
+    public let liveParkedDispatchMs: Double?
+}
+
 public struct SpeedBenchmarkReport: Codable, Sendable {
     public let version: String
     public let timestampISO8601: String
@@ -137,6 +149,7 @@ public struct SpeedBenchmarkReport: Codable, Sendable {
     public let captureMaxDimension: Int
     public let localMicrobench: LocalMicrobenchResult
     public let fastPath: FastPathBenchSummary
+    public let speculativeVoice: SpeculativeBenchSummary
     public let liveColdTurn: LatencyTrace?
     public let liveWarmSummary: LiveWarmSummary?
     public let multiTurnCacheProbe: [MultiTurnStepMetric]
@@ -172,16 +185,17 @@ public enum SpeedBenchmark {
             maxDimension: options.captureDimension,
             blackoutBundleIDs: config.privacyBlackoutBundleIDs
         )
+        var liveParkedDispatchMs: Double?
+        var coldTrace: LatencyTrace?
+        var warmSummary: LiveWarmSummary?
+        var multiTurnMetrics: [MultiTurnStepMetric] = []
+        var exitCode: Int32 = 0
+
         let fastPath = await runFastPathTrials(
             config: config,
             trials: max(5, min(10, options.trials)),
             tempDir: tempDir
         )
-
-        var coldTrace: LatencyTrace?
-        var warmSummary: LiveWarmSummary?
-        var multiTurnMetrics: [MultiTurnStepMetric] = []
-        var exitCode: Int32 = 0
 
         if options.live {
             let credential = config.provider.requiresAPIKey
@@ -304,11 +318,42 @@ public enum SpeedBenchmark {
                     }
                 }
 
+                // Live speculative partial pre-fetch -> compatible final dispatch timing check.
+                var specConfig = config
+                specConfig.maxSteps = 1
+                if let parked = await AgentSession.prepareSpeculativePlan(
+                    partialTranscript: "click near the center",
+                    config: specConfig,
+                    planner: warmClient,
+                    capturer: capturer
+                ) {
+                    let finalStart = ContinuousClock.now
+                    let dispatchSession = AgentSession(
+                        goal: "click near the center please",
+                        config: specConfig,
+                        planner: warmClient,
+                        capturer: capturer,
+                        inputDriver: DryRunInputDriver(),
+                        auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-spec-live.jsonl")),
+                        sessionsDirectory: tempDir,
+                        learningStore: nil,
+                        prefetchedPlan: parked
+                    )
+                    _ = await dispatchSession.run()
+                    liveParkedDispatchMs = finalStart.elapsedMilliseconds
+                }
+
                 if let stream {
                     await stream.stop()
                 }
             }
         }
+
+        let speculativeSummary = await runSpeculativeVoiceProbe(
+            config: config,
+            liveParkedDispatchMs: liveParkedDispatchMs,
+            tempDir: tempDir
+        )
 
         let report = SpeedBenchmarkReport(
             version: zeusVersion,
@@ -321,6 +366,7 @@ public enum SpeedBenchmark {
             captureMaxDimension: options.captureDimension,
             localMicrobench: localMicro,
             fastPath: fastPath,
+            speculativeVoice: speculativeSummary,
             liveColdTurn: coldTrace,
             liveWarmSummary: warmSummary,
             multiTurnCacheProbe: multiTurnMetrics,
@@ -511,6 +557,126 @@ public enum SpeedBenchmark {
         )
     }
 
+    private static func runSpeculativeVoiceProbe(
+        config: ZeusConfig,
+        liveParkedDispatchMs: Double?,
+        tempDir: URL
+    ) async -> SpeculativeBenchSummary {
+        final actor CountingMockPlanner: VisionPlannerClient {
+            private(set) var calls = 0
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                calls += 1
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"point":{"x":500,"y":300}}}"#)],
+                    assistantText: "click 500 300\n",
+                    modelUsed: "deepseek-flash",
+                    latencyMs: 2
+                )
+            }
+            nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+                AsyncThrowingStream { cont in
+                    Task {
+                        await self.increment()
+                        cont.yield(.action(.click(target: .point(PointSpec(x: 500, y: 300)), button: .left, clicks: 1)))
+                        cont.yield(.completed(modelUsed: "deepseek-flash", latencyMs: 2, ttftMs: 1, usage: nil, rawAssistantText: "click 500 300\n"))
+                        cont.finish()
+                    }
+                }
+            }
+            private func increment() { calls += 1 }
+            func resetCalls() { calls = 0 }
+            func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "deepseek-flash", latencyMs: 1, message: "OK") }
+        }
+
+        let cases: [(partial: String, final: String, expectCompatible: Bool)] = [
+            ("click on the inbox tab", "click on the inbox tab please", true),
+            ("point out the chart peak", "point out the chart peak", true),
+            ("click the reply button now", "click the reply button now thanks", true),
+            ("highlight the search field above", "highlight the search field above", true),
+            ("scroll down in the document", "scroll down in the document", true),
+            ("move cursor to top menu", "move cursor to top menu bar", true),
+            ("highlight the send icon below", "highlight the send icon below", true),
+            ("click the delete button now", "click the delete button now actually cancel", false),
+            ("open the settings panel please", "open the settings panel please no wait don't", false),
+            ("click on the archive folder", "click on the archive folder never mind stop", false),
+        ]
+
+        var specCfg = config
+        specCfg.provider = .deepseek
+        specCfg.model = "deepseek-flash"
+        specCfg.interactionMode = .act
+        specCfg.reviewMode = .safe
+        specCfg.selfLearningEnabled = false
+        specCfg.maxSteps = 1
+
+        let planner = CountingMockPlanner()
+        let capturer = SyntheticScreenCapture()
+        var compatibleCount = 0
+        var reuseHits = 0
+        var negatedCount = 0
+        var negatedDiscards = 0
+        var reuseFirstActionSamples: [Double] = []
+        var preFinalInputCount = 0
+
+        for (idx, item) in cases.enumerated() {
+            var detector = StablePartialClauseDetector()
+            _ = detector.ingest(partial: item.partial)
+            let clause = detector.ingest(partial: item.partial) ?? item.partial
+            let preDriver = DryRunInputDriver()
+            guard let preplan = await AgentSession.prepareSpeculativePlan(
+                partialTranscript: clause,
+                config: specCfg,
+                planner: planner,
+                capturer: capturer
+            ) else { continue }
+            preFinalInputCount += (await preDriver.recordedOperations.count)
+            await planner.resetCalls()
+
+            let sessionDriver = DryRunInputDriver()
+            let session = AgentSession(
+                goal: item.final,
+                config: specCfg,
+                planner: planner,
+                capturer: capturer,
+                inputDriver: sessionDriver,
+                auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-spec-\(idx).jsonl")),
+                sessionsDirectory: tempDir,
+                learningStore: nil,
+                prefetchedPlan: preplan
+            )
+            _ = await session.run(autoDenyConfirmations: true)
+            let sessionCalls = await planner.calls
+            if item.expectCompatible {
+                compatibleCount += 1
+                if sessionCalls == 0 {
+                    reuseHits += 1
+                }
+                if let firstMs = await session.lastTranscript?.latencyTraces.first?.firstActionMs {
+                    reuseFirstActionSamples.append(firstMs)
+                }
+            } else {
+                negatedCount += 1
+                if sessionCalls > 0 {
+                    negatedDiscards += 1
+                }
+            }
+        }
+
+        let reusePct = compatibleCount > 0 ? Int(((Double(reuseHits) / Double(compatibleCount)) * 100.0).rounded()) : 0
+        let avgReuseMs = LatencyStats.summarize(reuseFirstActionSamples).mean
+        return SpeculativeBenchSummary(
+            casesTested: cases.count,
+            preFinalInputCalls: preFinalInputCount,
+            compatibleCases: compatibleCount,
+            compatibleReuseHits: reuseHits,
+            reuseHitPercent: reusePct,
+            negatedCases: negatedCount,
+            negatedDiscards: negatedDiscards,
+            avgReuseFirstActionMs: avgReuseMs,
+            liveParkedDispatchMs: liveParkedDispatchMs
+        )
+    }
+
     private static func summarizeWarmTrials(
         requested: Int,
         traces: [LatencyTrace],
@@ -588,6 +754,14 @@ public enum SpeedBenchmark {
                             report.fastPath.firstActionMs.p50, report.fastPath.firstActionMs.p95, report.fastPath.firstActionMs.max))
         lines.append(String(format: "  total_step:   p50=%.1f ms | p95=%.1f ms | max=%.1f ms",
                             report.fastPath.totalStepMs.p50, report.fastPath.totalStepMs.p95, report.fastPath.totalStepMs.max))
+
+        let spec = report.speculativeVoice
+        lines.append("")
+        lines.append("Speculative Partial Pre-Fetch (\(spec.casesTested) cases):")
+        lines.append("  pre_final_dispatches: \(spec.preFinalInputCalls) | reuse_hits: \(spec.compatibleReuseHits)/\(spec.compatibleCases) (\(spec.reuseHitPercent)%) | negated_discards: \(spec.negatedDiscards)/\(spec.negatedCases)")
+        lines.append(String(format: "  reuse_first_action_mean: %.1f ms%@",
+                            spec.avgReuseFirstActionMs,
+                            spec.liveParkedDispatchMs.map { String(format: " | live_parked_to_action: %.1f ms", $0) } ?? ""))
 
         if let cold = report.liveColdTurn {
             lines.append("")

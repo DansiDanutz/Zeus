@@ -33,6 +33,46 @@ public enum SessionEvent: Sendable {
     case failed(error: String)
 }
 
+public struct SpeculativePreplan: Sendable {
+    public let transcript: String
+    public let normalizedClause: String
+    public let frame: CapturedFrame
+    public let frameEpoch: UInt64
+    public let actions: [DesktopAction]
+    public let rawAssistantText: String?
+    public let ttftMs: Double?
+    public let usage: TokenUsage?
+    public let modelUsed: String
+    public let createdAt: ContinuousClock.Instant
+    public let interruptionEpoch: UInt64
+
+    public init(
+        transcript: String,
+        normalizedClause: String,
+        frame: CapturedFrame,
+        frameEpoch: UInt64,
+        actions: [DesktopAction],
+        rawAssistantText: String? = nil,
+        ttftMs: Double? = nil,
+        usage: TokenUsage? = nil,
+        modelUsed: String,
+        createdAt: ContinuousClock.Instant = .now,
+        interruptionEpoch: UInt64 = 0
+    ) {
+        self.transcript = transcript
+        self.normalizedClause = normalizedClause
+        self.frame = frame
+        self.frameEpoch = frameEpoch
+        self.actions = actions
+        self.rawAssistantText = rawAssistantText
+        self.ttftMs = ttftMs
+        self.usage = usage
+        self.modelUsed = modelUsed
+        self.createdAt = createdAt
+        self.interruptionEpoch = interruptionEpoch
+    }
+}
+
 public actor AgentSession {
     public let sessionID: String
     public let goal: String
@@ -50,6 +90,7 @@ public actor AgentSession {
     private let appExistsProvider: @Sendable (String) -> Bool
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
+    private let initialPrefetchedPlan: SpeculativePreplan?
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -83,7 +124,8 @@ public actor AgentSession {
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         conversationContext: [ConversationTurn] = [],
-        prefetchedFrame: CapturedFrame? = nil
+        prefetchedFrame: CapturedFrame? = nil,
+        prefetchedPlan: SpeculativePreplan? = nil
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -103,6 +145,7 @@ public actor AgentSession {
         self.appExistsProvider = appExistsProvider
         self.conversationContext = conversationContext
         self.initialPrefetchedFrame = prefetchedFrame
+        self.initialPrefetchedPlan = prefetchedPlan
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -333,6 +376,23 @@ public actor AgentSession {
         var appendOnlyTurns: [AppendOnlyTurn] = []
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         await capturer.clearFrameBarrier()
+
+        var validatedStep1Preplan: SpeculativePreplan?
+        if let plan = initialPrefetchedPlan,
+           !plan.actions.isEmpty,
+           SpeculativeTranscriptGuard.isFinalCompatible(
+               speculative: plan.normalizedClause.isEmpty ? plan.transcript : plan.normalizedClause,
+               final: goal
+           ),
+           plan.createdAt.elapsedMilliseconds < 2_500.0,
+           pendingSteering.isEmpty,
+           interruptionEpoch == 0 {
+            let liveEpoch = await capturer.currentFrameEpoch()
+            if plan.frameEpoch == 0 || liveEpoch == plan.frameEpoch {
+                validatedStep1Preplan = plan
+                prefetchedNextFrame = plan.frame
+            }
+        }
 
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
            let fastAction = FastCommandRouter.match(
@@ -686,6 +746,17 @@ public actor AgentSession {
                 usedFastPathOnly = true
                 firstActionMs = stepStart.elapsedMilliseconds
                 stepModelUsed = "fast-path"
+            } else if step == 1, let specPlan = validatedStep1Preplan {
+                validatedStep1Preplan = nil
+                queuedActions = specPlan.actions
+                turnThought = "Speculative partial-transcript pre-plan hit"
+                firstActionMs = stepStart.elapsedMilliseconds
+                stepTTFTMs = specPlan.ttftMs
+                stepUsage = specPlan.usage
+                stepModelUsed = specPlan.modelUsed
+                nonStreamingAssistantText = specPlan.rawAssistantText
+                sentUserTextForTurn = plannerRequest(attempt: 0, streaming: config.useStreamingCommands).formattedUserText()
+                pendingZoomCrop = nil
             } else if config.useStreamingCommands {
                 let buildStart = ContinuousClock.now
                 let streamRequest = plannerRequest(attempt: 0, streaming: true)
@@ -1551,6 +1622,122 @@ public actor AgentSession {
                 break
             }
         }
+    }
+
+    /// Captures a 1280px observation and parks a Fast Actor proposal before a final utterance arrives.
+    /// Structurally isolated from `DesktopInputDriver`: never dispatches any input before final validation.
+    public static func prepareSpeculativePlan(
+        partialTranscript: String,
+        config: ZeusConfig,
+        planner: VisionPlannerClient,
+        capturer: ScreenCapturing,
+        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
+        interruptionEpoch: UInt64 = 0
+    ) async -> SpeculativePreplan? {
+        let normalized = SpeculativeTranscriptGuard.normalize(partialTranscript)
+        guard !normalized.isEmpty, !Task.isCancelled else { return nil }
+
+        let streamEpochBefore = await capturer.currentFrameEpoch()
+        guard let frame = try? await capturer.capture(
+            maxDimension: 1280,
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+        ), !Task.isCancelled else {
+            return nil
+        }
+
+        let resolvedEpoch = frame.epoch > 0 ? frame.epoch : streamEpochBefore
+        let rawAX = config.includeAccessibilityContext
+            ? contextProvider(frame.geometry)
+            : AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+        let axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
+            rawAX,
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+        )
+        let useGrid = config.showVLMCoordinateGrid || goalNeedsCoordinateGrid(partialTranscript)
+        let request = PlannerRequest(
+            goal: partialTranscript,
+            step: 1,
+            maxSteps: config.maxSteps,
+            interactionMode: config.interactionMode,
+            frame: frame,
+            windowContext: axSnapshot.windowContext,
+            elements: axSnapshot.elements,
+            history: [],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            reviewMode: config.reviewMode,
+            useCoordinateGrid: useGrid,
+            deepSeekFastMode: config.deepSeekFastMode,
+            useStreamingCommands: config.useStreamingCommands
+        )
+
+        if config.useStreamingCommands {
+            var actions: [DesktopAction] = []
+            var modelUsed = config.model
+            var ttftMs: Double?
+            var usage: TokenUsage?
+            var rawText: String?
+            do {
+                for try await event in planner.streamNextStep(request: request) {
+                    if Task.isCancelled { return nil }
+                    switch event {
+                    case let .action(action):
+                        actions.append(action)
+                    case .fallbackActivated:
+                        continue
+                    case let .completed(m, _, t, u, raw):
+                        if !m.isEmpty { modelUsed = m }
+                        ttftMs = t
+                        usage = u
+                        rawText = raw
+                    }
+                }
+            } catch {
+                return nil
+            }
+            guard !Task.isCancelled, !actions.isEmpty else { return nil }
+            return SpeculativePreplan(
+                transcript: partialTranscript,
+                normalizedClause: normalized,
+                frame: frame,
+                frameEpoch: resolvedEpoch,
+                actions: actions,
+                rawAssistantText: rawText,
+                ttftMs: ttftMs,
+                usage: usage,
+                modelUsed: modelUsed,
+                createdAt: .now,
+                interruptionEpoch: interruptionEpoch
+            )
+        }
+
+        guard let response = try? await planner.planNextStep(request: request),
+              !Task.isCancelled else {
+            return nil
+        }
+        if let refusal = response.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !refusal.isEmpty {
+            return nil
+        }
+        guard let parsed = try? ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText),
+              !parsed.actions.isEmpty else {
+            return nil
+        }
+        let assistantSummary = response.assistantText
+            ?? response.toolCalls.map { "\($0.name)(\($0.argumentsJSON))" }.joined(separator: "\n")
+        return SpeculativePreplan(
+            transcript: partialTranscript,
+            normalizedClause: normalized,
+            frame: frame,
+            frameEpoch: resolvedEpoch,
+            actions: parsed.actions,
+            rawAssistantText: assistantSummary,
+            ttftMs: response.ttftMs,
+            usage: response.usage,
+            modelUsed: response.modelUsed,
+            createdAt: .now,
+            interruptionEpoch: interruptionEpoch
+        )
     }
 
     public static func goalNeedsCoordinateGrid(_ goal: String) -> Bool {
