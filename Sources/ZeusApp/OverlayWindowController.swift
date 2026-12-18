@@ -337,9 +337,7 @@ public final class OverlayWindowController {
         UserDefaults.standard.removeObject(forKey: Self.centerXKey)
         UserDefaults.standard.removeObject(forKey: Self.topYKey)
 
-        let visible = panel.screen?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
         let current = panel.frame
         let targetOrigin = defaultTopCenterOrigin(width: current.width, height: current.height, in: visible)
         anchoredCenterX = targetOrigin.x + current.width / 2.0
@@ -366,9 +364,7 @@ public final class OverlayWindowController {
         let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
         effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
 
-        let visible = panel.screen?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
 
         let centerX = anchoredCenterX > 0 ? anchoredCenterX : panel.frame.midX
         let topY = anchoredTopY > 0 ? anchoredTopY : panel.frame.maxY
@@ -420,6 +416,18 @@ public final class OverlayWindowController {
         }
     }
 
+    private func safeVisibleFrame(for screen: NSScreen?) -> NSRect {
+        guard let screen else {
+            return NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
+        var rect = screen.visibleFrame
+        let safeTop = screen.frame.maxY - screen.safeAreaInsets.top
+        if rect.maxY > safeTop {
+            rect.size.height = max(120.0, safeTop - rect.minY)
+        }
+        return rect
+    }
+
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
         min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
     }
@@ -432,14 +440,15 @@ public final class OverlayWindowController {
     }
 
     private func restoredHUDOrigin(width: CGFloat, height: CGFloat) -> NSPoint {
-        let fallbackVisible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fallbackVisible = safeVisibleFrame(for: NSScreen.main)
         let defaults = UserDefaults.standard
         if defaults.object(forKey: Self.centerXKey) != nil,
            defaults.object(forKey: Self.topYKey) != nil {
             let savedCenterX = CGFloat(defaults.double(forKey: Self.centerXKey))
             let savedTopY = CGFloat(defaults.double(forKey: Self.topYKey))
             let probePoint = NSPoint(x: savedCenterX, y: savedTopY - height / 2.0)
-            let targetVisible = NSScreen.screens.first { $0.frame.contains(probePoint) }?.visibleFrame ?? fallbackVisible
+            let matchedScreen = NSScreen.screens.first { $0.frame.contains(probePoint) }
+            let targetVisible = matchedScreen.map { safeVisibleFrame(for: $0) } ?? fallbackVisible
 
             let minX = targetVisible.minX + 8.0
             let maxX = max(minX, targetVisible.maxX - width - 8.0)

@@ -75,7 +75,7 @@ public enum PlannerPrompt {
         (Add "txt", #N/@"target", color=..., @id, keep, icon=..., width=N after shapes)
         say "..." | ask "..." | done "summary"
 
-        Overlay point/highlight ("show", "point"): use arrow/line/circle/box/ellipse/stroke, never click ("top and button" = peak & trough). In canvas apps (Freeform/Preview), select pen and use draw_circle/draw_arc/draw_path. No say unless asked. Answer with answer "...". Never open frontmost app. Stop with done "..." once complete.
+        Overlay point/highlight ("show", "point"): use arrow/line/circle/box/ellipse/stroke, never click ("top and button" = peak & trough). Use 0..1000 4-edge ruler ticks; mark chart extreme wick tips (upper peak/lower trough), not candle bodies. In canvas apps (Freeform/Preview), select pen and use draw_circle/draw_arc/draw_path. No say unless asked. Answer with answer "...". Never open frontmost app. Stop with done "..." once complete.
         """
     }
 

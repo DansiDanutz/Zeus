@@ -193,7 +193,10 @@ public final class AppController: ObservableObject {
         }
         self.startExternalLiveSpeechHandler = { [weak self] in
             guard let self else { return }
-            await self.liveSpeechRecognizer.start()
+            await self.liveSpeechRecognizer.start(
+                inputDeviceUID: self.config.voiceInputDeviceUID,
+                enableHardwareAEC: self.config.enableHardwareAEC
+            )
         }
         self.stopExternalLiveSpeechHandler = { [weak self] in
             self?.liveSpeechRecognizer.stop()
@@ -293,11 +296,22 @@ public final class AppController: ObservableObject {
                 donePillResetTask?.cancel()
             }
             statusLabel = "Listening…"
+            if isRunning,
+               case .emergencyStop = VoiceIntentRouter.classify(
+                   trimmed,
+                   isRunning: true,
+                   isPaused: isPaused,
+                   hasPendingConfirmation: pendingConfirmation != nil
+               ) {
+                resetTurnAssembly()
+                emergencyStop()
+                return
+            }
             if let parked = parkedPreplan,
                !SpeculativeTranscriptGuard.isFinalCompatible(speculative: parked.normalizedClause, final: trimmed) {
                 cancelSpeculativePreplan(resetDetector: false)
             }
-            if !isRunning && !isPaused && config.deepSeekFastMode && config.useStreamingCommands,
+            if !isRunning && !isPaused && config.useStreamingCommands && (config.provider != .deepseek || config.deepSeekFastMode),
                let stableClause = partialClauseDetector.ingest(partial: trimmed),
                FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
                 launchSpeculativePreplan(for: stableClause)

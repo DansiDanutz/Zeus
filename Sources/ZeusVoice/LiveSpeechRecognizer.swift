@@ -19,7 +19,7 @@ public struct LiveSpeechEndpointTracker: Sendable {
     public private(set) var partial = ""
     private var deadline: TimeInterval = .infinity
     private var hold: TimeInterval = 0
-    private let shortCommandHold: TimeInterval?
+    public let shortCommandHold: TimeInterval?
     private let completeHold: TimeInterval
     private let incompleteHold: TimeInterval
 
@@ -101,6 +101,10 @@ public final class LiveSpeechRecognizer: ObservableObject {
     public var onFallbackRequired: @MainActor @Sendable (String) -> Void = { _ in }
     @Published public private(set) var isListening = false
 
+    public var currentEndpointShortHoldSeconds: TimeInterval {
+        endpoint.shortCommandHold ?? 0
+    }
+
     private let engine = AVAudioEngine()
     private let input = SpeechInput()
     private var recognizer: SFSpeechRecognizer?
@@ -116,7 +120,11 @@ public final class LiveSpeechRecognizer: ObservableObject {
 
     public init() {}
 
-    public func start(locale: Locale = Locale(identifier: "en-US")) async {
+    public func start(
+        locale: Locale = Locale(identifier: "en-US"),
+        inputDeviceUID: String? = nil,
+        enableHardwareAEC: Bool = true
+    ) async {
         stop()
         let id = session
         for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
@@ -138,8 +146,15 @@ public final class LiveSpeechRecognizer: ObservableObject {
             return fallback("On-device speech recognition unavailable for \(locale.identifier).")
         }
         recognizer = speech
+        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: engine)
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let node = engine.inputNode
-        let format = node.outputFormat(forBus: 0)
+        var format = node.outputFormat(forBus: 0)
+        if enableHardwareAEC && (format.channelCount == 0 || format.sampleRate <= 0) {
+            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: engine)
+            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
+            format = node.outputFormat(forBus: 0)
+        }
         guard format.channelCount > 0, format.sampleRate > 0 else {
             return fallback("No microphone input available.")
         }
@@ -182,7 +197,7 @@ public final class LiveSpeechRecognizer: ObservableObject {
         task?.cancel()
         task = nil
         recognizer = nil
-        endpoint = LiveSpeechEndpointTracker()
+        endpoint = LiveSpeechEndpointTracker.skydiveFast()
         prefix = ""
         isListening = false
     }
@@ -198,7 +213,7 @@ public final class LiveSpeechRecognizer: ObservableObject {
         }
         if endpoint.shouldFinalize(at: now) {
             let text = endpoint.partial
-            endpoint = LiveSpeechEndpointTracker()
+            endpoint = LiveSpeechEndpointTracker.skydiveFast()
             beginRequest()
             onFinalUtterance(text)
         } else if now >= rolloverAt {

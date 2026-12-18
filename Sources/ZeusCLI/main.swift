@@ -909,7 +909,7 @@ struct ZeusCLI {
           zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
-          zeus eval [--live] [--provider <p>] [--model <m>] [--json]
+          zeus eval [--live] [--audio-hw] [--provider <p>] [--model <m>] [--json]
           zeus models [--provider <p>] [--all]
           zeus version
         """)

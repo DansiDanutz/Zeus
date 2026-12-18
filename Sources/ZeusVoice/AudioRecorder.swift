@@ -551,4 +551,182 @@ public final class AudioRecorder: @unchecked Sendable {
         let rms = sqrt(sum / Float(frameLength))
         return min(1.0, max(0.0, rms * 6.0))
     }
+
+    public struct AudioHardwareProbeResult: Codable, Sendable, Equatable {
+        public let inputDeviceCount: Int
+        public let defaultInputName: String
+        public let sampleRate: Double
+        public let channelCount: Int
+        public let vpioRequested: Bool
+        public let vpioActive: Bool
+        public let callbacksReceived: Int
+        public let peakRMS: Float
+        public let durationMs: Double
+        public let errorMessage: String?
+
+        public init(
+            inputDeviceCount: Int,
+            defaultInputName: String,
+            sampleRate: Double,
+            channelCount: Int,
+            vpioRequested: Bool,
+            vpioActive: Bool,
+            callbacksReceived: Int,
+            peakRMS: Float,
+            durationMs: Double,
+            errorMessage: String? = nil
+        ) {
+            self.inputDeviceCount = inputDeviceCount
+            self.defaultInputName = defaultInputName
+            self.sampleRate = sampleRate
+            self.channelCount = channelCount
+            self.vpioRequested = vpioRequested
+            self.vpioActive = vpioActive
+            self.callbacksReceived = callbacksReceived
+            self.peakRMS = peakRMS
+            self.durationMs = durationMs
+            self.errorMessage = errorMessage
+        }
+    }
+
+    private final class HardwareProbeTapState: @unchecked Sendable {
+        let lock = NSLock()
+        var callbacks = 0
+        var peakRMS: Float = 0
+
+        func record(rms: Float) {
+            lock.withLock {
+                callbacks += 1
+                if rms > peakRMS { peakRMS = rms }
+            }
+        }
+
+        func snapshot() -> (callbacks: Int, peakRMS: Float) {
+            lock.withLock { (callbacks, peakRMS) }
+        }
+    }
+
+    public static func runHardwareSelfCheck(
+        inputDeviceUID: String? = nil,
+        enableHardwareAEC: Bool = true,
+        durationMs: Int = 350
+    ) async -> AudioHardwareProbeResult {
+        let start = ContinuousClock.now
+        func elapsedMs() -> Double {
+            let d = ContinuousClock.now - start
+            return Double(d.components.seconds) * 1000.0 + Double(d.components.attoseconds) / 1e15
+        }
+
+        let devices = AudioDeviceDiscovery.inputDevices()
+        let defaultUID = AudioDeviceDiscovery.defaultInputDeviceUID()
+        let preferredUID = inputDeviceUID ?? defaultUID
+        let defaultName = devices.first(where: { $0.uid == preferredUID })?.name
+            ?? devices.first?.name
+            ?? "None"
+
+        guard !devices.isEmpty else {
+            return AudioHardwareProbeResult(
+                inputDeviceCount: 0,
+                defaultInputName: defaultName,
+                sampleRate: 0,
+                channelCount: 0,
+                vpioRequested: enableHardwareAEC,
+                vpioActive: false,
+                callbacksReceived: 0,
+                peakRMS: 0,
+                durationMs: elapsedMs(),
+                errorMessage: "No audio input devices found."
+            )
+        }
+
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard granted else {
+            return AudioHardwareProbeResult(
+                inputDeviceCount: devices.count,
+                defaultInputName: defaultName,
+                sampleRate: 0,
+                channelCount: 0,
+                vpioRequested: enableHardwareAEC,
+                vpioActive: false,
+                callbacksReceived: 0,
+                peakRMS: 0,
+                durationMs: elapsedMs(),
+                errorMessage: "Microphone permission denied."
+            )
+        }
+
+        let probeEngine = AVAudioEngine()
+        var vpioActive = false
+        if enableHardwareAEC {
+            vpioActive = AudioDeviceDiscovery.configureVoiceProcessing(enabled: true, on: probeEngine)
+        }
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: probeEngine)
+
+        let inputNode = probeEngine.inputNode
+        var format = inputNode.outputFormat(forBus: 0)
+        if vpioActive && (format.sampleRate <= 0 || format.channelCount == 0) {
+            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: probeEngine)
+            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: probeEngine)
+            vpioActive = false
+            format = inputNode.outputFormat(forBus: 0)
+        }
+
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            return AudioHardwareProbeResult(
+                inputDeviceCount: devices.count,
+                defaultInputName: defaultName,
+                sampleRate: format.sampleRate,
+                channelCount: Int(format.channelCount),
+                vpioRequested: enableHardwareAEC,
+                vpioActive: vpioActive,
+                callbacksReceived: 0,
+                peakRMS: 0,
+                durationMs: elapsedMs(),
+                errorMessage: "Invalid audio input format (\(format.sampleRate) Hz, \(format.channelCount) ch)."
+            )
+        }
+
+        let tapState = HardwareProbeTapState()
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+            let rms = Self.computeRMS(buffer: buffer)
+            tapState.record(rms: rms)
+        }
+
+        probeEngine.prepare()
+        do {
+            try probeEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            return AudioHardwareProbeResult(
+                inputDeviceCount: devices.count,
+                defaultInputName: defaultName,
+                sampleRate: format.sampleRate,
+                channelCount: Int(format.channelCount),
+                vpioRequested: enableHardwareAEC,
+                vpioActive: vpioActive,
+                callbacksReceived: 0,
+                peakRMS: 0,
+                durationMs: elapsedMs(),
+                errorMessage: "Failed to start AVAudioEngine: \(error.localizedDescription)"
+            )
+        }
+
+        try? await Task.sleep(for: .milliseconds(max(50, durationMs)))
+        inputNode.removeTap(onBus: 0)
+        probeEngine.stop()
+
+        let snap = tapState.snapshot()
+        return AudioHardwareProbeResult(
+            inputDeviceCount: devices.count,
+            defaultInputName: defaultName,
+            sampleRate: format.sampleRate,
+            channelCount: Int(format.channelCount),
+            vpioRequested: enableHardwareAEC,
+            vpioActive: vpioActive,
+            callbacksReceived: snap.callbacks,
+            peakRMS: snap.peakRMS,
+            durationMs: elapsedMs(),
+            errorMessage: snap.callbacks > 0 ? nil : "Zero audio tap callbacks captured."
+        )
+    }
 }

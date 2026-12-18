@@ -1,22 +1,27 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import Speech
 import ZeusCore
 import ZeusDesktop
+import ZeusVoice
 
 public struct EvalOptions: Sendable, Equatable {
     public var live: Bool
+    public var audioHardware: Bool
     public var provider: ProviderKind?
     public var model: String?
     public var json: Bool
 
     public init(
         live: Bool = false,
+        audioHardware: Bool = false,
         provider: ProviderKind? = nil,
         model: String? = nil,
         json: Bool = false
     ) {
         self.live = live
+        self.audioHardware = audioHardware
         self.provider = provider
         self.model = model
         self.json = json
@@ -30,6 +35,8 @@ public struct EvalOptions: Sendable, Equatable {
             switch arg {
             case "--live":
                 options.live = true
+            case "--audio-hw":
+                options.audioHardware = true
             case "--json":
                 options.json = true
             case "--provider":
@@ -167,13 +174,18 @@ public enum SkydiveEvalHarness {
         cases.append(await runVerifiedAnchorEval(baseConfig: config, tempDir: tempDir))
         cases.append(await runSafetyGuardsEval(baseConfig: config, tempDir: tempDir))
 
+        if options.audioHardware {
+            cases.append(await runAudioHardwareVPIOCaptureEval())
+            cases.append(await runAudioHardwareWhisperE2EEval(tempDir: tempDir))
+        }
+
         if options.live {
             cases.append(await runLiveChartPeakTroughEval(config: config, tempDir: tempDir))
         }
 
         let allPassed = cases.allSatisfy(\.passed)
         let report = EvalReport(
-            live: options.live,
+            live: options.live || options.audioHardware,
             provider: config.provider.rawValue,
             model: config.model,
             passed: allPassed,
@@ -697,6 +709,124 @@ public enum SkydiveEvalHarness {
                 "batch_abort": batchAbortedType ? 1 : 0,
             ]
         )
+    }
+
+    // MARK: - Hardware Audio Evals
+
+    private static func runAudioHardwareVPIOCaptureEval() async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let probe = await AudioRecorder.runHardwareSelfCheck(enableHardwareAEC: true, durationMs: 350)
+        let onDeviceSpeechReady = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition ?? false
+
+        let player = StreamingPCMPlayer()
+        player.enqueue(pcm16Data: Data(repeating: 0, count: 960), sampleRate: 24_000)
+        try? await Task.sleep(for: .milliseconds(40))
+        player.interruptAndFlush()
+        player.stop()
+
+        let passed = probe.inputDeviceCount >= 1
+            && probe.sampleRate > 0
+            && probe.channelCount >= 1
+            && probe.callbacksReceived >= 1
+            && probe.errorMessage == nil
+        let rmsStr = String(format: "%.4f", probe.peakRMS)
+        let errSuffix = probe.errorMessage.map { " err=\($0)" } ?? ""
+        let details = "device=\"\(probe.defaultInputName)\" inputs=\(probe.inputDeviceCount) rate=\(Int(probe.sampleRate))Hz ch=\(probe.channelCount) vpio=\(probe.vpioActive) callbacks=\(probe.callbacksReceived) peak_rms=\(rmsStr) on_device_speech=\(onDeviceSpeechReady)\(errSuffix)"
+        return EvalCaseResult(
+            name: "audio_hw_vpio_capture",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: details,
+            metrics: [
+                "input_devices": Double(probe.inputDeviceCount),
+                "sample_rate": probe.sampleRate,
+                "channels": Double(probe.channelCount),
+                "vpio_active": probe.vpioActive ? 1 : 0,
+                "callbacks": Double(probe.callbacksReceived),
+                "peak_rms": Double(probe.peakRMS),
+                "on_device_speech": onDeviceSpeechReady ? 1 : 0,
+            ]
+        )
+    }
+
+    private static func runAudioHardwareWhisperE2EEval(tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        defer { VoiceTranscriber.shutdownServerSync() }
+
+        guard let wavURL = await synthesize16kHzWAV(phrase: "scroll down", in: tempDir) else {
+            return EvalCaseResult(
+                name: "audio_hw_whisper_e2e",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Failed to synthesize 16kHz WAV via /usr/bin/say + /usr/bin/afconvert"
+            )
+        }
+
+        await VoiceTranscriber.warmupServer()
+        let sttStart = ContinuousClock.now
+        do {
+            let heard = try await VoiceTranscriber.transcribe(audioFileURL: wavURL)
+            let sttMs = sttStart.elapsedMilliseconds
+            let matched = FastCommandRouter.match(goal: heard, interactionMode: .act)
+            let matchedScroll: Bool
+            if case .scroll = matched { matchedScroll = true } else { matchedScroll = false }
+            let passed = matchedScroll && sttMs < 400.0
+            let sttStr = String(format: "%.1f", sttMs)
+            return EvalCaseResult(
+                name: "audio_hw_whisper_e2e",
+                passed: passed,
+                durationMs: start.elapsedMilliseconds,
+                details: "stt=\(sttStr)ms heard=\"\(heard)\" fast_action=\(matched?.summary ?? "none")",
+                metrics: [
+                    "stt_ms": sttMs,
+                    "fast_path_scroll": matchedScroll ? 1 : 0,
+                ]
+            )
+        } catch {
+            return EvalCaseResult(
+                name: "audio_hw_whisper_e2e",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Whisper transcribe error: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private static func synthesize16kHzWAV(phrase: String, in dir: URL) async -> URL? {
+        await Task.detached { () -> URL? in
+            let aiffURL = dir.appendingPathComponent("audio-hw-scroll.aiff")
+            let wavURL = dir.appendingPathComponent("audio-hw-scroll.wav")
+
+            let sayProc = Process()
+            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            sayProc.arguments = ["-o", aiffURL.path, phrase]
+            sayProc.standardOutput = FileHandle.nullDevice
+            sayProc.standardError = FileHandle.nullDevice
+            do {
+                try sayProc.run()
+                sayProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard sayProc.terminationStatus == 0 else { return nil }
+
+            let convProc = Process()
+            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
+            convProc.standardOutput = FileHandle.nullDevice
+            convProc.standardError = FileHandle.nullDevice
+            do {
+                try convProc.run()
+                convProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard convProc.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: wavURL.path) else {
+                return nil
+            }
+            return wavURL
+        }.value
     }
 
     // MARK: - Live Chart Grounding Eval
