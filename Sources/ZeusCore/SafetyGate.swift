@@ -19,9 +19,18 @@ public enum SafetyGate {
         "cmd+w",
         "cmd+shift+w",
         "cmd+opt+esc",
-        "cmd+option+esc",
-        "cmd+shift+delete",
+        "cmd+opt+shift+esc",
         "cmd+shift+backspace",
+        "cmd+opt+shift+backspace",
+        "cmd+ctrl+q",
+        "cmd+shift+q",
+        "cmd+opt+shift+q",
+        "cmd+ctrl+power",
+        "cmd+opt+power",
+        "cmd+ctrl+opt+power",
+        "cmd+ctrl+eject",
+        "cmd+opt+eject",
+        "cmd+ctrl+opt+eject",
     ]
 
     private static let destructiveUILabels: [String] = [
@@ -66,12 +75,23 @@ public enum SafetyGate {
             return .low
 
         case let .hotkey(keys):
-            let normalized = normalizeChord(keys)
-            if destructiveHotkeyChords.contains(normalized) {
-                return .destructive
+            let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            var candidates: [String] = []
+            if !nonModifiers.isEmpty {
+                candidates.append((modifiers + nonModifiers).joined(separator: "+"))
+                for nonMod in nonModifiers {
+                    candidates.append((modifiers + [nonMod]).joined(separator: "+"))
+                }
+            } else if !modifiers.isEmpty {
+                candidates.append(modifiers.joined(separator: "+"))
             }
-            if normalized == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
-                return .destructive
+            for candidate in candidates {
+                if destructiveHotkeyChords.contains(candidate) {
+                    return .destructive
+                }
+                if candidate == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
+                    return .destructive
+                }
             }
             return .low
 
@@ -108,17 +128,12 @@ public enum SafetyGate {
             return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
         }
 
-        if reviewMode == .dryRun {
-            return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
-        }
-
-        let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
-
         switch reviewMode {
         case .dryRun:
             return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
 
         case .always:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive {
                 return .confirm(reason: "Destructive action requires explicit confirmation: \(action.summary)")
             }
@@ -128,6 +143,7 @@ public enum SafetyGate {
             return .allow
 
         case .safe:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             switch risk {
             case .destructive:
                 return .confirm(reason: "Potentially destructive action requires confirmation: \(action.summary)")
@@ -136,6 +152,7 @@ public enum SafetyGate {
             }
 
         case .never:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive && !allowDestructiveInNeverMode {
                 return .confirm(reason: "Destructive safeguard triggered despite Never mode: \(action.summary)")
             }
@@ -158,7 +175,7 @@ public enum SafetyGate {
         return .unchanged
     }
 
-    private static func normalizeChord(_ keys: [String]) -> String {
+    private static func normalizedChordParts(_ keys: [String]) -> (modifiers: [String], nonModifiers: [String]) {
         let modifierOrder = ["cmd", "ctrl", "opt", "shift"]
         let mapped = keys.map { key -> String in
             switch key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -172,8 +189,8 @@ public enum SafetyGate {
             }
         }
         let orderedModifiers = modifierOrder.filter { mapped.contains($0) }
-        let nonModifiers = mapped.filter { !modifierOrder.contains($0) }
-        return (orderedModifiers + nonModifiers).joined(separator: "+")
+        let nonModifiers = mapped.filter { !$0.isEmpty && !modifierOrder.contains($0) }
+        return (orderedModifiers, nonModifiers)
     }
 
     private static func isWindowCloseLabel(_ candidate: String) -> Bool {

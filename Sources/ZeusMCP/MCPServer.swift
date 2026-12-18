@@ -359,8 +359,12 @@ public final class MCPServer: @unchecked Sendable {
                 return textResult(encodePrettyJSON(["items": payload]))
 
             case "zeus_inspect_ui":
+                let config = configStore.load()
                 let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
-                let snap = AccessibilityInspector.captureSnapshot(geometry: geom)
+                let snap = AccessibilityInspector.privacyFilteredSnapshot(
+                    AccessibilityInspector.captureSnapshot(geometry: geom),
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                )
                 let elements = snap.elements.map { el -> [String: Any] in
                     [
                         "element_id": el.elementID,
@@ -482,7 +486,11 @@ public final class MCPServer: @unchecked Sendable {
         let config = configStore.load()
         let isDryRun = dryRunByDefault || ((args["dry_run"] as? Bool) ?? false) || (config.reviewMode == .dryRun)
         let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
-        let axSnap = AccessibilityInspector.captureSnapshot(geometry: geom)
+        let rawAxSnap = AccessibilityInspector.captureSnapshot(geometry: geom)
+        let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
+            rawAxSnap,
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+        )
 
         var resolvedPt: CGPoint?
         var resolvedSecondPt: CGPoint?
@@ -512,13 +520,13 @@ public final class MCPServer: @unchecked Sendable {
         let start = ContinuousClock.now
         let risk = SafetyGate.classifyRisk(
             action: action,
-            context: axSnap.windowContext,
+            context: rawAxSnap.windowContext,
             resolvedTargetLabel: resolvedLabel
         )
         let verdict = SafetyGate.evaluate(
             action: action,
-            context: axSnap.windowContext,
-            interactionMode: .act,
+            context: rawAxSnap.windowContext,
+            interactionMode: config.interactionMode,
             reviewMode: isDryRun ? .dryRun : config.reviewMode,
             resolvedTargetLabel: resolvedLabel,
             allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
@@ -642,8 +650,11 @@ public final class MCPServer: @unchecked Sendable {
     }
 
     private func resolvePointOnly(target: ActionTarget, geometry: DisplayGeometry) async throws -> CGPoint {
-        let axSnap = AccessibilityInspector.captureSnapshot(geometry: geometry)
         let blackoutIDs = configStore.load().privacyBlackoutBundleIDs
+        let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
+            AccessibilityInspector.captureSnapshot(geometry: geometry),
+            blackoutBundleIDs: blackoutIDs
+        )
         let res = try await resolveTarget(target: target, geometry: geometry, axElements: axSnap.elements, blackoutBundleIDs: blackoutIDs)
         return res.point
     }

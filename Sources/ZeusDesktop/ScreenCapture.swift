@@ -446,7 +446,11 @@ public actor LiveScreenStream: ScreenCapturing {
     private let fallbackCapture: @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?) async throws -> CapturedFrame
     private let sampleQueue = DispatchQueue(label: "dev.danslab.zeus.live-stream", qos: .userInteractive)
 
-    private var stream: SCStream?
+    private struct UncheckedStreamBox: @unchecked Sendable {
+        let stream: SCStream
+    }
+
+    private var streamBox: UncheckedStreamBox?
     private var relay: StreamOutputRelay?
     private var lifecycleGeneration: UInt64 = 0
     private var activeConfiguration: Configuration
@@ -487,7 +491,7 @@ public actor LiveScreenStream: ScreenCapturing {
                 lastErrorDescription: nil
             )
         }
-        return relay.snapshotStatus(isRunning: stream != nil)
+        return relay.snapshotStatus(isRunning: streamBox != nil)
     }
 
     public func start(
@@ -527,30 +531,30 @@ public actor LiveScreenStream: ScreenCapturing {
             baseGeometry: target.baseGeometry,
             excludedAppCount: target.excludedBlackoutAppCount
         )
-        let newStream = SCStream(
+        let newStreamBox = UncheckedStreamBox(stream: SCStream(
             filter: target.filter,
             configuration: target.configuration,
             delegate: newRelay
-        )
+        ))
 
         do {
-            try newStream.addStreamOutput(newRelay, type: .screen, sampleHandlerQueue: sampleQueue)
-            try await newStream.startCapture()
+            try newStreamBox.stream.addStreamOutput(newRelay, type: .screen, sampleHandlerQueue: sampleQueue)
+            try await newStreamBox.stream.startCapture()
         } catch {
-            try? newStream.removeStreamOutput(newRelay, type: .screen)
+            try? newStreamBox.stream.removeStreamOutput(newRelay, type: .screen)
             newRelay.clear()
             throw ScreenCaptureError.captureFailed(error.localizedDescription)
         }
 
         guard lifecycleGeneration == startGeneration else {
-            try? newStream.removeStreamOutput(newRelay, type: .screen)
+            try? newStreamBox.stream.removeStreamOutput(newRelay, type: .screen)
             newRelay.clear()
-            try? await newStream.stopCapture()
+            try? await newStreamBox.stream.stopCapture()
             return
         }
 
         self.relay = newRelay
-        self.stream = newStream
+        self.streamBox = newStreamBox
         self.cachedSampleID = nil
         self.cachedMaxDimension = config.maxDimension
         self.cachedFrame = nil
@@ -563,7 +567,7 @@ public actor LiveScreenStream: ScreenCapturing {
     public func latestNormalizedDifference(
         fromEpoch baselineEpoch: UInt64
     ) async -> (delta: Double, changedTileFraction: Double)? {
-        guard stream != nil,
+        guard streamBox != nil,
               let activeRelay = relay,
               activeRelay.lastError() == nil,
               let pair = activeRelay.baselineAndLatestSamples(baselineEpoch: baselineEpoch) else {
@@ -582,7 +586,7 @@ public actor LiveScreenStream: ScreenCapturing {
         let resolvedDim = max(64, min(targetMaxDimension, activeConfiguration.maxDimension))
         let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
 
-        if let activeRelay = relay, stream != nil {
+        if let activeRelay = relay, streamBox != nil {
             if activeRelay.lastError() != nil {
                 await stop()
             } else {
@@ -635,7 +639,7 @@ public actor LiveScreenStream: ScreenCapturing {
         maxDimension: Int,
         blackoutBundleIDs: [String]
     ) async throws -> CapturedFrame {
-        guard stream != nil,
+        guard streamBox != nil,
               let activeRelay = relay,
               activeRelay.lastError() == nil,
               maxDimension <= activeConfiguration.maxDimension,
@@ -720,19 +724,19 @@ public actor LiveScreenStream: ScreenCapturing {
 
     public func stop() async {
         lifecycleGeneration &+= 1
-        let activeStream = stream
+        let activeStreamBox = streamBox
         let activeRelay = relay
-        stream = nil
+        streamBox = nil
         relay = nil
         cachedSampleID = nil
         cachedFrame = nil
 
-        if let activeStream {
+        if let activeStreamBox {
             if let activeRelay {
-                try? activeStream.removeStreamOutput(activeRelay, type: .screen)
+                try? activeStreamBox.stream.removeStreamOutput(activeRelay, type: .screen)
                 activeRelay.clear()
             }
-            try? await activeStream.stopCapture()
+            try? await activeStreamBox.stream.stopCapture()
         } else {
             activeRelay?.clear()
         }
@@ -742,7 +746,7 @@ public actor LiveScreenStream: ScreenCapturing {
         maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
-        if stream != nil,
+        if streamBox != nil,
            maxDimension <= activeConfiguration.maxDimension,
            Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) {
             return try await latestFrame(targetMaxDimension: maxDimension)
@@ -757,7 +761,7 @@ public actor LiveScreenStream: ScreenCapturing {
 }
 
 private enum ScreenCaptureTargetBuilder {
-    struct PreparedTarget {
+    struct PreparedTarget: @unchecked Sendable {
         let filter: SCContentFilter
         let configuration: SCStreamConfiguration
         let baseGeometry: DisplayGeometry

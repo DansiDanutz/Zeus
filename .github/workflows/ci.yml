@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-test-eval:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enforce banned SwiftUI macro guard
+        run: |
+          if grep -rnE '@State\b|@Entry\b|@Previewable\b' Sources/ZeusApp/ Sources/ZeusUI/; then
+            echo "Forbidden SwiftUI macro found in Sources/ZeusApp/ or Sources/ZeusUI/" >&2
+            exit 1
+          fi
+
+      - name: Check version synchronization
+        run: ./scripts/check-version.sh
+
+      - name: Check for hardcoded personal volume paths
+        run: |
+          if git grep -n "/Volumes/XS""1000"; then
+            echo "Hardcoded external volume path found in repository" >&2
+            exit 1
+          fi
+
+      - name: Check script syntax and signing policy guard
+        run: |
+          zsh -n scripts/build-app.sh
+          bash -n scripts/check-version.sh
+          python3 -m py_compile scripts/zeus_tts_worker.py
+          grep -q 'Refusing silent ad-hoc signing' scripts/build-app.sh
+          ! ./scripts/build-app.sh --notarize --allow-adhoc 2>/dev/null
+
+      - name: Swift build
+        run: swift build
+
+      - name: Run Swift Testing suite
+        run: swift test --enable-swift-testing --disable-xctest
+
+      - name: Run offline Skydive eval harness
+        run: swift run zeus eval
+
+      - name: Run offline Act & Guide demos
+        run: |
+          swift run zeus demo
+          swift run zeus demo --mode guide
+
+      - name: Run offline speed benchmark gate
+        run: swift run zeus bench --trials 3

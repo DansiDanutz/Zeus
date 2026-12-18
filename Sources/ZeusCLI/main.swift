@@ -52,9 +52,41 @@ struct ZeusCLI {
 
     // MARK: - Subcommands
 
-    private static let defaultInstalledBundlePath = "/Volumes/XS1000/Applications/Zeus.app"
-    private static let defaultInstalledGUIBinary = "\(defaultInstalledBundlePath)/Contents/MacOS/Zeus"
-    private static let defaultInstalledCLIBinary = "\(defaultInstalledBundlePath)/Contents/Helpers/zeus"
+    private static func resolveInstalledBundlePath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let fm = FileManager.default
+        if let configured = environment["ZEUS_APP_BUNDLE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !configured.isEmpty {
+            return configured
+        }
+        if let arg0 = CommandLine.arguments.first {
+            let exeURL = URL(fileURLWithPath: arg0).resolvingSymlinksInPath()
+            if exeURL.path.contains(".app/Contents/") {
+                let candidateApp = exeURL
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                if candidateApp.pathExtension == "app" && fm.fileExists(atPath: candidateApp.path) {
+                    return candidateApp.path
+                }
+            }
+        }
+        let homeApp = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Zeus.app").path
+        let candidates = [homeApp, "/Applications/Zeus.app"]
+        for candidate in candidates where fm.fileExists(atPath: candidate) {
+            return candidate
+        }
+        return homeApp
+    }
+
+    private static var defaultInstalledGUIBinary: String {
+        "\(resolveInstalledBundlePath())/Contents/MacOS/Zeus"
+    }
+
+    private static var defaultInstalledCLIBinary: String {
+        "\(resolveInstalledBundlePath())/Contents/Helpers/zeus"
+    }
 
     private static func runDoctor(args: [String]) async {
         let jsonOutput = args.contains("--json")
@@ -104,6 +136,7 @@ struct ZeusCLI {
             problems.append("Local Ollama is not reachable at http://127.0.0.1:11434.")
         }
         var bundleProblems: [String] = []
+        let installedBundlePath = resolveInstalledBundlePath()
         if checkBundle {
             bundleProblems = checkInstalledBundleProblems()
             problems.append(contentsOf: bundleProblems)
@@ -172,7 +205,7 @@ struct ZeusCLI {
         print("  Local Whisper:     \(whisper.cliPath ?? "not found") (\(whisper.modelPaths.count) models, Apple Speech: \(whisper.appleSpeechAvailable))")
         if checkBundle {
             let bundleStatus = bundleProblems.isEmpty
-                ? "ok (\(defaultInstalledBundlePath))"
+                ? "ok (\(installedBundlePath))"
                 : "issues (\(bundleProblems.count))"
             print("  App Bundle:        \(bundleStatus)")
         }

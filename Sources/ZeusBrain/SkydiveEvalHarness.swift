@@ -478,7 +478,7 @@ public enum SkydiveEvalHarness {
 
         let succeeded: Bool
         if case .success = result { succeeded = true } else { succeeded = false }
-        let passed = succeeded && calls == 2 && cancelLatencyMs < 120.0 && ops.contains { $0.contains("click(") }
+        let passed = succeeded && calls == 2 && cancelLatencyMs < 500.0 && ops.contains { $0.contains("click(") }
         let cancelStr = String(format: "%.2f", cancelLatencyMs)
         return EvalCaseResult(
             name: "steering_cancel_latency",

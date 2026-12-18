@@ -3,6 +3,7 @@ import SwiftUI
 import ZeusBrain
 import ZeusCore
 import ZeusDesktop
+import ZeusUI
 import ZeusVoice
 
 @main
@@ -198,6 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         takeoverGuard.onHumanTakeover = { [weak self] in
             self?.controller.handleHumanTakeover()
+        }
+        takeoverGuard.onPermissionDegraded = { [weak self] reason in
+            self?.controller.handleTakeoverGuardDegraded(reason)
         }
         controller.onAgentActiveChanged = { [weak self] active in
             self?.takeoverGuard.setAgentActive(active)

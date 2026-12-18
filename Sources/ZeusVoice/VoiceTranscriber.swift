@@ -138,13 +138,23 @@ public enum VoiceTranscriber {
         return nil
     }
 
-    public static func locateWhisperModels() -> [String] {
+    public static func locateWhisperModels(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let directories = [
+        var directories: [String] = []
+        if let customDir = environment["ZEUS_WHISPER_MODELS_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customDir.isEmpty {
+            directories.append(customDir)
+        }
+        directories.append(contentsOf: [
             "\(home)/.local/share/whisper-models",
-            "/Volumes/XS1000/Models/whisper-cpp",
+            "\(home)/.cache/whisper",
             "/opt/homebrew/share/whisper-cpp",
-        ]
+        ])
+        if let volumes = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") {
+            for volume in volumes.sorted() {
+                directories.append("/Volumes/\(volume)/Models/whisper-cpp")
+            }
+        }
         var found: [String] = []
         let preferredNames = [
             "ggml-large-v3-turbo-q5_0.bin",

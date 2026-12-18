@@ -8,26 +8,57 @@ import ZeusCore
 /// The two Zeus shortcuts (⌃Space voice, ⌥Space command bar) are control input, not a takeover.
 @MainActor
 public final class TakeoverGuard {
+    public enum MonitoringMode: String, Sendable, Equatable {
+        case stopped
+        case eventTap
+        case fallbackGlobalMonitor
+    }
+
+    private final class TapBox: @unchecked Sendable {
+        let lock = NSLock()
+        weak var target: TakeoverGuard?
+        var tap: CFMachPort?
+        var isInvalidated: Bool = false
+
+        init(target: TakeoverGuard) {
+            self.target = target
+        }
+    }
+
+    private final class LifetimeResources: @unchecked Sendable {
+        let lock = NSLock()
+        var eventTap: CFMachPort?
+        var runLoopSource: CFRunLoopSource?
+        var tapBox: TapBox?
+        var tapBoxOpaque: UnsafeMutableRawPointer?
+        var globalKeyMonitor: Any?
+        var globalMouseMonitor: Any?
+    }
+
     public var onEmergencyStop: (() -> Void)?
     public var onHumanTakeover: (() -> Void)?
+    public var onPermissionDegraded: ((String) -> Void)?
 
     public private(set) var isAgentActive: Bool = false
+    public private(set) var monitoringMode: MonitoringMode = .stopped
 
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
-    private var globalKeyMonitor: Any?
-    private var globalMouseMonitor: Any?
+    private let resources = LifetimeResources()
     private var lastEscTimestamp: Date?
     private var lastPhysicalMoveOrigin: CGPoint?
 
     public init() {}
+
+    deinit {
+        Self.tearDown(resources: resources)
+    }
 
     public func setAgentActive(_ active: Bool) {
         isAgentActive = active
         lastPhysicalMoveOrigin = nil
     }
 
-    public func start() {
+    @discardableResult
+    public func start() -> MonitoringMode {
         stop()
 
         let mask =
@@ -37,7 +68,8 @@ public final class TakeoverGuard {
             (1 << CGEventType.mouseMoved.rawValue) |
             (1 << CGEventType.leftMouseDragged.rawValue)
 
-        let unmanagedSelf = Unmanaged.passUnretained(self).toOpaque()
+        let box = TapBox(target: self)
+        let unmanagedBox = Unmanaged.passRetained(box).toOpaque()
         if let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
@@ -45,64 +77,173 @@ public final class TakeoverGuard {
             eventsOfInterest: CGEventMask(mask),
             callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
                 guard let refcon else { return Unmanaged.passUnretained(event) }
+                let boxRef = Unmanaged<TapBox>.fromOpaque(refcon).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    let tapToReenable: CFMachPort? = boxRef.lock.withLock {
+                        boxRef.isInvalidated ? nil : boxRef.tap
+                    }
+                    if let tapToReenable {
+                        CGEvent.tapEnable(tap: tapToReenable, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+
                 let userData = event.getIntegerValueField(.eventSourceUserData)
                 if userData == zeusEventMagic {
+                    return Unmanaged.passUnretained(event)
+                }
+
+                let weakTarget: TakeoverGuard? = boxRef.lock.withLock {
+                    boxRef.isInvalidated ? nil : boxRef.target
+                }
+                guard let target = weakTarget else {
                     return Unmanaged.passUnretained(event)
                 }
 
                 let keyCode = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : -1
                 let location = event.location
                 let flags = type == .keyDown ? event.flags : []
-                let guardObj = Unmanaged<TakeoverGuard>.fromOpaque(refcon).takeUnretainedValue()
-                Task { @MainActor in
-                    guardObj.handlePhysicalEvent(type: type, keyCode: keyCode, location: location, flags: flags)
+                Task { @MainActor [weak target] in
+                    target?.handlePhysicalEvent(type: type, keyCode: keyCode, location: location, flags: flags)
                 }
                 return Unmanaged.passUnretained(event)
             },
-            userInfo: unmanagedSelf
+            userInfo: unmanagedBox
         ) {
-            eventTap = tap
+            box.lock.withLock {
+                box.tap = tap
+            }
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            runLoopSource = source
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            resources.lock.withLock {
+                resources.eventTap = tap
+                resources.runLoopSource = source
+                resources.tapBox = box
+                resources.tapBoxOpaque = unmanagedBox
+            }
+            if let source {
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            }
             CGEvent.tapEnable(tap: tap, enable: true)
-            return
+            monitoringMode = .eventTap
+            return .eventTap
         }
 
-        // Fallback if Accessibility tap cannot be created yet.
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            Task { @MainActor in
-                var flags: CGEventFlags = []
-                if event.modifierFlags.contains(.control) { flags.insert(.maskControl) }
-                if event.modifierFlags.contains(.option) { flags.insert(.maskAlternate) }
-                if event.modifierFlags.contains(.command) { flags.insert(.maskCommand) }
-                if event.modifierFlags.contains(.shift) { flags.insert(.maskShift) }
-                self?.handlePhysicalEvent(type: .keyDown, keyCode: Int64(event.keyCode), location: .zero, flags: flags)
+        // Release the unused box because CGEvent.tapCreate failed.
+        Unmanaged<TapBox>.fromOpaque(unmanagedBox).release()
+
+        // Fallback if Accessibility / Input Monitoring tap cannot be created yet.
+        let keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let cgEvent = event.cgEvent,
+               cgEvent.getIntegerValueField(.eventSourceUserData) == zeusEventMagic {
+                return
+            }
+            var flags: CGEventFlags = []
+            if event.modifierFlags.contains(.control) { flags.insert(.maskControl) }
+            if event.modifierFlags.contains(.option) { flags.insert(.maskAlternate) }
+            if event.modifierFlags.contains(.command) { flags.insert(.maskCommand) }
+            if event.modifierFlags.contains(.shift) { flags.insert(.maskShift) }
+            let code = Int64(event.keyCode)
+            Task { @MainActor [weak self] in
+                self?.handlePhysicalEvent(type: .keyDown, keyCode: code, location: .zero, flags: flags)
             }
         }
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            Task { @MainActor in
-                self?.handlePhysicalEvent(type: .leftMouseDown, keyCode: -1, location: event.locationInWindow, flags: [])
+        let mouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged]
+        ) { [weak self] event in
+            if let cgEvent = event.cgEvent,
+               cgEvent.getIntegerValueField(.eventSourceUserData) == zeusEventMagic {
+                return
+            }
+            let cgType: CGEventType
+            switch event.type {
+            case .mouseMoved: cgType = .mouseMoved
+            case .leftMouseDragged: cgType = .leftMouseDragged
+            case .rightMouseDown: cgType = .rightMouseDown
+            default: cgType = .leftMouseDown
+            }
+            let loc = NSEvent.mouseLocation
+            Task { @MainActor [weak self] in
+                self?.handlePhysicalEvent(type: cgType, keyCode: -1, location: loc, flags: [])
+            }
+        }
+        resources.lock.withLock {
+            resources.globalKeyMonitor = keyMonitor
+            resources.globalMouseMonitor = mouseMonitor
+        }
+        monitoringMode = .fallbackGlobalMonitor
+        onPermissionDegraded?(
+            "Accessibility / Input Monitoring permission required for full CGEventTap takeover protection; using fallback global monitor."
+        )
+        return .fallbackGlobalMonitor
+    }
+
+    public func stop() {
+        Self.tearDown(resources: resources)
+        monitoringMode = .stopped
+    }
+
+    private struct MainCleanupPayload: @unchecked Sendable {
+        let tap: CFMachPort?
+        let source: CFRunLoopSource?
+        let box: TapBox?
+        let opaque: UnsafeMutableRawPointer?
+        let km: Any?
+        let mm: Any?
+
+        func releaseAllOnMainThread() {
+            if let source {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            }
+            if let opaque {
+                Unmanaged<TapBox>.fromOpaque(opaque).release()
+            }
+            if let km {
+                NSEvent.removeMonitor(km)
+            }
+            if let mm {
+                NSEvent.removeMonitor(mm)
             }
         }
     }
 
-    public func stop() {
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            runLoopSource = nil
+    private nonisolated static func tearDown(resources: LifetimeResources) {
+        let payload: MainCleanupPayload = resources.lock.withLock {
+            let captured = MainCleanupPayload(
+                tap: resources.eventTap,
+                source: resources.runLoopSource,
+                box: resources.tapBox,
+                opaque: resources.tapBoxOpaque,
+                km: resources.globalKeyMonitor,
+                mm: resources.globalMouseMonitor
+            )
+            resources.eventTap = nil
+            resources.runLoopSource = nil
+            resources.tapBox = nil
+            resources.tapBoxOpaque = nil
+            resources.globalKeyMonitor = nil
+            resources.globalMouseMonitor = nil
+            return captured
         }
-        if let tap = eventTap {
+
+        if let box = payload.box {
+            box.lock.withLock {
+                box.isInvalidated = true
+                box.target = nil
+                box.tap = nil
+            }
+        }
+        if let tap = payload.tap {
             CFMachPortInvalidate(tap)
-            eventTap = nil
         }
-        if let km = globalKeyMonitor {
-            NSEvent.removeMonitor(km)
-            globalKeyMonitor = nil
-        }
-        if let mm = globalMouseMonitor {
-            NSEvent.removeMonitor(mm)
-            globalMouseMonitor = nil
+
+        if Thread.isMainThread {
+            payload.releaseAllOnMainThread()
+        } else {
+            // Defer RunLoop source removal and retained box release to main queue so
+            // any in-flight tap callback on the main RunLoop finishes before release.
+            DispatchQueue.main.async {
+                payload.releaseAllOnMainThread()
+            }
         }
     }
 

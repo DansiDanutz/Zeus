@@ -1,6 +1,6 @@
 # Zeus Speed Scoreboard (Skydive Architecture Benchmark Log)
 
-Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, Apple Silicon) using `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10` with `DryRunInputDriver` and isolated temp audit/session storage against live `deepseek/deepseek-flash`.
+Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, Apple Silicon) using `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10` with `DryRunInputDriver` and isolated temp audit/session storage against live `deepseek/deepseek-flash`.
 
 ---
 
@@ -26,7 +26,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 ## Phase P0 — Unmodified Stateless v2 Baseline
 
 - **Base Commit**: `4a13123` + P0 `LatencyTrace` instrumentation (`2026-12-18`)
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10 --grid`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10 --grid`
 - **Model / Capture**: `deepseek/deepseek-flash`, `streamCmds=true`, `grid=true`, `LiveScreenStream (1920px)`
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.05 ms` (`0.0000 ms/resolve`)
@@ -57,7 +57,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P1 — Compact Fast Actor + Warm HTTP/2 + Non-UI Bugfix Ports
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
 - **Model / Capture**: `deepseek/deepseek-flash`, `streamCmds=true`, `grid=false`, `LiveScreenStream (1280px q=0.72)`, `detail="auto"`, `max_tokens=512`, `WarmHTTPTransport`
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
@@ -88,7 +88,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P2 — Append-Only Multimodal History for DeepSeek KV-Cache Reuse
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
 - **Model / Config**: `deepseek/deepseek-flash`, `AppendOnlyTurn` (max `3` prior + `1` current = `4` hot images), byte-identical system + prior messages, single-encode JPEG reuse
 - **Live Cold Turn**:
   - `capture=4.6ms | reqBuild=0.1ms | ttft=878ms | first_action=1057ms | safety=0.2ms | dispatch=0.0ms | settle=53.2ms | total=1148.8ms`
@@ -110,7 +110,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P3 — Local Event Clock, 20 fps Raw Ring & Lazy JPEG Encoding
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
 - **Model / Config**: `deepseek/deepseek-flash`, `LiveScreenStream (ring=16, 20fps RawFrameSample)`, Accelerate/vDSP `160x100` luma diff, reactive continuation waiters, `FrameSettleEvaluator`, lazy JPEG (`q=0.72`)
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
@@ -141,7 +141,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P4 — Speculative Partial-Transcript Pre-Fetch & Parallel PTT Capture
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
 - **Architecture**: `StablePartialClauseDetector` (2 consecutive partials `≥ 3` words / `≥ 12` chars, zero trailing hesitation/negation), `SpeculativeTranscriptGuard.isFinalCompatible`, `AgentSession.prepareSpeculativePlan` (structurally isolated from `DesktopInputDriver`), frame-epoch + `2500ms` TTL validation, and parallel `async let` capture underneath `VoiceTranscriber.transcribe`.
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.04 ms`
@@ -174,7 +174,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P5 — Warm Resident Whisper Server, 960px Fast Actor, Unchanged Delta Turns, OCR Fast-Path & Smooth Skydive Drawing
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10`
 - **Model / Config**: `deepseek/deepseek-flash`, warm loopback `whisper-server` (`ggml-large-v3-turbo-q5_0.bin`, `-t 6 -l en -bs 1 -bo 1 -ac 512`), `960px q=0.65` lazy non-grid Fast Actor (`1280px` preserved for grid/chart/drawing), bounded AX (`25` elements / `240` visits / `20 ms`), unchanged-screen delta turns (`omitImageBecauseUnchanged`), local exact `VisionOCREngine` fast-path (`fast-path-ocr`), and smooth `draw_path`/`draw_circle`/`draw_arc`/`stroke` input actions.
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
@@ -211,7 +211,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P6 — Semantic Targeting, Zero-Key CLI Runners, Bidirectional WebSockets & Rich Overlays
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 5` (`5/5` warm trials; note P0–P5 used `--trials 10`)
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 5` (`5/5` warm trials; note P0–P5 used `--trials 10`)
 - **Model / Architecture**: `deepseek/deepseek-flash`, `SemanticTargetResolver` (AX + OCR ordinal/role scoring), `ChatGPTCodexCLIClient` + `ClaudeCodeCLIClient` read-only CLI runners, `LiveMultimodalCoordinator` (Gemini Live `BidiGenerateContent` & OpenAI Realtime WebSocket duplex audio + 1 fps frames), `DexterMotorClient` (`/ws` v106), `AudioDeviceDiscovery` CoreAudio mic routing, and full Freefall/Skydive overlay suite (`ellipse`, `label`, `text`, `pen`, `marker`, `@id`, `keep`, `erase`).
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.05 ms` (`0.0000 ms/resolve`)
@@ -250,7 +250,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P7 — Hardware VPIO AEC, HUD Ghost Passthrough, Mid-Batch Guard, Pointer Speed & Safety Hardening
 
-- **Command**: `/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 5` (`5/5` warm trials)
+- **Command**: `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 5` (`5/5` warm trials)
 - **Model / Architecture**: `deepseek/deepseek-flash`, Apple `AVAudioInputNode` VPIO hardware AEC (`enableHardwareAEC=true` with format-loop rollback), HUD Ghost Auto-Passthrough (`ignoresMouseEvents` + fade during overlapped Act targets), 4×4 `FrameLumaFingerprint` mid-batch screen mutation guard (`>= 6/16` tiles + `delta >= 0.08`), configurable `MouseSpeed` glide (`.instant` / `.fast` / `.natural`), `AXCloseButton` hit-test confirmation (localdive `#148`), 3-turn all-refused stop (Freefall `#1226`), and `StreamingPCMPlayer` for Live Socket audio + barge-in flush.
 - **Local Micro-Benchmarks**:
   - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
@@ -286,7 +286,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 
 ## Phase P8 — In-Flight Cancellation, Tri-Regime Voice Endpointing, 0-VLM AX/Anchor Routing, 4-Edge Grid Calibration & `zeus eval` Harness
 
-Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials + cross-provider `zeus eval --live` chart peak/trough grounding):
+Measured from signed release `~/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials + cross-provider `zeus eval --live` chart peak/trough grounding):
 
 - **Model / Architecture**: True in-flight HTTP/CLI task/stream cancellation on `steer`/`pause`/`setInteractionMode`/`emergencyStop` (`AgentSession`), tri-regime VAD (`520 / 720 / 1200 ms`) & `LiveSpeechEndpointTracker.skydiveFast()` (`0.42s / 0.65s / 1.35s`), 0-VLM `SemanticTargetResolver.rankAX` & verified `SelfLearningStore` anchor fast-paths, 4-edge numeric calibration grid (`100..900` rulers on all 4 edges + `(200..800)` crosshairs), multi-display screen parameter sync (`OverlayWindowController`), `CodexCLIClient` internal `cua_repl`/MCP tool lockdown + JSON fallback, and `SkydiveEvalHarness` (`zeus eval [--live]`).
 - **Local Micro-Benchmarks**:
@@ -328,7 +328,7 @@ Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 
 
 ## Phase P9 — Codex Config Isolation, Chart Wick-Tip Precision, LiveSpeech VPIO/Reset Fixes, Notch Safe-Area & Real Hardware Audio Eval
 
-Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials, `--audio-hw` real hardware checks, and cross-provider `zeus eval --live` chart peak/trough grounding):
+Measured from signed release `~/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials, `--audio-hw` real hardware checks, and cross-provider `zeus eval --live` chart peak/trough grounding):
 
 - **Model / Architecture**: `deepseek/deepseek-flash`, Codex CLI `--ignore-user-config --ignore-rules -c approval_policy="never"`, candlestick extreme wick-tip & `0..1000` 4-edge ruler guidance in `PlannerPrompt.streamingSystemPrompt` (`< 1500` chars), `LiveSpeechRecognizer` `.skydiveFast()` reset fix (`stop()`/`tick()`) + VPIO AEC & UID config, 0 ms partial `"stop"` kill switch + cross-provider speculative pre-fetch in `AppController`, DeskDive-inspired MacBook notch `safeVisibleFrame` guard (`OverlayWindowController`), `zeus mcp --print-config`, and `AudioRecorder.runHardwareSelfCheck` (`zeus eval --audio-hw`).
 - **Local Micro-Benchmarks**:
@@ -373,7 +373,7 @@ Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 
 
 ## Phase P10 — Whisper Metal Priming, Stateful OpenAI `/v1/responses`, Apple Silicon ROI Grounder & Conditional Visual Action Verifier
 
-Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials, `--audio-hw`, `--local-grounder`, and cross-provider `zeus eval --live` chart peak/trough grounding):
+Measured from signed release `~/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials, `--audio-hw`, `--local-grounder`, and cross-provider `zeus eval --live` chart peak/trough grounding):
 
 - **Model / Architecture**: `deepseek/deepseek-flash`, `VoiceTranscriber.makeSilentWarmupWAV` Metal/CoreML first-utterance priming inside `WhisperServerPool.primeIfNeeded()`, stateful `OpenAIResponsesClient` (`/v1/responses` with `previous_response_id` chaining + steering/goal reset), Apple Silicon `LocalROIGrounder` (`qwen3-vl:8b-instruct` local Ollama fallback on unresolved `.query` targets), and conditional `VisualActionVerifier` (`os_then_vlm`, 0 ms Tier-1 + local vision escalation only on `.uncertain`).
 - **Local Micro-Benchmarks**:
@@ -421,7 +421,7 @@ Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 
 
 ## Phase P11 — Ollama Cold-Start Guard & Warmup, Live Verifier + `/v1/responses` Evals & In-App Voice E2E Self-Test
 
-Measured against signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, **198 tests in 30 suites**, `0.672s`, zero `@State`/`@Entry`/`@Previewable` macros):
+Measured against signed release `~/Applications/Zeus.app` (`v2.0.0`, **198 tests in 30 suites**, `0.672s`, zero `@State`/`@Entry`/`@Previewable` macros):
 
 - **Hardening Closed**:
   - `LocalROIGrounder.isModelWarm` (`/api/ps` check with `:latest` normalization), `LocalROIGrounder.warmup` (`/api/generate`, `keep_alive: "10m"`), and `skipIfCold: true` non-blocking background warmup in `AgentSession` + `VisualActionVerifier.makeLocalOllamaEscalator` + `AppController.prewarmLocalGrounderIfEnabled()`.
@@ -440,6 +440,6 @@ Measured against signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0
   - `Zeus --voice-e2e-test`: **`"ok" : true`**, `"speechBackendUsed" : "whisper-server-primed"`, `"appleSpeechAuthorized" : false` (`"appleSpeechStatus" : "notDetermined"`), `"whisperModeMs" : 122.5` (`"Switch to Guide Mode"`), `"whisperCmdMs" : 122.5` (`"Preview the target area"`), `"partialCheckOK" : true`, `"modeSwitchOK" : true`, `"sessionCompletedOK" : true`, `"visualOutputOK" : true`, `"annotationsCount" : 1`, `"conversationTurns" : 2`, `"stepLogsCount" : 6`.
 - **Apple Notarization & Gatekeeper Release Verification (`./scripts/build-app.sh --notarize`)**:
   - Submission `10729467-6a8a-4193-b83f-5fb64bf195ea`: **`Accepted`**.
-  - `xcrun stapler validate` (`build/Zeus.app`, `/Volumes/XS1000/Applications/Zeus.app`, and unzipped `Zeus-2.0.0-macos-arm64.zip`): `The validate action worked!`.
+  - `xcrun stapler validate` (`build/Zeus.app`, `~/Applications/Zeus.app`, and unzipped `Zeus-2.0.0-macos-arm64.zip`): `The validate action worked!`.
   - `spctl -a -vvv -t exec`: `accepted` (`source=Notarized Developer ID`, `origin=Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
   - Release `v2.0.0` `Zeus-2.0.0-macos-arm64.zip` SHA-256: `0b16b99777cc08a7b7ccdc83ec64deb7c2aca98b3a2a7dfd68243c7f2a55e5d2`.

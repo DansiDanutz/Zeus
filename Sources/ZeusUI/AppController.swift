@@ -1585,6 +1585,13 @@ public final class AppController: ObservableObject {
         }
     }
 
+    public func handleTakeoverGuardDegraded(_ reason: String) {
+        appendLog("Warning: \(reason)")
+        if !isRunning && !isLiveVoiceMode {
+            statusLabel = "Permission Needed"
+        }
+    }
+
     public func clearAnnotations() {
         for task in annotationExpirationTasks.values {
             task.cancel()

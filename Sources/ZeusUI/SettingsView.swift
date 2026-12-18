@@ -612,7 +612,7 @@ public struct SettingsView: View {
             }
 
             settingsCard(title: "Custom Voice Cloning Reference (Optional)", subtitle: "Supply a short 5–15s reference WAV and its exact transcript for local Fish S2 / Chatterbox cloning.") {
-                TextField("Reference WAV path (e.g. /Volumes/XS1000/Voices/ref.wav)", text: $controller.config.voiceCustomReferenceAudioPath)
+                TextField("Reference WAV path (e.g. ~/Voices/ref.wav)", text: $controller.config.voiceCustomReferenceAudioPath)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { controller.saveConfig() }
                     .onChange(of: controller.config.voiceCustomReferenceAudioPath) { _, _ in controller.saveConfig() }

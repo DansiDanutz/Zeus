@@ -134,11 +134,11 @@ public actor AuditLogger {
                 timestampISO8601: ISO8601DateFormatter().string(from: Date()),
                 sessionID: sessionID,
                 step: step,
-                action: action,
+                action: Self.redactSecrets(action),
                 risk: risk.rawValue,
                 verdict: verdict,
                 durationMs: durationMs,
-                note: note
+                note: Self.redactSecrets(note)
             )
             var data = try JSONEncoder().encode(entry)
             data.append(0x0A)
@@ -154,6 +154,24 @@ public actor AuditLogger {
         } catch {
             // Audit logging must never crash desktop execution.
         }
+    }
+
+    public static func redactSecrets(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        let patterns: [(String, String)] = [
+            (#"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#, "Bearer [REDACTED]"),
+            (#"\bsk-(?:ant|proj|or-v1)?-?[A-Za-z0-9_\-]{12,}\b"#, "[REDACTED_KEY]"),
+            (#"\bAIza[0-9A-Za-z\-_]{20,}\b"#, "[REDACTED_KEY]"),
+            (#"\b(?:gsk|ghp|gho|xai)_[A-Za-z0-9_\-]{12,}\b"#, "[REDACTED_KEY]"),
+        ]
+        var result = text
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: replacement)
+            }
+        }
+        return result
     }
 
     public func recentEntries(limit: Int = 50) -> [AuditEntry] {

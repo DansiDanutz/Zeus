@@ -463,6 +463,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             case "fn":
                 flags.insert(.maskSecondaryFn)
             default:
+                guard primaryKey == nil else {
+                    throw InputExecutionError.invalidHotkey(keys.joined(separator: "+"))
+                }
                 guard let code = Self.keyCodeMap[normalized] else {
                     throw InputExecutionError.invalidHotkey(token)
                 }
@@ -554,7 +557,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
     }
 
-    public static func locateApplicationURL(named name: String) -> URL? {
+    public static func locateApplicationURL(
+        named name: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.contains("/"),
@@ -564,13 +570,20 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return nil
         }
         let appFilename = trimmed.lowercased().hasSuffix(".app") ? trimmed : "\(trimmed).app"
-        let searchRoots = [
+        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        var searchRoots = [
             "/Applications",
             "/System/Applications",
             "/System/Applications/Utilities",
-            "/Volumes/XS1000/Applications",
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+            homeApps,
         ]
+        if let extraDirs = environment["ZEUS_EXTRA_APP_DIRS"] {
+            for rawDir in extraDirs.split(separator: ":").map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }) where !rawDir.isEmpty {
+                if !searchRoots.contains(rawDir) {
+                    searchRoots.append(rawDir)
+                }
+            }
+        }
         for root in searchRoots {
             let candidate = URL(fileURLWithPath: root).appendingPathComponent(appFilename)
             if FileManager.default.fileExists(atPath: candidate.path) {

@@ -14,7 +14,7 @@ import sys
 REAL_STDOUT = sys.stdout
 sys.stdout = sys.stderr
 
-os.environ.setdefault("HF_HOME", "/Volumes/XS1000/Cache/huggingface")
+os.environ.setdefault("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import gc
@@ -39,9 +39,12 @@ from mlx_audio.tts.utils import load_model
 from mlx_audio.utils import load_audio
 
 DEFAULT_VOICES_DIR = Path(
-    os.environ.get("ZEUS_VOICES_DIR", "/Volumes/XS1000/Models/zeus-voice/voices")
+    os.environ.get(
+        "ZEUS_VOICES_DIR",
+        os.path.expanduser("~/Library/Application Support/Zeus/voices"),
+    )
 )
-HUB_DIR = Path(os.environ.get("HF_HOME", "/Volumes/XS1000/Cache/huggingface")) / "hub"
+HUB_DIR = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))) / "hub"
 
 _loaded_model_id: Optional[str] = None
 _loaded_model: Any = None
@@ -86,13 +89,19 @@ def unload_current_model() -> None:
                 pass
 
 
-def ensure_model(model_id: str) -> Any:
+def ensure_model(model_id: str, snapshot_path: Optional[str] = None) -> Any:
     global _loaded_model_id, _loaded_model
     if _loaded_model is not None and _loaded_model_id == model_id:
         return _loaded_model
 
     unload_current_model()
-    target = resolve_local_snapshot(model_id) or model_id
+    target: Any = None
+    if snapshot_path:
+        explicit = Path(snapshot_path).expanduser()
+        if explicit.is_dir() and (explicit / "config.json").is_file():
+            target = explicit
+    if target is None:
+        target = resolve_local_snapshot(model_id) or model_id
     t0 = time.perf_counter()
     model = load_model(target)
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -111,8 +120,9 @@ def resolve_reference_prompt(
     chosen_audio: Optional[Path] = None
     chosen_text = ref_text.strip()
 
-    if ref_audio_path and Path(ref_audio_path).is_file():
-        chosen_audio = Path(ref_audio_path)
+    expanded_ref = Path(ref_audio_path).expanduser() if ref_audio_path else None
+    if expanded_ref is not None and expanded_ref.is_file():
+        chosen_audio = expanded_ref
     else:
         candidates = []
         if voice:
@@ -172,6 +182,7 @@ def handle_synthesize(req: dict[str, Any]) -> None:
     speed = float(req.get("speed") or 1.05)
     ref_audio_path = str(req.get("ref_audio") or "").strip()
     ref_text = str(req.get("ref_text") or "").strip()
+    snapshot_path = str(req.get("snapshot_path") or "").strip() or None
     use_stream = bool(req.get("stream", True))
     out_dir = Path(str(req.get("out_dir") or tempfile.gettempdir()))
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -182,7 +193,7 @@ def handle_synthesize(req: dict[str, Any]) -> None:
 
     t0 = time.perf_counter()
     try:
-        model = ensure_model(model_id)
+        model = ensure_model(model_id, snapshot_path=snapshot_path)
         model_sr = int(getattr(model, "sample_rate", 24000) or 24000)
         lower_id = model_id.lower()
 
@@ -320,9 +331,10 @@ def main() -> int:
         elif cmd == "warmup":
             req_id = req.get("id")
             model_id = str(req.get("model") or "mlx-community/Kokoro-82M-bf16")
+            snapshot_path = str(req.get("snapshot_path") or "").strip() or None
             t0 = time.perf_counter()
             try:
-                ensure_model(model_id)
+                ensure_model(model_id, snapshot_path=snapshot_path)
                 emit(
                     {
                         "id": req_id,
