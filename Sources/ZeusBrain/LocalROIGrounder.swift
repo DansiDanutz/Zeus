@@ -99,6 +99,97 @@ public enum LocalROIGrounder {
         return (validX, validY)
     }
 
+    public static func ollamaNativeBaseURL(from baseURL: String) -> String {
+        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        if trimmed.lowercased().hasSuffix("/v1") {
+            trimmed.removeLast(3)
+        }
+        return trimmed.isEmpty ? "http://127.0.0.1:11434" : trimmed
+    }
+
+    private static func normalizeOllamaModelTag(_ name: String) -> String {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasSuffix(":latest") {
+            return String(lower.dropLast(":latest".count))
+        }
+        return lower
+    }
+
+    public static func isModelWarm(
+        model: String = "qwen3-vl:8b-instruct",
+        baseURL: String = "http://127.0.0.1:11434/v1",
+        timeoutSeconds: Double = 1.5,
+        session: URLSession = WarmHTTPTransport.shared
+    ) async -> Bool {
+        let target = normalizeOllamaModelTag(model)
+        guard !target.isEmpty else { return false }
+        let nativeBase = ollamaNativeBaseURL(from: baseURL)
+        guard let url = URL(string: "\(nativeBase)/api/ps") else { return false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = max(0.3, timeoutSeconds)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let models = json["models"] as? [[String: Any]] else {
+                return false
+            }
+            for entry in models {
+                for key in ["name", "model"] {
+                    if let candidate = entry[key] as? String,
+                       normalizeOllamaModelTag(candidate) == target {
+                        return true
+                    }
+                }
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    public static func warmup(
+        model: String = "qwen3-vl:8b-instruct",
+        baseURL: String = "http://127.0.0.1:11434/v1",
+        keepAlive: String = "10m",
+        timeoutSeconds: Double = 45.0,
+        session: URLSession = WarmHTTPTransport.shared
+    ) async -> Bool {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return false }
+        let nativeBase = ollamaNativeBaseURL(from: baseURL)
+        guard let url = URL(string: "\(nativeBase)/api/generate") else { return false }
+
+        let payload: [String: Any] = [
+            "model": trimmedModel,
+            "prompt": "",
+            "keep_alive": keepAlive,
+            "stream": false,
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = max(1.0, timeoutSeconds)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        do {
+            let (_, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return false }
+            return (200...299).contains(http.statusCode)
+        } catch {
+            return false
+        }
+    }
+
     public static func ground(
         query: String,
         in cgImage: CGImage,
@@ -107,10 +198,26 @@ public enum LocalROIGrounder {
         baseURL: String = "http://127.0.0.1:11434/v1",
         model: String = "qwen3-vl:8b-instruct",
         timeoutSeconds: Double = 8.0,
-        session: URLSession = WarmHTTPTransport.shared
+        session: URLSession = WarmHTTPTransport.shared,
+        skipIfCold: Bool = false
     ) async -> GroundedROIPoint? {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedQuery.isEmpty else { return nil }
+
+        if skipIfCold {
+            let warm = await isModelWarm(model: model, baseURL: baseURL, session: session)
+            if !warm {
+                Task.detached(priority: .utility) {
+                    _ = await LocalROIGrounder.warmup(
+                        model: model,
+                        baseURL: baseURL,
+                        keepAlive: "10m",
+                        session: session
+                    )
+                }
+                return nil
+            }
+        }
 
         let targetImage: CGImage
         if let roi, let cropped = cropImage(cgImage, to: roi) {

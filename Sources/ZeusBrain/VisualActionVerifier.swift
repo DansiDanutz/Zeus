@@ -99,10 +99,29 @@ public enum VisualActionVerifier {
         baseURL: String = "http://127.0.0.1:11434/v1",
         model: String = "qwen3-vl:8b-instruct",
         timeoutSeconds: Double = 6.0,
-        session: URLSession = WarmHTTPTransport.shared
+        session: URLSession = WarmHTTPTransport.shared,
+        skipIfCold: Bool = false
     ) -> @Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict? {
         let cleanBase = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         return { actionSummary, beforeFrame, afterFrame in
+            if skipIfCold {
+                let warm = await LocalROIGrounder.isModelWarm(
+                    model: model,
+                    baseURL: cleanBase,
+                    session: session
+                )
+                if !warm {
+                    Task.detached(priority: .utility) {
+                        _ = await LocalROIGrounder.warmup(
+                            model: model,
+                            baseURL: cleanBase,
+                            keepAlive: "10m",
+                            session: session
+                        )
+                    }
+                    return nil
+                }
+            }
             guard let url = URL(string: "\(cleanBase)/chat/completions"),
                   let beforeImg = encodeVerificationFrame(beforeFrame),
                   let afterImg = encodeVerificationFrame(afterFrame) else {

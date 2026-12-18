@@ -19,6 +19,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P8** *(In-Flight Cancel + Tri-Regime VAD + 0-VLM AX/Anchor + 4-Edge Chart Grid & Eval Harness + 5 trials)* | True HTTP/CLI stream cancel (`17.6–25.6ms` steer), `520/720/1200ms` VAD + `.skydiveFast()`, 0-VLM Semantic AX (`7.0ms`) & Verified Anchor (`51.6ms`), 4-edge grid + `zeus eval` (`claudecode` **3.6–7.2px**, `deepseek` **10.8–16.7px**), Codex CUA lockdown | **0.7 ms / 1.4 ms** *(PTT: **121ms**)* | **4.5 ms** (`0ms` prefetch) | **681 ms / 1350 ms** | **777 ms / 1468 ms** *(real PTT: **991ms / 1066ms**)* | **805 ms / 1493 ms** *(multi step2: **900ms**)* | **1309 in** (**84%** single-turn cached) | **76%** (3200 / 4208) |
 | **P9** *(Codex Isolation + Wick Prompt + LiveSpeech Fixes + Notch Safe-Area + `--audio-hw` + 5 trials)* | Codex config/rules isolation (`4.86s`, **1.3–1.4px**), wick-tip prompt (`sonnet` **0.0px**, `deepseek` **14.4–14.7px**), `.skydiveFast()` reset + VPIO fix, notch `safeAreaInsets.top`, `Brio 500` VPIO HW check | **0.6 ms / 1.4 ms** *(PTT: **124ms**)* | **3.7 ms** (`0ms` prefetch) | 948 ms / 1321 ms *(min 716ms)* | 1095 ms / 1427 ms *(real PTT: **1027ms / 1214ms**)* | 1117 ms / 1453 ms *(min 867ms)* | **1002 in** (59% single-turn cached) | **76%** (2176 / 2870) |
 | **P10** *(Whisper Metal Prime + OpenAI `/v1/responses` + Ollama ROI Grounder + `os_then_vlm` Verifier + 5 trials)* | Whisper 1st-utterance **`132.8ms`** (`6/6` audio-hw), `OpenAIResponsesClient`, warm Ollama `qwen3-vl:8b` grounder (**475ms**, **28.3px**), `VisualActionVerifier`, **0.0px** DeepSeek/Sonnet Peak | **1.0 ms / 1.4 ms** *(first STT: **132.8ms**)* | **6.9 ms** (`0ms` prefetch) | **670 ms / 971 ms** | **824 ms / 1097 ms** *(real PTT: **1059ms / 1258ms**)* | **850 ms / 1121 ms** *(multi step2: **1076ms**)* | **1257 in** (65% single-turn cached) | **75%** (2944 / 3921) |
+| **P11** *(Cold-Start Guard + Live Verifier/Responses Evals + In-App `--voice-e2e-test`)* | `LocalROIGrounder.isModelWarm`/`warmup`/`skipIfCold`, `response.failed` guard, **`6/6` `--audio-hw` (`122.2ms` STT)**, **`7/7` `--local-grounder`**, **`ok:true` `--voice-e2e-test`**, **`198/198` tests** | — *(voice E2E: **122.5ms** STT)* | — | — *(Ollama `/v1/responses` step2: **330ms**)* | — | — | — | — |
 
 ---
 
@@ -415,3 +416,25 @@ Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 
   - `chatgpt / gpt-6-luna` **(PASS 5/5)**: `peak=(340.0,187.0) err=2.0 grid/1.4px | trough=(719.0,775.0) err=1.0 grid/1.3px` (`ttft=5147ms`, `total=5978.3ms`).
   - `deepseek / deepseek-flash` **(PASS 5/5)**: `peak=(340.0,185.0) err=0.0 grid/0.0px | trough=(728.0,765.0) err=12.8 grid/12.5px` (`ttft=1027ms`, `total=1320.9ms`).
   - Offline checks (all providers): `steering_cancel_latency` (`25.20–31.02 ms`), `semantic_ax_zero_vlm` (`0` VLM calls, `~9.1–15.4 ms`), `verified_anchor_zero_vlm` (`0` VLM calls, `~71.7–332.6 ms`), `safety_guards_end_to_end` (`PASS`).
+
+---
+
+## Phase P11 — Ollama Cold-Start Guard & Warmup, Live Verifier + `/v1/responses` Evals & In-App Voice E2E Self-Test
+
+Measured against signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, **198 tests in 30 suites**, `0.672s`, zero `@State`/`@Entry`/`@Previewable` macros):
+
+- **Hardening Closed**:
+  - `LocalROIGrounder.isModelWarm` (`/api/ps` check with `:latest` normalization), `LocalROIGrounder.warmup` (`/api/generate`, `keep_alive: "10m"`), and `skipIfCold: true` non-blocking background warmup in `AgentSession` + `VisualActionVerifier.makeLocalOllamaEscalator` + `AppController.prewarmLocalGrounderIfEnabled()`.
+  - `OpenAIResponsesClient`: added `response.failed` SSE parsing and non-streaming `status == "failed"` throw + `resetSession()`.
+  - `LiveSpeechRecognizer.transcribeAudioFileOnDevice(...)` (non-blocking `SFSpeechRecognizer.authorizationStatus()` guard) + `AppController.runVoiceE2ESelfTest()` (`Zeus --voice-e2e-test`) using isolated temporary stores.
+- **Hardware Audio Self-Check (`zeus eval --audio-hw`, `6/6 ALL PASSED`)**:
+  - `steering_cancel_latency` (`90.8 ms`, `cancel_to_reobserve=8.79ms`), `semantic_ax_zero_vlm` (`8.6 ms`, `planner_calls=0`), `verified_anchor_zero_vlm` (`79.2 ms`, `planner_calls=0`), `safety_guards_end_to_end` (`190.4 ms`).
+  - `audio_hw_vpio_capture` **(PASS, `2704.1 ms`)**: `device="Brio 500" inputs=1 rate=48000Hz ch=4 vpio=true callbacks=3 peak_rms=0.0250 on_device_speech=true`.
+  - `audio_hw_whisper_e2e` **(PASS, `2953.0 ms`)**: **`stt=122.2ms`** `heard="Scroll down." fast_action=scroll (dx: 0, dy: -360)`.
+- **Local Ollama Grounder, Verifier & Live `/v1/responses` Eval (`zeus eval --local-grounder`, `7/7 ALL PASSED`)**:
+  - `local_roi_grounder_ollama` **(PASS, `20876.3 ms`)**: detected `was_warm=false`, ran automatic `/api/generate` `cold_warmup=17411ms`, then grounded `qwen3-vl:8b-instruct` in `latency=3430ms` at `pred=(350.0,220.0)` (`err=36.4 grid/28.3px`).
+  - `visual_action_verifier_ollama` **(PASS, `10642.0 ms`)**: real `qwen3-vl:8b-instruct` Tier-2 escalation classified changed `Save` frame as `confirmed` and unchanged frame as `contradicted`.
+  - `openai_responses_live_stream` **(PASS, `4921.3 ms`)**: `endpoint=ollama:/v1/responses model=qwen3-vl:8b-instruct ttft1=4314ms ttft2=330ms resp1=resp_2CDPJJB2J resp2=resp_IP4ZU4773 reset=true`. (OpenAI cloud `/v1/responses` requires `OPENAI_API_KEY`; live `/v1/responses` protocol chaining was verified against Ollama 0.40.23 and cloud paths via `URLProtocol` mocks.)
+- **Signed In-App Smoke & Voice E2E Checks (`ZERO_ORPHANS`)**:
+  - `Zeus --smoke-test`: `"ok" : true`, `"version" : "2.0.0"`, `"useOpenAIResponsesAPI" : true`, `"enableLocalROIGrounder" : false`, `"enableVisualActionVerifier" : true`.
+  - `Zeus --voice-e2e-test`: **`"ok" : true`**, `"speechBackendUsed" : "whisper-server-primed"`, `"appleSpeechAuthorized" : false` (`"appleSpeechStatus" : "notDetermined"`), `"whisperModeMs" : 122.5` (`"Switch to Guide Mode"`), `"whisperCmdMs" : 122.5` (`"Preview the target area"`), `"partialCheckOK" : true`, `"modeSwitchOK" : true`, `"sessionCompletedOK" : true`, `"visualOutputOK" : true`, `"annotationsCount" : 1`, `"conversationTurns" : 2`, `"stepLogsCount" : 6`.

@@ -186,6 +186,8 @@ public enum SkydiveEvalHarness {
 
         if options.localGrounder {
             cases.append(await runLocalROIGrounderOllamaEval(config: config))
+            cases.append(await runVisualActionVerifierOllamaEval(config: config))
+            cases.append(await runOpenAIResponsesLiveEval(config: config))
         }
 
         if options.live {
@@ -815,6 +817,27 @@ public enum SkydiveEvalHarness {
         let targetModel = discovery.models.first(where: { $0.name == config.localGrounderModel })?.name
             ?? discovery.models.first(where: \.supportsVision)?.name
             ?? config.localGrounderModel
+
+        let wasWarm = await LocalROIGrounder.isModelWarm(model: targetModel)
+        var coldWarmupMs = 0.0
+        if !wasWarm {
+            let warmStart = ContinuousClock.now
+            let warmed = await LocalROIGrounder.warmup(
+                model: targetModel,
+                keepAlive: "10m",
+                timeoutSeconds: 45.0
+            )
+            coldWarmupMs = warmStart.elapsedMilliseconds
+            guard warmed else {
+                return EvalCaseResult(
+                    name: "local_roi_grounder_ollama",
+                    passed: false,
+                    durationMs: start.elapsedMilliseconds,
+                    details: "Ollama warmup failed for \(targetModel)"
+                )
+            }
+        }
+
         let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
         let geom = DisplayGeometry(
             displayID: 1,
@@ -833,7 +856,7 @@ public enum SkydiveEvalHarness {
             in: fixture.image,
             geometry: geom,
             model: targetModel,
-            timeoutSeconds: 20.0
+            timeoutSeconds: 15.0
         ) else {
             return EvalCaseResult(
                 name: "local_roi_grounder_ollama",
@@ -847,18 +870,308 @@ public enum SkydiveEvalHarness {
             (grounded.normX - fixture.peakNormX) * Double(fixture.width) / 1000.0,
             (grounded.normY - fixture.peakNormY) * Double(fixture.height) / 1000.0
         )
+        let passed = gridErr <= 65.0
         let ptStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", grounded.normX, grounded.normY, gridErr, pxErr)
         let latStr = String(format: "%.0f", grounded.latencyMs)
+        let warmStr = String(format: "%.0f", coldWarmupMs)
         return EvalCaseResult(
             name: "local_roi_grounder_ollama",
-            passed: true,
+            passed: passed,
             durationMs: start.elapsedMilliseconds,
-            details: "model=\(grounded.modelUsed) latency=\(latStr)ms pred=\(ptStr)",
+            details: "model=\(grounded.modelUsed) was_warm=\(wasWarm) cold_warmup=\(warmStr)ms latency=\(latStr)ms pred=\(ptStr)",
             metrics: [
+                "was_warm": wasWarm ? 1 : 0,
+                "cold_warmup_ms": coldWarmupMs,
                 "latency_ms": grounded.latencyMs,
                 "peak_err_grid": gridErr,
                 "peak_err_px": pxErr,
             ]
+        )
+    }
+
+    private static func runVisualActionVerifierOllamaEval(config: ZeusConfig) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let discovery = await OllamaDiscovery.discover()
+        guard discovery.reachable else {
+            return EvalCaseResult(
+                name: "visual_action_verifier_ollama",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Ollama not reachable on 127.0.0.1:11434"
+            )
+        }
+        let targetModel = discovery.models.first(where: { $0.name == config.localGrounderModel })?.name
+            ?? discovery.models.first(where: \.supportsVision)?.name
+            ?? config.localGrounderModel
+
+        if !(await LocalROIGrounder.isModelWarm(model: targetModel)) {
+            let warmed = await LocalROIGrounder.warmup(model: targetModel, keepAlive: "10m", timeoutSeconds: 45.0)
+            guard warmed else {
+                return EvalCaseResult(
+                    name: "visual_action_verifier_ollama",
+                    passed: false,
+                    durationMs: start.elapsedMilliseconds,
+                    details: "Ollama warmup failed for \(targetModel)"
+                )
+            }
+        }
+
+        let beforeFrame = renderVerificationCanvasFrame(savedBanner: false)
+        let afterChangedFrame = renderVerificationCanvasFrame(savedBanner: true)
+        let sameWin = WindowContextSnapshot(
+            frontmostAppName: "Settings",
+            frontmostBundleID: "com.apple.systempreferences",
+            windowTitle: "Preferences"
+        )
+        let escalator = VisualActionVerifier.makeLocalOllamaEscalator(
+            model: targetModel,
+            timeoutSeconds: 15.0
+        )
+
+        let changedCtx = ActionVerificationContext(
+            actionSummary: "click Save button",
+            beforeWindow: sameWin,
+            afterWindow: sameWin,
+            lumaDelta: 0.008,
+            changedTileFraction: 0.0625,
+            beforeFrame: beforeFrame,
+            afterFrame: afterChangedFrame
+        )
+        let changedVerdict = await VisualActionVerifier.verify(changedCtx, visualEscalate: escalator)
+
+        let unchangedCtx = ActionVerificationContext(
+            actionSummary: "click Save button",
+            beforeWindow: sameWin,
+            afterWindow: sameWin,
+            lumaDelta: 0.008,
+            changedTileFraction: 0.0625,
+            beforeFrame: beforeFrame,
+            afterFrame: beforeFrame
+        )
+        let unchangedVerdict = await VisualActionVerifier.verify(unchangedCtx, visualEscalate: escalator)
+
+        let changedConfirmed: Bool
+        if case .confirmed = changedVerdict { changedConfirmed = true } else { changedConfirmed = false }
+        let unchangedNotConfirmed: Bool
+        if case .confirmed = unchangedVerdict { unchangedNotConfirmed = false } else { unchangedNotConfirmed = true }
+
+        let elapsed = start.elapsedMilliseconds
+        let passed = changedConfirmed && unchangedNotConfirmed
+        return EvalCaseResult(
+            name: "visual_action_verifier_ollama",
+            passed: passed,
+            durationMs: elapsed,
+            details: "model=\(targetModel) changed=\(verdictLabel(changedVerdict)) unchanged=\(verdictLabel(unchangedVerdict))",
+            metrics: [
+                "changed_confirmed": changedConfirmed ? 1 : 0,
+                "unchanged_not_confirmed": unchangedNotConfirmed ? 1 : 0,
+                "duration_ms": elapsed,
+            ]
+        )
+    }
+
+    private static func runOpenAIResponsesLiveEval(config: ZeusConfig) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let openAICred = KeychainStore().resolveCredential(for: .openai)
+        let targetBaseURL: String
+        let targetModel: String
+        let targetKey: String
+        let endpointLabel: String
+
+        if config.provider == .openai, openAICred.isPresent, let key = openAICred.apiKey {
+            targetBaseURL = config.resolvedBaseURL()
+            targetModel = config.model
+            targetKey = key
+            endpointLabel = "openai"
+        } else {
+            let discovery = await OllamaDiscovery.discover()
+            guard discovery.reachable else {
+                return EvalCaseResult(
+                    name: "openai_responses_live_stream",
+                    passed: false,
+                    durationMs: start.elapsedMilliseconds,
+                    details: "Neither OpenAI key nor local Ollama is reachable"
+                )
+            }
+            targetBaseURL = ProviderKind.ollama.defaultBaseURL
+            targetModel = discovery.models.first(where: { $0.name == config.localGrounderModel })?.name
+                ?? discovery.models.first(where: \.supportsVision)?.name
+                ?? config.localGrounderModel
+            targetKey = "ollama"
+            endpointLabel = "ollama:/v1/responses"
+        }
+
+        let client = OpenAIResponsesClient(baseURL: targetBaseURL, model: targetModel, apiKey: targetKey)
+        let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
+        let frame = makeFixtureFrame(fixture: fixture)
+
+        let req1 = PlannerRequest(
+            goal: "Reply with done",
+            step: 1,
+            maxSteps: 4,
+            interactionMode: .guide,
+            frame: frame,
+            windowContext: WindowContextSnapshot(),
+            elements: [],
+            history: [],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            useCoordinateGrid: false,
+            useStreamingCommands: true,
+            omitImageBecauseUnchanged: false
+        )
+        let req2 = PlannerRequest(
+            goal: "Reply with done",
+            step: 2,
+            maxSteps: 4,
+            interactionMode: .guide,
+            frame: frame,
+            windowContext: WindowContextSnapshot(),
+            elements: [],
+            history: ["Step 1 completed"],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            useCoordinateGrid: false,
+            useStreamingCommands: true,
+            omitImageBecauseUnchanged: true
+        )
+
+        var turn1Completed = false
+        var turn2Completed = false
+        var ttft1 = 0.0
+        var ttft2 = 0.0
+
+        do {
+            for try await event in client.streamNextStep(request: req1) {
+                if case let .completed(_, latency, ttft, _, _) = event {
+                    turn1Completed = true
+                    ttft1 = ttft ?? Double(latency)
+                }
+            }
+            let resp1 = client.currentPreviousResponseID()
+
+            for try await event in client.streamNextStep(request: req2) {
+                if case let .completed(_, latency, ttft, _, _) = event {
+                    turn2Completed = true
+                    ttft2 = ttft ?? Double(latency)
+                }
+            }
+            let resp2 = client.currentPreviousResponseID()
+            client.resetSession()
+            let resetCleared = (client.currentPreviousResponseID() == nil)
+
+            let validIDs = (resp1?.isEmpty == false) && (resp2?.isEmpty == false) && (resp2 != resp1)
+            let passed = turn1Completed && turn2Completed && validIDs && resetCleared
+            let t1Str = String(format: "%.0f", ttft1)
+            let t2Str = String(format: "%.0f", ttft2)
+            let r1Prefix = String((resp1 ?? "nil").prefix(14))
+            let r2Prefix = String((resp2 ?? "nil").prefix(14))
+            return EvalCaseResult(
+                name: "openai_responses_live_stream",
+                passed: passed,
+                durationMs: start.elapsedMilliseconds,
+                details: "endpoint=\(endpointLabel) model=\(targetModel) ttft1=\(t1Str)ms ttft2=\(t2Str)ms resp1=\(r1Prefix) resp2=\(r2Prefix) reset=\(resetCleared)",
+                metrics: [
+                    "ttft1_ms": ttft1,
+                    "ttft2_ms": ttft2,
+                    "reset_cleared": resetCleared ? 1 : 0,
+                ]
+            )
+        } catch {
+            return EvalCaseResult(
+                name: "openai_responses_live_stream",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "endpoint=\(endpointLabel) model=\(targetModel) error=\(error.localizedDescription)"
+            )
+        }
+    }
+
+    private static func verdictLabel(_ verdict: ActionVerificationVerdict) -> String {
+        switch verdict {
+        case let .confirmed(reason): return "confirmed(\(reason.prefix(40)))"
+        case let .contradicted(reason): return "contradicted(\(reason.prefix(40)))"
+        case let .uncertain(reason): return "uncertain(\(reason.prefix(40)))"
+        }
+    }
+
+    private static func renderVerificationCanvasFrame(savedBanner: Bool) -> CapturedFrame {
+        let width = 1280
+        let height = 720
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return makeFixtureFrame(width: width, height: height)
+        }
+
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+        ctx.setFillColor(CGColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Settings panel background
+        ctx.setFillColor(CGColor(red: 0.13, green: 0.16, blue: 0.22, alpha: 1.0))
+        ctx.fill(CGRect(x: 220, y: 150, width: 840, height: 420))
+        drawText(
+            "Workspace Settings",
+            at: CGPoint(x: 260, y: 515),
+            size: 26,
+            color: CGColor(red: 0.94, green: 0.96, blue: 0.99, alpha: 1.0),
+            in: ctx
+        )
+
+        if savedBanner {
+            ctx.setFillColor(CGColor(red: 0.12, green: 0.72, blue: 0.40, alpha: 1.0))
+            ctx.fill(CGRect(x: 340, y: 270, width: 600, height: 110))
+            drawText(
+                "SAVED — Action Complete",
+                at: CGPoint(x: 415, y: 315),
+                size: 28,
+                color: CGColor(red: 0.04, green: 0.10, blue: 0.06, alpha: 1.0),
+                in: ctx
+            )
+        } else {
+            ctx.setFillColor(CGColor(red: 0.28, green: 0.31, blue: 0.38, alpha: 1.0))
+            ctx.fill(CGRect(x: 340, y: 270, width: 600, height: 110))
+            drawText(
+                "Status: Pending (Unsaved Draft)",
+                at: CGPoint(x: 390, y: 315),
+                size: 24,
+                color: CGColor(red: 0.85, green: 0.88, blue: 0.93, alpha: 1.0),
+                in: ctx
+            )
+        }
+
+        guard let img = ctx.makeImage() else {
+            return makeFixtureFrame(width: width, height: height)
+        }
+        let geom = DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: Double(width),
+            logicalHeight: Double(height),
+            pixelWidth: width,
+            pixelHeight: height,
+            backingScaleFactor: 1.0,
+            imageWidth: width,
+            imageHeight: height
+        )
+        let jpeg = (try? ScreenCaptureUtilities.encodeJPEG(img, compressionQuality: 0.75)) ?? Data([0xFF, 0xD8, 0xFF, 0xD9])
+        return CapturedFrame(
+            geometry: geom,
+            imageData: jpeg,
+            mimeType: "image/jpeg",
+            cgImage: img,
+            thumbnail16x16: ScreenCaptureUtilities.computeThumbnail16x16(from: img),
+            epoch: savedBanner ? 2 : 1
         )
     }
 

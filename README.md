@@ -27,7 +27,9 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter` + AX Redaction)** |
 | **Fail-Closed DeepSeek Finish / Refusal Handling** | N/A | Yes | Partial | Yes | Yes | **Yes (`finish_reason`, refusal, no prose→done)** |
 | **Pause / Steer Execution Fence** | Native | Steer | Partial | Native | Native | **Yes (`interruptionEpoch` + Post-Action Frame Barrier)** |
-| **Offline Local Vision (Ollama)** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` / Ollama)** |
+| **Offline Local Vision (Ollama) & ROI Grounding** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` ROI Grounder + Cold-Start Guard & Warmup)** |
+| **Conditional Visual Action Verification (`os_then_vlm`)** | N/A | No | No | No | DeskDive | **Yes (0 ms OS + Luma Tier-1, Local Vision Tier-2)** |
+| **OpenAI Stateful `/v1/responses` Adapter** | Native | No | No | No | Yes | **Yes (`OpenAIResponsesClient` + Epoch/Steer Reset)** |
 | **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **15-Tool MCP + Developer ID `.app`** |
 
 ---
@@ -51,16 +53,24 @@ flowchart LR
 
 ## Quick Start
 
-### 1. Run Tests & CLI Immediately
+### 1. Download Release or Build & Run Tests
+
+Install the prebuilt signed Apple Silicon release (`Developer ID Application` signed; strip quarantine if downloaded from GitHub if prompted) or build from source:
 
 ```sh
 swift test --enable-swift-testing --disable-xctest
 ./scripts/build-app.sh
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus doctor --check-bundle
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus eval --audio-hw
+/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus eval --local-grounder
+/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --smoke-test
+/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --voice-e2e-test
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus audit
 ```
+
+> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`) and move `build/Zeus.app` to `/Applications/Zeus.app` if `/Volumes/XS1000/Applications` is not mounted.
 
 ### 2. Build & Install Signed `Zeus.app`
 
@@ -69,13 +79,15 @@ swift test --enable-swift-testing --disable-xctest
 open /Volumes/XS1000/Applications/Zeus.app
 ```
 
+> Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID signed (not notarized); `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
+
 ### 3. Attach Zeus via 15-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
 /Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
+Print raw MCP JSON config directly via `/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
 
 ```json
 {
@@ -99,7 +111,8 @@ Or use directly in your MCP configuration (`zeus_status`, `zeus_screenshot`, `ze
 ## Supported Providers
 - **DeepSeek** (`deepseek-flash`, default; non-vision `deepseek-v4-pro` / `deepseek-reasoner` hidden unless explicitly enabled)
 - **Ollama (100% Local)** (auto-discovers installed vision models such as `qwen3-vl:8b-instruct`; never falls back to cloud)
-- **OpenAI**, **Anthropic**, **Gemini**, **OpenRouter**, **Custom OpenAI-Compatible**, and **Demo (Offline)**
+- **OpenAI** (`OpenAIResponsesClient` stateful `/v1/responses` chaining + Chat Completions fallback), **Anthropic**, **Gemini**, **OpenRouter**, **Custom OpenAI-Compatible**, and **Demo (Offline)**
+- **Audio & Vision Hardening**: Whisper Metal/CoreML first-utterance priming (`makeSilentWarmupWAV`), Apple VPIO hardware echo cancellation, Apple Silicon `LocalROIGrounder` (`qwen3-vl:8b-instruct` with cold-start guard & Ollama warmup), and conditional `VisualActionVerifier` (`os_then_vlm`)
 
 ---
 

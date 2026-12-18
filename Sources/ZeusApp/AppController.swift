@@ -132,6 +132,7 @@ public final class AppController: ObservableObject {
     private var activeRunReview: ReviewMode = .safe
     private var lastPlannedIsAnnotation: Bool = false
     private var externalLiveSpeechActive: Bool = false
+    private var warmedLocalGrounderModel: String?
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -443,6 +444,9 @@ public final class AppController: ObservableObject {
         )
         readiness = report
         try? ReadinessStore.write(report)
+        if ollama.reachable {
+            prewarmLocalGrounderIfEnabled()
+        }
     }
 
     public func refreshNeuralVoiceStatus() {
@@ -458,6 +462,20 @@ public final class AppController: ObservableObject {
             companionClearTask?.cancel()
             companionPoint = nil
             buddy.hide()
+        }
+        prewarmLocalGrounderIfEnabled()
+    }
+
+    private func prewarmLocalGrounderIfEnabled() {
+        guard config.enableLocalROIGrounder else {
+            warmedLocalGrounderModel = nil
+            return
+        }
+        let model = config.localGrounderModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty, warmedLocalGrounderModel != model else { return }
+        warmedLocalGrounderModel = model
+        Task {
+            _ = await LocalROIGrounder.warmup(model: model, keepAlive: "10m")
         }
     }
 
@@ -1631,6 +1649,166 @@ public final class AppController: ObservableObject {
             return "{\"ok\":true}"
         }
         return str
+    }
+
+    public func runVoiceE2ESelfTest() async -> String {
+        config.provider = .demo
+        config.interactionMode = .act
+        config.reviewMode = .dryRun
+        config.playSoundCues = true
+        config.voiceSpeakBackEnabled = false
+        config.showCompanionPointer = true
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-voice-e2e-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        guard let modeWAV = await Self.synthesizeTest16kHzWAV(phrase: "switch to guide mode", name: "mode", in: tempDir),
+              let cmdWAV = await Self.synthesizeTest16kHzWAV(phrase: "preview the target area", name: "cmd", in: tempDir) else {
+            return "{\"ok\":false,\"error\":\"Failed to synthesize 16kHz WAV fixtures via /usr/bin/say + /usr/bin/afconvert\"}"
+        }
+
+        await VoiceTranscriber.warmupServer()
+
+        var whisperModeHeard = ""
+        var whisperModeMs = 0.0
+        var whisperCmdHeard = ""
+        var whisperCmdMs = 0.0
+        var whisperError: String?
+
+        do {
+            let t0 = ContinuousClock.now
+            whisperModeHeard = try await VoiceTranscriber.transcribe(audioFileURL: modeWAV)
+            whisperModeMs = (Double(t0.duration(to: .now).components.seconds) * 1000.0)
+                + (Double(t0.duration(to: .now).components.attoseconds) / 1_000_000_000_000_000.0)
+            let t1 = ContinuousClock.now
+            whisperCmdHeard = try await VoiceTranscriber.transcribe(audioFileURL: cmdWAV)
+            whisperCmdMs = (Double(t1.duration(to: .now).components.seconds) * 1000.0)
+                + (Double(t1.duration(to: .now).components.attoseconds) / 1_000_000_000_000_000.0)
+        } catch {
+            whisperError = error.localizedDescription
+        }
+
+        let appleSpeech = await LiveSpeechRecognizer.transcribeAudioFileOnDevice(
+            url: cmdWAV,
+            onPartial: { [weak self] partial in
+                self?.handleLivePartialTranscript(partial)
+            }
+        )
+
+        handleLivePartialTranscript("preview the target")
+        let partialCheckOK = (livePartialTranscript == "preview the target") && (statusLabel == "Listening…")
+        livePartialTranscript = ""
+
+        if !whisperModeHeard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            handleLiveUtterance(whisperModeHeard)
+        }
+        let modeSwitchOK = (config.interactionMode == .guide)
+
+        let appleClean = appleSpeech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechBackendUsed = appleClean.isEmpty ? "whisper-server-primed" : "apple-on-device"
+        let chosenCmdText = appleClean.isEmpty ? whisperCmdHeard : appleClean
+
+        if !chosenCmdText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            handleLiveUtterance(chosenCmdText)
+        }
+
+        let waitDeadline = Date().addingTimeInterval(6.0)
+        while Date() < waitDeadline {
+            if let flushTask = turnFlushTask {
+                _ = await flushTask.value
+            }
+            if let runningTask = activeTask {
+                _ = await runningTask.value
+                break
+            }
+            if !isRunning && bufferedVoicePreview.isEmpty {
+                if activeTask == nil && !conversationTurns.isEmpty {
+                    break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        let sessionCompletedOK = !isRunning && conversationTurns.count >= 1 && !stepLogs.isEmpty
+        let visualOutputOK = !annotations.isEmpty || reticleHighlight != nil
+
+        playCueKind("done")
+        shutdownVoice()
+        VoiceTranscriber.shutdownServerSync()
+
+        let whisperModeOK = whisperModeHeard.localizedCaseInsensitiveContains("guide")
+        let whisperCmdOK = whisperCmdHeard.localizedCaseInsensitiveContains("target")
+            || whisperCmdHeard.localizedCaseInsensitiveContains("preview")
+            || !appleClean.isEmpty
+        let allOK = whisperModeOK && whisperCmdOK && partialCheckOK && modeSwitchOK && sessionCompletedOK && visualOutputOK
+
+        var payload: [String: Any] = [
+            "ok": allOK,
+            "whisperModeMs": (whisperModeMs * 10.0).rounded() / 10.0,
+            "whisperCmdMs": (whisperCmdMs * 10.0).rounded() / 10.0,
+            "whisperModeHeard": whisperModeHeard,
+            "whisperCmdHeard": whisperCmdHeard,
+            "appleSpeechAuthorized": appleSpeech.authorized,
+            "appleSpeechStatus": appleSpeech.authorizationStatus,
+            "appleSpeechHeard": appleSpeech.transcript,
+            "appleSpeechPartials": appleSpeech.partialsCount,
+            "appleSpeechError": appleSpeech.error ?? "",
+            "speechBackendUsed": speechBackendUsed,
+            "partialCheckOK": partialCheckOK,
+            "modeSwitchOK": modeSwitchOK,
+            "sessionCompletedOK": sessionCompletedOK,
+            "visualOutputOK": visualOutputOK,
+            "annotationsCount": annotations.count,
+            "conversationTurns": conversationTurns.count,
+            "stepLogsCount": stepLogs.count,
+        ]
+        if let whisperError {
+            payload["whisperError"] = whisperError
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{\"ok\":\(allOK)}"
+        }
+        return str
+    }
+
+    private nonisolated static func synthesizeTest16kHzWAV(phrase: String, name: String, in dir: URL) async -> URL? {
+        await Task.detached { () -> URL? in
+            let aiffURL = dir.appendingPathComponent("voice-e2e-\(name).aiff")
+            let wavURL = dir.appendingPathComponent("voice-e2e-\(name).wav")
+
+            let sayProc = Process()
+            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            sayProc.arguments = ["-o", aiffURL.path, phrase]
+            sayProc.standardOutput = FileHandle.nullDevice
+            sayProc.standardError = FileHandle.nullDevice
+            do {
+                try sayProc.run()
+                sayProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard sayProc.terminationStatus == 0 else { return nil }
+
+            let convProc = Process()
+            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
+            convProc.standardOutput = FileHandle.nullDevice
+            convProc.standardError = FileHandle.nullDevice
+            do {
+                try convProc.run()
+                convProc.waitUntilExit()
+            } catch {
+                return nil
+            }
+            guard convProc.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: wavURL.path) else {
+                return nil
+            }
+            return wavURL
+        }.value
     }
 
     // MARK: - Private Event Handling & Buddy Sync

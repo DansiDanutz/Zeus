@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import Foundation
 import os
 import Speech
 import ZeusCore
@@ -93,6 +94,174 @@ public final class LiveSpeechRecognizer: ObservableObject {
 
     nonisolated public static func isFinalCompatible(speculative: String, final: String) -> Bool {
         SpeculativeTranscriptGuard.isFinalCompatible(speculative: speculative, final: final)
+    }
+
+    public struct OnDeviceFileTranscriptionResult: Sendable {
+        public let transcript: String
+        public let partialsCount: Int
+        public let authorized: Bool
+        public let authorizationStatus: String
+        public let usedOnDevice: Bool
+        public let error: String?
+
+        public init(
+            transcript: String,
+            partialsCount: Int,
+            authorized: Bool,
+            authorizationStatus: String,
+            usedOnDevice: Bool,
+            error: String?
+        ) {
+            self.transcript = transcript
+            self.partialsCount = partialsCount
+            self.authorized = authorized
+            self.authorizationStatus = authorizationStatus
+            self.usedOnDevice = usedOnDevice
+            self.error = error
+        }
+    }
+
+    private final class FileTranscriptionGate: @unchecked Sendable {
+        var resumed = false
+        var latestText = ""
+        var partialsCount = 0
+        var task: SFSpeechRecognitionTask?
+        var timeoutTask: Task<Void, Never>?
+    }
+
+    public nonisolated static func transcribeAudioFileOnDevice(
+        url: URL,
+        locale: Locale = Locale(identifier: "en-US"),
+        timeoutSeconds: Double = 10.0,
+        onPartial: (@MainActor @Sendable (String) -> Void)? = nil
+    ) async -> OnDeviceFileTranscriptionResult {
+        guard let usageDesc = Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String,
+              !usageDesc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return OnDeviceFileTranscriptionResult(
+                transcript: "",
+                partialsCount: 0,
+                authorized: false,
+                authorizationStatus: "missing-plist-key",
+                usedOnDevice: false,
+                error: "Missing NSSpeechRecognitionUsageDescription in the app bundle."
+            )
+        }
+
+        let auth = SFSpeechRecognizer.authorizationStatus()
+        let authLabel: String
+        switch auth {
+        case .authorized: authLabel = "authorized"
+        case .notDetermined: authLabel = "notDetermined"
+        case .denied: authLabel = "denied"
+        case .restricted: authLabel = "restricted"
+        @unknown default: authLabel = "unknown"
+        }
+
+        guard auth == .authorized else {
+            return OnDeviceFileTranscriptionResult(
+                transcript: "",
+                partialsCount: 0,
+                authorized: false,
+                authorizationStatus: authLabel,
+                usedOnDevice: false,
+                error: "Speech recognition status is \(authLabel)"
+            )
+        }
+
+        guard let speech = SFSpeechRecognizer(locale: locale),
+              speech.isAvailable,
+              speech.supportsOnDeviceRecognition else {
+            return OnDeviceFileTranscriptionResult(
+                transcript: "",
+                partialsCount: 0,
+                authorized: true,
+                authorizationStatus: authLabel,
+                usedOnDevice: false,
+                error: "On-device speech recognition unavailable for \(locale.identifier)."
+            )
+        }
+
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.contextualStrings = Self.contextualStrings
+
+        let gate = OSAllocatedUnfairLock<FileTranscriptionGate>(initialState: FileTranscriptionGate())
+        let boundedTimeoutMs = max(500, Int((timeoutSeconds * 1000.0).rounded()))
+
+        return await withCheckedContinuation { continuation in
+            @Sendable func finishOnce(transcript: String?, errorMessage: String?) {
+                let outcome: (shouldResume: Bool, text: String, partials: Int, timeout: Task<Void, Never>?, recTask: SFSpeechRecognitionTask?) =
+                    gate.withLockUnchecked { state in
+                        guard !state.resumed else {
+                            return (false, "", 0, nil, nil)
+                        }
+                        state.resumed = true
+                        let resolvedText = (transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                            ? transcript!.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : state.latestText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let partials = state.partialsCount
+                        let timeout = state.timeoutTask
+                        let recTask = state.task
+                        state.timeoutTask = nil
+                        state.task = nil
+                        return (true, resolvedText, partials, timeout, recTask)
+                    }
+                guard outcome.shouldResume else { return }
+                outcome.timeout?.cancel()
+                outcome.recTask?.cancel()
+                continuation.resume(returning: OnDeviceFileTranscriptionResult(
+                    transcript: outcome.text,
+                    partialsCount: outcome.partials,
+                    authorized: true,
+                    authorizationStatus: authLabel,
+                    usedOnDevice: true,
+                    error: errorMessage
+                ))
+            }
+
+            let timeoutTask = Task {
+                try? await Task.sleep(for: .milliseconds(boundedTimeoutMs))
+                finishOnce(transcript: nil, errorMessage: "On-device speech recognition timed out after \(timeoutSeconds)s")
+            }
+
+            let recognitionTask = speech.recognitionTask(with: request) { @Sendable result, error in
+                if let result {
+                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isNewPartial = gate.withLockUnchecked { state -> Bool in
+                        guard !state.resumed, !text.isEmpty, text != state.latestText else { return false }
+                        state.latestText = text
+                        state.partialsCount += 1
+                        return true
+                    }
+                    if isNewPartial, let onPartial {
+                        Task { @MainActor in
+                            onPartial(text)
+                        }
+                    }
+                    if result.isFinal {
+                        finishOnce(transcript: text, errorMessage: nil)
+                        return
+                    }
+                }
+                if let error {
+                    finishOnce(transcript: nil, errorMessage: error.localizedDescription)
+                }
+            }
+
+            let cancelNow = gate.withLockUnchecked { state -> Bool in
+                if state.resumed {
+                    return true
+                }
+                state.timeoutTask = timeoutTask
+                state.task = recognitionTask
+                return false
+            }
+            if cancelNow {
+                timeoutTask.cancel()
+                recognitionTask.cancel()
+            }
+        }
     }
 
     public var onLevel: @MainActor @Sendable (Float) -> Void = { _ in }

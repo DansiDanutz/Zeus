@@ -206,6 +206,16 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
                 endsStream: true
             )
 
+        case "response.failed":
+            let resp = json["response"] as? [String: Any]
+            let errMsg = ((resp?["error"] as? [String: Any])?["message"] as? String) ?? "Response failed."
+            return ResponsesSSEDelta(
+                responseID: resp?["id"] as? String,
+                model: resp?["model"] as? String,
+                errorMessage: SessionTranscript.sanitize(String(errMsg.prefix(240))),
+                endsStream: true
+            )
+
         case "response.completed":
             let resp = json["response"] as? [String: Any]
             let status = (resp?["status"] as? String)?.lowercased() ?? "completed"
@@ -339,6 +349,14 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
                     latencyMs: HTTPTransportHelper.elapsedMs(since: start),
                     finishReason: reason,
                     usage: Self.parseUsage(json["usage"])
+                )
+            }
+            if status == "failed" {
+                let errMsg = ((json["error"] as? [String: Any])?["message"] as? String)
+                    ?? "OpenAI Responses request failed."
+                resetSession()
+                throw ProviderClientError.malformedResponse(
+                    SessionTranscript.sanitize(String(errMsg.prefix(240)))
                 )
             }
             if let refusal = Self.extractRefusalText(from: json) {

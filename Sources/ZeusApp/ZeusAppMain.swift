@@ -27,6 +27,30 @@ struct ZeusAppMain {
             return
         }
 
+        if args.contains("--voice-e2e-test") {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("zeus-app-voice-e2e-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            var finished = false
+            var output = "{\"ok\":false}"
+            Task { @MainActor in
+                let configStore = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+                let learningStore = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+                let controller = AppController(configStore: configStore, learningStore: learningStore)
+                output = await controller.runVoiceE2ESelfTest()
+                finished = true
+            }
+            let deadline = Date().addingTimeInterval(30.0)
+            while !finished && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+            print(output)
+            let okData = Data(output.utf8)
+            let parsedOK = (try? JSONSerialization.jsonObject(with: okData) as? [String: Any])?["ok"] as? Bool ?? false
+            exit(parsedOK ? 0 : 1)
+        }
+
         if args.contains("--benchmark-speed") {
             var finished = false
             var result: (exitCode: Int32, output: String) = (1, "Benchmark timed out.")

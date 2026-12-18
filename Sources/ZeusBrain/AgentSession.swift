@@ -1890,7 +1890,7 @@ public actor AgentSession {
                 let escalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? =
                     visualVerifierEscalator ?? (
                         config.enableLocalROIGrounder
-                            ? VisualActionVerifier.makeLocalOllamaEscalator(model: config.localGrounderModel)
+                            ? VisualActionVerifier.makeLocalOllamaEscalator(model: config.localGrounderModel, skipIfCold: true)
                             : nil
                     )
                 let verdict = await VisualActionVerifier.verify(verifyCtx, visualEscalate: escalator)
@@ -2413,7 +2413,8 @@ public actor AgentSession {
                        query: query,
                        in: cgImage,
                        geometry: frame.geometry,
-                       model: config.localGrounderModel
+                       model: config.localGrounderModel,
+                       skipIfCold: true
                    ) {
                     return (grounded.logicalPoint, nil, query)
                 }
