@@ -34,6 +34,9 @@ resolve_install_root() {
 }
 
 INSTALL_ROOT="$(resolve_install_root)"
+if [[ "$INSTALL_ROOT" != "/" ]]; then
+  INSTALL_ROOT="${INSTALL_ROOT%/}"
+fi
 INSTALL_APP="$INSTALL_ROOT/Zeus.app"
 NO_INSTALL=0
 NOTARIZE=0
@@ -157,6 +160,17 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
   fi
 fi
 
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  if [[ "$ALLOW_ADHOC" -ne 1 ]]; then
+    echo "Ad-hoc signing (ZEUS_SIGN_IDENTITY=-) requires explicit --allow-adhoc or ZEUS_ALLOW_ADHOC=1." >&2
+    exit 1
+  fi
+  if [[ "$NOTARIZE" -eq 1 ]]; then
+    echo "Notarization cannot be combined with ad-hoc signing." >&2
+    exit 1
+  fi
+fi
+
 echo "==> Signing bundle with identity: $SIGN_IDENTITY"
 ENTITLEMENTS="$ROOT_DIR/packaging/Zeus.entitlements"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
@@ -275,12 +289,18 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
   mkdir -p "$HOME/Applications"
   HOME_APP="$HOME/Applications/Zeus.app"
-  if [[ "$INSTALL_APP" != "$HOME_APP" ]]; then
+  INSTALL_REAL="$(cd "$(dirname "$INSTALL_APP")" && pwd -P)/$(basename "$INSTALL_APP")"
+  HOME_REAL="$(cd "$(dirname "$HOME_APP")" && pwd -P)/$(basename "$HOME_APP")"
+  if [[ "$INSTALL_REAL" != "$HOME_REAL" && ! "$INSTALL_APP" -ef "$HOME_APP" ]]; then
     if [[ -d "$HOME_APP" && ! -L "$HOME_APP" ]]; then
       HOME_BACKUP="$HOME/Applications/.Zeus.app.home-backup.$$"
       mv "$HOME_APP" "$HOME_BACKUP"
-      ln -sfn "$INSTALL_APP" "$HOME_APP"
-      rm -rf "$HOME_BACKUP"
+      if ln -sfn "$INSTALL_APP" "$HOME_APP"; then
+        rm -rf "$HOME_BACKUP"
+      else
+        mv "$HOME_BACKUP" "$HOME_APP" || true
+        exit 1
+      fi
     else
       ln -sfn "$INSTALL_APP" "$HOME_APP"
     fi

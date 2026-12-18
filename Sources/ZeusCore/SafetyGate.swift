@@ -75,12 +75,23 @@ public enum SafetyGate {
             return .low
 
         case let .hotkey(keys):
-            let normalized = normalizeChord(keys)
-            if destructiveHotkeyChords.contains(normalized) {
-                return .destructive
+            let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            var candidates: [String] = []
+            if !nonModifiers.isEmpty {
+                candidates.append((modifiers + nonModifiers).joined(separator: "+"))
+                for nonMod in nonModifiers {
+                    candidates.append((modifiers + [nonMod]).joined(separator: "+"))
+                }
+            } else if !modifiers.isEmpty {
+                candidates.append(modifiers.joined(separator: "+"))
             }
-            if normalized == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
-                return .destructive
+            for candidate in candidates {
+                if destructiveHotkeyChords.contains(candidate) {
+                    return .destructive
+                }
+                if candidate == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
+                    return .destructive
+                }
             }
             return .low
 
@@ -164,7 +175,7 @@ public enum SafetyGate {
         return .unchanged
     }
 
-    private static func normalizeChord(_ keys: [String]) -> String {
+    private static func normalizedChordParts(_ keys: [String]) -> (modifiers: [String], nonModifiers: [String]) {
         let modifierOrder = ["cmd", "ctrl", "opt", "shift"]
         let mapped = keys.map { key -> String in
             switch key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -178,8 +189,8 @@ public enum SafetyGate {
             }
         }
         let orderedModifiers = modifierOrder.filter { mapped.contains($0) }
-        let nonModifiers = mapped.filter { !modifierOrder.contains($0) }
-        return (orderedModifiers + nonModifiers).joined(separator: "+")
+        let nonModifiers = mapped.filter { !$0.isEmpty && !modifierOrder.contains($0) }
+        return (orderedModifiers, nonModifiers)
     }
 
     private static func isWindowCloseLabel(_ candidate: String) -> Bool {

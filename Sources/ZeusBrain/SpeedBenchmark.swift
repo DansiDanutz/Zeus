@@ -77,6 +77,7 @@ public struct LocalMicrobenchResult: Codable, Sendable {
     public let coordNorm10kMs: Double
     public let actionParser2kMs: Double
     public let screenRecordingGranted: Bool
+    public let skippedForCI: Bool
     public let coldCaptureMs: Double?
     public let coldCaptureWidth: Int?
     public let coldCaptureHeight: Int?
@@ -224,6 +225,8 @@ public enum SpeedBenchmark {
             if config.provider.requiresAPIKey, credential?.isPresent != true {
                 exitCode = 1
                 notes.append("Missing API key for \(config.provider.displayName) in Keychain or environment.")
+            } else if localMicro.skippedForCI {
+                notes.append("Headless CI environment detected; skipping live desktop capture benchmark.")
             } else if !localMicro.screenRecordingGranted {
                 exitCode = 1
                 notes.append("Screen Recording permission not granted; cannot run live desktop capture benchmark.")
@@ -451,12 +454,14 @@ public enum SpeedBenchmark {
         let parseMs = parseStart.elapsedMilliseconds
 
         let perms = PermissionInspector.currentStatus()
+        let hasScreenRecording = (perms.screenRecording == .granted)
         let isCI = ProcessInfo.processInfo.environment["CI"]?.isEmpty == false
-        guard perms.screenRecording == .granted, !isCI else {
+        guard hasScreenRecording, !isCI else {
             return LocalMicrobenchResult(
                 coordNorm10kMs: normMs,
                 actionParser2kMs: parseMs,
-                screenRecordingGranted: false,
+                screenRecordingGranted: hasScreenRecording,
+                skippedForCI: isCI,
                 coldCaptureMs: nil,
                 coldCaptureWidth: nil,
                 coldCaptureHeight: nil,
@@ -541,6 +546,7 @@ public enum SpeedBenchmark {
             coordNorm10kMs: normMs,
             actionParser2kMs: parseMs,
             screenRecordingGranted: true,
+            skippedForCI: false,
             coldCaptureMs: coldCaptureMs,
             coldCaptureWidth: coldW,
             coldCaptureHeight: coldH,
@@ -983,7 +989,9 @@ public enum SpeedBenchmark {
             lines.append(String(format: "  AX bounded snapshot (%d elements): %.2f ms",
                                 report.localMicrobench.axElementCount ?? 0, axMs))
         }
-        if !report.localMicrobench.screenRecordingGranted {
+        if report.localMicrobench.skippedForCI {
+            lines.append("  ScreenCaptureKit / OCR live bench: skipped (headless CI environment)")
+        } else if !report.localMicrobench.screenRecordingGranted {
             lines.append("  ScreenCaptureKit / OCR live bench: skipped (Screen Recording not granted)")
         }
 

@@ -132,7 +132,7 @@ struct AuditHardeningTests {
         #expect(raw.contains("[REDACTED_KEY]"))
     }
 
-    @Test("LocalMLXVoiceBackend.resolveHFHome selects the cache root containing the requested model snapshot")
+    @Test("LocalMLXVoiceBackend.resolveHFHome selects the cache root containing a valid snapshot with config.json")
     func localMLXVoiceResolvesModelAwareHFHome() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-hf-cache-\(UUID().uuidString)", isDirectory: true)
@@ -140,11 +140,14 @@ struct AuditHardeningTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let emptyHomeCache = tempDir.appendingPathComponent("home-cache", isDirectory: true)
+        let incompleteSnapshot = emptyHomeCache
+            .appendingPathComponent("hub/models--mlx-community--Kokoro-82M-bf16/snapshots/incomplete", isDirectory: true)
         let externalCache = tempDir.appendingPathComponent("external-cache", isDirectory: true)
         let snapshotDir = externalCache
             .appendingPathComponent("hub/models--mlx-community--Kokoro-82M-bf16/snapshots/abc123", isDirectory: true)
-        try FileManager.default.createDirectory(at: emptyHomeCache, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: incompleteSnapshot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: snapshotDir.appendingPathComponent("config.json"))
 
         let chosen = LocalMLXVoiceBackend.resolveHFHome(
             for: "mlx-community/Kokoro-82M-bf16",
@@ -152,6 +155,16 @@ struct AuditHardeningTests {
             candidateRoots: [emptyHomeCache.path, externalCache.path]
         )
         #expect(chosen == externalCache.path)
+
+        let resolvedSnapshot = LocalMLXVoiceBackend.resolveLocalSnapshotPath(
+            for: "mlx-community/Kokoro-82M-bf16",
+            environment: [:],
+            candidateRoots: [emptyHomeCache.path, externalCache.path]
+        )
+        #expect(
+            resolvedSnapshot.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                == snapshotDir.resolvingSymlinksInPath().path
+        )
     }
 
     @Test("MCPServer respects Guide mode and previews mutating desktop actions instead of executing them")
@@ -182,5 +195,98 @@ struct AuditHardeningTests {
         #expect(resp != nil)
         #expect(resp?.contains("Guide mode active") == true)
         #expect(await driver.recordedOperations.isEmpty)
+    }
+
+    @Test("LocalMLXVoiceBackend.isModelCached honors explicit HF_HOME and requires config.json in snapshots")
+    func localMLXVoiceIsModelCachedRespectsExplicitHFHome() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-hf-explicit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let modelID = "mlx-community/Kokoro-82M-bf16"
+        #expect(LocalMLXVoiceBackend.isModelCached(modelID, environment: ["HF_HOME": tempDir.path]) == false)
+
+        let snapshotDir = tempDir
+            .appendingPathComponent("hub/models--mlx-community--Kokoro-82M-bf16/snapshots/rev1", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        // Incomplete snapshot directory without config.json must not count as cached.
+        #expect(LocalMLXVoiceBackend.isModelCached(modelID, environment: ["HF_HOME": tempDir.path]) == false)
+
+        try Data("{}".utf8).write(to: snapshotDir.appendingPathComponent("config.json"))
+        #expect(LocalMLXVoiceBackend.isModelCached(modelID, environment: ["HF_HOME": tempDir.path]) == true)
+        let resolved = LocalMLXVoiceBackend.resolveLocalSnapshotPath(for: modelID, environment: ["HF_HOME": tempDir.path])
+        #expect(
+            resolved.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                == snapshotDir.resolvingSymlinksInPath().path
+        )
+    }
+
+    @Test("Privacy blackout strips AX metadata while SafetyGate still guards raw secure password context")
+    func blackoutFilteringAndRawSecureSafetyContext() {
+        let rawContext = WindowContextSnapshot(
+            frontmostAppName: "1Password",
+            frontmostBundleID: "com.1password.1password",
+            windowTitle: "Vault Unlock",
+            focusedRole: "AXSecureTextField",
+            isSecureTextFieldFocused: true
+        )
+        let secretElement = UIElementSummary(
+            elementID: 1,
+            role: "AXSecureTextField",
+            title: "Master Password",
+            label: "Enter password",
+            frameX: 100,
+            frameY: 100,
+            frameWidth: 200,
+            frameHeight: 32,
+            normalizedCenterX: 200,
+            normalizedCenterY: 116
+        )
+        let rawSnap = AccessibilitySnapshot(windowContext: rawContext, elements: [secretElement])
+        let filtered = AccessibilityInspector.privacyFilteredSnapshot(
+            rawSnap,
+            blackoutBundleIDs: ["com.1password.1password"]
+        )
+
+        #expect(filtered.windowContext.frontmostBundleID.isEmpty)
+        #expect(filtered.windowContext.windowTitle.isEmpty)
+        #expect(filtered.elements.isEmpty)
+
+        // Raw context preserves secure-field protection when SafetyGate evaluates typing.
+        let risk = SafetyGate.classifyRisk(
+            action: .typeText(text: "hello", submit: false),
+            context: rawSnap.windowContext
+        )
+        #expect(risk == .destructive)
+    }
+
+    @Test("SafetyGate classifies multi-ordinary-key destructive chords consistently")
+    func safetyGateMultiOrdinaryKeyDestructiveChords() {
+        let defaultCtx = WindowContextSnapshot()
+        let finderCtx = WindowContextSnapshot(frontmostAppName: "Finder", frontmostBundleID: "com.apple.finder")
+
+        #expect(SafetyGate.classifyRisk(action: .hotkey(keys: ["cmd", "ctrl", "a", "q"]), context: defaultCtx) == .destructive)
+        #expect(SafetyGate.classifyRisk(action: .hotkey(keys: ["cmd", "x", "backspace"]), context: finderCtx) == .destructive)
+        #expect(SafetyGate.classifyRisk(action: .hotkey(keys: ["cmd", "x", "c"]), context: defaultCtx) == .low)
+    }
+
+    @Test("CoreGraphicsInputDriver.locateApplicationURL requires explicit ZEUS_EXTRA_APP_DIRS for custom roots")
+    func inputDriverLocateApplicationExplicitExtraDirs() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-apps-root-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let customAppName = "ZeusCustomProbeApp-\(UUID().uuidString).app"
+        let customAppURL = tempDir.appendingPathComponent(customAppName, isDirectory: true)
+        try FileManager.default.createDirectory(at: customAppURL, withIntermediateDirectories: true)
+
+        #expect(CoreGraphicsInputDriver.locateApplicationURL(named: customAppName, environment: [:]) == nil)
+        let resolved = CoreGraphicsInputDriver.locateApplicationURL(
+            named: customAppName,
+            environment: ["ZEUS_EXTRA_APP_DIRS": tempDir.path]
+        )
+        #expect(resolved?.path == customAppURL.path)
     }
 }

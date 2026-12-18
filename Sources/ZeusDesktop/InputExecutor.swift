@@ -463,6 +463,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             case "fn":
                 flags.insert(.maskSecondaryFn)
             default:
+                guard primaryKey == nil else {
+                    throw InputExecutionError.invalidHotkey(keys.joined(separator: "+"))
+                }
                 guard let code = Self.keyCodeMap[normalized] else {
                     throw InputExecutionError.invalidHotkey(token)
                 }
@@ -554,7 +557,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
     }
 
-    public static func locateApplicationURL(named name: String) -> URL? {
+    public static func locateApplicationURL(
+        named name: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.contains("/"),
@@ -571,11 +577,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             "/System/Applications/Utilities",
             homeApps,
         ]
-        if let volumeNames = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") {
-            for volume in volumeNames.sorted() {
-                let volApps = "/Volumes/\(volume)/Applications"
-                if !searchRoots.contains(volApps) {
-                    searchRoots.append(volApps)
+        if let extraDirs = environment["ZEUS_EXTRA_APP_DIRS"] {
+            for rawDir in extraDirs.split(separator: ":").map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }) where !rawDir.isEmpty {
+                if !searchRoots.contains(rawDir) {
+                    searchRoots.append(rawDir)
                 }
             }
         }

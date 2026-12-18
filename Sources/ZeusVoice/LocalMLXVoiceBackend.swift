@@ -133,6 +133,58 @@ public actor LocalMLXVoiceBackend {
         return candidates.first { FileManager.default.fileExists(atPath: $0) }
     }
 
+    private static func hfSearchRoots(
+        environment: [String: String],
+        candidateRoots: [String]? = nil
+    ) -> [String] {
+        if let candidateRoots {
+            return candidateRoots
+        }
+        if let hfHome = environment["HF_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hfHome.isEmpty {
+            return [hfHome]
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["\(home)/.cache/huggingface"] + mountedVolumeSubpaths("Cache/huggingface")
+    }
+
+    public static func resolveLocalSnapshotPath(
+        for modelID: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        candidateRoots: [String]? = nil
+    ) -> String? {
+        guard !modelID.isEmpty else { return nil }
+        let fm = FileManager.default
+        let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
+        let roots = hfSearchRoots(environment: environment, candidateRoots: candidateRoots)
+
+        for root in roots {
+            let snapshotsURL = URL(fileURLWithPath: "\(root)/hub/\(folder)/snapshots", isDirectory: true)
+            guard let entries = try? fm.contentsOfDirectory(
+                at: snapshotsURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+
+            let validSnapshots: [(url: URL, mtime: Date)] = entries.compactMap { entry in
+                let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+                guard values?.isDirectory == true else { return nil }
+                let configURL = entry.appendingPathComponent("config.json", isDirectory: false)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: configURL.path, isDirectory: &isDir), !isDir.boolValue else {
+                    return nil
+                }
+                return (entry, values?.contentModificationDate ?? .distantPast)
+            }
+            if let newest = validSnapshots.sorted(by: { $0.mtime > $1.mtime }).first {
+                return newest.url.path
+            }
+        }
+        return nil
+    }
+
     public static func resolveHFHome(
         for modelID: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -143,17 +195,10 @@ public actor LocalMLXVoiceBackend {
            !explicit.isEmpty {
             return explicit
         }
-        let roots = candidateRoots ?? (
-            ["\(home)/.cache/huggingface"]
-                + mountedVolumeSubpaths("Cache/huggingface")
-        )
+        let roots = hfSearchRoots(environment: environment, candidateRoots: candidateRoots)
         if let modelID, !modelID.isEmpty {
-            let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
-            for root in roots {
-                let snapshotsDir = "\(root)/hub/\(folder)/snapshots"
-                if let entries = try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir), !entries.isEmpty {
-                    return root
-                }
+            for root in roots where resolveLocalSnapshotPath(for: modelID, environment: [:], candidateRoots: [root]) != nil {
+                return root
             }
         }
         return roots.first { FileManager.default.fileExists(atPath: $0) }
@@ -164,22 +209,7 @@ public actor LocalMLXVoiceBackend {
         _ modelID: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        let folder = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var roots: [String] = []
-        if let hfHome = environment["HF_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !hfHome.isEmpty {
-            roots.append(hfHome)
-        }
-        roots.append("\(home)/.cache/huggingface")
-        roots.append(contentsOf: mountedVolumeSubpaths("Cache/huggingface"))
-        for root in roots {
-            let snapshotsDir = "\(root)/hub/\(folder)/snapshots"
-            if let entries = try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir), !entries.isEmpty {
-                return true
-            }
-        }
-        return false
+        resolveLocalSnapshotPath(for: modelID, environment: environment) != nil
     }
 
     public func isModelWarmed(_ modelID: String) -> Bool {
@@ -221,6 +251,9 @@ public actor LocalMLXVoiceBackend {
             "stream": stream,
             "out_dir": FileManager.default.temporaryDirectory.path,
         ]
+        if let snapshotPath = Self.resolveLocalSnapshotPath(for: modelID) {
+            command["snapshot_path"] = snapshotPath
+        }
         if let refAudioPath, !refAudioPath.isEmpty { command["ref_audio"] = refAudioPath }
         if let refText, !refText.isEmpty { command["ref_text"] = refText }
 
@@ -404,7 +437,11 @@ public actor LocalMLXVoiceBackend {
             warmupReplies[id] = WarmupReply(modelID: modelID, continuation: continuation)
             markRequested(modelID)
             do {
-                try send(["cmd": "warmup", "id": id, "model": modelID])
+                var command: [String: Any] = ["cmd": "warmup", "id": id, "model": modelID]
+                if let snapshotPath = Self.resolveLocalSnapshotPath(for: modelID) {
+                    command["snapshot_path"] = snapshotPath
+                }
+                try send(command)
             } catch {
                 warmupReplies[id] = nil
                 continuation.resume(throwing: error)

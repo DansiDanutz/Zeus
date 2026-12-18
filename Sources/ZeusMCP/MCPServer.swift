@@ -486,8 +486,9 @@ public final class MCPServer: @unchecked Sendable {
         let config = configStore.load()
         let isDryRun = dryRunByDefault || ((args["dry_run"] as? Bool) ?? false) || (config.reviewMode == .dryRun)
         let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
+        let rawAxSnap = AccessibilityInspector.captureSnapshot(geometry: geom)
         let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
-            AccessibilityInspector.captureSnapshot(geometry: geom),
+            rawAxSnap,
             blackoutBundleIDs: config.privacyBlackoutBundleIDs
         )
 
@@ -519,12 +520,12 @@ public final class MCPServer: @unchecked Sendable {
         let start = ContinuousClock.now
         let risk = SafetyGate.classifyRisk(
             action: action,
-            context: axSnap.windowContext,
+            context: rawAxSnap.windowContext,
             resolvedTargetLabel: resolvedLabel
         )
         let verdict = SafetyGate.evaluate(
             action: action,
-            context: axSnap.windowContext,
+            context: rawAxSnap.windowContext,
             interactionMode: config.interactionMode,
             reviewMode: isDryRun ? .dryRun : config.reviewMode,
             resolvedTargetLabel: resolvedLabel,
