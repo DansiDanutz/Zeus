@@ -1570,6 +1570,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var useLiveMultimodalSocket: Bool
     public var mouseSpeed: MouseSpeed
     public var enableHardwareAEC: Bool
+    public var useOpenAIResponsesAPI: Bool
+    public var enableLocalROIGrounder: Bool
+    public var localGrounderModel: String
+    public var enableVisualActionVerifier: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1615,7 +1619,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         voiceInputDeviceUID: String = "",
         useLiveMultimodalSocket: Bool = true,
         mouseSpeed: MouseSpeed = .instant,
-        enableHardwareAEC: Bool = true
+        enableHardwareAEC: Bool = true,
+        useOpenAIResponsesAPI: Bool = true,
+        enableLocalROIGrounder: Bool = false,
+        localGrounderModel: String = "qwen3-vl:8b-instruct",
+        enableVisualActionVerifier: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1661,6 +1669,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.useLiveMultimodalSocket = useLiveMultimodalSocket
         self.mouseSpeed = mouseSpeed
         self.enableHardwareAEC = enableHardwareAEC
+        self.useOpenAIResponsesAPI = useOpenAIResponsesAPI
+        self.enableLocalROIGrounder = enableLocalROIGrounder
+        self.localGrounderModel = localGrounderModel
+        self.enableVisualActionVerifier = enableVisualActionVerifier
     }
 
     public init(from decoder: Decoder) throws {
@@ -1709,6 +1721,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useLiveMultimodalSocket = try container.decodeIfPresent(Bool.self, forKey: .useLiveMultimodalSocket) ?? true
         mouseSpeed = try container.decodeIfPresent(MouseSpeed.self, forKey: .mouseSpeed) ?? .instant
         enableHardwareAEC = try container.decodeIfPresent(Bool.self, forKey: .enableHardwareAEC) ?? true
+        useOpenAIResponsesAPI = try container.decodeIfPresent(Bool.self, forKey: .useOpenAIResponsesAPI) ?? true
+        enableLocalROIGrounder = try container.decodeIfPresent(Bool.self, forKey: .enableLocalROIGrounder) ?? false
+        localGrounderModel = try container.decodeIfPresent(String.self, forKey: .localGrounderModel) ?? "qwen3-vl:8b-instruct"
+        enableVisualActionVerifier = try container.decodeIfPresent(Bool.self, forKey: .enableVisualActionVerifier) ?? true
     }
 
     public func resolvedBaseURL() -> String {

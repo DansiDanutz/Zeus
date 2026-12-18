@@ -335,7 +335,7 @@ public extension VisionPlannerClient {
     }
 }
 
-private func makePlannerStream(
+func makePlannerStream(
     _ produce: @escaping @Sendable (AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation) async throws -> Void
 ) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
     AsyncThrowingStream { continuation in
@@ -352,11 +352,11 @@ private func makePlannerStream(
     }
 }
 
-private func isCancellation(_ error: Error) -> Bool {
+func isCancellation(_ error: Error) -> Bool {
     error is CancellationError || (error as? URLError)?.code == .cancelled
 }
 
-private enum HTTPTransportHelper {
+enum HTTPTransportHelper {
     static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
 
     static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
@@ -450,7 +450,7 @@ private enum HTTPTransportHelper {
     }
 }
 
-private struct SSEChunk {
+struct SSEChunk {
     var text: String?
     var model: String?
     var finishReason: String?
@@ -462,7 +462,7 @@ private struct SSEChunk {
 }
 
 /// Reads a server-sent event body and emits each command the moment its line completes.
-private func relayCommandStream(
+func relayCommandStream(
     _ bytes: URLSession.AsyncBytes,
     model: String,
     start: ContinuousClock.Instant,
@@ -562,7 +562,7 @@ private func relayCommandStream(
     ))
 }
 
-private func frameText(for request: PlannerRequest) -> String {
+func frameText(for request: PlannerRequest) -> String {
     let effectiveHistory: [String]
     if request.priorTurns.isEmpty {
         effectiveHistory = request.history
@@ -1337,13 +1337,20 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
 
 public enum ProviderFactory {
     public static func buildSingleClient(
-        provider: ProviderKind, model: String, baseURL: String, apiKey: String?, session: URLSession = .shared
+        provider: ProviderKind,
+        model: String,
+        baseURL: String,
+        apiKey: String?,
+        session: URLSession = .shared,
+        useOpenAIResponsesAPI: Bool = false
     ) -> VisionPlannerClient {
         switch provider {
         case .demo: return DemoScriptedClient()
         case .anthropic: return AnthropicClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
         case .chatgptCLI: return ChatGPTCodexCLIClient(model: model)
         case .claudeCodeCLI: return ClaudeCodeCLIClient(model: model)
+        case .openai where useOpenAIResponsesAPI:
+            return OpenAIResponsesClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
         default:
             return OpenAICompatibleClient(provider: provider, baseURL: baseURL, model: model,
                                           apiKey: provider.isLocalOnly ? nil : apiKey, session: session)
@@ -1356,7 +1363,13 @@ public enum ProviderFactory {
     ) -> VisionPlannerClient {
         let provider = config.provider
         let key = provider.isLocalOnly || provider == .demo ? nil : keychain.resolveCredential(for: provider).apiKey
-        let primary = buildSingleClient(provider: provider, model: config.model, baseURL: config.resolvedBaseURL(), apiKey: key)
+        let primary = buildSingleClient(
+            provider: provider,
+            model: config.model,
+            baseURL: config.resolvedBaseURL(),
+            apiKey: key,
+            useOpenAIResponsesAPI: config.useOpenAIResponsesAPI
+        )
         guard config.autoFallbackEnabled, provider != .demo, !provider.isLocalOnly,
               !config.fallbackChain.isEmpty else { return primary }
         var clients: [(provider: ProviderKind, model: String, client: VisionPlannerClient)] = []
@@ -1364,7 +1377,13 @@ public enum ProviderFactory {
             let credential = entry.provider.requiresAPIKey ? keychain.resolveCredential(for: entry.provider) : nil
             guard !entry.provider.requiresAPIKey || credential?.isPresent == true else { continue }
             let url = entry.provider == provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL
-            let client = buildSingleClient(provider: entry.provider, model: entry.model, baseURL: url, apiKey: credential?.apiKey)
+            let client = buildSingleClient(
+                provider: entry.provider,
+                model: entry.model,
+                baseURL: url,
+                apiKey: credential?.apiKey,
+                useOpenAIResponsesAPI: config.useOpenAIResponsesAPI
+            )
             clients.append((entry.provider, entry.model, client))
         }
         guard !clients.isEmpty else { return primary }

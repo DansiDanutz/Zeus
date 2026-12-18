@@ -91,6 +91,8 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)?
+    private let visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)?
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
     private let initialPrefetchedPlan: SpeculativePreplan?
@@ -129,6 +131,8 @@ public actor AgentSession {
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         closeButtonInspector: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) },
+        localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
+        visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
         prefetchedPlan: SpeculativePreplan? = nil
@@ -151,6 +155,8 @@ public actor AgentSession {
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
         self.closeButtonInspector = closeButtonInspector
+        self.localGrounderProvider = localGrounderProvider
+        self.visualVerifierEscalator = visualVerifierEscalator
         self.conversationContext = conversationContext
         self.initialPrefetchedFrame = prefetchedFrame
         self.initialPrefetchedPlan = prefetchedPlan
@@ -1860,6 +1866,38 @@ public actor AgentSession {
             } else {
                 settledChangeMs = 0
             }
+            if sentInputInTurn,
+               nonMoveMutatingInStep,
+               config.enableVisualActionVerifier,
+               !planInvalidated,
+               interruptionEpoch == planEpoch,
+               let beforeCG = frame.cgImage,
+               let settled = prefetchedNextFrame,
+               let afterCG = settled.cgImage {
+                let beforeLuma = FrameLumaFingerprint.compute(from: beforeCG)
+                let afterLuma = FrameLumaFingerprint.compute(from: afterCG)
+                let lumaDelta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(beforeLuma, afterLuma)
+                let tileFrac = FrameLumaFingerprint.tileChangeFraction(beforeLuma, afterLuma)
+                let verifyCtx = ActionVerificationContext(
+                    actionSummary: lastExecutedMutatingAction?.action.summary ?? "mutating action",
+                    beforeWindow: axSnapshot.windowContext,
+                    afterWindow: axSnapshot.windowContext,
+                    lumaDelta: lumaDelta,
+                    changedTileFraction: tileFrac,
+                    beforeFrame: frame,
+                    afterFrame: settled
+                )
+                let escalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? =
+                    visualVerifierEscalator ?? (
+                        config.enableLocalROIGrounder
+                            ? VisualActionVerifier.makeLocalOllamaEscalator(model: config.localGrounderModel)
+                            : nil
+                    )
+                let verdict = await VisualActionVerifier.verify(verifyCtx, visualEscalate: escalator)
+                if case let .contradicted(reason) = verdict {
+                    history.append("Step \(step) [Verifier]: \(reason)")
+                }
+            }
             if config.deepSeekFastMode,
                !isContextualFastPath,
                !planInvalidated,
@@ -2365,6 +2403,19 @@ public actor AgentSession {
                 }
                 if let hit = VisionOCREngine.findBestMatch(query: query, in: ocrItems) {
                     return (CGPoint(x: hit.logicalCenterX, y: hit.logicalCenterY), nil, hit.text)
+                }
+                if let injected = localGrounderProvider,
+                   let groundedPoint = await injected(query, cgImage, frame.geometry) {
+                    return (groundedPoint, nil, query)
+                }
+                if localGrounderProvider == nil && config.enableLocalROIGrounder,
+                   let grounded = await LocalROIGrounder.ground(
+                       query: query,
+                       in: cgImage,
+                       geometry: frame.geometry,
+                       model: config.localGrounderModel
+                   ) {
+                    return (grounded.logicalPoint, nil, query)
                 }
             }
             throw AgentSessionError.targetNotFound("Could not find UI element or visible text matching \"\(query)\".")

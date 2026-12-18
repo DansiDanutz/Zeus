@@ -75,7 +75,36 @@ public enum VoiceTranscriber {
     }
 
     public static func warmupServer() async {
-        _ = await WhisperServerPool.shared.ensureRunning()
+        await WhisperServerPool.shared.primeIfNeeded()
+    }
+
+    public static func makeSilentWarmupWAV(durationMs: Int = 250, sampleRate: Int = 16_000) -> Data {
+        let clampedRate = max(8_000, sampleRate)
+        let clampedMs = max(50, durationMs)
+        let sampleCount = max(1, (clampedRate * clampedMs) / 1000)
+        let dataByteCount = sampleCount * 2
+        let riffChunkSize = UInt32(36 + dataByteCount)
+        let byteRate = UInt32(clampedRate * 2)
+
+        var header = Data(capacity: 44 + dataByteCount)
+        func appendLE<T: FixedWidthInteger>(_ val: T) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { header.append(contentsOf: $0) }
+        }
+        header.append(Data("RIFF".utf8))
+        appendLE(riffChunkSize)
+        header.append(Data("WAVEfmt ".utf8))
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(1))
+        appendLE(UInt32(clampedRate))
+        appendLE(byteRate)
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
+        header.append(Data("data".utf8))
+        appendLE(UInt32(dataByteCount))
+        header.append(Data(count: dataByteCount))
+        return header
     }
 
     public static func shutdownServer() async {
@@ -237,6 +266,7 @@ private actor WhisperServerPool {
     private var process: Process?
     private var port: Int?
     private var modelPath: String?
+    private var primedPort: Int?
     private let loopbackSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -326,11 +356,32 @@ private actor WhisperServerPool {
         return nil
     }
 
+    func primeIfNeeded() async {
+        guard let (port, _) = await ensureRunning() else { return }
+        guard primedPort != port else { return }
+        let warmupWAV = VoiceTranscriber.makeSilentWarmupWAV()
+        _ = await postInference(port: port, audioData: warmupWAV, timeoutSeconds: 8.0)
+        if self.port == port && self.process?.isRunning == true {
+            primedPort = port
+        }
+    }
+
     func transcribe(audioFileURL: URL) async -> String? {
         guard let (port, _) = await ensureRunning(),
               let audioData = try? Data(contentsOf: audioFileURL),
-              !audioData.isEmpty,
-              let url = URL(string: "http://127.0.0.1:\(port)/inference") else {
+              !audioData.isEmpty else {
+            return nil
+        }
+        if let text = await postInference(port: port, audioData: audioData, timeoutSeconds: 12.0) {
+            primedPort = port
+            return text
+        }
+        await shutdown()
+        return nil
+    }
+
+    private func postInference(port: Int, audioData: Data, timeoutSeconds: Double) async -> String? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/inference") else {
             return nil
         }
 
@@ -352,7 +403,7 @@ private actor WhisperServerPool {
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 12.0
+        req.timeoutInterval = timeoutSeconds
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
 
@@ -362,14 +413,12 @@ private actor WhisperServerPool {
                   (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let text = json["text"] as? String else {
-                await shutdown()
                 return nil
             }
             return text
                 .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
-            await shutdown()
             return nil
         }
     }
@@ -398,6 +447,7 @@ private actor WhisperServerPool {
         process = nil
         port = nil
         modelPath = nil
+        primedPort = nil
     }
 
     private static func pickEphemeralLoopbackPort() -> Int? {

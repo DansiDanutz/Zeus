@@ -9,6 +9,7 @@ import ZeusVoice
 public struct EvalOptions: Sendable, Equatable {
     public var live: Bool
     public var audioHardware: Bool
+    public var localGrounder: Bool
     public var provider: ProviderKind?
     public var model: String?
     public var json: Bool
@@ -16,12 +17,14 @@ public struct EvalOptions: Sendable, Equatable {
     public init(
         live: Bool = false,
         audioHardware: Bool = false,
+        localGrounder: Bool = false,
         provider: ProviderKind? = nil,
         model: String? = nil,
         json: Bool = false
     ) {
         self.live = live
         self.audioHardware = audioHardware
+        self.localGrounder = localGrounder
         self.provider = provider
         self.model = model
         self.json = json
@@ -37,6 +40,8 @@ public struct EvalOptions: Sendable, Equatable {
                 options.live = true
             case "--audio-hw":
                 options.audioHardware = true
+            case "--local-grounder":
+                options.localGrounder = true
             case "--json":
                 options.json = true
             case "--provider":
@@ -179,13 +184,17 @@ public enum SkydiveEvalHarness {
             cases.append(await runAudioHardwareWhisperE2EEval(tempDir: tempDir))
         }
 
+        if options.localGrounder {
+            cases.append(await runLocalROIGrounderOllamaEval(config: config))
+        }
+
         if options.live {
             cases.append(await runLiveChartPeakTroughEval(config: config, tempDir: tempDir))
         }
 
         let allPassed = cases.allSatisfy(\.passed)
         let report = EvalReport(
-            live: options.live || options.audioHardware,
+            live: options.live || options.audioHardware || options.localGrounder,
             provider: config.provider.rawValue,
             model: config.model,
             passed: allPassed,
@@ -790,6 +799,67 @@ public enum SkydiveEvalHarness {
                 details: "Whisper transcribe error: \(error.localizedDescription)"
             )
         }
+    }
+
+    private static func runLocalROIGrounderOllamaEval(config: ZeusConfig) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let discovery = await OllamaDiscovery.discover()
+        guard discovery.reachable else {
+            return EvalCaseResult(
+                name: "local_roi_grounder_ollama",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Ollama not reachable on 127.0.0.1:11434"
+            )
+        }
+        let targetModel = discovery.models.first(where: { $0.name == config.localGrounderModel })?.name
+            ?? discovery.models.first(where: \.supportsVision)?.name
+            ?? config.localGrounderModel
+        let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
+        let geom = DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: Double(fixture.width),
+            logicalHeight: Double(fixture.height),
+            pixelWidth: fixture.width,
+            pixelHeight: fixture.height,
+            backingScaleFactor: 1.0,
+            imageWidth: fixture.width,
+            imageHeight: fixture.height
+        )
+        guard let grounded = await LocalROIGrounder.ground(
+            query: "highest green peak candle",
+            in: fixture.image,
+            geometry: geom,
+            model: targetModel,
+            timeoutSeconds: 20.0
+        ) else {
+            return EvalCaseResult(
+                name: "local_roi_grounder_ollama",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "model=\(targetModel) returned nil"
+            )
+        }
+        let gridErr = hypot(grounded.normX - fixture.peakNormX, grounded.normY - fixture.peakNormY)
+        let pxErr = hypot(
+            (grounded.normX - fixture.peakNormX) * Double(fixture.width) / 1000.0,
+            (grounded.normY - fixture.peakNormY) * Double(fixture.height) / 1000.0
+        )
+        let ptStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", grounded.normX, grounded.normY, gridErr, pxErr)
+        let latStr = String(format: "%.0f", grounded.latencyMs)
+        return EvalCaseResult(
+            name: "local_roi_grounder_ollama",
+            passed: true,
+            durationMs: start.elapsedMilliseconds,
+            details: "model=\(grounded.modelUsed) latency=\(latStr)ms pred=\(ptStr)",
+            metrics: [
+                "latency_ms": grounded.latencyMs,
+                "peak_err_grid": gridErr,
+                "peak_err_px": pxErr,
+            ]
+        )
     }
 
     private static func synthesize16kHzWAV(phrase: String, in dir: URL) async -> URL? {

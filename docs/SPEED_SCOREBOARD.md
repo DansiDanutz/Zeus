@@ -18,6 +18,7 @@ Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, App
 | **P7** *(VPIO AEC + HUD Ghost + Mid-Batch Guard + Mouse Speed + Close Guard + 5 trials)* | Apple VPIO AEC (`enableHardwareAEC`), HUD ghost passthrough, 4x4 mid-batch guard (`0.004ms`), `MouseSpeed` glide, `AXCloseButton` hit-test (`2.92ms` safety), 3-turn refused stop, Live PCM player | 0.8 ms / 2.7 ms *(PTT: **125ms**)* | **3.2 ms** (`0ms` prefetch) | **778 ms / 1029 ms** | **869 ms / 1106 ms** *(real PTT: **1077ms / 2008ms**)* | **886 ms / 1130 ms** *(multi step2: **913ms**)* | **1309 in** (76% single-turn cached) | **76%** (3200 / 4208) |
 | **P8** *(In-Flight Cancel + Tri-Regime VAD + 0-VLM AX/Anchor + 4-Edge Chart Grid & Eval Harness + 5 trials)* | True HTTP/CLI stream cancel (`17.6–25.6ms` steer), `520/720/1200ms` VAD + `.skydiveFast()`, 0-VLM Semantic AX (`7.0ms`) & Verified Anchor (`51.6ms`), 4-edge grid + `zeus eval` (`claudecode` **3.6–7.2px**, `deepseek` **10.8–16.7px**), Codex CUA lockdown | **0.7 ms / 1.4 ms** *(PTT: **121ms**)* | **4.5 ms** (`0ms` prefetch) | **681 ms / 1350 ms** | **777 ms / 1468 ms** *(real PTT: **991ms / 1066ms**)* | **805 ms / 1493 ms** *(multi step2: **900ms**)* | **1309 in** (**84%** single-turn cached) | **76%** (3200 / 4208) |
 | **P9** *(Codex Isolation + Wick Prompt + LiveSpeech Fixes + Notch Safe-Area + `--audio-hw` + 5 trials)* | Codex config/rules isolation (`4.86s`, **1.3–1.4px**), wick-tip prompt (`sonnet` **0.0px**, `deepseek` **14.4–14.7px**), `.skydiveFast()` reset + VPIO fix, notch `safeAreaInsets.top`, `Brio 500` VPIO HW check | **0.6 ms / 1.4 ms** *(PTT: **124ms**)* | **3.7 ms** (`0ms` prefetch) | 948 ms / 1321 ms *(min 716ms)* | 1095 ms / 1427 ms *(real PTT: **1027ms / 1214ms**)* | 1117 ms / 1453 ms *(min 867ms)* | **1002 in** (59% single-turn cached) | **76%** (2176 / 2870) |
+| **P10** *(Whisper Metal Prime + OpenAI `/v1/responses` + Ollama ROI Grounder + `os_then_vlm` Verifier + 5 trials)* | Whisper 1st-utterance **`132.8ms`** (`6/6` audio-hw), `OpenAIResponsesClient`, warm Ollama `qwen3-vl:8b` grounder (**475ms**, **28.3px**), `VisualActionVerifier`, **0.0px** DeepSeek/Sonnet Peak | **1.0 ms / 1.4 ms** *(first STT: **132.8ms**)* | **6.9 ms** (`0ms` prefetch) | **670 ms / 971 ms** | **824 ms / 1097 ms** *(real PTT: **1059ms / 1258ms**)* | **850 ms / 1121 ms** *(multi step2: **1076ms**)* | **1257 in** (65% single-turn cached) | **75%** (2944 / 3921) |
 
 ---
 
@@ -366,3 +367,51 @@ Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 
   - `chatgpt / gpt-6-luna` **(PASS 5/5)**: `peak=(340.0,187.0) err=2.0 grid/1.4px | trough=(719.0,775.0) err=1.0 grid/1.3px` (`ttft=4322ms`, `total=4859.1ms`) — **4.1× faster** and Trough error down from `46.8 px → 1.3 px` vs P8.
   - `deepseek / deepseek-flash` **(PASS 5/5)**: `peak=(340.0,165.0) err=20.0 grid/14.4px | trough=(730.0,785.0) err=14.1 grid/14.7px` (`ttft=898ms`, `total=1209.4ms`).
   - Offline checks (all providers): `steering_cancel_latency` (`26.80–29.45 ms`), `semantic_ax_zero_vlm` (`0` VLM calls, `~8.7–10.9 ms`), `verified_anchor_zero_vlm` (`0` VLM calls, `~72.4–78.1 ms`), `safety_guards_end_to_end` (`PASS`).
+
+---
+
+## Phase P10 — Whisper Metal Priming, Stateful OpenAI `/v1/responses`, Apple Silicon ROI Grounder & Conditional Visual Action Verifier
+
+Measured from signed release `/Volumes/XS1000/Applications/Zeus.app` (`v2.0.0`, 5 live speed trials, `--audio-hw`, `--local-grounder`, and cross-provider `zeus eval --live` chart peak/trough grounding):
+
+- **Model / Architecture**: `deepseek/deepseek-flash`, `VoiceTranscriber.makeSilentWarmupWAV` Metal/CoreML first-utterance priming inside `WhisperServerPool.primeIfNeeded()`, stateful `OpenAIResponsesClient` (`/v1/responses` with `previous_response_id` chaining + steering/goal reset), Apple Silicon `LocalROIGrounder` (`qwen3-vl:8b-instruct` local Ollama fallback on unresolved `.query` targets), and conditional `VisualActionVerifier` (`os_then_vlm`, 0 ms Tier-1 + local vision escalation only on `.uncertain`).
+- **Local Micro-Benchmarks**:
+  - `CoordinateNormalizer` (10,000 resolves): `0.04 ms` (`0.0000 ms/resolve`)
+  - `ActionParser` flat-point (2,000 parses): `6.59 ms` (`0.0033 ms/parse`)
+  - `ScreenCaptureKit` cold (`1280x540`, `133.5 KB`): `219.31 ms`
+  - `LiveScreenStream` warm (`5` samples): `p50=93.8 ms | p95=99.1 ms`
+  - `FrameLumaFingerprint 160x100 diff`: `0.0044 ms/diff`
+  - `Lazy JPEG encode (q=0.72)`: `1.88 ms`
+  - `Apple Vision OCR` (`4` tokens): `83.55 ms`
+  - `AX bounded snapshot` (`22` elements): `43.57 ms`
+- **Fast-Path Router (`5` trials)**: `first_action p50=1.0 ms | p95=1.4 ms | max=1.4 ms` | `total_step p50=1.0 ms | p95=1.4 ms | max=1.4 ms`
+- **Speculative Partial Pre-Fetch (`10` cases + live probe)**:
+  - `pre_final_dispatches`: **`0`** | `reuse_hits`: **`7/7 (100%)`** (`22.8 ms` mean, **`83.7 ms` `live_parked_to_action`**) | `negated_discards`: **`3/3`**
+- **Hardware Audio Self-Check (`zeus eval --audio-hw`, `6/6 ALL PASSED`)**:
+  - `audio_hw_vpio_capture` **(PASS, `1587.1 ms`)**: `device="Brio 500" inputs=1 rate=48000Hz ch=4 vpio=true callbacks=3 peak_rms=0.0953 on_device_speech=true`
+  - `audio_hw_whisper_e2e` **(PASS, `3022.0 ms`)**: **`stt=132.8ms`** (down from P9's `481.4 ms` unprimed cold utterance!) `heard="Scroll down." fast_action=scroll (dx: 0, dy: -360)`
+- **Local Ollama ROI Grounder Eval (`zeus eval --local-grounder`)**:
+  - Cold first-load trial (`qwen3-vl:8b-instruct` unloaded): **FAIL (`21068.4 ms`)** — exceeded 20 s HTTP timeout while loading weights into unified memory.
+  - Warm trial (`qwen3-vl:8b-instruct` loaded): **PASS (`5/5`, `530.2 ms` total)**: **`latency=475ms pred=(350.0,220.0) err=36.4 grid/28.3px`** against `"highest green peak candle"` on `1280×720` chart (0 cloud calls).
+- **Real Whisper PTT Bench (warm server, `ggml-large-v3-turbo-q5_0.bin`, `5` trials)**:
+  - `whisper_warm`: **`p50=148 ms | p95=176 ms | min=144 | max=196`**
+  - `fast_path_ptt`: **`p50=150 ms | p95=152 ms | min=148 | max=153`** (`heard="Scroll down."`)
+  - `live_vlm_ptt`: **`p50=1059 ms | p95=1258 ms | min=884 | max=1281`** (`heard="Click near the center of the top menu bar"`)
+- **Live Cold Turn (`deepseek-flash`)**:
+  - `capture=5.7ms | reqBuild=21.7ms | ttft=811ms | first_action=947ms | safety=33.5ms | dispatch=0.0ms | settle=0.0ms | total=1003.8ms` (`in=1184 cached=384 [32%] out=5`)
+- **Live Warm Trials (`5/5 ok`)**:
+  - `ttft`: **`p50=670 ms | p95=971 ms`** (`min=623 | max=1001`)
+  - `first_action`: **`p50=824 ms | p95=1097 ms`** (`min=762 | max=1115`)
+  - `total_step`: **`p50=850 ms | p95=1121 ms`** (`min=783 | max=1139`)
+  - `stages p50`: `cap=6.9ms | diff=2.13ms | enc=1.4ms | build=17.9ms | safety=3.54ms | disp=0.0ms | settle=0.0ms`
+  - `tokens mean`: `in=1257 cached=819 (65%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns)**:
+  - `step 1`: `ttft=724ms | first=862ms | settle=95ms | total=981ms | in=1311 cached=384 (29%) out=5`
+  - `step 2`: `ttft=864ms | first=956ms | settle=98ms | total=1076ms | in=2181 cached=1280 (59%) out=5`
+  - `step 3`: `ttft=789ms | first=888ms | settle=96ms | total=1006ms | in=3051 cached=2176 (71%) out=5`
+  - `step 4`: `ttft=775ms | first=999ms | settle=0ms | total=999ms | in=3921 cached=2944 (75%) out=29`
+- **Live Chart Peak/Trough Precision Eval (`zeus eval --live`, `1280x720`, ground truth Peak `(340, 185)`, Trough `(720, 775)`, pass tolerance `<= 55` grid units)**:
+  - `claudecode / sonnet` **(PASS 5/5)**: `peak=(340.0,185.0) err=0.0 grid/0.0px | trough=(720.0,775.0) err=0.0 grid/0.0px` (`ttft=3771ms`, `total=9662.6ms`).
+  - `chatgpt / gpt-6-luna` **(PASS 5/5)**: `peak=(340.0,187.0) err=2.0 grid/1.4px | trough=(719.0,775.0) err=1.0 grid/1.3px` (`ttft=5147ms`, `total=5978.3ms`).
+  - `deepseek / deepseek-flash` **(PASS 5/5)**: `peak=(340.0,185.0) err=0.0 grid/0.0px | trough=(728.0,765.0) err=12.8 grid/12.5px` (`ttft=1027ms`, `total=1320.9ms`).
+  - Offline checks (all providers): `steering_cancel_latency` (`25.20–31.02 ms`), `semantic_ax_zero_vlm` (`0` VLM calls, `~9.1–15.4 ms`), `verified_anchor_zero_vlm` (`0` VLM calls, `~71.7–332.6 ms`), `safety_guards_end_to_end` (`PASS`).

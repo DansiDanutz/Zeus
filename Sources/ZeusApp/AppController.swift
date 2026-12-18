@@ -1622,6 +1622,9 @@ public final class AppController: ObservableObject {
             "useLiveMultimodalSocket": config.useLiveMultimodalSocket,
             "mouseSpeed": config.mouseSpeed.rawValue,
             "enableHardwareAEC": config.enableHardwareAEC,
+            "useOpenAIResponsesAPI": config.useOpenAIResponsesAPI,
+            "enableLocalROIGrounder": config.enableLocalROIGrounder,
+            "enableVisualActionVerifier": config.enableVisualActionVerifier,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {

@@ -846,6 +846,41 @@ public struct SettingsView: View {
                 }
             }
 
+            settingsCard(title: "Local Grounding, OpenAI Responses & Verifier", subtitle: "DeskDive-inspired acceleration and safety checks running locally on Apple Silicon.") {
+                Toggle(isOn: $controller.config.useOpenAIResponsesAPI) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("OpenAI Stateful Responses API (/v1/responses)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Chains previous_response_id across OpenAI steps to cut multi-turn payload size.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useOpenAIResponsesAPI) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.enableLocalROIGrounder) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Apple Silicon Local ROI Grounder (Ollama)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Routes unresolved visual queries to local \(controller.config.localGrounderModel) on Ollama before failing.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableLocalROIGrounder) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.enableVisualActionVerifier) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Conditional Before/After Action Verifier")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Flags unchanged UI steps in 0 ms and escalates ambiguous clicks when local grounding is enabled.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableVisualActionVerifier) { _, _ in controller.saveConfig() }
+            }
+
             settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
                 HStack {
                     Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
