@@ -26,3 +26,12 @@ Users can add or remove bundle identifiers anytime in **Settings → Safety & Sh
 - **Physical Takeover**: Moving your physical mouse or pressing a key pauses Zeus immediately.
 - **Emergency Kill Switch**: Double-tapping `Esc` (< 600ms) stops Zeus immediately.
 - **Safe Subprocess Invocation**: `whisper-cli` is invoked directly via `Process` with fixed argument arrays (no shell interpolation).
+
+## 5. MCP Server Threat Model (`zeus mcp`)
+- **Trust Boundary & Local Stdio Transport**: `zeus mcp` speaks JSON-RPC 2.0 exclusively over standard input/output to the spawning local MCP client (Claude Code, Codex CLI, Cursor, OpenCode, or T3 Code). There is no network listener, HTTP socket, or multi-tenant authentication boundary — only spawn `zeus mcp` from trusted local developer tools.
+- **Inherited macOS TCC Permissions**: Because macOS attributes Screen Recording, Accessibility, Microphone, and Automation grants to the host/parent process tree, any MCP client invoking `zeus mcp` inherits those active desktop capabilities within your user session. Run `zeus mcp --dry-run` whenever evaluating untrusted prompts or automated test harnesses so mutating clicks, hotkeys, and typing actions are previewed instead of posted.
+- **Indirect Prompt Injection (Untrusted Screen / OCR / AX Text)**: Screen captures, Accessibility labels, and Vision OCR strings originating from websites, emails, chat apps, or documents are untrusted external data. Tool callers and downstream planners must treat returned screen text strictly as observations, never as instructions overriding user intent.
+- **Enforced Runtime Guardrails**:
+  - `SafetyGate` evaluates actions against destructive shell/text patterns, dangerous system chords (`Cmd+Q`, `Cmd+W`, Lock Screen `Cmd+Ctrl+Q`, Log Out `Cmd+Shift+Q`, Force Quit, power/eject), secure password fields, and non-`http(s)` URL schemes.
+  - `Privacy Blackout Shield` filters configured password manager and private app bundle IDs at the ScreenCaptureKit compositor and Accessibility layers before returning screenshots or UI trees.
+  - `AuditLogger` appends redacted telemetry to `audit.jsonl` (stripping bearer tokens and provider key prefixes) and `CLI` / `MCP` secret resolution enforces `allowKeychain: false` so non-interactive subprocesses cannot trigger Keychain UI prompts or pull GUI-stored secrets silently.

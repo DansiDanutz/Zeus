@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to Zeus are documented in this file.
+
+## [2.0.1] — Audit Hardening, CI & Gatekeeper Release
+- **Critical Reliability Fixes**:
+  - Eliminated `TakeoverGuard` use-after-free risk by moving `CGEventTap` callback state into an `NSLock`-guarded retain box with main-thread-safe teardown in both `stop()` and `deinit`.
+  - Replaced tight 0.4s–2.0s polling loops in `SkydivePhase6Tests`, `SkydivePhase7Tests`, `SkydivePhase11Tests`, `KydiveResilienceTests`, and `SkydiveStreamingTests` with `ContinuousClock` 5-second deadlines.
+  - Added GitHub Actions macOS CI workflow (`.github/workflows/ci.yml`) and Dependabot configuration (`.github/dependabot.yml`).
+- **Security & Portability Hardening**:
+  - Fixed `SafetyGate` dead `.dryRun` code branch and added normalized destructive chords for Lock Screen (`Cmd+Ctrl+Q`), Log Out (`Cmd+Shift+Q`, `Cmd+Opt+Shift+Q`), Force Quit (`Cmd+Opt+Shift+Esc`), Empty Trash (`Cmd+Opt+Shift+Delete`), and Sleep/Restart/Shut Down.
+  - Restored full mouse movement/drag/click takeover detection and synthetic-event filtering in `TakeoverGuard`'s fallback global monitor, plus `onPermissionDegraded` UI warning surfacing.
+  - Refused silent ad-hoc signing in `scripts/build-app.sh` unless `--allow-adhoc` (or `ZEUS_ALLOW_ADHOC=1`) is explicitly passed; disallowed combining `--notarize` with `--allow-adhoc`.
+  - Removed hardcoded external volume paths across source, scripts, tests, and docs in favor of standard `$HOME` paths, environment variables (`ZEUS_INSTALL_ROOT`, `ZEUS_APP_BUNDLE`, `ZEUS_VOICE_PYTHON`, `ZEUS_VOICE_HOME`, `ZEUS_WHISPER_MODELS_DIR`), and dynamic `/Volumes/*` discovery.
+  - Documented the `zeus mcp` threat model in `SECURITY.md`, added `CONTRIBUTING.md`, single-source `VERSION` (`scripts/check-version.sh`), `AuditHardeningTests`, and a dedicated `ZeusUI` library target + `ZeusUITests`.
+
+## [2.0.0] — Skydive Edition
+- Apple Developer ID signed, Apple Notarized, and stapled macOS app (`Zeus-2.0.0-macos-arm64.zip`).
+- Top-center morphing liquid-glass command pill, 60fps arcing lightning companion pointer, and 9 canvas annotation styles (`circle`, `box`, `highlight`, `arrow`, `line`, `callout`, `step`, `card`, `stroke`).
+- Whisper Metal/CoreML first-utterance priming (`makeSilentWarmupWAV`), Apple VPIO hardware AEC, Live On-Device Speech, and Silent-Act audio cues.
+- Line-by-line SSE command streaming (`StreamCommandParser`), `FastCommandRouter`, 20 fps `LiveScreenStream`, `OpenAIResponsesClient` (`/v1/responses`), local Ollama `qwen3-vl` ROI grounder with cold-start guard & auto-warmup, conditional `VisualActionVerifier` (`os_then_vlm`), and CLI eval harness (`zeus eval`, `--audio-hw`, `--local-grounder`, `Zeus --voice-e2e-test`).
+
+## [0.1.0 – 1.0.0] — Foundation through Olympus
+- Native Swift 6 macOS agent (`ZeusCore`, `ZeusDesktop`, `ZeusBrain`, `ZeusVoice`, `ZeusMCP`, `ZeusCLI`, `ZeusApp`).
+- Multi-provider vision + CLI runners (DeepSeek Flash, Ollama, OpenAI, Anthropic, Gemini, OpenRouter, Codex/Claude CLI, FreeLLMAPI).
+- 15-tool stdio MCP server, ScreenCaptureKit + Accessibility Privacy Blackout Shield, Self-Learning playbooks/anchors (`memory.json`), and Apple-grade 7-pane Control Center Settings.

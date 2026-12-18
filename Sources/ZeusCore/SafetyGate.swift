@@ -19,9 +19,18 @@ public enum SafetyGate {
         "cmd+w",
         "cmd+shift+w",
         "cmd+opt+esc",
-        "cmd+option+esc",
-        "cmd+shift+delete",
+        "cmd+opt+shift+esc",
         "cmd+shift+backspace",
+        "cmd+opt+shift+backspace",
+        "cmd+ctrl+q",
+        "cmd+shift+q",
+        "cmd+opt+shift+q",
+        "cmd+ctrl+power",
+        "cmd+opt+power",
+        "cmd+ctrl+opt+power",
+        "cmd+ctrl+eject",
+        "cmd+opt+eject",
+        "cmd+ctrl+opt+eject",
     ]
 
     private static let destructiveUILabels: [String] = [
@@ -108,17 +117,12 @@ public enum SafetyGate {
             return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
         }
 
-        if reviewMode == .dryRun {
-            return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
-        }
-
-        let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
-
         switch reviewMode {
         case .dryRun:
             return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
 
         case .always:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive {
                 return .confirm(reason: "Destructive action requires explicit confirmation: \(action.summary)")
             }
@@ -128,6 +132,7 @@ public enum SafetyGate {
             return .allow
 
         case .safe:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             switch risk {
             case .destructive:
                 return .confirm(reason: "Potentially destructive action requires confirmation: \(action.summary)")
@@ -136,6 +141,7 @@ public enum SafetyGate {
             }
 
         case .never:
+            let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive && !allowDestructiveInNeverMode {
                 return .confirm(reason: "Destructive safeguard triggered despite Never mode: \(action.summary)")
             }

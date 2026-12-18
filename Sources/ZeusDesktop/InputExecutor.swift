@@ -564,13 +564,21 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return nil
         }
         let appFilename = trimmed.lowercased().hasSuffix(".app") ? trimmed : "\(trimmed).app"
-        let searchRoots = [
+        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        var searchRoots = [
             "/Applications",
             "/System/Applications",
             "/System/Applications/Utilities",
-            "/Volumes/XS1000/Applications",
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+            homeApps,
         ]
+        if let volumeNames = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") {
+            for volume in volumeNames.sorted() {
+                let volApps = "/Volumes/\(volume)/Applications"
+                if !searchRoots.contains(volApps) {
+                    searchRoots.append(volApps)
+                }
+            }
+        }
         for root in searchRoots {
             let candidate = URL(fileURLWithPath: root).appendingPathComponent(appFilename)
             if FileManager.default.fileExists(atPath: candidate.path) {

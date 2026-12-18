@@ -125,9 +125,10 @@ private func makeHarness(
 }
 
 private func waitForRequestCount(_ planner: RecordingPlanner, _ count: Int) async throws {
-    for _ in 0..<400 {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
         if await planner.requests.count >= count { return }
-        try await Task.sleep(for: .milliseconds(5))
+        try await Task.sleep(for: .milliseconds(10))
     }
     Issue.record("Planner was not called \(count) time(s) before the timeout.")
 }

@@ -157,10 +157,11 @@ struct SkydivePhase11Tests {
         #expect(coldResult == nil)
 
         // Allow background warmup task to fire
-        for _ in 0..<25 {
+        let warmupDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < warmupDeadline {
             let hasGenerate = lock.withLock { pathsCalled.contains("/api/generate") }
             if hasGenerate { break }
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
         let coldPaths = lock.withLock { pathsCalled }
@@ -227,10 +228,11 @@ struct SkydivePhase11Tests {
         let verdict = await escalator("click Save", frame, frame)
         #expect(verdict == nil)
 
-        for _ in 0..<20 {
+        let escalatorDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < escalatorDeadline {
             let sawWarmup = lock.withLock { pathsCalled.contains("/api/generate") }
             if sawWarmup { break }
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         let recorded = lock.withLock { pathsCalled }
         #expect(!recorded.contains("/v1/chat/completions"))

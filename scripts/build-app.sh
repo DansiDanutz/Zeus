@@ -4,17 +4,53 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/Zeus.app"
-INSTALL_ROOT="/Volumes/XS1000/Applications"
+VERSION_FILE="$ROOT_DIR/VERSION"
+if [[ ! -f "$VERSION_FILE" ]]; then
+  echo "Missing VERSION file at $VERSION_FILE" >&2
+  exit 1
+fi
+VERSION_STR="$(tr -d '[:space:]' < "$VERSION_FILE")"
+if [[ -z "$VERSION_STR" ]]; then
+  echo "Empty VERSION file at $VERSION_FILE" >&2
+  exit 1
+fi
+
+resolve_install_root() {
+  if [[ -n "${ZEUS_INSTALL_ROOT:-}" ]]; then
+    printf '%s' "$ZEUS_INSTALL_ROOT"
+    return
+  fi
+  if [[ -d /Volumes ]]; then
+    for candidate in /Volumes/*/Applications(N); do
+      [[ "$candidate" == "/Volumes/Macintosh HD/Applications" ]] && continue
+      [[ -L "$candidate" ]] && continue
+      if [[ -d "$candidate" && -w "$candidate" ]]; then
+        printf '%s' "$candidate"
+        return
+      fi
+    done
+  fi
+  printf '%s' "$HOME/Applications"
+}
+
+INSTALL_ROOT="$(resolve_install_root)"
 INSTALL_APP="$INSTALL_ROOT/Zeus.app"
 NO_INSTALL=0
 NOTARIZE=0
+ALLOW_ADHOC="${ZEUS_ALLOW_ADHOC:-0}"
 
 for arg in "$@"; do
   case "$arg" in
     --no-install) NO_INSTALL=1 ;;
     --notarize) NOTARIZE=1 ;;
+    --allow-adhoc) ALLOW_ADHOC=1 ;;
   esac
 done
+
+if [[ "$NOTARIZE" -eq 1 && "$ALLOW_ADHOC" -eq 1 ]]; then
+  echo "Cannot combine --notarize with --allow-adhoc; Apple notarization requires a Developer ID Application certificate." >&2
+  exit 1
+fi
 
 cd "$ROOT_DIR"
 
@@ -63,7 +99,7 @@ if [[ -f "$ROOT_DIR/scripts/zeus_tts_worker.py" ]]; then
 fi
 chmod 755 "$APP_BUNDLE/Contents/MacOS/Zeus" "$APP_BUNDLE/Contents/Helpers/zeus"
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -83,9 +119,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.0</string>
+	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>20</string>
+	<string>21</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -112,7 +148,13 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
   SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1 || true)"
 fi
 if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="-"
+  if [[ "$ALLOW_ADHOC" -eq 1 ]]; then
+    echo "WARNING: Ad-hoc signing enabled via --allow-adhoc (local development only; not for distribution)." >&2
+    SIGN_IDENTITY="-"
+  else
+    echo "No Developer ID Application or Apple Development signing identity found. Refusing silent ad-hoc signing. Set ZEUS_SIGN_IDENTITY, install a signing certificate, or pass --allow-adhoc for local unsigned development." >&2
+    exit 1
+  fi
 fi
 
 echo "==> Signing bundle with identity: $SIGN_IDENTITY"
@@ -228,7 +270,9 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   trap - EXIT
   codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
   mkdir -p "$HOME/Applications"
-  ln -sfn "$INSTALL_APP" "$HOME/Applications/Zeus.app"
+  if [[ "$INSTALL_APP" != "$HOME/Applications/Zeus.app" ]]; then
+    ln -sfn "$INSTALL_APP" "$HOME/Applications/Zeus.app"
+  fi
   touch "$INSTALL_APP"
   if [[ "$NOTARIZE" -eq 1 ]]; then
     xcrun stapler validate "$INSTALL_APP"

@@ -427,11 +427,12 @@ struct SkydivePhase7Tests {
         spokenBackend.emit(.audioChunk(samplePCM, sampleRate: 24_000))
         spokenBackend.emit(.toolCancelled(ids: ["barge-in"]))
         spokenBackend.emit(.inputTranscript("wait"))
-        for _ in 0..<40 {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
             let nAudio = await spokenAudio.items.count
             let nBarge = await bargeIns.count
             if nAudio >= 1 && nBarge >= 2 { break }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await spokenAudio.items == [24_004])
         #expect(await bargeIns.count == 2)

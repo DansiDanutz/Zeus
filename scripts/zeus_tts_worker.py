@@ -14,7 +14,7 @@ import sys
 REAL_STDOUT = sys.stdout
 sys.stdout = sys.stderr
 
-os.environ.setdefault("HF_HOME", "/Volumes/XS1000/Cache/huggingface")
+os.environ.setdefault("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import gc
@@ -39,9 +39,12 @@ from mlx_audio.tts.utils import load_model
 from mlx_audio.utils import load_audio
 
 DEFAULT_VOICES_DIR = Path(
-    os.environ.get("ZEUS_VOICES_DIR", "/Volumes/XS1000/Models/zeus-voice/voices")
+    os.environ.get(
+        "ZEUS_VOICES_DIR",
+        os.path.expanduser("~/Library/Application Support/Zeus/voices"),
+    )
 )
-HUB_DIR = Path(os.environ.get("HF_HOME", "/Volumes/XS1000/Cache/huggingface")) / "hub"
+HUB_DIR = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))) / "hub"
 
 _loaded_model_id: Optional[str] = None
 _loaded_model: Any = None

@@ -60,17 +60,17 @@ Install the prebuilt Developer ID signed & Apple Notarized Apple Silicon release
 ```sh
 swift test --enable-swift-testing --disable-xctest
 ./scripts/build-app.sh
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus doctor --check-bundle
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus eval --audio-hw
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus eval --local-grounder
-/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --smoke-test
-/Volumes/XS1000/Applications/Zeus.app/Contents/MacOS/Zeus --voice-e2e-test
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus audit
+~/Applications/Zeus.app/Contents/Helpers/zeus doctor --check-bundle
+~/Applications/Zeus.app/Contents/Helpers/zeus eval --audio-hw
+~/Applications/Zeus.app/Contents/Helpers/zeus eval --local-grounder
+~/Applications/Zeus.app/Contents/MacOS/Zeus --smoke-test
+~/Applications/Zeus.app/Contents/MacOS/Zeus --voice-e2e-test
+~/Applications/Zeus.app/Contents/Helpers/zeus demo
+~/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
+~/Applications/Zeus.app/Contents/Helpers/zeus audit
 ```
 
-> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`) and move `build/Zeus.app` to `/Applications/Zeus.app` if `/Volumes/XS1000/Applications` is not mounted.
+> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`).
 
 ### 2. Build, Notarize & Install Signed `Zeus.app`
 
@@ -78,7 +78,7 @@ swift test --enable-swift-testing --disable-xctest
 ./scripts/build-app.sh
 # Or build + Apple notarize + staple (requires ZEUS_NOTARY_PROFILE or ~/.appstoreconnect/semeos-signing/notary.env):
 ./scripts/build-app.sh --notarize   # or: make notarize
-open /Volumes/XS1000/Applications/Zeus.app
+open ~/Applications/Zeus.app
 ```
 
 > Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID Application signed, Apple Notarized, and stapled (`xcrun stapler validate Zeus.app` and `spctl -a -vvv -t exec Zeus.app` pass out of the box). `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
@@ -86,16 +86,16 @@ open /Volumes/XS1000/Applications/Zeus.app
 ### 3. Attach Zeus via 15-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
-/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
+~/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Print raw MCP JSON config directly via `/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
+Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
 
 ```json
 {
   "mcpServers": {
     "zeus": {
-      "command": "/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus",
+      "command": "~/Applications/Zeus.app/Contents/Helpers/zeus",
       "args": ["mcp"]
     }
   }

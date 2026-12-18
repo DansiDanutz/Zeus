@@ -139,7 +139,7 @@ struct CLIAndVoiceTests {
             #expect(FileManager.default.isExecutableFile(atPath: cliPath))
         }
 
-        let binaryPath = "/Volumes/XS1000/Applications/Zeus.app/Contents/Helpers/zeus"
+        let binaryPath = "/Applications/Zeus.app/Contents/Helpers/zeus"
         let jsonText = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
         #expect(jsonText.contains(binaryPath))
         let data = try #require(jsonText.data(using: .utf8))

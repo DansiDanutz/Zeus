@@ -55,6 +55,14 @@ let package = Package(
         ),
         .executableTarget(
             name: "ZeusApp",
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP", "ZeusUI"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+            ]
+        ),
+        .target(
+            name: "ZeusUI",
             dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -63,7 +71,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeusCoreTests",
-            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP"]
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP", "ZeusUI"]
         ),
     ]
 )
