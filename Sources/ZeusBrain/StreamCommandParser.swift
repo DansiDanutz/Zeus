@@ -15,6 +15,9 @@ public enum StreamCommandParser {
         case "click", "double", "right":
             return pointerAction(verb: command.verb, args: args)
         case "move":
+            if let semantic = extractAtQuotedTarget(from: command.rest), semantic.remainder.isEmpty {
+                return .move(target: .query(semantic.query))
+            }
             guard args.isUnquoted, let values = coordinates(args.head, count: 2) else { return nil }
             return .move(target: point(values[0], values[1]))
         case "drag":
@@ -40,8 +43,13 @@ public enum StreamCommandParser {
             return waitAction(args)
         case "zoom":
             return zoomAction(args)
-        case "circle", "box", "arrow", "line", "step", "card", "answer", "stroke":
-            return annotationAction(verb: command.verb, args: args)
+        case "circle", "ellipse", "box", "arrow", "line", "step", "label", "text", "card", "answer", "stroke", "pen", "marker":
+            return annotationAction(verb: command.verb, rawRest: command.rest, args: args)
+        case "erase":
+            let cleaned = command.rest.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if cleaned == "all" { return .clearAnnotations }
+            let id = command.rest.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@\"'"))
+            return id.isEmpty ? nil : .eraseAnnotation(id: id)
         case "clear":
             return command.rest.isEmpty ? .clearAnnotations : nil
         case "say", "ask", "done":
@@ -80,6 +88,7 @@ public enum StreamCommandParser {
 
     /// `head` tokens, an optional quoted string (first quote to last quote), then `tail` tokens.
     private struct Arguments {
+        let rawRest: String
         let head: [String]
         let text: String?
         let tail: [String]
@@ -87,6 +96,7 @@ public enum StreamCommandParser {
         var isUnquoted: Bool { text == nil }
 
         init?(_ rest: String) {
+            self.rawRest = rest
             guard let open = rest.firstIndex(of: "\"") else {
                 head = Self.tokens(rest[...])
                 text = nil
@@ -102,7 +112,7 @@ public enum StreamCommandParser {
             tail = Self.tokens(rest[rest.index(after: close)...])
         }
 
-        private static func tokens(_ value: Substring) -> [String] {
+        static func tokens(_ value: Substring) -> [String] {
             value.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
         }
 
@@ -152,7 +162,10 @@ public enum StreamCommandParser {
         let target: ActionTarget
         let modifiers: [String]
 
-        if let label = args.text {
+        if let semantic = extractAtQuotedTarget(from: args.rawRest) {
+            target = .query(semantic.query)
+            modifiers = Arguments.tokens(semantic.remainder[...])
+        } else if let label = args.text {
             let query = label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard args.head.isEmpty, !query.isEmpty else { return nil }
             target = .query(query)
@@ -234,6 +247,12 @@ public enum StreamCommandParser {
     }
 
     private static func scrollAction(_ args: Arguments) -> DesktopAction? {
+        if let semantic = extractAtQuotedTarget(from: args.rawRest) {
+            let tailTokens = Arguments.tokens(semantic.remainder[...])
+            guard let values = numbers(tailTokens), values.count == 2,
+                  values.allSatisfy({ abs($0) <= 5_000 }) else { return nil }
+            return .scroll(target: .query(semantic.query), deltaX: values[0], deltaY: values[1])
+        }
         guard args.isUnquoted, let values = numbers(args.head),
               values.allSatisfy({ abs($0) <= 5_000 }) else { return nil }
         switch values.count {
@@ -313,19 +332,159 @@ public enum StreamCommandParser {
 
     // MARK: - Annotations & Speech
 
-    private static func annotationAction(verb: String, args: Arguments) -> DesktopAction? {
-        guard args.tail.isEmpty else { return nil }
+    private static func extractAtQuotedTarget(from rawRest: String) -> (query: String, remainder: String)? {
+        let trimmed = rawRest.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("@\"") else { return nil }
+        let start = trimmed.index(trimmed.startIndex, offsetBy: 2)
+        var idx = start
+        var escaped = false
+        var query = ""
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            if escaped {
+                query.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "\"" {
+                let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { return nil }
+                let after = trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                return (cleaned, after)
+            } else {
+                query.append(ch)
+            }
+            idx = trimmed.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func parseAnnotationOptions(
+        from tokens: [String],
+        allowNonOptionRemainder: Bool = true
+    ) -> (remainder: [String], colorHex: String?, options: AnnotationOptions)? {
+        var remainder: [String] = []
+        var colorHex: String?
+        var opts = AnnotationOptions()
+
+        for tok in tokens {
+            let lower = tok.lowercased()
+            if lower == "keep" {
+                opts.keep = true
+            } else if lower == "straight" {
+                opts.straight = true
+            } else if lower.hasPrefix("@"), tok.count > 1 {
+                opts.annotationID = String(tok.dropFirst())
+            } else if lower.hasPrefix("id="), tok.count > 3 {
+                opts.annotationID = String(tok.dropFirst(3))
+            } else if lower.hasPrefix("color="), let hex = parseColorToken(String(tok.dropFirst(6))) {
+                colorHex = hex
+            } else if lower.hasPrefix("icon="), tok.count > 5 {
+                opts.iconName = String(tok.dropFirst(5))
+            } else if lower.hasPrefix("width="), let w = Double(tok.dropFirst(6)), (1...24).contains(w) {
+                opts.lineWidth = w
+            } else if let bareColor = parseColorToken(tok) {
+                colorHex = bareColor
+            } else if allowNonOptionRemainder {
+                remainder.append(tok)
+            } else {
+                return nil
+            }
+        }
+        let hasAny = opts.annotationID != nil || opts.keep || opts.iconName != nil || opts.lineWidth != nil || opts.straight
+        return (remainder, colorHex, hasAny ? opts : AnnotationOptions())
+    }
+
+    private static func parseColorToken(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("#") && (trimmed.count == 7 || trimmed.count == 9) {
+            return trimmed.uppercased()
+        }
+        switch trimmed.lowercased() {
+        case "gold", "amber", "yellow": return "#F5B82E"
+        case "green", "emerald", "mint": return "#10D97B"
+        case "red", "crimson", "warning": return "#FF4D5A"
+        case "cyan", "aqua": return "#3CE5FF"
+        case "blue", "sky": return "#38BDF8"
+        case "orange": return "#F97316"
+        case "purple", "violet": return "#A855F7"
+        case "pink": return "#EC4899"
+        case "white": return "#F8FAFC"
+        default: return nil
+        }
+    }
+
+    private static func annotationAction(verb: String, rawRest: String, args originalArgs: Arguments) -> DesktopAction? {
+        var workingRest = rawRest
+        var elementOrSemanticTarget: ActionTarget?
+        if let semantic = extractAtQuotedTarget(from: rawRest) {
+            elementOrSemanticTarget = .query(semantic.query)
+            workingRest = semantic.remainder
+        }
+
+        guard let args = Arguments(workingRest),
+              let tailParsed = parseAnnotationOptions(from: args.tail, allowNonOptionRemainder: false) else {
+            return nil
+        }
+        let colorHex = tailParsed.colorHex
+        let options = (tailParsed.options == AnnotationOptions()) ? nil : tailParsed.options
+
+        var headTokens = args.head
+        if elementOrSemanticTarget == nil, let first = headTokens.first, first.hasPrefix("#"),
+           let elemID = Int(first.dropFirst()), elemID > 0 {
+            elementOrSemanticTarget = .elementID(elemID)
+            headTokens.removeFirst()
+        }
+
+        guard let headParsed = parseAnnotationOptions(from: headTokens, allowNonOptionRemainder: true) else {
+            return nil
+        }
+        let geomTokens = headParsed.remainder
+        let mergedColor = colorHex ?? headParsed.colorHex
+        let mergedOptions: AnnotationOptions? = {
+            var m = options ?? AnnotationOptions()
+            if m.annotationID == nil { m.annotationID = headParsed.options.annotationID }
+            if !m.keep { m.keep = headParsed.options.keep }
+            if m.iconName == nil { m.iconName = headParsed.options.iconName }
+            if m.lineWidth == nil { m.lineWidth = headParsed.options.lineWidth }
+            if !m.straight { m.straight = headParsed.options.straight }
+            return m == AnnotationOptions() ? nil : m
+        }()
+
         let label = args.text ?? ""
 
         switch verb {
         case "answer":
-            guard args.head.isEmpty, !label.isEmpty else { return nil }
-            return annotation(.point(answerCardPoint), style: .card, label: label)
-        case "card":
-            guard !label.isEmpty, let values = coordinates(args.head, count: 2) else { return nil }
-            return annotation(point(values[0], values[1]), style: .card, label: label)
+            guard !label.isEmpty else { return nil }
+            if let explicit = elementOrSemanticTarget {
+                return annotation(explicit, style: .card, label: label, colorHex: mergedColor, options: mergedOptions)
+            }
+            if let values = coordinates(geomTokens, count: 2) {
+                return annotation(point(values[0], values[1]), style: .card, label: label, colorHex: mergedColor, options: mergedOptions)
+            }
+            guard geomTokens.isEmpty else { return nil }
+            return annotation(.point(answerCardPoint), style: .card, label: label, colorHex: mergedColor, options: mergedOptions)
+
+        case "card", "label", "text":
+            guard !label.isEmpty else { return nil }
+            let style: AnnotationStyle = verb == "card" ? .card : (verb == "label" ? .label : .text)
+            if let explicit = elementOrSemanticTarget, geomTokens.isEmpty {
+                return annotation(explicit, style: style, label: label, colorHex: mergedColor, options: mergedOptions)
+            }
+            guard let values = coordinates(geomTokens, count: 2) else { return nil }
+            return annotation(point(values[0], values[1]), style: style, label: label, colorHex: mergedColor, options: mergedOptions)
+
         case "circle":
-            if let values = coordinates(args.head, count: 3), values[2] > 0 {
+            if let explicit = elementOrSemanticTarget {
+                if geomTokens.isEmpty {
+                    return annotation(explicit, style: .circle, label: label, colorHex: mergedColor, options: mergedOptions)
+                }
+                if geomTokens.count == 1, let r = numbers(geomTokens)?.first, r > 0 {
+                    return annotation(explicit, style: .circle, label: label, colorHex: mergedColor, options: mergedOptions)
+                }
+                return nil
+            }
+            if let values = coordinates(geomTokens, count: 3), values[2] > 0 {
                 let r = values[2]
                 let box = Box2D(
                     ymin: max(0, values[1] - r),
@@ -334,20 +493,17 @@ public enum StreamCommandParser {
                     xmax: min(1000, values[0] + r),
                     unit: .grid1000
                 )
-                return annotation(.box(box), style: .circle, label: label)
+                return annotation(.box(box), style: .circle, label: label, colorHex: mergedColor, options: mergedOptions)
             }
-            guard let values = coordinates(args.head, count: 2) else { return nil }
-            return annotation(point(values[0], values[1]), style: .circle, label: label)
-        case "stroke":
-            guard args.head.count >= 4, args.head.count.isMultiple(of: 2), args.head.count <= 80,
-                  let values = coordinates(args.head, count: args.head.count) else { return nil }
-            var pts: [PointSpec] = []
-            for idx in stride(from: 0, to: values.count, by: 2) {
-                pts.append(PointSpec(x: values[idx], y: values[idx + 1], unit: .grid1000))
+            guard let values = coordinates(geomTokens, count: 2) else { return nil }
+            return annotation(point(values[0], values[1]), style: .circle, label: label, colorHex: mergedColor, options: mergedOptions)
+
+        case "box", "ellipse":
+            let style: AnnotationStyle = verb == "ellipse" ? .ellipse : .box
+            if let explicit = elementOrSemanticTarget, geomTokens.isEmpty {
+                return annotation(explicit, style: style, label: label, colorHex: mergedColor, options: mergedOptions)
             }
-            return annotation(.point(pts[0]), style: .stroke, label: label, points: pts)
-        case "box":
-            guard let values = coordinates(args.head, count: 4) else { return nil }
+            guard let values = coordinates(geomTokens, count: 4) else { return nil }
             let box = Box2D(
                 ymin: values[1],
                 xmin: values[0],
@@ -355,23 +511,65 @@ public enum StreamCommandParser {
                 xmax: min(1000, values[0] + values[2]),
                 unit: .grid1000
             )
-            return annotation(.box(box), style: .box, label: label)
+            return annotation(.box(box), style: style, label: label, colorHex: mergedColor, options: mergedOptions)
+
+        case "stroke":
+            guard geomTokens.count >= 4, geomTokens.count.isMultiple(of: 2), geomTokens.count <= 96,
+                  let values = coordinates(geomTokens, count: geomTokens.count) else { return nil }
+            var pts: [PointSpec] = []
+            for idx in stride(from: 0, to: values.count, by: 2) {
+                pts.append(PointSpec(x: values[idx], y: values[idx + 1], unit: .grid1000))
+            }
+            return annotation(.point(pts[0]), style: .stroke, label: label, colorHex: mergedColor, points: pts, options: mergedOptions)
+
+        case "pen", "marker":
+            let style: AnnotationStyle = verb == "marker" ? .marker : .pen
+            guard geomTokens.count >= 4, geomTokens.count.isMultiple(of: 2), geomTokens.count <= 130,
+                  let origin = coordinates(Array(geomTokens.prefix(2)), count: 2),
+                  let deltas = numbers(Array(geomTokens.dropFirst(2))) else { return nil }
+            var pts: [PointSpec] = [PointSpec(x: origin[0], y: origin[1], unit: .grid1000)]
+            var curX = origin[0]
+            var curY = origin[1]
+            for idx in stride(from: 0, to: deltas.count, by: 2) {
+                curX = min(1000, max(0, curX + deltas[idx]))
+                curY = min(1000, max(0, curY + deltas[idx + 1]))
+                pts.append(PointSpec(x: curX, y: curY, unit: .grid1000))
+            }
+            return annotation(.point(pts[0]), style: style, label: label, colorHex: mergedColor, points: pts, options: mergedOptions)
+
         case "arrow", "line":
             let style: AnnotationStyle = verb == "arrow" ? .arrow : .line
-            if verb == "arrow", let values = coordinates(args.head, count: 2) {
-                return annotation(point(values[0], values[1]), style: style, label: label)
+            if let explicit = elementOrSemanticTarget {
+                if let values = coordinates(geomTokens, count: 2) {
+                    return annotation(point(values[0], values[1]), style: style, label: label, to: explicit, colorHex: mergedColor, options: mergedOptions)
+                }
+                if geomTokens.isEmpty && verb == "arrow" {
+                    return annotation(explicit, style: style, label: label, colorHex: mergedColor, options: mergedOptions)
+                }
+                return nil
             }
-            guard let values = coordinates(args.head, count: 4) else { return nil }
+            if verb == "arrow", let values = coordinates(geomTokens, count: 2) {
+                return annotation(point(values[0], values[1]), style: style, label: label, colorHex: mergedColor, options: mergedOptions)
+            }
+            guard let values = coordinates(geomTokens, count: 4) else { return nil }
             return annotation(
                 point(values[0], values[1]),
                 style: style,
                 label: label,
-                to: point(values[2], values[3])
+                to: point(values[2], values[3]),
+                colorHex: mergedColor,
+                options: mergedOptions
             )
+
         case "step":
-            guard let first = args.head.first, let number = Int(first), number > 0,
-                  let values = coordinates(Array(args.head.dropFirst()), count: 2) else { return nil }
-            return annotation(point(values[0], values[1]), style: .step, label: label, stepNumber: number)
+            guard let first = geomTokens.first, let number = Int(first), (1...99).contains(number) else { return nil }
+            let restCoords = Array(geomTokens.dropFirst())
+            if let explicit = elementOrSemanticTarget, restCoords.isEmpty {
+                return annotation(explicit, style: .step, label: label, colorHex: mergedColor, stepNumber: number, options: mergedOptions)
+            }
+            guard let values = coordinates(restCoords, count: 2) else { return nil }
+            return annotation(point(values[0], values[1]), style: .step, label: label, colorHex: mergedColor, stepNumber: number, options: mergedOptions)
+
         default:
             return nil
         }
@@ -382,8 +580,10 @@ public enum StreamCommandParser {
         style: AnnotationStyle,
         label: String,
         to end: ActionTarget? = nil,
+        colorHex: String? = nil,
         stepNumber: Int? = nil,
-        points: [PointSpec]? = nil
+        points: [PointSpec]? = nil,
+        options: AnnotationOptions? = nil
     ) -> DesktopAction {
         .annotate(
             target: target,
@@ -391,9 +591,10 @@ public enum StreamCommandParser {
             label: label,
             durationSeconds: nil,
             toTarget: end,
-            colorHex: nil,
+            colorHex: colorHex,
             stepNumber: stepNumber,
-            points: points
+            points: points,
+            options: options
         )
     }
 

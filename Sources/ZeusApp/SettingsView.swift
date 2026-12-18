@@ -454,6 +454,35 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.voiceName) { _, _ in controller.saveConfig() }
 
+                HStack(spacing: 8) {
+                    Picker("Microphone Input", selection: $controller.config.voiceInputDeviceUID) {
+                        Text("System Default Microphone").tag("")
+                        ForEach(controller.availableAudioInputs) { device in
+                            Text(device.name).tag(device.uid)
+                        }
+                    }
+                    .onChange(of: controller.config.voiceInputDeviceUID) { _, _ in controller.saveConfig() }
+
+                    Button {
+                        controller.refreshAudioInputs()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .help("Refresh CoreAudio input devices")
+                }
+
+                Toggle(isOn: $controller.config.useLiveMultimodalSocket) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live Duplex Audio+Video Socket (Gemini Live / OpenAI Realtime)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("When a Gemini or OpenAI key is stored, streams 1 fps screen video + live PCM audio directly over WebSocket with instant barge-in.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useLiveMultimodalSocket) { _, _ in controller.saveConfig() }
+
                 HStack(spacing: 12) {
                     Text("Speech Speed")
                         .font(.system(size: 12.5, weight: .medium))
@@ -513,6 +542,22 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.voiceLiveAutoEndpoint) { _, _ in controller.saveConfig() }
+
+                if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
+                    let isCodex = controller.config.provider == .chatgptCLI
+                    let installed = isCodex
+                        ? (ChatGPTCodexCLIClient.locateBinary() != nil)
+                        : (ClaudeCodeCLIClient.locateBinary() != nil)
+                    HStack(spacing: 8) {
+                        statusPill(
+                            label: isCodex
+                                ? (installed ? "Codex CLI detected (uses `codex login`)" : "Codex CLI not found in PATH")
+                                : (installed ? "Claude CLI detected (uses `claude` login)" : "Claude CLI not found in PATH"),
+                            ok: installed
+                        )
+                        Spacer()
+                    }
+                }
 
                 HStack(spacing: 10) {
                     Button {
@@ -697,6 +742,22 @@ public struct SettingsView: View {
                     }
                 }
 
+                if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
+                    let isCodex = controller.config.provider == .chatgptCLI
+                    let installed = isCodex
+                        ? (ChatGPTCodexCLIClient.locateBinary() != nil)
+                        : (ClaudeCodeCLIClient.locateBinary() != nil)
+                    HStack(spacing: 8) {
+                        statusPill(
+                            label: isCodex
+                                ? (installed ? "Codex CLI detected (uses `codex login`)" : "Codex CLI not found in PATH")
+                                : (installed ? "Claude CLI detected (uses `claude` login)" : "Claude CLI not found in PATH"),
+                            ok: installed
+                        )
+                        Spacer()
+                    }
+                }
+
                 HStack(spacing: 10) {
                     Button {
                         Task { await controller.testProviderPing() }
@@ -738,6 +799,33 @@ public struct SettingsView: View {
                 Text(controller.config.provider.privacyDisclosure)
                     .font(.system(size: 11.5))
                     .foregroundStyle(ZeusTheme.textSecondary)
+            }
+
+            settingsCard(title: "Dexter-1-0.8B Local Motor Daemon (Optional)", subtitle: "Connect an external Steelman Labs `dexter-server` (`ws://127.0.0.1:8765/ws`) for local high-rate pointer trajectories.") {
+                HStack(spacing: 8) {
+                    TextField("ws://127.0.0.1:8765/ws", text: $controller.config.dexterServerURL)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { controller.saveConfig() }
+                        .onChange(of: controller.config.dexterServerURL) { _, _ in controller.saveConfig() }
+
+                    Button {
+                        Task { await controller.probeDexterServer() }
+                    } label: {
+                        if controller.isTestingDexter {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Test Dexter")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.isTestingDexter || controller.config.dexterServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if let dexterMsg = controller.dexterStatusMessage {
+                    Text(dexterMsg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(dexterMsg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
+                }
             }
 
             settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
@@ -894,7 +982,7 @@ public struct SettingsView: View {
                 Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
                     .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
 
-                Toggle("Background AX Clicks (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
+                Toggle("Background AX Clicks & Typing (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
                     .onChange(of: controller.config.preferBackgroundAXClicks) { _, _ in controller.saveConfig() }
 
                 Toggle("Fast-Path 0ms Command Routing (Open / Scroll / Hotkey)", isOn: $controller.config.fastCommandRoutingEnabled)

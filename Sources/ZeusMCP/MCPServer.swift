@@ -406,7 +406,7 @@ public final class MCPServer: @unchecked Sendable {
             case "zeus_annotate":
                 let action = try ActionParser.parseAction(name: "annotate", args: args)
                 let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
-                guard case let .annotate(target, style, label, _, _, _, _, _) = action else {
+                guard case let .annotate(target, style, label, _, _, _, _, _, _) = action else {
                     return errorResult("Invalid annotate arguments.")
                 }
                 let pt = try await resolvePointOnly(target: target, geometry: geom)

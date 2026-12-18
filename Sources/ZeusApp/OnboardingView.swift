@@ -1,4 +1,5 @@
 import SwiftUI
+import ZeusBrain
 import ZeusCore
 import ZeusDesktop
 
@@ -256,6 +257,30 @@ public struct OnboardingView: View {
                             .foregroundStyle(ZeusTheme.guide)
                     }
                 }
+            } else if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
+                let cliInstalled = controller.config.provider == .chatgptCLI
+                    ? ChatGPTCodexCLIClient.locateBinary() != nil
+                    : ClaudeCodeCLIClient.locateBinary() != nil
+                let cliName = controller.config.provider == .chatgptCLI ? "codex" : "claude"
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        cliInstalled
+                            ? "Detected signed-in `\(cliName)` CLI — no API key needed."
+                            : "`\(cliName)` CLI not found yet (install & sign in once in Terminal).",
+                        systemImage: cliInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(cliInstalled ? ZeusTheme.guide : ZeusTheme.warning)
+                    Text("Runs inside a locked-down read-only sandbox using your existing subscription session.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(ZeusTheme.obsidianSurface)
+                )
             }
 
             let availableModels = ModelCatalog.models(

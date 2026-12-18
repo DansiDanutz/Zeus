@@ -1342,6 +1342,8 @@ public enum ProviderFactory {
         switch provider {
         case .demo: return DemoScriptedClient()
         case .anthropic: return AnthropicClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
+        case .chatgptCLI: return ChatGPTCodexCLIClient(model: model)
+        case .claudeCodeCLI: return ClaudeCodeCLIClient(model: model)
         default:
             return OpenAICompatibleClient(provider: provider, baseURL: baseURL, model: model,
                                           apiKey: provider.isLocalOnly ? nil : apiKey, session: session)

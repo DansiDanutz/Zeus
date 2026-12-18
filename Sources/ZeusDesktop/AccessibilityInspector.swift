@@ -110,6 +110,41 @@ public enum AccessibilityInspector {
         return false
     }
 
+    /// Sets text into the currently focused non-secure Accessibility text field without synthesizing
+    /// global keyboard events (`kAXSelectedTextAttribute` / `kAXValueAttribute`). Returns `true` only
+    /// when `submit == false` and the focused AX element accepted the write cleanly.
+    public static func performBackgroundType(_ text: String, submit: Bool) -> Bool {
+        guard !submit, !text.isEmpty, AXIsProcessTrusted() else { return false }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focusedRaw = focusedRef,
+              CFGetTypeID(focusedRaw) == AXUIElementGetTypeID() else {
+            return false
+        }
+        let focused = unsafeDowncast(focusedRaw, to: AXUIElement.self)
+        let role = copyString(focused, attribute: kAXRoleAttribute as String) ?? ""
+        let subrole = copyString(focused, attribute: kAXSubroleAttribute as String) ?? ""
+        guard subrole != "AXSecureTextField",
+              role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField" || role == "AXComboBox" else {
+            return false
+        }
+        // Fail closed if the existing control or a secure field must not receive unprompted AX writes.
+        var settableSelected = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settableSelected) == .success,
+           settableSelected.boolValue,
+           AXUIElementSetAttributeValue(focused, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            return true
+        }
+        var settableValue = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(focused, kAXValueAttribute as CFString, &settableValue) == .success,
+           settableValue.boolValue,
+           AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, text as CFString) == .success {
+            return true
+        }
+        return false
+    }
+
     private static func supportsPressAction(_ element: AXUIElement) -> Bool {
         var namesRef: CFArray?
         guard AXUIElementCopyActionNames(element, &namesRef) == .success,

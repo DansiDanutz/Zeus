@@ -16,9 +16,10 @@ public enum SessionEvent: Sendable {
     case planned(step: Int, action: DesktopAction, thought: String)
     case resolvedTarget(step: Int, logicalX: Double, logicalY: Double, label: String)
     case annotated(ScreenAnnotation)
+    case annotationErased(id: String)
     case annotationsCleared
     case steered(String)
-    case awaitingConfirmation(step: Int, action: DesktopAction, reason: String)
+    case awaitingConfirmation(step: Int, action: DesktopAction, reason: String, logicalX: Double? = nil, logicalY: Double? = nil)
     case dryRunPreview(step: Int, action: DesktopAction, logicalX: Double?, logicalY: Double?, reason: String)
     case executing(step: Int, action: DesktopAction)
     case stepCompleted(step: Int, summary: String, frameChanged: Bool, durationMs: Int)
@@ -87,6 +88,7 @@ public actor AgentSession {
     private let learningStore: SelfLearningStore
     private let shouldRecordLearning: Bool
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
+    private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
@@ -122,6 +124,7 @@ public actor AgentSession {
         sessionsDirectory: URL = SessionTranscript.defaultDirectory,
         learningStore: SelfLearningStore? = nil,
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
+        backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
@@ -142,6 +145,7 @@ public actor AgentSession {
         self.learningStore = learningStore ?? SelfLearningStore()
         self.shouldRecordLearning = config.selfLearningEnabled && (learningStore != nil || config.provider != .demo)
         self.backgroundPressProvider = backgroundPressProvider
+        self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
         self.conversationContext = conversationContext
         self.initialPrefetchedFrame = prefetchedFrame
@@ -1323,7 +1327,13 @@ public actor AgentSession {
                     continue
 
                 case let .confirm(reason):
-                    eventContinuation.yield(.awaitingConfirmation(step: step, action: action, reason: reason))
+                    eventContinuation.yield(.awaitingConfirmation(
+                        step: step,
+                        action: action,
+                        reason: reason,
+                        logicalX: logicalX,
+                        logicalY: logicalY
+                    ))
                     let choice: ConfirmationChoice
                     if autoDenyConfirmations {
                         choice = .deny
@@ -1410,7 +1420,7 @@ public actor AgentSession {
                             : axSnapshot.windowContext.frontmostAppName
                         pendingOverrideHint = PlannerPrompt.alreadyFrontmostHint(appName: frontName)
                         history.append("Step \(step): Skipped open_app(\(requestedName)) because \(frontName) is already frontmost.")
-                    } else if case let .annotate(_, style, label, _, _, _, _, _) = action,
+                    } else if case let .annotate(_, style, label, _, _, _, _, _, _) = action,
                               let pt = resolution.primaryPoint,
                               Self.isDuplicateAnnotation(style: style, label: label, point: pt, active: activeAnnotations) {
                         skippedRedundantExecution = true
@@ -1451,6 +1461,8 @@ public actor AgentSession {
                         switch action {
                         case .clearAnnotations:
                             activeAnnotations.removeAll()
+                        case let .eraseAnnotation(targetID):
+                            activeAnnotations.removeAll { $0.annotationID == targetID || $0.id == targetID }
                         case .annotate:
                             drewAnnotation = true
                         case .typeText:
@@ -1999,7 +2011,7 @@ public actor AgentSession {
             let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
             return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
 
-        case let .annotate(target, _, _, _, toTarget, _, _, points):
+        case let .annotate(target, _, _, _, toTarget, _, _, points, _):
             let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
             var end: CGPoint?
             if let toTarget {
@@ -2087,11 +2099,17 @@ public actor AgentSession {
             return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
 
         case let .query(query):
+            if let semanticAX = SemanticTargetResolver.resolveAX(query: query, in: axElements) {
+                return (semanticAX.logicalPoint, nil, semanticAX.label)
+            }
             if let el = AccessibilityInspector.resolveSemanticQuery(query, in: axElements) {
                 return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
             }
             if let cgImage = frame.cgImage {
                 let ocrItems = try await ocrProvider(cgImage, frame.geometry)
+                if let semanticOCR = SemanticTargetResolver.resolveOCR(query: query, in: ocrItems) {
+                    return (semanticOCR.logicalPoint, nil, semanticOCR.label)
+                }
                 if let hit = VisionOCREngine.findBestMatch(query: query, in: ocrItems) {
                     return (CGPoint(x: hit.logicalCenterX, y: hit.logicalCenterY), nil, hit.text)
                 }
@@ -2141,6 +2159,11 @@ public actor AgentSession {
             let cgPoints = pts.map { CGPoint(x: $0[0], y: $0[1]) }
             try await inputDriver.drawPath(cgPoints)
         case let .typeText(text, submit):
+            if config.preferBackgroundAXClicks && !submit {
+                if backgroundTypeProvider(text, submit) {
+                    return nil
+                }
+            }
             try await inputDriver.typeText(text, submit: submit)
         case let .hotkey(keys):
             try await inputDriver.hotkey(keys)
@@ -2162,7 +2185,7 @@ public actor AgentSession {
             break
         case let .say(text):
             eventContinuation.yield(.spoke(text))
-        case let .annotate(_, style, label, duration, _, colorHex, stepNumber, _):
+        case let .annotate(_, style, label, duration, _, colorHex, stepNumber, _, options):
             guard let pt = resolution.primaryPoint else { return nil }
             let annotation = ScreenAnnotation(
                 style: style,
@@ -2176,10 +2199,17 @@ public actor AgentSession {
                 height: resolution.boxRect?.logicalHeight ?? 52,
                 label: label,
                 colorHex: colorHex ?? "#F5B82E",
-                ttlSeconds: duration.map { min(max($0, 3.0), 45.0) } ?? 20.0
+                ttlSeconds: duration.map { min(max($0, 3.0), 45.0) } ?? 20.0,
+                annotationID: options?.annotationID,
+                keep: options?.keep ?? false,
+                iconName: options?.iconName,
+                lineWidth: options?.lineWidth,
+                straight: options?.straight ?? false
             )
             eventContinuation.yield(.annotated(annotation))
             return annotation
+        case let .eraseAnnotation(targetID):
+            eventContinuation.yield(.annotationErased(id: targetID))
         case .clearAnnotations:
             eventContinuation.yield(.annotationsCleared)
         case .done, .askUser:

@@ -89,6 +89,12 @@ struct ZeusCLI {
         if perms.accessibility != .granted {
             problems.append("Accessibility not granted (\(perms.accessibilitySettingsLabel)).")
         }
+        if config.provider == .chatgptCLI && ChatGPTCodexCLIClient.locateBinary() == nil {
+            problems.append("Codex CLI (`codex`) not found in PATH or ~/.local/bin/codex.")
+        }
+        if config.provider == .claudeCodeCLI && ClaudeCodeCLIClient.locateBinary() == nil {
+            problems.append("Claude Code CLI (`claude`) not found in PATH or ~/.local/bin/claude.")
+        }
         if config.provider.requiresAPIKey && !cred.isPresent {
             problems.append("Missing API key for \(config.provider.displayName) (set in Zeus app Keychain or \(config.provider.envVarName ?? "env")).")
         }
@@ -240,7 +246,7 @@ struct ZeusCLI {
                 case let .dryRunPreview(step, action, lx, ly, _):
                     let coord = (lx != nil && ly != nil) ? " @(\(Int(lx!)), \(Int(ly!)))" : ""
                     print("  [step \(step)] DRY RUN\(coord): \(action.summary)")
-                case let .awaitingConfirmation(_, action, reason):
+                case let .awaitingConfirmation(_, action, reason, _, _):
                     print("  [confirm] \(reason) -> \(action.summary)")
                     if autoAllow {
                         await session.resolveConfirmation(.allowOnce)
@@ -882,7 +888,7 @@ struct ZeusCLI {
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus demo [--mode act|guide]
           zeus mcp [--print-config] [--dry-run]

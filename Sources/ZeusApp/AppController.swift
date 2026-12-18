@@ -80,6 +80,10 @@ public final class AppController: ObservableObject {
     @Published public var isPinging: Bool = false
     @Published public var isTestingVoice: Bool = false
     @Published public var lastVoiceTestMessage: String?
+    @Published public var lastAnswerCardText: String?
+    @Published public var availableAudioInputs: [AudioInputDevice] = []
+    @Published public var dexterStatusMessage: String?
+    @Published public var isTestingDexter: Bool = false
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -103,6 +107,7 @@ public final class AppController: ObservableObject {
     private let soundCues = ZeusSoundCues()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
+    private var liveCoordinator: LiveMultimodalCoordinator?
 
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
@@ -141,6 +146,7 @@ public final class AppController: ObservableObject {
             fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
         )
         self.readiness = nil
+        self.availableAudioInputs = AudioDeviceDiscovery.inputDevices()
 
         let recorder = self.audioRecorder
         self.voiceSpeaker.onSpeakingStateChanged = { [weak self] speaking in
@@ -472,6 +478,34 @@ public final class AppController: ObservableObject {
         refreshNeuralVoiceStatus()
     }
 
+    public func refreshAudioInputs() {
+        availableAudioInputs = AudioDeviceDiscovery.inputDevices()
+    }
+
+    public func copyLastAnswer() {
+        guard let text = lastAnswerCardText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            return
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        statusLabel = "Answer copied"
+    }
+
+    public func probeDexterServer() async {
+        isTestingDexter = true
+        dexterStatusMessage = nil
+        defer { isTestingDexter = false }
+        let res = await DexterMotorClient.probe(rawURL: config.dexterServerURL)
+        switch res {
+        case let .success(msg):
+            dexterStatusMessage = "✓ \(msg)"
+        case let .failure(err):
+            dexterStatusMessage = "Error: \(err.localizedDescription)"
+        }
+    }
+
     public func interruptSpeaking() {
         voiceSpeaker.stop()
         fishRealtimeClient?.interruptOutput()
@@ -515,6 +549,12 @@ public final class AppController: ObservableObject {
             isListeningVoice = false
             resetMicMeters()
             buddy.setListening(active: false)
+        }
+        audioRecorder.stopPCMStream()
+        let coord = liveCoordinator
+        liveCoordinator = nil
+        if let coord {
+            Task { await coord.stop() }
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
@@ -856,6 +896,11 @@ public final class AppController: ObservableObject {
             await VoiceTranscriber.warmupServer()
         }
 
+        if config.useLiveMultimodalSocket, let liveBackend = makeLiveMultimodalBackend() {
+            startLiveMultimodalSocket(backend: liveBackend)
+            return
+        }
+
         if config.useLiveOnDeviceSpeech, let externalStart = startExternalLiveSpeechHandler {
             externalLiveSpeechActive = true
             Task { [weak self] in
@@ -901,6 +946,12 @@ public final class AppController: ObservableObject {
             externalLiveSpeechActive = false
         }
         audioRecorder.stopContinuousVAD()
+        audioRecorder.stopPCMStream()
+        let coord = liveCoordinator
+        liveCoordinator = nil
+        if let coord {
+            Task { await coord.stop() }
+        }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
         isLiveVoiceMode = false
@@ -913,6 +964,137 @@ public final class AppController: ObservableObject {
             buddy.setListening(active: false)
         }
         appendLog("🎙 Live Voice muted")
+    }
+
+    private func makeLiveMultimodalBackend() -> (any LiveMultimodalBackend)? {
+        let geminiKey = keychainStore.resolveCredential(for: .gemini).apiKey
+        let openAIKey = keychainStore.resolveCredential(for: .openai).apiKey
+
+        let chosen: ProviderKind?
+        switch config.provider {
+        case .gemini where geminiKey != nil: chosen = .gemini
+        case .openai where openAIKey != nil: chosen = .openai
+        default:
+            if geminiKey != nil { chosen = .gemini }
+            else if openAIKey != nil { chosen = .openai }
+            else { chosen = nil }
+        }
+        guard let chosen else { return nil }
+        if chosen == .gemini, let key = geminiKey {
+            let model = config.provider == .gemini ? config.model : "gemini-4-live"
+            return try? GeminiLiveMultimodalClient(apiKey: key, model: model)
+        } else if let key = openAIKey {
+            let model = (config.provider == .openai && config.model.contains("realtime")) ? config.model : "gpt-realtime-2.1"
+            return try? OpenAIRealtimeMultimodalClient(apiKey: key, model: model)
+        }
+        return nil
+    }
+
+    private func startLiveMultimodalSocket(backend: any LiveMultimodalBackend) {
+        let driver: DesktopInputDriver = (config.reviewMode == .dryRun || config.interactionMode == .guide)
+            ? DryRunInputDriver()
+            : CoreGraphicsInputDriver()
+        let coordinator = LiveMultimodalCoordinator(
+            backend: backend,
+            capturer: liveScreenStream,
+            inputDriver: driver,
+            config: config,
+            onTranscript: { [weak self] text in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.livePartialTranscript = text
+                    self.lastHeardTranscript = text
+                }
+            },
+            onCaption: { [weak self] text in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.lastSpokenText = text
+                    self.appendLog("🗣 \"\(text)\"")
+                }
+            },
+            onAnnotate: { [weak self] annotation in
+                Task { @MainActor [weak self] in
+                    self?.addAnnotation(annotation)
+                }
+            },
+            onClearAnnotations: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.clearAnnotations()
+                }
+            },
+            onActionLog: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.appendLog(message)
+                }
+            }
+        )
+        liveCoordinator = coordinator
+        statusLabel = "Live Socket…"
+        let deviceUID = config.voiceInputDeviceUID
+
+        Task { [weak self] in
+            guard let self else { return }
+            var pcmCont: AsyncStream<Data>.Continuation?
+            let pcmStream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(32)) { cont in
+                pcmCont = cont
+            }
+            let pumpTask = Task {
+                for await chunk in pcmStream {
+                    if Task.isCancelled { break }
+                    await coordinator.pushAudioPCM16(chunk, sampleRate: backend.audioSampleRate)
+                }
+            }
+
+            do {
+                try await coordinator.start()
+                let stillLive = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
+                guard stillLive else {
+                    pcmCont?.finish()
+                    pumpTask.cancel()
+                    await coordinator.stop()
+                    return
+                }
+                let continuation = pcmCont
+                try await self.audioRecorder.startPCMStream(
+                    sampleRate: backend.audioSampleRate,
+                    inputDeviceUID: deviceUID,
+                    onLevel: { [weak self] level in
+                        Task { @MainActor [weak self] in
+                            self?.handleLiveAudioLevel(level)
+                        }
+                    },
+                    onPCMChunk: { chunk in
+                        continuation?.yield(chunk)
+                    }
+                )
+                let activeAfterAudio = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
+                if !activeAfterAudio {
+                    pcmCont?.finish()
+                    pumpTask.cancel()
+                    self.audioRecorder.stopPCMStream()
+                    await coordinator.stop()
+                    return
+                }
+                await MainActor.run {
+                    self.statusLabel = "Live \(backend.backendName)"
+                }
+                _ = await pumpTask.value
+            } catch {
+                pcmCont?.finish()
+                pumpTask.cancel()
+                self.audioRecorder.stopPCMStream()
+                await coordinator.stop()
+                await MainActor.run {
+                    guard self.isLiveVoiceMode else { return }
+                    if self.liveCoordinator === coordinator {
+                        self.liveCoordinator = nil
+                    }
+                    self.appendLog("Live multimodal socket unavailable (\(error.localizedDescription)) — falling back to local VAD.")
+                    self.startLocalContinuousVAD()
+                }
+            }
+        }
     }
 
     private func startFishRealtimeVoice(apiKey: String) {
@@ -978,6 +1160,7 @@ public final class AppController: ObservableObject {
             do {
                 try await self.audioRecorder.startContinuousVAD(
                     config: VADConfig(),
+                    inputDeviceUID: self.config.voiceInputDeviceUID,
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
                             self?.handleLiveAudioLevel(level)
@@ -1058,7 +1241,9 @@ public final class AppController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await self.audioRecorder.startRecording { [weak self] level in
+                _ = try await self.audioRecorder.startRecording(
+                    inputDeviceUID: self.config.voiceInputDeviceUID
+                ) { [weak self] level in
                     Task { @MainActor in
                         self?.handleLiveAudioLevel(level)
                     }
@@ -1356,6 +1541,7 @@ public final class AppController: ObservableObject {
         companionClearTask?.cancel()
         companionClearTask = nil
         companionPoint = nil
+        lastAnswerCardText = nil
         if !isRunning && !isLiveVoiceMode {
             buddy.hide()
         }
@@ -1392,6 +1578,10 @@ public final class AppController: ObservableObject {
             "showVLMCoordinateGrid": config.showVLMCoordinateGrid,
             "deepSeekFastMode": config.deepSeekFastMode,
             "autoFallbackEnabled": config.autoFallbackEnabled,
+            "chatgptCLIInstalled": ChatGPTCodexCLIClient.locateBinary() != nil,
+            "claudeCodeCLIInstalled": ClaudeCodeCLIClient.locateBinary() != nil,
+            "dexterConfigured": !config.dexterServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "useLiveMultimodalSocket": config.useLiveMultimodalSocket,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
@@ -1457,12 +1647,21 @@ public final class AppController: ObservableObject {
             addAnnotation(annotation)
             appendLog("Highlight: \(annotation.label)")
 
-        case .annotationsCleared:
-            for task in annotationExpirationTasks.values {
-                task.cancel()
+        case let .annotationErased(targetID):
+            let removedIDs = annotations
+                .filter { $0.annotationID == targetID || $0.id == targetID }
+                .map(\.id)
+            for removedID in removedIDs {
+                annotationExpirationTasks[removedID]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: removedID)
             }
-            annotationExpirationTasks.removeAll()
-            annotations.removeAll()
+            annotations.removeAll { $0.annotationID == targetID || $0.id == targetID }
+            if !annotations.contains(where: { $0.style == .card }) {
+                lastAnswerCardText = nil
+            }
+
+        case .annotationsCleared:
+            clearAnnotations()
 
         case let .steered(directive):
             if directive.localizedCaseInsensitiveContains("Mode -> Guide")
@@ -1478,12 +1677,21 @@ public final class AppController: ObservableObject {
             }
             appendLog("Steered: \(directive)")
 
-        case let .awaitingConfirmation(step, action, reason):
+        case let .awaitingConfirmation(step, action, reason, lx, ly):
             liveActionVerb = "Approve \(action.toolName)?"
             statusLabel = "Approval Needed"
             pendingConfirmation = (step, action, reason)
             playCueKind("confirm")
-            if config.showCompanionPointer {
+            if let lx, let ly {
+                let targetPoint = CGPoint(x: lx, y: ly)
+                lastResolvedTargetPoint = targetPoint
+                if config.showCompanionPointer {
+                    companionClearTask?.cancel()
+                    companionPoint = targetPoint
+                    buddy.fly(to: targetPoint, verb: "Approve?")
+                }
+                showReticle(x: lx, y: ly, label: action.summary, isDryRun: true, mode: activeRunMode)
+            } else if config.showCompanionPointer {
                 buddy.setWaiting(verb: "Approval needed")
             }
             speakUpdate("Approval needed to \(action.summary). Say yes to allow, or no to deny.")
@@ -1697,7 +1905,7 @@ public final class AppController: ObservableObject {
             return "Responding…"
         case .annotate:
             return "Drawing…"
-        case .clearAnnotations:
+        case .clearAnnotations, .eraseAnnotation:
             return "Clearing ink…"
         case .done:
             return "Done"
@@ -1737,7 +1945,21 @@ public final class AppController: ObservableObject {
     private func addAnnotation(_ annotation: ScreenAnnotation) {
         annotationExpirationTasks[annotation.id]?.cancel()
         annotations.removeAll { $0.id == annotation.id }
+        if let named = annotation.annotationID {
+            let replaced = annotations.filter { $0.annotationID == named }.map(\.id)
+            for oldID in replaced {
+                annotationExpirationTasks[oldID]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: oldID)
+            }
+            annotations.removeAll { $0.annotationID == named }
+        }
         annotations.append(annotation)
+        if annotation.style == .card {
+            let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                lastAnswerCardText = annotation.label
+            }
+        }
         if annotations.count > 12 {
             let overflow = annotations.count - 12
             for evicted in annotations.prefix(overflow) {
@@ -1746,7 +1968,7 @@ public final class AppController: ObservableObject {
             }
             annotations.removeFirst(overflow)
         }
-        guard annotation.ttlSeconds > 0 else { return }
+        guard !annotation.keep, annotation.ttlSeconds > 0 else { return }
         let id = annotation.id
         let delayMs = max(250, Int((annotation.ttlSeconds * 1000.0).rounded()))
         annotationExpirationTasks[id] = Task { [weak self] in

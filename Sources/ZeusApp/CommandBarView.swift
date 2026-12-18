@@ -239,18 +239,28 @@ public struct CommandBarView: View {
 
     private var expandedIdleAccessoryControls: some View {
         HStack(spacing: 5) {
-            // Compact Mode toggle pill (Act / Guide)
+            // Compact Mode cycle pill: Drive (Act+cursor) / BG (AX Background) / Guide
             Button {
-                controller.config.interactionMode = (controller.config.interactionMode == .act) ? .guide : .act
+                if controller.config.interactionMode == .guide {
+                    controller.config.interactionMode = .act
+                    controller.config.preferBackgroundAXClicks = false
+                } else if !controller.config.preferBackgroundAXClicks {
+                    controller.config.preferBackgroundAXClicks = true
+                } else {
+                    controller.config.interactionMode = .guide
+                    controller.config.preferBackgroundAXClicks = false
+                }
                 controller.saveConfig()
             } label: {
                 let isGuide = controller.config.interactionMode == .guide
-                let tint = isGuide ? ZeusTheme.guide : ZeusTheme.electricGold
+                let isBG = !isGuide && controller.config.preferBackgroundAXClicks
+                let tint = isGuide ? ZeusTheme.guide : (isBG ? ZeusTheme.speakingCyan : ZeusTheme.electricGold)
+                let title = isGuide ? "Guide" : (isBG ? "BG" : "Drive")
                 HStack(spacing: 3) {
                     Circle()
                         .fill(tint)
                         .frame(width: 5, height: 5)
-                    Text(isGuide ? "Guide" : "Act")
+                    Text(title)
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(tint)
                 }
@@ -260,7 +270,21 @@ public struct CommandBarView: View {
                 .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
-            .help("Toggle Act / Guide mode")
+            .help("Cycle mode: Drive / Background AX / Guide")
+
+            if controller.lastAnswerCardText != nil {
+                Button {
+                    controller.copyLastAnswer()
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(ZeusTheme.electricGold.opacity(0.16)))
+                }
+                .buttonStyle(.plain)
+                .help("Copy last answer")
+            }
 
             // History / Steps drawer toggle
             Button {

@@ -115,7 +115,13 @@ public final class KeychainStore: @unchecked Sendable {
         allowKeychain: Bool = true
     ) -> ResolvedCredential {
         if !provider.requiresAPIKey {
-            return ResolvedCredential(apiKey: provider == .ollama ? "ollama" : nil, source: provider == .ollama ? "local-ollama" : "offline-demo")
+            let source: String
+            switch provider {
+            case .ollama: source = "local-ollama"
+            case .chatgptCLI, .claudeCodeCLI: source = "cli-subscription"
+            default: source = "offline-demo"
+            }
+            return ResolvedCredential(apiKey: provider == .ollama ? "ollama" : nil, source: source)
         }
         if allowKeychain, let keychainVal = loadKey(for: provider) {
             return ResolvedCredential(apiKey: keychainVal, source: "keychain")

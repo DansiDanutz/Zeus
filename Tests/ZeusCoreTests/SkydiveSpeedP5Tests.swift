@@ -334,13 +334,13 @@ struct SkydiveSpeedP5Tests {
         ]))
         #expect(p2 == .drawArc(center: PointSpec(x: 500, y: 500, unit: .grid1000), radius: 80, startDeg: 0, endDeg: 360))
         #expect(p3 == .drawArc(center: PointSpec(x: 500, y: 520, unit: .grid1000), radius: 60, startDeg: 20, endDeg: 160))
-        if case let .annotate(_, style, _, _, _, _, _, pts) = p4 {
+        if case let .annotate(_, style, _, _, _, _, _, pts, _) = p4 {
             #expect(style == .stroke)
             #expect(pts?.count == 2)
         } else {
             Issue.record("Expected .annotate(.stroke)")
         }
-        if case let .annotate(target, style, label, _, _, _, _, _) = p5, case let .box(box) = target {
+        if case let .annotate(target, style, label, _, _, _, _, _, _) = p5, case let .box(box) = target {
             #expect(style == .circle)
             #expect(label == "Peak")
             #expect(box.xmin == 350 && box.xmax == 450)

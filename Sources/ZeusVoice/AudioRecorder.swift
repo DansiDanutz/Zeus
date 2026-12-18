@@ -314,21 +314,27 @@ private final class VADSession: @unchecked Sendable {
 public final class AudioRecorder: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let vadEngine = AVAudioEngine()
+    private let pcmEngine = AVAudioEngine()
     private var outputFile: AVAudioFile?
     private var outputURL: URL?
     private var levelCallback: (@Sendable (Float) -> Void)?
     private var vadSession: VADSession?
+    private var pcmStreamActive = false
     private var isSpeakerActive = false
     private let lock = NSLock()
 
     public init() {}
 
-    public func startRecording(onLevel: (@Sendable (Float) -> Void)? = nil) async throws -> URL {
+    public func startRecording(
+        inputDeviceUID: String? = nil,
+        onLevel: (@Sendable (Float) -> Void)? = nil
+    ) async throws -> URL {
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         guard granted else {
             throw AudioRecorderError.permissionDenied
         }
 
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
@@ -395,6 +401,7 @@ public final class AudioRecorder: @unchecked Sendable {
 
     public func startContinuousVAD(
         config: VADConfig = VADConfig(),
+        inputDeviceUID: String? = nil,
         onLevel: (@Sendable (Float) -> Void)? = nil,
         onSpeechStart: (@Sendable (Bool) -> Void)? = nil,
         onUtteranceReady: @escaping @Sendable (URL) -> Void
@@ -404,6 +411,7 @@ public final class AudioRecorder: @unchecked Sendable {
         }
         stopContinuousVAD()
 
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
         let inputNode = vadEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
@@ -448,6 +456,59 @@ public final class AudioRecorder: @unchecked Sendable {
         vadEngine.inputNode.removeTap(onBus: 0)
         vadEngine.stop()
         session.stop()
+    }
+
+    public func startPCMStream(
+        sampleRate: Int,
+        inputDeviceUID: String? = nil,
+        onLevel: (@Sendable (Float) -> Void)? = nil,
+        onPCMChunk: @escaping @Sendable (Data) -> Void
+    ) async throws {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            throw AudioRecorderError.permissionDenied
+        }
+        stopPCMStream()
+
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
+        let inputNode = pcmEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: Double(sampleRate))
+
+        lock.withLock { pcmStreamActive = true }
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
+            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
+            let rms = Self.computeRMS(buffer: buffer)
+            onLevel?(rms)
+
+            guard let converted = resampler.convert(buffer),
+                  let samples = converted.int16ChannelData?[0],
+                  converted.frameLength > 0 else {
+                return
+            }
+            let byteCount = Int(converted.frameLength) * MemoryLayout<Int16>.size
+            let pcmData = Data(bytes: samples, count: byteCount)
+            onPCMChunk(pcmData)
+        }
+
+        pcmEngine.prepare()
+        do {
+            try pcmEngine.start()
+        } catch {
+            stopPCMStream()
+            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
+        }
+    }
+
+    public func stopPCMStream() {
+        let wasActive = lock.withLock {
+            let cur = pcmStreamActive
+            pcmStreamActive = false
+            return cur
+        }
+        guard wasActive else { return }
+        pcmEngine.inputNode.removeTap(onBus: 0)
+        pcmEngine.stop()
     }
 
     /// Level on the 0...1 meter scale shared by the UI and the VAD thresholds.

@@ -189,10 +189,16 @@ public struct ReticleOverlayView: View {
             stepBadgeAnnotation(annotation, fallbackStep: index + 1, accent: accent, pulse: pulse, at: pt, in: screenSize)
                 .position(pt)
 
-        case .circle, .box, .highlight, .arrow:
+        case .circle, .ellipse, .box, .highlight, .arrow, .label, .text:
             let pt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
-            pointAnchoredAnnotation(annotation, accent: accent, pulse: pulse, at: pt, in: screenSize)
-                .position(pt)
+            if annotation.style == .label || annotation.style == .text {
+                textOrLabelAnnotation(annotation, accent: accent, pulse: pulse, at: pt, in: screenSize)
+            } else {
+                pointAnchoredAnnotation(annotation, accent: accent, pulse: pulse, at: pt, in: screenSize)
+                    .position(pt)
+            }
+        case .pen, .marker:
+            freehandStrokeAnnotation(annotation, accent: accent, pulse: pulse, in: screenSize)
         }
     }
 
@@ -216,10 +222,10 @@ public struct ReticleOverlayView: View {
         let anchorWidth: CGFloat
         let anchorHeight: CGFloat
         switch annotation.style {
-        case .circle:
+        case .circle, .ellipse:
             let d = max(48, min(annotation.width, 240))
             anchorWidth = d
-            anchorHeight = d
+            anchorHeight = annotation.style == .ellipse ? max(36, min(annotation.height, 240)) : d
         case .box, .highlight:
             anchorWidth = max(64, min(annotation.width, 520))
             anchorHeight = max(32, min(annotation.height, 340))
@@ -232,15 +238,16 @@ public struct ReticleOverlayView: View {
         let labelOffsetY: CGFloat = showAbove ? -(anchorHeight / 2.0 + 28.0) : (anchorHeight / 2.0 + 28.0)
         let horizontalMargin: CGFloat = 155.0
         let rawLabelOffsetX = clampedHorizontalOffset(forX: pt.x, margin: horizontalMargin, screenWidth: screenSize.width)
+        let strokeW = CGFloat(min(12.0, max(1.5, annotation.lineWidth ?? 3.0)))
 
         return ZStack {
             switch annotation.style {
             case .circle:
                 Circle()
-                    .stroke(accent.opacity(haloOpacity), lineWidth: 5)
+                    .stroke(accent.opacity(haloOpacity), lineWidth: strokeW + 2.0)
                     .frame(width: anchorWidth * haloScale, height: anchorHeight * haloScale)
                 Circle()
-                    .stroke(gradient, lineWidth: 3)
+                    .stroke(gradient, lineWidth: strokeW)
                     .background(Circle().fill(accent.opacity(0.08)))
                     .frame(width: anchorWidth, height: anchorHeight)
                     .shadow(color: accent.opacity(0.55), radius: 10)
@@ -248,6 +255,16 @@ public struct ReticleOverlayView: View {
                     .fill(accent)
                     .frame(width: 7, height: 7)
                     .shadow(color: ZeusTheme.obsidianNight, radius: 2)
+
+            case .ellipse:
+                Ellipse()
+                    .stroke(accent.opacity(haloOpacity), lineWidth: strokeW + 2.0)
+                    .frame(width: anchorWidth * haloScale, height: anchorHeight * haloScale)
+                Ellipse()
+                    .stroke(gradient, lineWidth: strokeW)
+                    .background(Ellipse().fill(accent.opacity(0.08)))
+                    .frame(width: anchorWidth, height: anchorHeight)
+                    .shadow(color: accent.opacity(0.55), radius: 10)
 
             case .box:
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -301,7 +318,8 @@ public struct ReticleOverlayView: View {
                 annotationPill(
                     badge: annotation.stepNumber.map { "#\($0)" } ?? "GUIDE",
                     text: annotation.label,
-                    accent: accent
+                    accent: accent,
+                    iconName: annotation.iconName
                 )
                 .offset(x: rawLabelOffsetX, y: labelOffsetY)
             }
@@ -328,7 +346,7 @@ public struct ReticleOverlayView: View {
         let distance = hypot(dx, dy)
         let normalX = distance > 1 ? -dy / distance : 0
         let normalY = distance > 1 ? dx / distance : 0
-        let curveLift = min(56.0, distance * 0.16)
+        let curveLift = annotation.straight ? 0.0 : min(56.0, distance * 0.16)
         let control = CGPoint(
             x: (start.x + end.x) / 2.0 + normalX * curveLift,
             y: (start.y + end.y) / 2.0 + normalY * curveLift
@@ -340,24 +358,29 @@ public struct ReticleOverlayView: View {
             y: 0.25 * start.y + 0.5 * control.y + 0.25 * end.y
         )
         let clampedLabelPt = clampedPoint(midPoint, marginX: 155, marginY: 44, in: screenSize)
+        let shaftWidth = CGFloat(min(14.0, max(2.0, annotation.lineWidth ?? 3.0)))
 
         return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 var shaft = Path()
                 shaft.move(to: start)
-                shaft.addQuadCurve(to: end, control: control)
+                if annotation.straight {
+                    shaft.addLine(to: end)
+                } else {
+                    shaft.addQuadCurve(to: end, control: control)
+                }
 
                 // Soft outer glow
                 ctx.stroke(
                     shaft,
                     with: .color(accent.opacity(0.32 + 0.16 * pulse)),
-                    style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: shaftWidth + 5.0, lineCap: .round, lineJoin: .round)
                 )
                 // Crisp vector shaft
                 ctx.stroke(
                     shaft,
                     with: .color(accent),
-                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: shaftWidth, lineCap: .round, lineJoin: .round)
                 )
 
                 // Origin dot
@@ -600,14 +623,17 @@ public struct ReticleOverlayView: View {
         accent: Color,
         in screenSize: CGSize
     ) -> some View {
-        let cardWidth = min(max(260, annotation.width), min(440, screenSize.width - 48))
+        let cardWidth = min(max(260, annotation.width), min(460, screenSize.width - 48))
         let rawPt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
         let safePt = clampedPoint(rawPt, marginX: cardWidth / 2.0 + 20, marginY: 110, in: screenSize)
-        let cleaned = cleanMarkdownText(annotation.label)
+        let markdownAttr: AttributedString? = try? AttributedString(
+            markdown: annotation.label,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "bolt.fill")
+                Image(systemName: annotation.iconName ?? "bolt.fill")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(ZeusTheme.obsidianNight)
                     .padding(4)
@@ -633,12 +659,21 @@ public struct ReticleOverlayView: View {
             Divider()
                 .overlay(accent.opacity(0.25))
 
-            Text(cleaned)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(ZeusTheme.textPrimary)
-                .lineSpacing(3)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            if let markdownAttr {
+                Text(markdownAttr)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                    .lineSpacing(3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(cleanMarkdownText(annotation.label))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                    .lineSpacing(3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(14)
         .frame(width: cardWidth, alignment: .leading)
@@ -707,15 +742,18 @@ public struct ReticleOverlayView: View {
                         }
                     }
 
+                    let isMarker = annotation.style == .marker
+                    let defaultWidth = isMarker ? 14.0 : 3.2
+                    let lineW = CGFloat(min(24.0, max(1.5, annotation.lineWidth ?? defaultWidth)))
                     ctx.stroke(
                         path,
-                        with: .color(accent.opacity(0.32 + 0.16 * pulse)),
-                        style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
+                        with: .color(accent.opacity(isMarker ? 0.22 : (0.32 + 0.16 * pulse))),
+                        style: StrokeStyle(lineWidth: lineW + (isMarker ? 6.0 : 5.5), lineCap: .round, lineJoin: .round)
                     )
                     ctx.stroke(
                         path,
-                        with: .color(accent),
-                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round)
+                        with: .color(accent.opacity(isMarker ? 0.50 : 1.0)),
+                        style: StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round)
                     )
                 } else {
                     let dot = CGRect(x: fallbackPt.x - 10, y: fallbackPt.y - 10, width: 20, height: 20)
@@ -732,10 +770,50 @@ public struct ReticleOverlayView: View {
         .frame(width: screenSize.width, height: screenSize.height, alignment: .topLeading)
     }
 
+    // MARK: - 9b: Label / Halo Plain Text Annotations
+
+    @ViewBuilder
+    private func textOrLabelAnnotation(
+        _ annotation: ScreenAnnotation,
+        accent: Color,
+        pulse: Double,
+        at pt: CGPoint,
+        in screenSize: CGSize
+    ) -> some View {
+        let clampedPt = clampedPoint(pt, marginX: 140, marginY: 44, in: screenSize)
+        if annotation.style == .text {
+            Text(cleanMarkdownText(annotation.label))
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundStyle(accent)
+                .shadow(color: ZeusTheme.obsidianNight, radius: 3)
+                .shadow(color: ZeusTheme.obsidianNight, radius: 6)
+                .opacity(0.92 + 0.08 * pulse)
+                .position(clampedPt)
+        } else {
+            annotationPill(
+                badge: annotation.stepNumber.map { "#\($0)" } ?? "TAG",
+                text: annotation.label,
+                accent: accent,
+                iconName: annotation.iconName
+            )
+            .position(clampedPt)
+        }
+    }
+
     // MARK: - Shared Annotation Label Pill
 
-    private func annotationPill(badge: String, text: String, accent: Color) -> some View {
+    private func annotationPill(
+        badge: String,
+        text: String,
+        accent: Color,
+        iconName: String? = nil
+    ) -> some View {
         HStack(spacing: 6) {
+            if let iconName, !iconName.isEmpty {
+                Image(systemName: iconName)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(accent)
+            }
             Text(badge)
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .padding(.horizontal, 6)

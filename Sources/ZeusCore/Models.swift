@@ -24,6 +24,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     case kimi
     case freellmapi
     case openrouter
+    case chatgptCLI = "chatgpt"
+    case claudeCodeCLI = "claudecode"
     case custom
     case demo
 
@@ -39,6 +41,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .kimi: "Kimi (Moonshot AI)"
         case .freellmapi: "FreeLLMAPI (Local :31415)"
         case .openrouter: "OpenRouter"
+        case .chatgptCLI: "ChatGPT (Codex CLI)"
+        case .claudeCodeCLI: "Claude (Claude Code CLI)"
         case .custom: "Custom OpenAI-Compatible"
         case .demo: "Demo (Offline)"
         }
@@ -54,6 +58,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .kimi: "https://api.moonshot.ai/v1"
         case .freellmapi: "http://127.0.0.1:31415/v1"
         case .openrouter: "https://openrouter.ai/api/v1"
+        case .chatgptCLI: "cli://codex"
+        case .claudeCodeCLI: "cli://claude"
         case .custom: "http://127.0.0.1:8080/v1"
         case .demo: "local://demo"
         }
@@ -69,6 +75,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .kimi: "kimi-k2.5"
         case .freellmapi: "auto:free-first"
         case .openrouter: "deepseek/deepseek-flash"
+        case .chatgptCLI: "gpt-6-luna"
+        case .claudeCodeCLI: "sonnet"
         case .custom: "gpt-4o"
         case .demo: "demo-scripted"
         }
@@ -84,6 +92,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .kimi: "MOONSHOT_API_KEY"
         case .freellmapi: "FREELMAPI_API_KEY"
         case .openrouter: "OPENROUTER_API_KEY"
+        case .chatgptCLI, .claudeCodeCLI: nil
         case .custom: "ZEUS_CUSTOM_API_KEY"
         case .demo: nil
         }
@@ -91,7 +100,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .ollama, .demo, .freellmapi: false
+        case .ollama, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
         case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .custom: true
         }
     }
@@ -121,6 +130,10 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Routed through your local FreeLLMAPI gateway (127.0.0.1:31415). Free upstream providers or local models are selected according to the pool alias."
         case .openrouter:
             "Screenshots, prompts, and UI metadata are sent to openrouter.ai. Privacy-blackout apps are excluded before capture."
+        case .chatgptCLI:
+            "Runs your locally signed-in Codex CLI (`codex login`) in locked-down read-only mode without reading API keys or keychain credentials. Screenshots and prompts go to OpenAI via Codex CLI."
+        case .claudeCodeCLI:
+            "Runs your locally signed-in Claude Code CLI in restricted no-tool mode without reading API keys or keychain credentials. Screenshots and prompts go to Anthropic via Claude Code CLI."
         case .custom:
             "Screenshots, prompts, and UI metadata are sent to your configured custom endpoint. Privacy-blackout apps are excluded before capture."
         case .demo:
@@ -286,6 +299,22 @@ public enum ModelCatalog {
 
         // Gemini
         ModelDescriptor(
+            id: "gemini-4-live",
+            displayName: "Gemini 4 Live (Duplex Audio + Video)",
+            provider: .gemini,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Real-time bidirectional WebSocket audio + screen streaming via Gemini Live API."
+        ),
+        ModelDescriptor(
+            id: "gemini-3.1-flash-lite",
+            displayName: "Gemini 3.1 Flash Lite (Ultra-Fast Vision)",
+            provider: .gemini,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Sub-second Gemini lightweight vision model."
+        ),
+        ModelDescriptor(
             id: "gemini-2.5-flash",
             displayName: "Gemini 2.5 Flash (Vision)",
             provider: .gemini,
@@ -444,6 +473,56 @@ public enum ModelCatalog {
             notes: "Anthropic Sonnet via OpenRouter."
         ),
 
+        // ChatGPT (Codex CLI) & Claude Code CLI (Zero-Key Subscription Runners)
+        ModelDescriptor(
+            id: "gpt-6-luna",
+            displayName: "GPT-6 Luna via Codex CLI (Zero Key)",
+            provider: .chatgptCLI,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Uses your local signed-in `codex` subscription (`codex login`)."
+        ),
+        ModelDescriptor(
+            id: "gpt-6.1-terra",
+            displayName: "GPT-6.1 Terra via Codex CLI (Zero Key)",
+            provider: .chatgptCLI,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Frontier Skydive-class vision reasoning via local Codex CLI."
+        ),
+        ModelDescriptor(
+            id: "gpt-5.4",
+            displayName: "GPT-5.4 via Codex CLI (Zero Key)",
+            provider: .chatgptCLI,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Uses your local signed-in `codex` CLI."
+        ),
+        ModelDescriptor(
+            id: "sonnet",
+            displayName: "Claude Sonnet via Claude Code CLI (Zero Key)",
+            provider: .claudeCodeCLI,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Uses your local signed-in `claude` subscription in locked-down no-tool mode."
+        ),
+        ModelDescriptor(
+            id: "haiku",
+            displayName: "Claude Haiku via Claude Code CLI (Zero Key)",
+            provider: .claudeCodeCLI,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Lowest-latency Claude Code CLI alias."
+        ),
+        ModelDescriptor(
+            id: "opus",
+            displayName: "Claude Opus via Claude Code CLI (Zero Key)",
+            provider: .claudeCodeCLI,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Flagship reasoning via local Claude Code CLI."
+        ),
+
         // Custom & Demo
         ModelDescriptor(
             id: "gpt-4o",
@@ -548,14 +627,41 @@ public enum InteractionMode: String, CaseIterable, Codable, Sendable, Identifiab
 
 public enum AnnotationStyle: String, CaseIterable, Codable, Sendable {
     case circle
+    case ellipse
     case box
     case highlight
     case arrow
     case line
     case callout
+    case label
+    case text
     case step
     case card
     case stroke
+    case pen
+    case marker
+}
+
+public struct AnnotationOptions: Codable, Sendable, Equatable {
+    public var annotationID: String?
+    public var keep: Bool
+    public var iconName: String?
+    public var lineWidth: Double?
+    public var straight: Bool
+
+    public init(
+        annotationID: String? = nil,
+        keep: Bool = false,
+        iconName: String? = nil,
+        lineWidth: Double? = nil,
+        straight: Bool = false
+    ) {
+        self.annotationID = annotationID
+        self.keep = keep
+        self.iconName = iconName
+        self.lineWidth = lineWidth
+        self.straight = straight
+    }
 }
 
 public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
@@ -572,6 +678,11 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
     public let label: String
     public let colorHex: String
     public let ttlSeconds: Double
+    public let annotationID: String?
+    public let keep: Bool
+    public let iconName: String?
+    public let lineWidth: Double?
+    public let straight: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -586,7 +697,12 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         height: Double = 48,
         label: String,
         colorHex: String = "#F5B82E",
-        ttlSeconds: Double = 20.0
+        ttlSeconds: Double = 20.0,
+        annotationID: String? = nil,
+        keep: Bool = false,
+        iconName: String? = nil,
+        lineWidth: Double? = nil,
+        straight: Bool = false
     ) {
         self.id = id
         self.style = style
@@ -601,6 +717,11 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         self.label = label
         self.colorHex = colorHex
         self.ttlSeconds = ttlSeconds
+        self.annotationID = annotationID
+        self.keep = keep
+        self.iconName = iconName
+        self.lineWidth = lineWidth
+        self.straight = straight
     }
 
     public init(from decoder: Decoder) throws {
@@ -618,6 +739,11 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F5B82E"
         ttlSeconds = try c.decodeIfPresent(Double.self, forKey: .ttlSeconds) ?? 20.0
+        annotationID = try c.decodeIfPresent(String.self, forKey: .annotationID)
+        keep = try c.decodeIfPresent(Bool.self, forKey: .keep) ?? false
+        iconName = try c.decodeIfPresent(String.self, forKey: .iconName)
+        lineWidth = try c.decodeIfPresent(Double.self, forKey: .lineWidth)
+        straight = try c.decodeIfPresent(Bool.self, forKey: .straight) ?? false
     }
 }
 
@@ -775,8 +901,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         toTarget: ActionTarget?,
         colorHex: String?,
         stepNumber: Int?,
-        points: [PointSpec]?
+        points: [PointSpec]?,
+        options: AnnotationOptions?
     )
+    case eraseAnnotation(id: String)
     case clearAnnotations
     case done(summary: String)
     case askUser(question: String)
@@ -785,23 +913,28 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         target: ActionTarget,
         style: AnnotationStyle,
         label: String,
-        durationSeconds: Double?
+        durationSeconds: Double?,
+        toTarget: ActionTarget? = nil,
+        colorHex: String? = nil,
+        stepNumber: Int? = nil,
+        points: [PointSpec]? = nil
     ) -> DesktopAction {
         .annotate(
             target: target,
             style: style,
             label: label,
             durationSeconds: durationSeconds,
-            toTarget: nil,
-            colorHex: nil,
-            stepNumber: nil,
-            points: nil
+            toTarget: toTarget,
+            colorHex: colorHex,
+            stepNumber: stepNumber,
+            points: points,
+            options: nil
         )
     }
 
     public var isMutating: Bool {
         switch self {
-        case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser:
+        case .wait, .inspect, .zoomInspect, .say, .annotate, .eraseAnnotation, .clearAnnotations, .done, .askUser:
             false
         case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL:
             true
@@ -830,6 +963,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .zoomInspect: "zoom_inspect"
         case .say: "say"
         case .annotate: "annotate"
+        case .eraseAnnotation: "erase_annotation"
         case .clearAnnotations: "clear_annotations"
         case .done: "done"
         case .askUser: "ask_user"
@@ -843,7 +977,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
              let .tripleClick(target),
              let .rightClick(target),
              let .move(target),
-             let .annotate(target, _, _, _, _, _, _, _):
+             let .annotate(target, _, _, _, _, _, _, _, _):
             target
         case let .drag(from, _):
             from
@@ -902,10 +1036,13 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "zoom inspect [\(Int(box.xmin)),\(Int(box.ymin))→\(Int(box.xmax)),\(Int(box.ymax))]: \(reason)"
         case let .say(text):
             return "say \"\(text)\""
-        case let .annotate(target, style, label, _, toTarget, _, stepNumber, _):
+        case let .annotate(target, style, label, _, toTarget, _, stepNumber, _, options):
             let stepTag = stepNumber.map { "#\($0) " } ?? ""
+            let idTag = options?.annotationID.map { "@\($0) " } ?? ""
             let endTag = toTarget.map { " → \($0.displaySummary)" } ?? ""
-            return "annotate[\(style.rawValue)] \(stepTag)\(target.displaySummary)\(endTag): \"\(label)\""
+            return "annotate[\(style.rawValue)] \(idTag)\(stepTag)\(target.displaySummary)\(endTag): \"\(label)\""
+        case let .eraseAnnotation(id):
+            return "erase annotation @\(id)"
         case .clearAnnotations:
             return "clear annotations"
         case let .done(summary):
@@ -1412,6 +1549,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var playSoundCues: Bool
     public var showScreenEdgeGlow: Bool
     public var useLiveOnDeviceSpeech: Bool
+    public var dexterServerURL: String
+    public var voiceInputDeviceUID: String
+    public var useLiveMultimodalSocket: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1452,7 +1592,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         useStreamingCommands: Bool = true,
         playSoundCues: Bool = true,
         showScreenEdgeGlow: Bool = true,
-        useLiveOnDeviceSpeech: Bool = false
+        useLiveOnDeviceSpeech: Bool = false,
+        dexterServerURL: String = "",
+        voiceInputDeviceUID: String = "",
+        useLiveMultimodalSocket: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1493,6 +1636,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.playSoundCues = playSoundCues
         self.showScreenEdgeGlow = showScreenEdgeGlow
         self.useLiveOnDeviceSpeech = useLiveOnDeviceSpeech
+        self.dexterServerURL = dexterServerURL
+        self.voiceInputDeviceUID = voiceInputDeviceUID
+        self.useLiveMultimodalSocket = useLiveMultimodalSocket
     }
 
     public init(from decoder: Decoder) throws {
@@ -1536,6 +1682,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         playSoundCues = try container.decodeIfPresent(Bool.self, forKey: .playSoundCues) ?? true
         showScreenEdgeGlow = try container.decodeIfPresent(Bool.self, forKey: .showScreenEdgeGlow) ?? true
         useLiveOnDeviceSpeech = try container.decodeIfPresent(Bool.self, forKey: .useLiveOnDeviceSpeech) ?? false
+        dexterServerURL = try container.decodeIfPresent(String.self, forKey: .dexterServerURL) ?? ""
+        voiceInputDeviceUID = try container.decodeIfPresent(String.self, forKey: .voiceInputDeviceUID) ?? ""
+        useLiveMultimodalSocket = try container.decodeIfPresent(Bool.self, forKey: .useLiveMultimodalSocket) ?? true
     }
 
     public func resolvedBaseURL() -> String {

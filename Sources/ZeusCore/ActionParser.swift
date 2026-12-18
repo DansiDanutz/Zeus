@@ -217,6 +217,13 @@ public enum ActionParser {
             let duration = doubleValue(args["duration_seconds"] ?? args["duration"])
             let colorHex = parseAnnotationColor(args["color"] as? String)
             let stepNum = intValue(args["step"] ?? args["step_number"])
+            let options = AnnotationOptions(
+                annotationID: (args["id"] as? String) ?? (args["annotation_id"] as? String),
+                keep: (args["keep"] as? Bool) ?? false,
+                iconName: args["icon"] as? String,
+                lineWidth: doubleValue(args["width"] ?? args["line_width"]).map { min(24.0, max(1.0, $0)) },
+                straight: (args["straight"] as? Bool) ?? false
+            )
             return .annotate(
                 target: target,
                 style: style,
@@ -225,8 +232,16 @@ public enum ActionParser {
                 toTarget: toTarget,
                 colorHex: colorHex,
                 stepNumber: stepNum,
-                points: parsedPoints
+                points: parsedPoints,
+                options: (options == AnnotationOptions()) ? nil : options
             )
+
+        case "erase_annotation", "erase":
+            guard let id = (args["id"] as? String) ?? (args["annotation_id"] as? String),
+                  !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ActionParseError.missingRequiredArgument("id")
+            }
+            return .eraseAnnotation(id: id.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@")))
 
         case "clear_annotations":
             return .clearAnnotations
@@ -504,7 +519,9 @@ public enum ActionParser {
         }
         switch raw {
         case "rect", "rectangle": return .box
-        case "pen", "marker", "polyline", "path": return .stroke
+        case "oval": return .ellipse
+        case "pen", "polyline", "path": return .stroke
+        case "highlighter": return .marker
         case "badge": return .step
         case "answer", "note", "bubble": return .card
         default: return .callout
