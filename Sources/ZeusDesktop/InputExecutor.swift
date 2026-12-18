@@ -26,11 +26,14 @@ public enum InputExecutionError: Error, LocalizedError, Sendable {
 public protocol DesktopInputDriver: Sendable {
     func move(to point: CGPoint) async throws
     func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws
+    func holdMouse(button: MouseButton) async throws
+    func releaseMouse(button: MouseButton) async throws
     func drag(from start: CGPoint, to end: CGPoint) async throws
     func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws
     func typeText(_ text: String, submit: Bool) async throws
     func hotkey(_ keys: [String]) async throws
     func openApp(_ name: String) async throws
+    func openURL(_ urlString: String) async throws
 }
 
 public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Sendable {
@@ -76,6 +79,34 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 try await Task.sleep(for: .milliseconds(35))
             }
         }
+    }
+
+    public func holdMouse(button: MouseButton) async throws {
+        try ensureTrusted()
+        guard let source = CGEventSource(stateID: .hidSystemState) else {
+            throw InputExecutionError.eventCreationFailed("holdMouse source")
+        }
+        let point = CGEvent(source: nil)?.location ?? .zero
+        let downType: CGEventType = (button == .right) ? .rightMouseDown : .leftMouseDown
+        let cgButton: CGMouseButton = (button == .right) ? .right : .left
+        guard let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: point, mouseButton: cgButton) else {
+            throw InputExecutionError.eventCreationFailed("holdMouse")
+        }
+        tagAndPost(down)
+    }
+
+    public func releaseMouse(button: MouseButton) async throws {
+        try ensureTrusted()
+        guard let source = CGEventSource(stateID: .hidSystemState) else {
+            throw InputExecutionError.eventCreationFailed("releaseMouse source")
+        }
+        let point = CGEvent(source: nil)?.location ?? .zero
+        let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
+        let cgButton: CGMouseButton = (button == .right) ? .right : .left
+        guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
+            throw InputExecutionError.eventCreationFailed("releaseMouse")
+        }
+        tagAndPost(up)
     }
 
     public func drag(from start: CGPoint, to end: CGPoint) async throws {
@@ -236,6 +267,20 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         throw InputExecutionError.appNotFound(name)
     }
 
+    public func openURL(_ urlString: String) async throws {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              url.host != nil else {
+            throw InputExecutionError.eventCreationFailed("Unsupported or unsafe URL scheme: \(urlString)")
+        }
+        let opened = await MainActor.run { NSWorkspace.shared.open(url) }
+        if !opened {
+            throw InputExecutionError.eventCreationFailed("Could not open URL \(trimmed)")
+        }
+    }
+
     // MARK: - Helpers
 
     private func ensureTrusted() throws {
@@ -315,6 +360,14 @@ public actor DryRunInputDriver: DesktopInputDriver {
         recordedOperations.append("click(\(Int(point.x)), \(Int(point.y)), \(button.rawValue), x\(clicks))")
     }
 
+    public func holdMouse(button: MouseButton) async throws {
+        recordedOperations.append("holdMouse(\(button.rawValue))")
+    }
+
+    public func releaseMouse(button: MouseButton) async throws {
+        recordedOperations.append("releaseMouse(\(button.rawValue))")
+    }
+
     public func drag(from start: CGPoint, to end: CGPoint) async throws {
         recordedOperations.append("drag(\(Int(start.x)), \(Int(start.y)) -> \(Int(end.x)), \(Int(end.y)))")
     }
@@ -333,5 +386,9 @@ public actor DryRunInputDriver: DesktopInputDriver {
 
     public func openApp(_ name: String) async throws {
         recordedOperations.append("openApp(\(name))")
+    }
+
+    public func openURL(_ urlString: String) async throws {
+        recordedOperations.append("openURL(\(urlString))")
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "1.0.0"
+public let zeusVersion = "2.0.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -753,11 +753,14 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case tripleClick(target: ActionTarget)
     case rightClick(target: ActionTarget)
     case move(target: ActionTarget)
+    case holdMouse(button: MouseButton)
+    case releaseMouse(button: MouseButton)
     case drag(from: ActionTarget, to: ActionTarget)
     case typeText(text: String, submit: Bool)
     case hotkey(keys: [String])
     case scroll(target: ActionTarget?, deltaX: Double, deltaY: Double)
     case openApp(name: String)
+    case openURL(url: String)
     case wait(seconds: Double)
     case inspect(reason: String)
     case zoomInspect(box: Box2D, reason: String)
@@ -798,7 +801,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         switch self {
         case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .drag, .typeText, .hotkey, .scroll, .openApp:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .typeText, .hotkey, .scroll, .openApp, .openURL:
             true
         }
     }
@@ -810,11 +813,14 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .tripleClick: "triple_click"
         case .rightClick: "right_click"
         case .move: "move"
+        case .holdMouse: "hold_mouse"
+        case .releaseMouse: "release_mouse"
         case .drag: "drag"
         case .typeText: "type_text"
         case .hotkey: "hotkey"
         case .scroll: "scroll"
         case .openApp: "open_app"
+        case .openURL: "open_url"
         case .wait: "wait"
         case .inspect: "inspect"
         case .zoomInspect: "zoom_inspect"
@@ -857,6 +863,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "right-click \(target.displaySummary)"
         case let .move(target):
             return "move to \(target.displaySummary)"
+        case let .holdMouse(button):
+            return "hold \(button.rawValue) mouse"
+        case let .releaseMouse(button):
+            return "release \(button.rawValue) mouse"
         case let .drag(from, to):
             return "drag \(from.displaySummary) → \(to.displaySummary)"
         case let .typeText(text, submit):
@@ -868,6 +878,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "scroll (dx: \(Int(dx)), dy: \(Int(dy)))"
         case let .openApp(name):
             return "open app \"\(name)\""
+        case let .openURL(url):
+            return "open URL \"\(url)\""
         case let .wait(seconds):
             return String(format: "wait %.1fs", seconds)
         case let .inspect(reason):
@@ -1382,6 +1394,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var showCompanionPointer: Bool
     public var autoFallbackEnabled: Bool
     public var fallbackChain: [ModelFallbackTarget]
+    public var useStreamingCommands: Bool
+    public var playSoundCues: Bool
+    public var showScreenEdgeGlow: Bool
+    public var useLiveOnDeviceSpeech: Bool
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1418,7 +1434,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         letModelSeeDrawings: Bool = true,
         showCompanionPointer: Bool = true,
         autoFallbackEnabled: Bool = true,
-        fallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.defaults
+        fallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.defaults,
+        useStreamingCommands: Bool = true,
+        playSoundCues: Bool = true,
+        showScreenEdgeGlow: Bool = true,
+        useLiveOnDeviceSpeech: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1455,6 +1475,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.showCompanionPointer = showCompanionPointer
         self.autoFallbackEnabled = autoFallbackEnabled
         self.fallbackChain = fallbackChain
+        self.useStreamingCommands = useStreamingCommands
+        self.playSoundCues = playSoundCues
+        self.showScreenEdgeGlow = showScreenEdgeGlow
+        self.useLiveOnDeviceSpeech = useLiveOnDeviceSpeech
     }
 
     public init(from decoder: Decoder) throws {
@@ -1494,6 +1518,10 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         showCompanionPointer = try container.decodeIfPresent(Bool.self, forKey: .showCompanionPointer) ?? true
         autoFallbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoFallbackEnabled) ?? true
         fallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .fallbackChain) ?? ModelFallbackTarget.defaults
+        useStreamingCommands = try container.decodeIfPresent(Bool.self, forKey: .useStreamingCommands) ?? true
+        playSoundCues = try container.decodeIfPresent(Bool.self, forKey: .playSoundCues) ?? true
+        showScreenEdgeGlow = try container.decodeIfPresent(Bool.self, forKey: .showScreenEdgeGlow) ?? true
+        useLiveOnDeviceSpeech = try container.decodeIfPresent(Bool.self, forKey: .useLiveOnDeviceSpeech) ?? true
     }
 
     public func resolvedBaseURL() -> String {

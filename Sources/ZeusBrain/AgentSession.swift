@@ -1244,6 +1244,12 @@ public actor AgentSession {
             try await inputDriver.scroll(at: resolution.primaryPoint, deltaX: dx, deltaY: dy)
         case let .openApp(name):
             try await inputDriver.openApp(name)
+        case let .openURL(url):
+            try await inputDriver.openURL(url)
+        case let .holdMouse(button):
+            try await inputDriver.holdMouse(button: button)
+        case let .releaseMouse(button):
+            try await inputDriver.releaseMouse(button: button)
         case let .wait(seconds):
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
         case .inspect:

@@ -37,10 +37,20 @@ public enum SafetyGate {
         resolvedTargetLabel: String? = nil
     ) -> RiskLevel {
         switch action {
-        case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser, .move, .scroll:
+        case .wait, .inspect, .zoomInspect, .say, .annotate, .clearAnnotations, .done, .askUser, .move, .scroll, .holdMouse, .releaseMouse:
             return .low
 
         case .openApp:
+            return .elevated
+
+        case let .openURL(raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = URL(string: trimmed),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  parsed.host != nil else {
+                return .destructive
+            }
             return .elevated
 
         case let .typeText(text, _):

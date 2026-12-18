@@ -576,6 +576,12 @@ public final class MCPServer: @unchecked Sendable {
             try await inputDriver.scroll(at: resolvedPt, deltaX: dx, deltaY: dy)
         case let .openApp(name):
             try await inputDriver.openApp(name)
+        case let .openURL(url):
+            try await inputDriver.openURL(url)
+        case let .holdMouse(button):
+            try await inputDriver.holdMouse(button: button)
+        case let .releaseMouse(button):
+            try await inputDriver.releaseMouse(button: button)
         default:
             break
         }
