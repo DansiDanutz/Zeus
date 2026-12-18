@@ -488,33 +488,86 @@ public actor AgentSession {
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
 
-            // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
             var correctionFeedback: String?
             var parsedTurn: ParsedPlannerTurn?
-            for attempt in 0..<3 {
+            var queuedActions: [DesktopAction] = []
+            var commandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?
+            var turnThought = ""
+            var firstAttempt = 0
+            var isContextualFastPath = false
+
+            func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
+                PlannerRequest(
+                    goal: goal,
+                    step: step,
+                    maxSteps: config.maxSteps,
+                    interactionMode: interactionMode,
+                    frame: frame,
+                    windowContext: axSnapshot.windowContext,
+                    elements: axSnapshot.elements,
+                    history: history,
+                    steeringDirectives: attempt == 0 ? steeringNow : [],
+                    correctionFeedback: correctionFeedback,
+                    recoveryHint: recoveryHint,
+                    activeAnnotations: activeAnnotations,
+                    learnedMemorySection: guidanceSection,
+                    reviewMode: reviewMode,
+                    useCoordinateGrid: config.showVLMCoordinateGrid,
+                    deepSeekFastMode: config.deepSeekFastMode,
+                    zoomedCropImageData: pendingZoomCrop?.jpegData,
+                    zoomedCropNote: pendingZoomCrop?.cropSummary,
+                    conversationContext: conversationContext,
+                    useStreamingCommands: streaming
+                )
+            }
+
+            if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty,
+               let localAction = FastCommandRouter.matchContextual(
+                   goal: goal,
+                   interactionMode: interactionMode,
+                   windowContext: axSnapshot.windowContext,
+                   elements: axSnapshot.elements,
+                   appExists: appExistsProvider
+               ) {
+                queuedActions = [localAction]
+                turnThought = "Fast-path contextual routing (0ms VLM overhead)"
+                isContextualFastPath = true
+                usedFastPathOnly = true
+            } else if config.useStreamingCommands {
+                var iterator = planner.streamNextStep(request: plannerRequest(attempt: 0, streaming: true))
+                    .makeAsyncIterator()
                 do {
-                    let request = PlannerRequest(
-                        goal: goal,
-                        step: step,
-                        maxSteps: config.maxSteps,
-                        interactionMode: interactionMode,
-                        frame: frame,
-                        windowContext: axSnapshot.windowContext,
-                        elements: axSnapshot.elements,
-                        history: history,
-                        steeringDirectives: attempt == 0 ? steeringNow : [],
-                        correctionFeedback: correctionFeedback,
-                        recoveryHint: recoveryHint,
-                        activeAnnotations: activeAnnotations,
-                        learnedMemorySection: guidanceSection,
-                        reviewMode: reviewMode,
-                        useCoordinateGrid: config.showVLMCoordinateGrid,
-                        deepSeekFastMode: config.deepSeekFastMode,
-                        zoomedCropImageData: pendingZoomCrop?.jpegData,
-                        zoomedCropNote: pendingZoomCrop?.cropSummary,
-                        conversationContext: conversationContext
-                    )
-                    let response = try await planner.planNextStep(request: request)
+                    if let first = try await nextStreamedAction(&iterator) {
+                        queuedActions = [first]
+                        commandStream = iterator
+                        pendingZoomCrop = nil
+                    }
+                } catch let parseError as ActionParseError {
+                    correctionFeedback = Self.correctionFeedback(for: parseError)
+                    firstAttempt = 1
+                } catch {
+                    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        return .failure(error)
+                    }
+                    eventContinuation.yield(.fallbackActivated(
+                        from: "\(config.model) (streaming)",
+                        to: config.model,
+                        reason: error.localizedDescription
+                    ))
+                }
+                if let reason = stopReason {
+                    return .failure(AgentSessionError.stopped(reason))
+                }
+                if Task.isCancelled {
+                    return .failure(CancellationError())
+                }
+            }
+
+            // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
+            for attempt in firstAttempt..<3 where queuedActions.isEmpty {
+                do {
+                    let response = try await planner.planNextStep(request: plannerRequest(attempt: attempt, streaming: false))
                     pendingZoomCrop = nil
                     if let notice = response.fallbackNotice {
                         eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
@@ -526,10 +579,8 @@ public actor AgentSession {
                     completedExplicitly = true
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
-                } catch ActionParseError.missingActionName where attempt < 2 {
-                    correctionFeedback = "Keep reasoning brief and emit a valid tool call immediately (e.g. annotate or done)."
                 } catch let parseErr as ActionParseError where attempt < 2 {
-                    correctionFeedback = "\(parseErr.localizedDescription) Return valid JSON matching one of the declared tools."
+                    correctionFeedback = Self.correctionFeedback(for: parseErr)
                 } catch {
                     transcript.append(TranscriptStep(
                         step: step,
@@ -545,19 +596,23 @@ public actor AgentSession {
                 }
             }
 
-            guard let turn = parsedTurn, !turn.actions.isEmpty else {
-                let err = AgentSessionError.noValidAction
-                transcript.append(TranscriptStep(
-                    step: step,
-                    actionSummary: err.localizedDescription,
-                    risk: RiskLevel.low.rawValue,
-                    verdict: "failed",
-                    frameChanged: frameChangedSincePreviousCapture,
-                    latencyMs: elapsedMs(since: stepStart),
-                    steeringDirectives: steeringNow
-                ))
-                eventContinuation.yield(.failed(error: err.localizedDescription))
-                return .failure(err)
+            if queuedActions.isEmpty {
+                guard let turn = parsedTurn, !turn.actions.isEmpty else {
+                    let err = AgentSessionError.noValidAction
+                    transcript.append(TranscriptStep(
+                        step: step,
+                        actionSummary: err.localizedDescription,
+                        risk: RiskLevel.low.rawValue,
+                        verdict: "failed",
+                        frameChanged: frameChangedSincePreviousCapture,
+                        latencyMs: elapsedMs(since: stepStart),
+                        steeringDirectives: steeringNow
+                    ))
+                    eventContinuation.yield(.failed(error: err.localizedDescription))
+                    return .failure(err)
+                }
+                queuedActions = turn.actions
+                turnThought = turn.thought
             }
 
             var drewAnnotation = false
@@ -566,12 +621,43 @@ public actor AgentSession {
             var allowedZoomInStep = false
             var blockedZoomInStep = false
             var nonZoomActionExecuted = false
-            for (actionIndex, action) in turn.actions.enumerated() {
+            var actionIndex = -1
+            var openedAppInTurn = false
+            var sentInputInTurn = false
+            while true {
+                let action: DesktopAction
+                if actionIndex + 1 < queuedActions.count {
+                    action = queuedActions[actionIndex + 1]
+                } else if commandStream != nil {
+                    do {
+                        guard let streamed = try await nextStreamedAction(&commandStream!) else { break }
+                        action = streamed
+                    } catch {
+                        // Executed actions cannot be replayed; re-observe on the next step instead.
+                        history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
+                        eventContinuation.yield(.fallbackActivated(
+                            from: "\(config.model) (streaming)",
+                            to: config.model,
+                            reason: error.localizedDescription
+                        ))
+                        break
+                    }
+                } else {
+                    break
+                }
+                actionIndex += 1
+
+                await waitIfPaused()
                 if let reason = stopReason {
                     return .failure(AgentSessionError.stopped(reason))
                 }
+                // Coordinates streamed after an app switch were chosen on the previous app's screen.
+                if commandStream != nil && openedAppInTurn && action.isMutating {
+                    history.append("Step \(step): Deferred \(action.toolName) until the newly opened window is visible.")
+                    break
+                }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
-                eventContinuation.yield(.planned(step: step, action: action, thought: turn.thought))
+                eventContinuation.yield(.planned(step: step, action: action, thought: turnThought))
 
                 if case let .done(summary) = action {
                     completedExplicitly = true
@@ -653,15 +739,24 @@ public actor AgentSession {
                     ))
                 }
 
-                let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: axSnapshot.windowContext)
+                // An earlier click in this turn may have moved focus into a password field.
+                var safetyContext = axSnapshot.windowContext
+                if case .typeText = action, sentInputInTurn {
+                    let live = contextProvider(frame.geometry).windowContext
+                    if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField" {
+                        safetyContext = live
+                    }
+                }
+
+                let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: safetyContext)
                 let risk = SafetyGate.classifyRisk(
                     action: action,
-                    context: axSnapshot.windowContext,
+                    context: safetyContext,
                     resolvedTargetLabel: resolution.resolvedLabel
                 )
                 let verdict = SafetyGate.evaluate(
                     action: action,
-                    context: axSnapshot.windowContext,
+                    context: safetyContext,
                     interactionMode: interactionMode,
                     reviewMode: reviewMode,
                     resolvedTargetLabel: resolution.resolvedLabel,
@@ -675,7 +770,7 @@ public actor AgentSession {
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
-                        action: action.summary,
+                        action: safeSummary,
                         risk: risk,
                         verdict: "blocked",
                         durationMs: duration,
@@ -705,7 +800,7 @@ public actor AgentSession {
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
-                        action: action.summary,
+                        action: safeSummary,
                         risk: risk,
                         verdict: "dry_run",
                         durationMs: duration,
@@ -750,7 +845,7 @@ public actor AgentSession {
                         await auditLogger.append(
                             sessionID: sessionID,
                             step: step,
-                            action: action.summary,
+                            action: safeSummary,
                             risk: risk,
                             verdict: "denied",
                             durationMs: duration
@@ -896,6 +991,11 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
+                    sentInputInTurn = true
+                    switch action {
+                    case .openApp, .openURL: openedAppInTurn = true
+                    default: break
+                    }
                     lastExecutedMutatingAction = ExecutedMutatingRecord(
                         action: action,
                         resolvedPoint: resolution.primaryPoint
@@ -941,6 +1041,15 @@ public actor AgentSession {
                 ))
             }
 
+            if isContextualFastPath, let localAction = queuedActions.first {
+                completedExplicitly = true
+                let summary = dryRunPreviewedSummaries.isEmpty
+                    ? "Fast-path: \(Self.sanitizedTranscriptSummary(for: localAction, context: axSnapshot.windowContext))"
+                    : "Dry run previewed (fast-path): \(localAction.summary). No live actions were executed."
+                eventContinuation.yield(.completed(summary: summary))
+                return .success(summary)
+            }
+
             previousFrame = frame
             previousFocusedValue = axSnapshot.windowContext.focusedValuePreview
             consecutiveAnnotationSteps = drewAnnotation ? consecutiveAnnotationSteps + 1 : 0
@@ -984,6 +1093,30 @@ public actor AgentSession {
     }
 
     // MARK: - Private Resolution & Execution
+
+    /// Advances the planner stream to its next action, surfacing fallback notices on the way.
+    private func nextStreamedAction(
+        _ iterator: inout AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator
+    ) async throws -> DesktopAction? {
+        while let event = try await iterator.next(isolation: self) {
+            switch event {
+            case let .action(action):
+                return action
+            case let .fallbackActivated(from, to, reason):
+                eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+            case .completed:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private static func correctionFeedback(for error: ActionParseError) -> String {
+        if error == .missingActionName {
+            return "Keep reasoning brief and emit a valid tool call immediately (e.g. annotate or done)."
+        }
+        return "\(error.localizedDescription) Return valid JSON matching one of the declared tools."
+    }
 
     private struct ExecutedMutatingRecord {
         let action: DesktopAction

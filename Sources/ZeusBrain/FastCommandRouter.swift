@@ -15,80 +15,74 @@ public enum FastCommandRouter {
         guard interactionMode == .act else { return nil }
 
         let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 96 else { return nil }
-
-        // Reject compound / multi-step instructions so only single trivial intents bypass the VLM.
-        if trimmed.contains("\n") || trimmed.contains("\r") ||
-            trimmed.contains(",") || trimmed.contains(";") ||
-            trimmed.contains("&") || trimmed.contains("->") {
-            return nil
+        // A single-token URL is one intent even when it carries `&` or `,` in its query.
+        if let url = matchURL(trimmed) {
+            return .openURL(url: url)
         }
+        guard !trimmed.isEmpty, trimmed.count <= maxGoalLength, !isCompound(trimmed) else { return nil }
 
-        let strippedPunctuation = trimmed
-            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = strippedPunctuation
-            .lowercased()
-            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
+        let phrase = stripTerminalPunctuation(trimmed)
+        let normalized = normalize(phrase)
         guard !normalized.isEmpty else { return nil }
-        if normalized.contains(" and ") || normalized.contains(" then ") {
-            return nil
+
+        // Exact phrases win over app launching so "open a new tab" is not read as an app name.
+        if let instant = instantCommands[normalized] {
+            return instant
         }
 
         // App launching / switching ("open <App>", "launch <App>", "switch to <App>")
-        for prefix in ["open ", "launch ", "switch to "] {
-            if normalized.hasPrefix(prefix) {
-                let rawArg = extractSuffix(preservingCaseFrom: strippedPunctuation, prefixWordCount: prefix.split(separator: " ").count)
-                let cleanArg = rawArg.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                let words = cleanArg.split(whereSeparator: \.isWhitespace)
-                guard !cleanArg.isEmpty,
-                      (1...3).contains(words.count),
-                      !cleanArg.contains("://"),
-                      !cleanArg.contains("/"),
-                      !cleanArg.contains("\\"),
-                      !cleanArg.contains(":"),
-                      appExists(cleanArg) else {
-                    return nil
-                }
-                return .openApp(name: cleanArg)
-            }
+        for prefix in ["open ", "launch ", "switch to "] where normalized.hasPrefix(prefix) {
+            let rawArg = extractSuffix(preservingCaseFrom: phrase, prefixWordCount: prefix.split(separator: " ").count)
+            return matchApp(rawArg, appExists: appExists)
+        }
+        return nil
+    }
+
+    /// Superset of `match` that also uses the live window: typing into the already-focused text
+    /// field, and clicking or highlighting a control that exactly one Accessibility element names.
+    public static func matchContextual(
+        goal: String,
+        interactionMode: InteractionMode,
+        windowContext: WindowContextSnapshot,
+        elements: [UIElementSummary],
+        appExists: (String) -> Bool = Self.defaultAppExists
+    ) -> DesktopAction? {
+        if let action = match(goal: goal, interactionMode: interactionMode, appExists: appExists) {
+            return action
         }
 
-        switch normalized {
-        case "scroll down", "page down":
-            return .scroll(target: nil, deltaX: 0, deltaY: -360)
-        case "scroll down more", "scroll down a lot":
-            return .scroll(target: nil, deltaX: 0, deltaY: -720)
-        case "scroll up", "page up":
-            return .scroll(target: nil, deltaX: 0, deltaY: 360)
-        case "scroll up more", "scroll up a lot":
-            return .scroll(target: nil, deltaX: 0, deltaY: 720)
-        case "scroll left":
-            return .scroll(target: nil, deltaX: 300, deltaY: 0)
-        case "scroll right":
-            return .scroll(target: nil, deltaX: -300, deltaY: 0)
-        case "copy", "copy that":
-            return .hotkey(keys: ["cmd", "c"])
-        case "paste":
-            return .hotkey(keys: ["cmd", "v"])
-        case "undo":
-            return .hotkey(keys: ["cmd", "z"])
-        case "redo":
-            return .hotkey(keys: ["cmd", "shift", "z"])
-        case "select all":
-            return .hotkey(keys: ["cmd", "a"])
-        case "press enter", "hit enter", "press return", "hit return":
-            return .hotkey(keys: ["return"])
-        case "press escape", "hit escape", "press esc", "hit esc":
-            return .hotkey(keys: ["escape"])
-        case "clear annotations", "clear highlights", "clear overlay":
-            return .clearAnnotations
-        default:
-            return nil
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maxTypedGoalLength,
+              !trimmed.contains(where: \.isNewline) else { return nil }
+
+        if interactionMode == .act, let typed = matchTyping(trimmed, windowContext: windowContext) {
+            return typed
         }
+        guard trimmed.count <= maxGoalLength, !isCompound(trimmed) else { return nil }
+
+        let normalized = normalize(stripTerminalPunctuation(trimmed))
+        for prefix in ["point to ", "point at ", "where is ", "where's ", "highlight "]
+        where normalized.hasPrefix(prefix) {
+            guard let element = uniqueElement(named: String(normalized.dropFirst(prefix.count)), in: elements) else {
+                return nil
+            }
+            return .annotate(
+                target: .elementID(element.elementID),
+                style: .circle,
+                label: element.bestLabel,
+                durationSeconds: nil
+            )
+        }
+
+        guard interactionMode == .act else { return nil }
+        for prefix in ["click on ", "click ", "press ", "tap on ", "tap "] where normalized.hasPrefix(prefix) {
+            let name = String(normalized.dropFirst(prefix.count))
+            // "press tab" means the key, even when a control happens to share its name.
+            if prefix == "press ", keyboardKeyNames.contains(name) { return nil }
+            guard let element = uniqueElement(named: name, in: elements) else { return nil }
+            return .click(target: .elementID(element.elementID), button: .left, clicks: 1)
+        }
+        return nil
     }
 
     public static func defaultAppExists(_ name: String) -> Bool {
@@ -101,6 +95,194 @@ public enum FastCommandRouter {
             ($0.localizedName ?? "").caseInsensitiveCompare(trimmed) == .orderedSame ||
                 ($0.bundleIdentifier ?? "").caseInsensitiveCompare(trimmed) == .orderedSame
         }
+    }
+
+    // MARK: - Tables
+
+    private static let maxGoalLength = 96
+    private static let maxTypedGoalLength = 400
+    private static let maxURLGoalLength = 2_048
+
+    private static let appAliases: [String: String] = [
+        "browser": "Safari",
+        "files": "Finder",
+        "settings": "System Settings",
+        "chrome": "Google Chrome",
+        "vscode": "Visual Studio Code",
+        "vs code": "Visual Studio Code",
+        "t3": "T3 Code",
+        "t3 code": "T3 Code",
+        "notes": "Notes",
+        "terminal": "Terminal",
+        "textedit": "TextEdit",
+        "notepad": "TextEdit",
+    ]
+
+    private static let instantCommands: [String: DesktopAction] = {
+        let table: [([String], DesktopAction)] = [
+            (["scroll down", "page down"], .scroll(target: nil, deltaX: 0, deltaY: -360)),
+            (["scroll down more", "scroll down a lot"], .scroll(target: nil, deltaX: 0, deltaY: -720)),
+            (["scroll up", "page up"], .scroll(target: nil, deltaX: 0, deltaY: 360)),
+            (["scroll up more", "scroll up a lot"], .scroll(target: nil, deltaX: 0, deltaY: 720)),
+            (["scroll left"], .scroll(target: nil, deltaX: 300, deltaY: 0)),
+            (["scroll right"], .scroll(target: nil, deltaX: -300, deltaY: 0)),
+            (["scroll to top", "scroll to the top", "go to top"], .hotkey(keys: ["cmd", "up"])),
+            (["scroll to bottom", "scroll to the bottom", "go to bottom"], .hotkey(keys: ["cmd", "down"])),
+            (["copy", "copy that"], .hotkey(keys: ["cmd", "c"])),
+            (["cut", "cut that"], .hotkey(keys: ["cmd", "x"])),
+            (["paste"], .hotkey(keys: ["cmd", "v"])),
+            (["undo"], .hotkey(keys: ["cmd", "z"])),
+            (["redo"], .hotkey(keys: ["cmd", "shift", "z"])),
+            (["select all"], .hotkey(keys: ["cmd", "a"])),
+            (["save"], .hotkey(keys: ["cmd", "s"])),
+            (["find"], .hotkey(keys: ["cmd", "f"])),
+            (["back", "go back"], .hotkey(keys: ["cmd", "["])),
+            (["forward", "go forward"], .hotkey(keys: ["cmd", "]"])),
+            (["reload", "refresh", "reload page", "refresh page", "reload the page", "refresh the page"],
+             .hotkey(keys: ["cmd", "r"])),
+            (["new tab", "open new tab", "open a new tab"], .hotkey(keys: ["cmd", "t"])),
+            (["next tab"], .hotkey(keys: ["ctrl", "tab"])),
+            (["previous tab", "prev tab"], .hotkey(keys: ["ctrl", "shift", "tab"])),
+            (["reopen tab", "reopen closed tab"], .hotkey(keys: ["cmd", "shift", "t"])),
+            (["address bar", "focus address bar"], .hotkey(keys: ["cmd", "l"])),
+            (["zoom in"], .hotkey(keys: ["cmd", "="])),
+            (["zoom out"], .hotkey(keys: ["cmd", "-"])),
+            (["reset zoom", "actual size"], .hotkey(keys: ["cmd", "0"])),
+            (["new window", "open new window", "open a new window"], .hotkey(keys: ["cmd", "n"])),
+            (["press enter", "hit enter", "press return", "hit return"], .hotkey(keys: ["return"])),
+            (["press escape", "hit escape", "press esc", "hit esc"], .hotkey(keys: ["escape"])),
+            (["clear", "clear screen", "clear drawings", "clear annotations", "clear highlights", "clear overlay"],
+             .clearAnnotations),
+        ]
+        return Dictionary(uniqueKeysWithValues: table.flatMap { phrases, action in
+            phrases.map { ($0, action) }
+        })
+    }()
+
+    /// Suffixes accepted for scheme-less domains. Deliberately short so file names such as
+    /// `report.pdf`, `main.swift`, or `Calculator.app` are never opened as websites.
+    private static let bareDomainSuffixes: Set<String> = [
+        "com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "uk", "de", "fr", "ro",
+        "eu", "us", "ca", "au", "nl", "es", "it", "ch", "se", "jp", "br", "tv", "me", "xyz", "info",
+    ]
+
+    private static let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    private static let keyboardKeyNames: Set<String> = [
+        "enter", "return", "escape", "esc", "tab", "space", "delete", "backspace",
+        "up", "down", "left", "right", "home", "end",
+    ]
+
+    // MARK: - Matchers
+
+    private static func matchApp(_ rawArgument: String, appExists: (String) -> Bool) -> DesktopAction? {
+        let cleaned = rawArgument.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        let words = cleaned.split(whereSeparator: \.isWhitespace)
+        guard !cleaned.isEmpty,
+              (1...3).contains(words.count),
+              !cleaned.contains("/"),
+              !cleaned.contains("\\"),
+              !cleaned.contains(":") else {
+            return nil
+        }
+        let alias = appAliases[normalize(cleaned)]
+        let candidates = [alias, cleaned].compactMap { $0 }
+        return candidates.first(where: appExists).map { .openApp(name: $0) }
+    }
+
+    private static func matchURL(_ goal: String) -> String? {
+        guard goal.count <= maxURLGoalLength else { return nil }
+        let tokens = goal.split(whereSeparator: \.isWhitespace).map(String.init)
+        let verb = tokens.dropLast().joined(separator: " ").lowercased()
+        guard ["open", "go to", "visit"].contains(verb), let last = tokens.last else { return nil }
+
+        let value = stripTerminalPunctuation(last)
+        let lower = value.lowercased()
+        let hasScheme = lower.hasPrefix("https://") || lower.hasPrefix("http://")
+        if !hasScheme {
+            guard !lower.contains("://"), isBareDomain(lower) else { return nil }
+        }
+        let candidate = hasScheme ? value : "https://\(value)"
+        // Credentials embedded before the host are a classic way to disguise the destination.
+        guard let url = URL(string: candidate), url.host != nil, url.user == nil else { return nil }
+        return candidate
+    }
+
+    private static func isBareDomain(_ value: String) -> Bool {
+        let host = value.prefix { $0 != "/" && $0 != "?" && $0 != "#" && $0 != ":" }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let suffix = labels.last else { return false }
+        let isWellFormed = labels.allSatisfy { label in
+            !label.isEmpty && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+        return isWellFormed && (bareDomainSuffixes.contains(String(suffix)) || labels.first == "www")
+    }
+
+    private static func matchTyping(_ goal: String, windowContext: WindowContextSnapshot) -> DesktopAction? {
+        guard textInputRoles.contains(windowContext.focusedRole),
+              !windowContext.isSecureTextFieldFocused else { return nil }
+        let tokens = goal.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard tokens.count == 2, ["type", "write"].contains(tokens[0].lowercased()) else { return nil }
+        let argument = tokens[1].trimmingCharacters(in: .whitespaces)
+
+        if argument.count > 2, argument.hasPrefix("\""), argument.hasSuffix("\"") {
+            let literal = String(argument.dropFirst().dropLast())
+            return literal.contains("\"") ? nil : .typeText(text: literal, submit: false)
+        }
+
+        // Anything that reads like a request to compose, target another place, or chain a
+        // second step needs the model rather than literal typing.
+        let padded = " \(normalize(argument)) "
+        let composeOpeners = [" a ", " an ", " the ", " me ", " my ", " some ", " something ", " to ", " down "]
+        let extraIntents = [
+            " and ", " then ", " in ", " into ", " on ", " about ",
+            "press enter", "hit enter", "press return", "\"", ";",
+        ]
+        guard !argument.isEmpty,
+              !composeOpeners.contains(where: padded.hasPrefix),
+              !extraIntents.contains(where: padded.contains) else { return nil }
+        return .typeText(text: argument, submit: false)
+    }
+
+    private static func uniqueElement(named rawName: String, in elements: [UIElementSummary]) -> UIElementSummary? {
+        var name = rawName.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
+        let suffixStripped = [" button", " link", " tab", " field", " menu", " checkbox"]
+            .first(where: name.hasSuffix)
+            .map { String(name.dropLast($0.count)) }
+
+        for candidate in [name, suffixStripped].compactMap({ $0 }) where !candidate.isEmpty {
+            let hits = elements.filter {
+                normalize($0.title) == candidate || normalize($0.label) == candidate
+            }
+            if !hits.isEmpty {
+                return hits.count == 1 ? hits.first : nil
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Text Helpers
+
+    /// Rejects compound / multi-step instructions so only single trivial intents bypass the VLM.
+    private static func isCompound(_ text: String) -> Bool {
+        if text.contains(where: \.isNewline) || [",", ";", "&", "->"].contains(where: text.contains) {
+            return true
+        }
+        let normalized = normalize(text)
+        return normalized.contains(" and ") || normalized.contains(" then ")
+    }
+
+    private static func stripTerminalPunctuation(_ text: String) -> String {
+        text.trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
     }
 
     private static func extractSuffix(preservingCaseFrom original: String, prefixWordCount: Int) -> String {

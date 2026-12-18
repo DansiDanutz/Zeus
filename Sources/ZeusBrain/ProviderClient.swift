@@ -127,6 +127,7 @@ public struct PlannerRequest: Sendable {
     public let zoomedCropImageData: Data?
     public let zoomedCropNote: String?
     public let conversationContext: [ConversationTurn]
+    public let useStreamingCommands: Bool
 
     public init(
         goal: String,
@@ -147,7 +148,8 @@ public struct PlannerRequest: Sendable {
         deepSeekFastMode: Bool = true,
         zoomedCropImageData: Data? = nil,
         zoomedCropNote: String? = nil,
-        conversationContext: [ConversationTurn] = []
+        conversationContext: [ConversationTurn] = [],
+        useStreamingCommands: Bool = false
     ) {
         self.goal = goal
         self.step = step
@@ -168,6 +170,7 @@ public struct PlannerRequest: Sendable {
         self.zoomedCropImageData = zoomedCropImageData
         self.zoomedCropNote = zoomedCropNote
         self.conversationContext = conversationContext
+        self.useStreamingCommands = useStreamingCommands
     }
 }
 
@@ -209,9 +212,55 @@ public struct PingResult: Sendable {
     }
 }
 
+/// Incremental planner output. Actions arrive in execution order.
+public enum PlannerStreamEvent: Sendable {
+    case action(DesktopAction)
+    case fallbackActivated(from: String, to: String, reason: String)
+    case completed(modelUsed: String, latencyMs: Int)
+}
+
 public protocol VisionPlannerClient: Sendable {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse
+    func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error>
     func ping() async throws -> PingResult
+}
+
+public extension VisionPlannerClient {
+    /// Adapter for planners without token streaming: one `planNextStep` call, replayed as events.
+    func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        makePlannerStream { continuation in
+            let response = try await self.planNextStep(request: request)
+            if let notice = response.fallbackNotice {
+                continuation.yield(.fallbackActivated(from: "", to: response.modelUsed, reason: notice))
+            }
+            let turn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
+            for action in turn.actions {
+                continuation.yield(.action(action))
+            }
+            continuation.yield(.completed(modelUsed: response.modelUsed, latencyMs: response.latencyMs))
+        }
+    }
+}
+
+private func makePlannerStream(
+    _ produce: @escaping @Sendable (AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation) async throws -> Void
+) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+    AsyncThrowingStream { continuation in
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                try await produce(continuation)
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+    }
+}
+
+private func isCancellation(_ error: Error) -> Bool {
+    error is CancellationError || (error as? URLError)?.code == .cancelled
 }
 
 private enum HTTPTransportHelper {
@@ -242,18 +291,7 @@ private enum HTTPTransportHelper {
             }
 
             if retryableStatusCodes.contains(http.statusCode), attempt < boundedRetries {
-                let multiplier = 1 << attempt
-                var delay = retryBaseDelay * multiplier
-                if let retryAfterHeader = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   let retryAfterSeconds = Double(retryAfterHeader),
-                   retryAfterSeconds > 0 {
-                    let boundedMs = min(5_000, max(0, Int((retryAfterSeconds * 1000).rounded())))
-                    let headerDelay = Duration.milliseconds(boundedMs)
-                    if headerDelay > delay {
-                        delay = headerDelay
-                    }
-                }
-                try await sleepHandler(delay)
+                try await sleepHandler(retryDelay(for: http, attempt: attempt, base: retryBaseDelay))
                 continue
             }
 
@@ -267,6 +305,138 @@ private enum HTTPTransportHelper {
         }
         throw ProviderClientError.malformedResponse("Exhausted HTTP retry loop unexpectedly.")
     }
+
+    private static func retryDelay(for http: HTTPURLResponse, attempt: Int, base: Duration) -> Duration {
+        let backoff = base * (1 << attempt)
+        guard let header = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let seconds = Double(header), seconds > 0 else {
+            return backoff
+        }
+        let boundedMs = min(5_000, max(0, Int((seconds * 1000).rounded())))
+        return max(backoff, .milliseconds(boundedMs))
+    }
+
+    static func openStreamWithRetry(
+        urlRequest: URLRequest,
+        session: URLSession,
+        provider: ProviderKind,
+        model: String,
+        maxRetries: Int,
+        retryBaseDelay: Duration,
+        sleepHandler: @Sendable (Duration) async throws -> Void
+    ) async throws -> URLSession.AsyncBytes {
+        let boundedRetries = max(0, min(maxRetries, 2))
+        for attempt in 0...boundedRetries {
+            let (bytes, response) = try await session.bytes(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw ProviderClientError.malformedResponse("Non-HTTP response")
+            }
+            if (200...299).contains(http.statusCode) {
+                return bytes
+            }
+
+            if retryableStatusCodes.contains(http.statusCode), attempt < boundedRetries {
+                bytes.task.cancel()
+                try await sleepHandler(retryDelay(for: http, attempt: attempt, base: retryBaseDelay))
+                continue
+            }
+
+            var body = Data()
+            for try await byte in bytes {
+                body.append(byte)
+                if body.count >= 4_096 { break }
+            }
+            throw ProviderClientError.plainLanguageHTTPError(
+                provider: provider,
+                model: model,
+                statusCode: http.statusCode,
+                responseBody: String(decoding: body, as: UTF8.self)
+            )
+        }
+        throw ProviderClientError.malformedResponse("Exhausted HTTP retry loop unexpectedly.")
+    }
+}
+
+private struct SSEChunk {
+    var text: String?
+    var model: String?
+    /// `true` when the model stopped on its own, `false` when the output was cut off.
+    var finishedCleanly: Bool?
+    var endsStream = false
+}
+
+/// Reads a server-sent event body and emits each command the moment its line completes.
+private func relayCommandStream(
+    _ bytes: URLSession.AsyncBytes,
+    model: String,
+    start: ContinuousClock.Instant,
+    continuation: AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation,
+    decode: ([String: Any]) -> SSEChunk
+) async throws {
+    defer { bytes.task.cancel() }
+    var decoder = StreamCommandDecoder()
+    var modelUsed = model
+    var finishedCleanly: Bool?
+
+    for try await line in bytes.lines {
+        try Task.checkCancellation()
+        guard line.hasPrefix("data:") else { continue }
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" {
+            finishedCleanly = finishedCleanly ?? true
+            break
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else {
+            continue
+        }
+        if let failure = json["error"] as? [String: Any] {
+            let detail = SessionTranscript.sanitize((failure["message"] as? String) ?? "unknown error")
+            throw ProviderClientError.malformedResponse("Stream error: \(detail.prefix(240))")
+        }
+
+        let chunk = decode(json)
+        modelUsed = chunk.model ?? modelUsed
+        for action in decoder.ingest(chunk.text ?? "") {
+            continuation.yield(.action(action))
+        }
+        finishedCleanly = chunk.finishedCleanly ?? finishedCleanly
+        if decoder.isHalted {
+            finishedCleanly = finishedCleanly ?? true
+            break
+        }
+        if chunk.endsStream { break }
+    }
+
+    guard let finishedCleanly else {
+        throw ProviderClientError.malformedResponse("Stream ended before the model finished.")
+    }
+    // A cut-off reply may end in half a command, so its last line is only used after a clean stop.
+    if finishedCleanly {
+        for action in decoder.finish() {
+            continuation.yield(.action(action))
+        }
+    }
+    continuation.yield(.completed(modelUsed: modelUsed, latencyMs: HTTPTransportHelper.elapsedMs(since: start)))
+}
+
+private func frameText(for request: PlannerRequest) -> String {
+    PlannerPrompt.frameUserMessage(
+        goal: request.goal,
+        step: request.step,
+        maxSteps: request.maxSteps,
+        geometry: request.frame.geometry,
+        windowContext: request.windowContext,
+        elements: request.elements,
+        excludedBlackoutApps: request.frame.excludedAppCount,
+        recentHistory: request.history,
+        steeringDirectives: request.steeringDirectives,
+        correctionFeedback: request.correctionFeedback,
+        recoveryHint: request.recoveryHint,
+        activeAnnotations: request.activeAnnotations,
+        learnedMemorySection: request.learnedMemorySection,
+        reviewMode: request.reviewMode,
+        conversationContext: request.conversationContext
+    )
 }
 
 public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
@@ -360,11 +530,55 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         )
     }
 
-    private func sendChatCompletion(
+    public func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        makePlannerStream { continuation in
+            try await self.streamChatCompletion(request: request, continuation: continuation)
+        }
+    }
+
+    private func streamChatCompletion(
         request: PlannerRequest,
-        includeTools: Bool,
-        start: ContinuousClock.Instant
-    ) async throws -> PlannerResponse {
+        continuation: AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation
+    ) async throws {
+        if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
+            throw ProviderClientError.missingAPIKey(provider)
+        }
+        let start = ContinuousClock.now
+        var urlRequest = try chatRequest()
+        var payload = chatPayload(
+            request: request,
+            systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+        )
+        payload["stream"] = true
+        if provider == .ollama {
+            payload["think"] = false
+            payload["reasoning_effort"] = "none"
+        }
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let bytes = try await HTTPTransportHelper.openStreamWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: provider,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        try await relayCommandStream(bytes, model: model, start: start, continuation: continuation) { json in
+            let choice = (json["choices"] as? [[String: Any]])?.first
+            let delta = choice?["delta"] as? [String: Any]
+            let finishReason = choice?["finish_reason"] as? String
+            // `reasoning_content` deltas are deliberately ignored: thoughts are never commands.
+            return SSEChunk(
+                text: delta?["content"] as? String,
+                model: json["model"] as? String,
+                finishedCleanly: finishReason.map { $0 == "stop" }
+            )
+        }
+    }
+
+    private func chatRequest() throws -> URLRequest {
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
@@ -379,35 +593,16 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         if provider == .openrouter {
             urlRequest.setValue("Zeus Desktop Agent", forHTTPHeaderField: "X-Title")
         }
+        return urlRequest
+    }
 
-        var systemPrompt = PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
-        if !includeTools {
-            systemPrompt += "\nRespond ONLY with a JSON object: {\"action\": \"...\", \"target\": {\"point\": {\"x\": 500, \"y\": 300}}, \"thought\": \"...\"}."
-        }
-
-        var userText = PlannerPrompt.frameUserMessage(
-            goal: request.goal,
-            step: request.step,
-            maxSteps: request.maxSteps,
-            geometry: request.frame.geometry,
-            windowContext: request.windowContext,
-            elements: request.elements,
-            excludedBlackoutApps: request.frame.excludedAppCount,
-            recentHistory: request.history,
-            steeringDirectives: request.steeringDirectives,
-            correctionFeedback: request.correctionFeedback,
-            recoveryHint: request.recoveryHint,
-            activeAnnotations: request.activeAnnotations,
-            learnedMemorySection: request.learnedMemorySection,
-            reviewMode: request.reviewMode,
-            conversationContext: request.conversationContext
-        )
-
-        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+    private func chatPayload(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
         func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
             ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(bytes.base64EncodedString())", "detail": "high"]]
         }
+        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
         var images = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+        var userText = frameText(for: request)
         if let crop = request.zoomedCropImageData {
             images.append(imageBlock(crop, mime: "image/jpeg"))
             userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
@@ -425,6 +620,22 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             payload["thinking"] = ["type": request.deepSeekFastMode ? "disabled" : "enabled"]
             if !request.deepSeekFastMode { payload["reasoning_effort"] = "low" }
         }
+        return payload
+    }
+
+    private func sendChatCompletion(
+        request: PlannerRequest,
+        includeTools: Bool,
+        start: ContinuousClock.Instant
+    ) async throws -> PlannerResponse {
+        var urlRequest = try chatRequest()
+
+        var systemPrompt = PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+        if !includeTools {
+            systemPrompt += "\nRespond ONLY with a JSON object: {\"action\": \"...\", \"target\": {\"point\": {\"x\": 500, \"y\": 300}}, \"thought\": \"...\"}."
+        }
+
+        var payload = chatPayload(request: request, systemPrompt: systemPrompt)
         if includeTools {
             payload["tools"] = PlannerPrompt.openAIToolDefinitionsPayload
             payload["tool_choice"] = "auto"
@@ -512,56 +723,13 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
     }
 
     public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        guard let apiKey, !apiKey.isEmpty else {
-            throw ProviderClientError.missingAPIKey(.anthropic)
-        }
-        guard let url = URL(string: "\(baseURL)/messages") else {
-            throw ProviderClientError.invalidEndpoint(baseURL)
-        }
-
+        var urlRequest = try messagesRequest()
         let start = ContinuousClock.now
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 60
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-
-        var userText = PlannerPrompt.frameUserMessage(
-            goal: request.goal,
-            step: request.step,
-            maxSteps: request.maxSteps,
-            geometry: request.frame.geometry,
-            windowContext: request.windowContext,
-            elements: request.elements,
-            excludedBlackoutApps: request.frame.excludedAppCount,
-            recentHistory: request.history,
-            steeringDirectives: request.steeringDirectives,
-            correctionFeedback: request.correctionFeedback,
-            recoveryHint: request.recoveryHint,
-            activeAnnotations: request.activeAnnotations,
-            learnedMemorySection: request.learnedMemorySection,
-            reviewMode: request.reviewMode,
-            conversationContext: request.conversationContext
+        var body = messagesBody(
+            request: request,
+            systemPrompt: PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
         )
-
-        func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
-            ["type": "image", "source": ["type": "base64", "media_type": mime, "data": bytes.base64EncodedString()]]
-        }
-        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-        var content = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
-        if let crop = request.zoomedCropImageData {
-            content.append(imageBlock(crop, mime: "image/jpeg"))
-            userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
-        }
-        content.append(["type": "text", "text": userText])
-        let body: [String: Any] = [
-            "model": model,
-            "max_tokens": 4096,
-            "system": PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
-            "tools": PlannerPrompt.anthropicToolsPayload(),
-            "messages": [["role": "user", "content": content]],
-        ]
+        body["tools"] = PlannerPrompt.anthropicToolsPayload()
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let data = try await HTTPTransportHelper.sendWithRetry(
@@ -600,6 +768,83 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
             modelUsed: (json["model"] as? String) ?? model,
             latencyMs: latencyMs
         )
+    }
+
+    public func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        makePlannerStream { continuation in
+            try await self.streamMessages(request: request, continuation: continuation)
+        }
+    }
+
+    private func streamMessages(
+        request: PlannerRequest,
+        continuation: AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation
+    ) async throws {
+        var urlRequest = try messagesRequest()
+        let start = ContinuousClock.now
+        var body = messagesBody(
+            request: request,
+            systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+        )
+        body["stream"] = true
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let bytes = try await HTTPTransportHelper.openStreamWithRetry(
+            urlRequest: urlRequest,
+            session: session,
+            provider: .anthropic,
+            model: model,
+            maxRetries: maxRetries,
+            retryBaseDelay: retryBaseDelay,
+            sleepHandler: sleepHandler
+        )
+        try await relayCommandStream(bytes, model: model, start: start, continuation: continuation) { json in
+            let type = json["type"] as? String
+            let delta = json["delta"] as? [String: Any]
+            let stopReason = delta?["stop_reason"] as? String
+            return SSEChunk(
+                text: type == "content_block_delta" ? delta?["text"] as? String : nil,
+                model: (json["message"] as? [String: Any])?["model"] as? String,
+                finishedCleanly: stopReason.map { $0 == "end_turn" || $0 == "stop_sequence" },
+                endsStream: type == "message_stop"
+            )
+        }
+    }
+
+    private func messagesRequest() throws -> URLRequest {
+        guard let apiKey, !apiKey.isEmpty else {
+            throw ProviderClientError.missingAPIKey(.anthropic)
+        }
+        guard let url = URL(string: "\(baseURL)/messages") else {
+            throw ProviderClientError.invalidEndpoint(baseURL)
+        }
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 60
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        return urlRequest
+    }
+
+    private func messagesBody(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
+        func imageBlock(_ bytes: Data, mime: String) -> [String: Any] {
+            ["type": "image", "source": ["type": "base64", "media_type": mime, "data": bytes.base64EncodedString()]]
+        }
+        let frameData = CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+        var content = [imageBlock(frameData, mime: request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)]
+        var userText = frameText(for: request)
+        if let crop = request.zoomedCropImageData {
+            content.append(imageBlock(crop, mime: "image/jpeg"))
+            userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
+        }
+        content.append(["type": "text", "text": userText])
+        return [
+            "model": model,
+            "max_tokens": 4096,
+            "system": systemPrompt,
+            "messages": [["role": "user", "content": content]],
+        ]
     }
 
     public func ping() async throws -> PingResult {
@@ -716,12 +961,68 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
 
     public func ping() async throws -> PingResult { try await primary.ping() }
 
+    public func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        makePlannerStream { continuation in
+            var hasDeliveredAction = false
+            do {
+                try await Self.forward(
+                    self.primary.streamNextStep(request: request),
+                    to: continuation, notice: nil, hasDeliveredAction: &hasDeliveredAction
+                )
+            } catch let primaryError {
+                // Once an action has been handed out another model must not replay the turn, and
+                // unparseable output is repaired by the session rather than by switching models.
+                if hasDeliveredAction || isCancellation(primaryError) || primaryError is ActionParseError {
+                    throw primaryError
+                }
+                for candidate in self.fallbacks {
+                    try Task.checkCancellation()
+                    let notice = PlannerStreamEvent.fallbackActivated(
+                        from: self.primaryName,
+                        to: candidate.model,
+                        reason: "Switched to \(candidate.provider.displayName) (\(candidate.model)) after \(self.primaryName) failed: \(primaryError.localizedDescription)"
+                    )
+                    do {
+                        try await Self.forward(
+                            candidate.client.streamNextStep(request: request),
+                            to: continuation, notice: notice, hasDeliveredAction: &hasDeliveredAction
+                        )
+                        return
+                    } catch {
+                        if hasDeliveredAction || isCancellation(error) || error is ActionParseError { throw error }
+                    }
+                }
+                try Task.checkCancellation()
+                throw primaryError
+            }
+        }
+    }
+
+    /// Relays a child stream, announcing `notice` only once that child actually produces output.
+    private static func forward(
+        _ stream: AsyncThrowingStream<PlannerStreamEvent, Error>,
+        to continuation: AsyncThrowingStream<PlannerStreamEvent, Error>.Continuation,
+        notice: PlannerStreamEvent?,
+        hasDeliveredAction: inout Bool
+    ) async throws {
+        var pendingNotice = notice
+        for try await event in stream {
+            if let announcement = pendingNotice {
+                continuation.yield(announcement)
+                pendingNotice = nil
+            }
+            if case .action = event { hasDeliveredAction = true }
+            continuation.yield(event)
+        }
+        try Task.checkCancellation()
+    }
+
     public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         try Task.checkCancellation()
         do {
             return try await primary.planNextStep(request: request)
         } catch let err {
-            if err is CancellationError || (err as? URLError)?.code == .cancelled { throw err }
+            if isCancellation(err) { throw err }
             for cand in fallbacks {
                 try Task.checkCancellation()
                 do {
@@ -732,7 +1033,7 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
                         fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)"
                     )
                 } catch {
-                    if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                    if isCancellation(error) { throw error }
                 }
             }
             try Task.checkCancellation()
