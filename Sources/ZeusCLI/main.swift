@@ -45,6 +45,8 @@ struct ZeusCLI {
             await runMovie(args: rest)
         case "decide":
             await runDecide(args: rest)
+        case "voice":
+            await runVoice(args: rest)
         case "config":
             runConfig(args: rest)
         case "ink":
@@ -804,6 +806,25 @@ struct ZeusCLI {
                 print("    • [\(l.appBundleID ?? "global")] \(l.rule)")
             }
 
+        case "suggestions":
+            let suggestions = store.pendingWorkflowSuggestions(existingWorkflows: ConfigStore().load().workflows)
+            if jsonOutput {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(suggestions), let str = String(data: data, encoding: .utf8) {
+                    print(str)
+                }
+                return
+            }
+            if suggestions.isEmpty {
+                print("No workflow suggestions yet (tasks appear here after 2 clean successes).")
+            } else {
+                print("Suggested Workflows (\(suggestions.count)):")
+                for s in suggestions {
+                    print("  • \(s.name) [\(s.appName) · \(s.successCount)x ok] — \(s.steps.count) step(s)")
+                }
+            }
+
         default:
             let mem = store.load()
             if jsonOutput {
@@ -1476,24 +1497,25 @@ struct ZeusCLI {
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
           zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
+          zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
           zeus demo [--mode act|guide]
           zeus mcp [--print-config] [--dry-run]
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
           zeus audit [--limit N] [--json]
-          zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
+          zeus memory [stats|list|suggestions|teach "<rule>" [--app <bundleID>]|reset] [--json]
           zeus notes [list|read [path]|write [path] <text>|append [path] <text>|delete <path>] [--json]
           zeus tasks [list|add "<title>" [--priority N]|next|activate <id>|done <id>|remove <id>|priority <id> <n>] [--json]
           zeus history [recent|search "<query>"|transcript <sessionID>] [--limit N] [--json]
           zeus history reindex [--json]        (index JSONL transcripts into SQLite)
           zeus remote [status|serve] [--port N] [--scale N] [--fps N] [--codec jpeg|h264|hevc] [--lan] [--no-pairing] [--no-input] [--json]
           zeus movie [export] [<sessionID>] [--out <path.mov>] [--audio <audio file>] [--json]
-          zeus decide "<transcript>" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--json]
+          zeus decide "<transcript>" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--decision2] [--json]
           zeus config [show|instructions "<text>"|instructions --clear|history-backend jsonl|sqlite] [--json]
           zeus ink "<circle/line/box/polyline/arc/platter/label/text1/pen1..7/eraser/bg/selection/up/clear lines>" [--send] [--clear] [--json]
           zeus helper [status|ping|sync [--borrow|--no-borrow]|restore|unregister] [--json]
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
-          zeus eval [--live] [--audio-hw] [--local-grounder] [--provider <p>] [--model <m>] [--json]
+          zeus eval [--live] [--audio-hw] [--local-grounder] [--speaker-to-mic] [--provider <p>] [--model <m>] [--json]
           zeus models [--provider <p>] [--all]
           zeus update [--check] [--install] [--json]
           zeus version
@@ -1666,20 +1688,112 @@ struct ZeusCLI {
         }
     }
 
+    private static func runVoice(args: [String]) async {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "fish-status"
+        let jsonOutput = hasFlag("--json", in: args)
+        let store = ConfigStore()
+        var config = store.load()
+        let keychain = KeychainStore()
+        let fishCred = keychain.resolveFishAudioAPIKey(allowKeychain: false)
+        let client = FishAgentClient()
+
+        switch action {
+        case "fish-status", "status":
+            let payload: [String: Any] = [
+                "ok": true,
+                "voiceEngine": config.voiceEngine.rawValue,
+                "fishKeyPresent": fishCred.isPresent,
+                "fishKeySource": fishCred.source,
+                "fishAgentID": config.fishAgentID,
+                "fishVoiceID": config.fishAudioVoiceID,
+                "speakBackEnabled": config.voiceSpeakBackEnabled,
+            ]
+            if jsonOutput {
+                print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+            } else {
+                print("Fish Live 3 Voice: engine=\(config.voiceEngine.rawValue) key=\(fishCred.isPresent ? fishCred.source : "missing") agentID=\(config.fishAgentID.isEmpty ? "unset" : config.fishAgentID) voice=\(config.fishAudioVoiceID.isEmpty ? "default" : config.fishAudioVoiceID)")
+            }
+
+        case "fish-voices", "voices":
+            guard let key = fishCred.apiKey else {
+                fputs("FISH_API_KEY is missing. Export FISH_API_KEY before listing Fish Audio voices.\n", stderr)
+                exit(1)
+            }
+            do {
+                let library = try await client.fetchVoiceLibrary(apiKey: key)
+                if jsonOutput {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    print(String(data: try encoder.encode(library), encoding: .utf8) ?? "{}")
+                } else {
+                    print("Owned clones (\(library.mine.count)):")
+                    for v in library.mine { print("  • \(v.name) — \(v.id)") }
+                    print("Official stock voices (\(library.stock.count)):")
+                    for v in library.stock { print("  • \(v.name) — \(v.id)") }
+                }
+            } catch {
+                fputs("Fish voices failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+
+        case "fish-setup", "setup":
+            guard let key = fishCred.apiKey else {
+                fputs("FISH_API_KEY is missing. Export FISH_API_KEY before setting up a private Fish Live 3 agent.\n", stderr)
+                exit(1)
+            }
+            let voiceID = flagValue("--voice", in: args) ?? config.fishAudioVoiceID
+            let systemPrompt = "You are Zeus, a fast macOS desktop assistant. Listen silently, call client tools for actions, and never invent tool outcomes."
+            do {
+                let agentID = try await client.setupPrivateAgent(apiKey: key, voiceID: voiceID, systemPrompt: systemPrompt)
+                config.fishAgentID = agentID
+                if !voiceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    config.fishAudioVoiceID = voiceID
+                }
+                try store.save(config)
+                if jsonOutput {
+                    let payload: [String: Any] = ["ok": true, "agentID": agentID, "voiceID": config.fishAudioVoiceID]
+                    print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+                } else {
+                    print("Private Fish Live 3 agent ready: \(agentID)")
+                }
+            } catch {
+                fputs("Fish agent setup failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+
+        default:
+            fputs("Usage: zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]\n", stderr)
+            exit(2)
+        }
+    }
+
     private static func runDecide(args: [String]) async {
         let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
         let transcript = positional.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !transcript.isEmpty else {
-            fputs("Usage: zeus decide \"<transcript>\" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--json]\n", stderr)
+            fputs("Usage: zeus decide \"<transcript>\" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--decision2] [--json]\n", stderr)
             exit(2)
         }
         let config = ConfigStore().load()
         let threshold = flagValue("--threshold", in: args).flatMap(Double.init) ?? config.decisionModelThreshold
         let isRunning = hasFlag("--running", in: args)
         let pending = hasFlag("--pending", in: args)
+        let useDecision2 = hasFlag("--decision2", in: args)
         let useOllama = hasFlag("--ollama", in: args) || config.decisionModelUseOllama
         let decision: SpeechDecision
-        if useOllama {
+        if useDecision2, let googleKey = KeychainStore().resolveGoogleDecisionKey(allowKeychain: false).apiKey {
+            let judge = GeminiDecision2Client(apiKey: googleKey, dailyBudgetUSD: config.decision2DailyBudgetUSD)
+            if let verdict = try? await judge.classifySpeech(
+                transcript: transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending
+            ) {
+                decision = verdict.toSpeechDecision(transcript: transcript, isRunning: isRunning, threshold: threshold)
+            } else {
+                decision = SpeechDecisionModel.evaluate(transcript, isRunning: isRunning, hasPendingConfirmation: pending, threshold: threshold)
+            }
+        } else if useOllama {
             let model = flagValue("--ollama-model", in: args) ?? config.decisionModelOllamaModel
             let classifier = OllamaLogprobClassifier(model: model)
             decision = await classifier.classify(

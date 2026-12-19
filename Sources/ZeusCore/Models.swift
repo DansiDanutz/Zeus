@@ -1504,6 +1504,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
     case kokoroLocal = "kokoro_local"
     case chatterboxLocal = "chatterbox_local"
     case fishRealtimeCloud = "fish_realtime_cloud"
+    case fishLive3Agent = "fish_live3_agent"
     case fishStudioCloud = "fish_studio_cloud"
     case systemApple = "system_apple"
 
@@ -1515,6 +1516,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .kokoroLocal: "Kokoro 82M Instant (Local MLX · 100ms)"
         case .chatterboxLocal: "Chatterbox Expressive (Local MLX)"
         case .fishRealtimeCloud: "Fish Audio Realtime1-Mini (Cloud WebSocket)"
+        case .fishLive3Agent: "Fish Audio Live 3 Agent (Full-Duplex)"
         case .fishStudioCloud: "Fish Studio Cloud TTS (S2 / S3 Pro)"
         case .systemApple: "Kokoro Neural Fallback (Local)"
         }
@@ -1526,6 +1528,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .kokoroLocal: "Kokoro"
         case .chatterboxLocal: "Chatterbox"
         case .fishRealtimeCloud: "Realtime1"
+        case .fishLive3Agent: "Fish Live 3"
         case .fishStudioCloud: "Fish Cloud"
         case .systemApple: "Kokoro Fallback"
         }
@@ -1536,7 +1539,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .fishS2Local: "mlx-community/fish-audio-s2-pro-8bit"
         case .kokoroLocal: "mlx-community/Kokoro-82M-bf16"
         case .chatterboxLocal: "mlx-community/chatterbox-8bit"
-        case .fishRealtimeCloud, .fishStudioCloud, .systemApple: nil
+        case .fishRealtimeCloud, .fishLive3Agent, .fishStudioCloud, .systemApple: nil
         }
     }
 
@@ -1687,6 +1690,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var decisionModelOllamaModel: String
     public var cursorStyle: ZeusCursorStyle
     public var costBudgetUSD: Double
+    public var fishAgentID: String
+    public var decision2Enabled: Bool
+    public var decision2DailyBudgetUSD: Double
+    public var decision2ForVoiceIntent: Bool
+    public var incognitoShieldEnabled: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -1749,7 +1757,12 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decisionModelUseOllama: Bool = false,
         decisionModelOllamaModel: String = "qwen3:4b-instruct",
         cursorStyle: ZeusCursorStyle = .blossom,
-        costBudgetUSD: Double = 0
+        costBudgetUSD: Double = 0,
+        fishAgentID: String = "",
+        decision2Enabled: Bool = false,
+        decision2DailyBudgetUSD: Double = 0.50,
+        decision2ForVoiceIntent: Bool = true,
+        incognitoShieldEnabled: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1810,6 +1823,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.decisionModelOllamaModel = decisionModelOllamaModel
         self.cursorStyle = cursorStyle
         self.costBudgetUSD = max(0, costBudgetUSD)
+        self.fishAgentID = fishAgentID
+        self.decision2Enabled = decision2Enabled
+        self.decision2DailyBudgetUSD = max(0, decision2DailyBudgetUSD)
+        self.decision2ForVoiceIntent = decision2ForVoiceIntent
+        self.incognitoShieldEnabled = incognitoShieldEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -1873,6 +1891,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decisionModelOllamaModel = try container.decodeIfPresent(String.self, forKey: .decisionModelOllamaModel) ?? "qwen3:4b-instruct"
         cursorStyle = try container.decodeIfPresent(ZeusCursorStyle.self, forKey: .cursorStyle) ?? .blossom
         costBudgetUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .costBudgetUSD) ?? 0)
+        fishAgentID = try container.decodeIfPresent(String.self, forKey: .fishAgentID) ?? ""
+        decision2Enabled = try container.decodeIfPresent(Bool.self, forKey: .decision2Enabled) ?? false
+        decision2DailyBudgetUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .decision2DailyBudgetUSD) ?? 0.50)
+        decision2ForVoiceIntent = try container.decodeIfPresent(Bool.self, forKey: .decision2ForVoiceIntent) ?? true
+        incognitoShieldEnabled = try container.decodeIfPresent(Bool.self, forKey: .incognitoShieldEnabled) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

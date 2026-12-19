@@ -19,11 +19,23 @@ public enum AccessibilityInspector {
     /// model as text even though its pixels never left ScreenCaptureKit.
     public static func privacyFilteredSnapshot(
         _ snapshot: AccessibilitySnapshot,
-        blackoutBundleIDs: [String]
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool = true
     ) -> AccessibilitySnapshot {
         let bundleID = snapshot.windowContext.frontmostBundleID
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        let windowTitle = snapshot.windowContext.windowTitle
+        let appName = snapshot.windowContext.frontmostAppName
+
+        // Vaults stay blocked even if the optional browser Incognito shield is turned off.
+        if SafetyGate.isVaultWindow(windowTitle: windowTitle, appName: appName, bundleID: bundleID) {
+            return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+        }
+        if incognitoShieldEnabled,
+           SafetyGate.isPrivateBrowserWindow(windowTitle: windowTitle, bundleID: bundleID) {
+            return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+        }
         guard !bundleID.isEmpty else { return snapshot }
         let blocked = Set(blackoutBundleIDs.map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

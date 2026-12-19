@@ -813,12 +813,35 @@ private enum ScreenCaptureTargetBuilder {
             }
             return excludedBundleSet.contains(app.bundleIdentifier.lowercased())
         }
+        let excludedAppPIDs = Set(excludedApps.map(\.processID))
+        let privateOrVaultWindows = content.windows.filter { win in
+            let title = win.title ?? ""
+            let ownerBundle = win.owningApplication?.bundleIdentifier ?? ""
+            let ownerName = win.owningApplication?.applicationName ?? ""
+            return SafetyGate.isVaultWindow(windowTitle: title, appName: ownerName, bundleID: ownerBundle)
+                || SafetyGate.isPrivateBrowserWindow(windowTitle: title, bundleID: ownerBundle)
+        }
 
-        let filter = SCContentFilter(
-            display: scDisplay,
-            excludingApplications: excludedApps,
-            exceptingWindows: []
-        )
+        let filter: SCContentFilter
+        if privateOrVaultWindows.isEmpty {
+            filter = SCContentFilter(
+                display: scDisplay,
+                excludingApplications: excludedApps,
+                exceptingWindows: []
+            )
+        } else {
+            var excludedWindowMap: [CGWindowID: SCWindow] = [:]
+            for win in content.windows where win.owningApplication.map({ excludedAppPIDs.contains($0.processID) }) == true {
+                excludedWindowMap[win.windowID] = win
+            }
+            for win in privateOrVaultWindows {
+                excludedWindowMap[win.windowID] = win
+            }
+            filter = SCContentFilter(
+                display: scDisplay,
+                excludingWindows: Array(excludedWindowMap.values)
+            )
+        }
 
         let bounds = CGDisplayBounds(scDisplay.displayID)
         let mode = CGDisplayCopyDisplayMode(scDisplay.displayID)
