@@ -1211,6 +1211,9 @@ public final class MCPServer: @unchecked Sendable {
                     "allowLAN": info.allowLAN,
                 ]))
             } catch {
+                if let streamToStore {
+                    await streamToStore.stop()
+                }
                 return errorResult("Remote desktop failed to start: \(error.localizedDescription)")
             }
         case "stop":

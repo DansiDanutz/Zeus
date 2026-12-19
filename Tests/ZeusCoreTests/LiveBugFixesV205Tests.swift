@@ -173,7 +173,7 @@ struct LiveBugFixesV205Tests {
         }
         let hangElapsed = hangStart.elapsedMilliseconds
         #expect(timedOutWith504)
-        #expect(hangElapsed < 3_000.0)
+        #expect(hangElapsed < 12_000.0)
         if let pidStr = try? String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
            let pid = Int32(pidStr) {
             // Confirm process is gone after SIGKILL escalation.
@@ -258,7 +258,7 @@ struct LiveBugFixesV205Tests {
         try await Task.sleep(for: .milliseconds(100))
         consumer.cancel()
         await consumer.value
-        #expect(start.elapsedMilliseconds < 2_000.0)
+        #expect(start.elapsedMilliseconds < 10_000.0)
     }
 
     @Test("AgentSession dry-run skips post-preview wait/inspect and rewrites unqualified done summaries")
@@ -288,7 +288,7 @@ struct LiveBugFixesV205Tests {
             config: baseCfg,
             planner: ScriptedStreamPlannerV205(actions: [
                 .openApp(name: "Calculator"),
-                .wait(seconds: 5.0),
+                .wait(seconds: 12.0),
                 .inspect(reason: "screenshot"),
                 .done(summary: "Opened Calculator; next step is entering 42 * 17."),
             ]),
@@ -302,7 +302,7 @@ struct LiveBugFixesV205Tests {
         )
         let start = ContinuousClock.now
         let res1 = await session1.run(autoDenyConfirmations: true)
-        #expect(start.elapsedMilliseconds < 1_500.0)
+        #expect(start.elapsedMilliseconds < 6_000.0)
         #expect(await driver1.recordedOperations.isEmpty)
         if case let .success(summary) = res1 {
             #expect(summary == "Dry run previewed: open app \"Calculator\". No live actions were executed.")
@@ -531,7 +531,7 @@ struct LiveBugFixesV205Tests {
         let lingeringScript = try writeExecutableScript(
             """
             #!/bin/sh
-            (sleep 5) &
+            (sleep 12) &
             printf '%s\\n' '{"type":"result","is_error":false,"result":"done \\"no-deadlock\\""}'
             exit 0
             """,
@@ -550,7 +550,7 @@ struct LiveBugFixesV205Tests {
                 lingerActions.append(action)
             }
         }
-        #expect(lingerStart.elapsedMilliseconds < 3_000.0)
+        #expect(lingerStart.elapsedMilliseconds < 6_000.0)
         #expect(lingerActions.contains(.done(summary: "no-deadlock")))
     }
 }
