@@ -545,9 +545,7 @@ public final class AppController: ObservableObject {
     }
 
     public func setupFishLive3Agent() async {
-        let key = keychainStore.loadSecret(account: "fish_audio")
-            ?? ProcessInfo.processInfo.environment["FISH_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let apiKey = key, !apiKey.isEmpty else {
+        guard let apiKey = keychainStore.resolveFishAudioAPIKey().apiKey, !apiKey.isEmpty else {
             fishAgentStatusMessage = "Error: Save a Fish Audio API key first."
             return
         }
@@ -571,9 +569,7 @@ public final class AppController: ObservableObject {
     }
 
     public func refreshFishVoiceLibrary() async {
-        let key = keychainStore.loadSecret(account: "fish_audio")
-            ?? ProcessInfo.processInfo.environment["FISH_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let apiKey = key, !apiKey.isEmpty else {
+        guard let apiKey = keychainStore.resolveFishAudioAPIKey().apiKey, !apiKey.isEmpty else {
             fishAgentStatusMessage = "Error: Save a Fish Audio API key first."
             return
         }

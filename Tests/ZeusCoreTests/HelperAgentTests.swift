@@ -357,5 +357,23 @@ struct HelperAgentTests {
         )
         #expect(currentStatus.isVersionStale == false)
         #expect(!currentStatus.summaryText.contains("upgrade to"))
+
+        let failedRestartWithError = HelperAgentManager.resolvePostRestartStatus(
+            latestResponse: nil,
+            serviceState: .enabled,
+            registrationError: "register denied"
+        )
+        #expect(failedRestartWithError.reachable == false)
+        #expect(failedRestartWithError.hasRegisteredHotkeys == false)
+        #expect(failedRestartWithError.lastError == "register denied")
+
+        let failedRestartFallback = HelperAgentManager.resolvePostRestartStatus(
+            latestResponse: nil,
+            serviceState: .enabled,
+            registrationError: nil
+        )
+        #expect(failedRestartFallback.reachable == false)
+        #expect(failedRestartFallback.hasRegisteredHotkeys == false)
+        #expect(failedRestartFallback.lastError?.contains("in-process hotkeys") == true)
     }
 }
