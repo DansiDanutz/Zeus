@@ -542,7 +542,7 @@ struct MCPAndMovieHardeningTests {
         var dry = ZeusConfig()
         dry.reviewMode = .dryRun
         try dryStore.save(dry)
-        let dryServer = MCPServer(configStore: dryStore, historyStore: HistoryStore(directory: directory))
+        let dryServer = MCPServer(configStore: dryStore, capturer: SyntheticScreenCapture(), historyStore: HistoryStore(directory: directory))
         let dryResult = try await auditCallMCP(dryServer, tool: "zeus_remote", arguments: ["action": "start"])
         #expect(dryResult.isError)
         #expect(dryResult.text.contains("dry-run or Guide mode"))
@@ -551,7 +551,7 @@ struct MCPAndMovieHardeningTests {
         var guide = ZeusConfig()
         guide.interactionMode = .guide
         try guideStore.save(guide)
-        let guideServer = MCPServer(configStore: guideStore, historyStore: HistoryStore(directory: directory))
+        let guideServer = MCPServer(configStore: guideStore, capturer: SyntheticScreenCapture(), historyStore: HistoryStore(directory: directory))
         let guideResult = try await auditCallMCP(guideServer, tool: "zeus_remote", arguments: ["action": "start"])
         #expect(guideResult.isError)
         #expect(guideResult.text.contains("dry-run or Guide mode"))
@@ -562,7 +562,7 @@ struct MCPAndMovieHardeningTests {
         let directory = try auditTempDirectory("mcp-remote-pairing")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ConfigStore(configURL: directory.appendingPathComponent("config.json"))
-        let server = MCPServer(configStore: store, historyStore: HistoryStore(directory: directory))
+        let server = MCPServer(configStore: store, capturer: SyntheticScreenCapture(), historyStore: HistoryStore(directory: directory))
         let start = try await auditCallMCP(server, tool: "zeus_remote", arguments: [
             "action": "start",
             "port": 0,

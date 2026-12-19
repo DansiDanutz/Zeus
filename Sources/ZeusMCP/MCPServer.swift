@@ -1155,17 +1155,26 @@ public final class MCPServer: @unchecked Sendable {
             // LAN exposure is a local CLI/Settings action; MCP sessions bind loopback only.
             remote.allowLAN = false
             remote.enabled = true
-            let stream = LiveScreenStream(ringCapacity: 4)
-            do {
+            let remoteCapturer: ScreenCapturing
+            let streamToStore: LiveScreenStream?
+            if capturer is ScreenCaptureKitDriver {
+                let stream = LiveScreenStream(ringCapacity: 4)
                 try? await stream.start(
                     maxDimension: max(1280, remote.remoteScale),
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                     frameRate: max(12, remote.fps),
                     compressionQuality: 0.7
                 )
+                remoteCapturer = stream
+                streamToStore = stream
+            } else {
+                remoteCapturer = capturer
+                streamToStore = nil
+            }
+            do {
                 let session = RemoteDesktopSession(
                     configuration: remote,
-                    capturer: stream,
+                    capturer: remoteCapturer,
                     inputDriver: RemoteDesktopInputDriver(
                         geometryProvider: { ScreenCaptureKitDriver.currentPrimaryGeometry() },
                         contextProvider: { AccessibilityInspector.captureWindowContext() },
@@ -1178,10 +1187,15 @@ public final class MCPServer: @unchecked Sendable {
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs
                 )
                 let info = try await session.start()
-                remoteLock.withLock {
+                let oldStream: LiveScreenStream? = remoteLock.withLock {
                     remoteSession?.stop()
                     remoteSession = session
-                    remoteStream = stream
+                    let prev = remoteStream
+                    remoteStream = streamToStore
+                    return prev
+                }
+                if let oldStream {
+                    await oldStream.stop()
                 }
                 return textResult(encodePrettyJSON([
                     "ok": true,

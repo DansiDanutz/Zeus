@@ -191,8 +191,10 @@ struct SkydivePhase8Tests {
             planner: streamPlanner,
             capturer: StaticCapturerP8(frame: frame),
             inputDriver: streamDriver,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: streamTemp,
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let streamTask = Task { await streamSession.run(autoDenyConfirmations: true) }
         await streamPlanner.waitUntilTurn1Started()
@@ -223,8 +225,10 @@ struct SkydivePhase8Tests {
             planner: nonStreamPlanner,
             capturer: StaticCapturerP8(frame: frame),
             inputDriver: nonStreamDriver,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: nonStreamTemp,
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let nonStreamTask = Task { await nonStreamSession.run(autoDenyConfirmations: true) }
         await nonStreamPlanner.waitUntilTurn1Started()

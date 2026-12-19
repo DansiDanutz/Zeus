@@ -137,17 +137,18 @@ public enum SafetyGate {
             return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
         }
 
+        let safeDesc = safeActionSummary(action, context: context)
         switch reviewMode {
         case .dryRun:
-            return .dryRunPreview(reason: "Dry-run preview: \(action.summary)")
+            return .dryRunPreview(reason: "Dry-run preview: \(safeDesc)")
 
         case .always:
             let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive {
-                return .confirm(reason: "Destructive action requires explicit confirmation: \(action.summary)")
+                return .confirm(reason: "Destructive action requires explicit confirmation: \(safeDesc)")
             }
             if !sessionApprovedElevated {
-                return .confirm(reason: "Confirm desktop action: \(action.summary)")
+                return .confirm(reason: "Confirm desktop action: \(safeDesc)")
             }
             return .allow
 
@@ -155,7 +156,7 @@ public enum SafetyGate {
             let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             switch risk {
             case .destructive:
-                return .confirm(reason: "Potentially destructive action requires confirmation: \(action.summary)")
+                return .confirm(reason: "Potentially destructive action requires confirmation: \(safeDesc)")
             case .elevated, .low:
                 return .allow
             }
@@ -163,10 +164,24 @@ public enum SafetyGate {
         case .never:
             let risk = classifyRisk(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel)
             if risk == .destructive && !allowDestructiveInNeverMode {
-                return .confirm(reason: "Destructive safeguard triggered despite Never mode: \(action.summary)")
+                return .confirm(reason: "Destructive safeguard triggered despite Never mode: \(safeDesc)")
             }
             return .allow
         }
+    }
+
+    private static func safeActionSummary(_ action: DesktopAction, context: WindowContextSnapshot) -> String {
+        if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+            switch action {
+            case let .typeText(_, submit):
+                return "type \"[REDACTED_SECRET]\"\(submit ? " + Enter" : "")"
+            case .paste:
+                return "paste \"[REDACTED_SECRET]\""
+            default:
+                break
+            }
+        }
+        return AuditLogger.redactSecrets(action.summary)
     }
 
     /// Hover-safe pre-flight stability check: inspects frontmost app identity BEFORE moving

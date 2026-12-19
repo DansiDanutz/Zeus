@@ -462,8 +462,10 @@ public enum SkydiveEvalHarness {
             capturer: EvalStaticCapturer(frame: frame),
             inputDriver: driver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-steer.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("steer-sessions"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
 
         let runTask = Task(priority: .high) { await session.run(autoDenyConfirmations: true) }
@@ -534,7 +536,8 @@ public enum SkydiveEvalHarness {
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-ax.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: elements) },
             sessionsDirectory: tempDir.appendingPathComponent("ax-sessions"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let result = await session.run(autoDenyConfirmations: true)
         let calls = await planner.callCount
@@ -609,7 +612,8 @@ public enum SkydiveEvalHarness {
             contextProvider: { _ in AccessibilitySnapshot(windowContext: windowCtx, elements: elements) },
             sessionsDirectory: tempDir.appendingPathComponent("anchor-sessions"),
             learningStore: store,
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let result = await session.run(autoDenyConfirmations: true)
         let calls = await planner.callCount
@@ -653,8 +657,10 @@ public enum SkydiveEvalHarness {
             capturer: EvalStaticCapturer(frame: frame),
             inputDriver: closeDriver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-close.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("close-sessions"),
-            closeButtonInspector: { _ in "AXCloseButton" }
+            closeButtonInspector: { _ in "AXCloseButton" },
+            screenLockChecker: { false }
         )
         let closeRes = await closeSession.run(autoDenyConfirmations: true)
         let closeBlocked: Bool
@@ -677,8 +683,10 @@ public enum SkydiveEvalHarness {
             capturer: EvalStaticCapturer(frame: frame),
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-refuse.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("refuse-sessions"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let refuseRes = await refuseSession.run()
         let refuseCalls = await refusePlanner.callCount
@@ -707,8 +715,10 @@ public enum SkydiveEvalHarness {
             capturer: EvalMutatingCapturer(frame: frame, driver: batchDriver, delta: 0.28, tileFraction: 0.5),
             inputDriver: batchDriver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("eval-batch.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("batch-sessions"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         _ = await batchSession.run()
         let batchOps = await batchDriver.recordedOperations

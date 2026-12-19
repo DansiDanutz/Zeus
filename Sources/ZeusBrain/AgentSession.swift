@@ -1374,17 +1374,18 @@ public actor AgentSession {
 
                 if case let .done(summary) = action {
                     completedExplicitly = true
-                    let effectiveSummary: String
+                    let rawEffectiveSummary: String
                     if reviewMode == .dryRun && !dryRunPreviewedSummaries.isEmpty {
                         let lower = summary.lowercased()
-                        if lower.contains("dry run") || lower.contains("dry-run") || lower.contains("preview") {
-                            effectiveSummary = summary
+                        if lower.contains("dry run") || lower.contains("dry-run") {
+                            rawEffectiveSummary = summary
                         } else {
-                            effectiveSummary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
+                            rawEffectiveSummary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                         }
                     } else {
-                        effectiveSummary = summary
+                        rawEffectiveSummary = summary
                     }
+                    let effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
                     let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
@@ -1596,9 +1597,9 @@ public actor AgentSession {
                         reason: reason
                     ))
                     lastDryRunAction = action
-                    dryRunPreviewedSummaries.append(action.summary)
-                    history.append("Step \(step): [DRY RUN] \(action.summary)")
-                    eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(action.summary)", frameChanged: false, durationMs: duration))
+                    dryRunPreviewedSummaries.append(safeSummary)
+                    history.append("Step \(step): [DRY RUN] \(safeSummary)")
+                    eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(safeSummary)", frameChanged: false, durationMs: duration))
                     previousFrame = frame
                     continue
 

@@ -295,8 +295,10 @@ struct LiveBugFixesV205Tests {
             capturer: StaticCapturerV205(frame: frame),
             inputDriver: driver1,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit1.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("sessions1"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let start = ContinuousClock.now
         let res1 = await session1.run(autoDenyConfirmations: true)
@@ -319,8 +321,10 @@ struct LiveBugFixesV205Tests {
             capturer: StaticCapturerV205(frame: frame),
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit2.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("sessions2"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let res2 = await session2.run(autoDenyConfirmations: true)
         if case let .success(summary) = res2 {
@@ -342,8 +346,10 @@ struct LiveBugFixesV205Tests {
             capturer: StaticCapturerV205(frame: frame),
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit3.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("sessions3"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let res3 = await session3.run(autoDenyConfirmations: true)
         if case let .success(summary) = res3 {
@@ -351,5 +357,200 @@ struct LiveBugFixesV205Tests {
         } else {
             Issue.record("Expected live safe summary success, got \(res3)")
         }
+
+        // 4. Application name "Preview" does not bypass dry-run qualification
+        let session4 = AgentSession(
+            goal: "Open Preview",
+            config: baseCfg,
+            planner: ScriptedStreamPlannerV205(actions: [
+                .openApp(name: "Preview"),
+                .done(summary: "Opened Preview."),
+            ]),
+            capturer: StaticCapturerV205(frame: frame),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit4.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempDir.appendingPathComponent("sessions4"),
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
+        )
+        let res4 = await session4.run(autoDenyConfirmations: true)
+        if case let .success(summary) = res4 {
+            #expect(summary == "Dry run previewed: open app \"Preview\". No live actions were executed.")
+        } else {
+            Issue.record("Expected unqualified Preview summary rewrite, got \(res4)")
+        }
+
+        // 5. Dry-run summary, audit log, and transcript redact passwords and API keys
+        let secureSecret = "SuperSecretPass123!"
+        let apiKeySecret = "sk-live-secret999999999999"
+        let audit5URL = tempDir.appendingPathComponent("audit5.jsonl")
+        let sessions5Dir = tempDir.appendingPathComponent("sessions5")
+        let session5 = AgentSession(
+            goal: "Sign in and store token",
+            config: baseCfg,
+            planner: ScriptedStreamPlannerV205(actions: [
+                .typeText(text: secureSecret, submit: true),
+                .typeText(text: apiKeySecret, submit: false),
+                .done(summary: "Typed \(secureSecret) and \(apiKeySecret)"),
+            ]),
+            capturer: StaticCapturerV205(frame: frame),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: audit5URL),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Safari",
+                        frontmostBundleID: "com.apple.Safari",
+                        focusedRole: "AXSecureTextField",
+                        isSecureTextFieldFocused: true
+                    ),
+                    elements: []
+                )
+            },
+            sessionsDirectory: sessions5Dir,
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
+        )
+        let res5 = await session5.run(autoDenyConfirmations: true)
+        if case let .success(summary) = res5 {
+            #expect(!summary.contains(secureSecret))
+            #expect(!summary.contains(apiKeySecret))
+            #expect(summary.contains("[REDACTED_SECRET]"))
+        } else {
+            Issue.record("Expected redacted dry-run summary success, got \(res5)")
+        }
+        let audit5Text = (try? String(contentsOf: audit5URL, encoding: .utf8)) ?? ""
+        #expect(!audit5Text.contains(secureSecret))
+        #expect(!audit5Text.contains(apiKeySecret))
+        #expect(audit5Text.contains("[REDACTED_SECRET]"))
+        let transcriptFiles = (try? FileManager.default.contentsOfDirectory(at: sessions5Dir, includingPropertiesForKeys: nil)) ?? []
+        #expect(!transcriptFiles.isEmpty)
+        for file in transcriptFiles {
+            let content = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            #expect(!content.contains(secureSecret))
+            #expect(!content.contains(apiKeySecret))
+        }
+    }
+
+    @Test("SpeechDecisionModel scopes conditional, dictation, and wake-word exclusions properly")
+    func speechDecisionScopedExclusions() {
+        let shouldNotBeDone = [
+            "type 'we are done' into the text box",
+            "please type 'we are done' into the text box",
+            "when that is good enough continue with the next file",
+            "If that is good enough, continue with the next file",
+            "when you are done for now save the document",
+            "continue with the next file when that is good enough",
+            "save the document if you are done for now",
+            "hey, nevermind, keep going",
+            "When you are done, stop there",
+        ]
+        for phrase in shouldNotBeDone {
+            #expect(!SpeechDecisionModel.evaluate(phrase, isRunning: true).isDone, "Unexpectedly marked done: \(phrase)")
+        }
+
+        let shouldBeDone = [
+            "okay we are done stop there",
+            "that is good enough",
+            "that's it",
+            "When we are done, I'll tell you. We are done.",
+            "Zeus, nevermind",
+            "hey zeus, nevermind",
+            "nevermind",
+        ]
+        for phrase in shouldBeDone {
+            #expect(SpeechDecisionModel.evaluate(phrase, isRunning: true).isDone, "Expected done: \(phrase)")
+        }
+        #expect(SpeechDecisionModel.evaluate("Zeus, nevermind", isRunning: false).isDone)
+    }
+
+    @Test("CLISubscriptionClient preserves capped UTF-8 stderr prefix, handles lingering pipe writer, and completes repeated turns")
+    func cliUTF8CapLingeringWriterAndRepeatedTurns() async throws {
+        let dir = try makeSafeScriptDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Capped invalid-boundary UTF-8 stderr preserves valid prefix
+        let badUTF8Script = try writeExecutableScript(
+            """
+            #!/usr/bin/env python3
+            import sys
+            sys.stderr.buffer.write(b'a' * 32767 + '€'.encode('utf-8') + b'\\n')
+            sys.stderr.buffer.flush()
+            sys.exit(1)
+            """,
+            name: "mock-claude-utf8-err",
+            in: dir
+        )
+        let errClient = ClaudeCodeCLIClient(
+            model: "sonnet",
+            turnTimeoutSeconds: 10.0,
+            executablePathOverride: badUTF8Script.path
+        )
+        var capturedError: String?
+        do {
+            for try await _ in errClient.streamNextStep(request: makePlannerRequestV205()) {}
+        } catch let ProviderClientError.httpError(code, message) {
+            #expect(code == 1)
+            capturedError = message
+        }
+        let unwrapped = try #require(capturedError)
+        #expect(unwrapped.hasPrefix("aaa"))
+        #expect(unwrapped.count > 30_000)
+
+        // 2. Repeated 15x 40-line streaming turns never drop final result line
+        let okScript = try writeExecutableScript(
+            """
+            #!/bin/sh
+            i=1
+            while [ "$i" -le 40 ]; do
+              printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"chunk"}]}}'
+              i=$((i + 1))
+            done
+            printf '%s\\n' '{"type":"result","is_error":false,"result":"done \\"all-good\\""}'
+            """,
+            name: "mock-claude-many-lines",
+            in: dir
+        )
+        for run in 0..<15 {
+            let client = ClaudeCodeCLIClient(
+                model: "sonnet",
+                turnTimeoutSeconds: 10.0,
+                executablePathOverride: okScript.path
+            )
+            var actions: [DesktopAction] = []
+            for try await event in client.streamNextStep(request: makePlannerRequestV205()) {
+                if case let .action(action) = event {
+                    actions.append(action)
+                }
+            }
+            #expect(actions.contains(.done(summary: "all-good")), "Run \(run) lost final result line")
+        }
+
+        // 3. Lingering grandchild pipe writer does not deadlock drainAndClose
+        let lingeringScript = try writeExecutableScript(
+            """
+            #!/bin/sh
+            (sleep 5) &
+            printf '%s\\n' '{"type":"result","is_error":false,"result":"done \\"no-deadlock\\""}'
+            exit 0
+            """,
+            name: "mock-claude-linger",
+            in: dir
+        )
+        let lingerClient = ClaudeCodeCLIClient(
+            model: "sonnet",
+            turnTimeoutSeconds: 10.0,
+            executablePathOverride: lingeringScript.path
+        )
+        let lingerStart = ContinuousClock.now
+        var lingerActions: [DesktopAction] = []
+        for try await event in lingerClient.streamNextStep(request: makePlannerRequestV205()) {
+            if case let .action(action) = event {
+                lingerActions.append(action)
+            }
+        }
+        #expect(lingerStart.elapsedMilliseconds < 3_000.0)
+        #expect(lingerActions.contains(.done(summary: "no-deadlock")))
     }
 }

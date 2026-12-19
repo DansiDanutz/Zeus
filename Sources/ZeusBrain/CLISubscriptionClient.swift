@@ -283,6 +283,7 @@ public enum CLISubscriptionHelpers {
         let stdoutCollector = CappedPipeCollector(maxBytes: 65_536)
 
         proc.terminationHandler = { p in
+            p.terminationHandler = nil
             guardController.markExited()
             exitBox.complete(status: p.terminationStatus)
         }
@@ -291,11 +292,13 @@ public enum CLISubscriptionHelpers {
         do {
             let started = try guardController.attachAndStart(proc, stderrPipe: errPipe)
             guard started else {
+                proc.terminationHandler = nil
                 _ = stdoutCollector.drain(from: outPipe)
                 _ = guardController.drainRemainingStderr(errPipe)
                 return (1, "Probe cancelled before launch.")
             }
         } catch {
+            proc.terminationHandler = nil
             _ = stdoutCollector.drain(from: outPipe)
             _ = guardController.drainRemainingStderr(errPipe)
             return (1, error.localizedDescription)
@@ -380,7 +383,7 @@ private final class CappedPipeCollector: @unchecked Sendable {
         handle.readabilityHandler = nil
         drainNonBlocking(fd: handle.fileDescriptor)
         let data = lock.withLock { buffer }
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func drainNonBlocking(fd: Int32) {
@@ -415,15 +418,18 @@ private final class CappedPipeCollector: @unchecked Sendable {
 }
 
 private final class StdoutLineBridge: @unchecked Sendable {
-    private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "dev.danslab.zeus.cli-stdout")
+    private let queueKey = DispatchSpecificKey<UInt8>()
     private var residual = Data()
     private var finished = false
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
-    private weak var readHandle: FileHandle?
+    private var readHandle: FileHandle?
+    private var readSource: DispatchSourceRead?
 
     let stream: AsyncThrowingStream<String, Error>
 
     init() {
+        ioQueue.setSpecific(key: queueKey, value: 1)
         var captured: AsyncThrowingStream<String, Error>.Continuation?
         self.stream = AsyncThrowingStream { cont in
             captured = cont
@@ -431,27 +437,69 @@ private final class StdoutLineBridge: @unchecked Sendable {
         self.continuation = captured
     }
 
+    deinit {
+        readSource?.cancel()
+    }
+
+    private func onQueueSync(_ body: () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            body()
+        } else {
+            ioQueue.sync(execute: body)
+        }
+    }
+
     func attach(to pipe: Pipe) {
         let handle = pipe.fileHandleForReading
-        lock.withLock {
-            readHandle = handle
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         }
-        handle.readabilityHandler = { [weak self] h in
-            let chunk = h.availableData
-            if chunk.isEmpty {
-                h.readabilityHandler = nil
-                self?.finishEOF()
-                return
+        onQueueSync {
+            guard !finished else { return }
+            readHandle = handle
+            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+            source.setEventHandler { [weak self] in
+                guard let self, !self.finished else { return }
+                if self.readAvailableNonBlockingOnQueue(fd: fd) {
+                    self.finishEOFOnQueue()
+                }
             }
-            self?.ingest(chunk)
+            source.setCancelHandler {
+                _ = handle
+            }
+            readSource = source
+            source.resume()
         }
     }
 
     func drainAndClose(from pipe: Pipe) {
-        guard lock.withLock({ !finished }) else { return }
-        let handle = pipe.fileHandleForReading
-        handle.readabilityHandler = nil
-        let fd = handle.fileDescriptor
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        onQueueSync {
+            guard !finished else { return }
+            _ = readAvailableNonBlockingOnQueue(fd: fd)
+            finishEOFOnQueue()
+        }
+    }
+
+    func close() {
+        onQueueSync {
+            guard !finished else { return }
+            finished = true
+            let source = readSource
+            readSource = nil
+            readHandle = nil
+            let cont = continuation
+            continuation = nil
+            residual.removeAll()
+            source?.cancel()
+            cont?.finish()
+        }
+    }
+
+    /// Returns true on EOF or unrecoverable read error; false on EAGAIN/EWOULDBLOCK.
+    private func readAvailableNonBlockingOnQueue(fd: Int32) -> Bool {
         let flags = fcntl(fd, F_GETFL)
         if flags >= 0 {
             _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
@@ -462,67 +510,49 @@ private final class StdoutLineBridge: @unchecked Sendable {
                 Darwin.read(fd, raw.baseAddress, raw.count)
             }
             if n > 0 {
-                ingest(Data(temp[0..<n]))
+                ingestOnQueue(Data(temp[0..<n]))
+            } else if n == 0 {
+                return true
             } else {
-                break
-            }
-        }
-        finishEOF()
-    }
-
-    func close() {
-        let (handle, cont) = lock.withLock { () -> (FileHandle?, AsyncThrowingStream<String, Error>.Continuation?) in
-            guard !finished else { return (nil, nil) }
-            finished = true
-            let h = readHandle
-            readHandle = nil
-            let c = continuation
-            continuation = nil
-            residual.removeAll()
-            return (h, c)
-        }
-        handle?.readabilityHandler = nil
-        cont?.finish()
-    }
-
-    private func ingest(_ chunk: Data) {
-        let (lines, cont) = lock.withLock { () -> ([String], AsyncThrowingStream<String, Error>.Continuation?) in
-            guard !finished else { return ([], nil) }
-            residual.append(chunk)
-            var out: [String] = []
-            while let nlIndex = residual.firstIndex(of: 0x0A) {
-                let lineData = residual[residual.startIndex..<nlIndex]
-                residual.removeSubrange(residual.startIndex...nlIndex)
-                if let str = String(data: lineData, encoding: .utf8) {
-                    out.append(str)
+                let err = errno
+                if err == EINTR {
+                    continue
                 }
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    return false
+                }
+                return true
             }
-            return (out, continuation)
-        }
-        for line in lines {
-            cont?.yield(line)
         }
     }
 
-    private func finishEOF() {
-        let (tail, cont) = lock.withLock { () -> (String?, AsyncThrowingStream<String, Error>.Continuation?) in
-            guard !finished else { return (nil, nil) }
-            finished = true
-            readHandle = nil
-            let c = continuation
-            continuation = nil
-            let leftover: String?
-            if !residual.isEmpty {
-                leftover = String(data: residual, encoding: .utf8)
-                residual.removeAll()
-            } else {
-                leftover = nil
+    private func ingestOnQueue(_ chunk: Data) {
+        guard !finished else { return }
+        residual.append(chunk)
+        while let nlIndex = residual.firstIndex(of: 0x0A) {
+            let lineData = residual[residual.startIndex..<nlIndex]
+            residual.removeSubrange(residual.startIndex...nlIndex)
+            let str = String(decoding: lineData, as: UTF8.self)
+            continuation?.yield(str)
+        }
+    }
+
+    private func finishEOFOnQueue() {
+        guard !finished else { return }
+        finished = true
+        let source = readSource
+        readSource = nil
+        readHandle = nil
+        let cont = continuation
+        continuation = nil
+        if !residual.isEmpty {
+            let tail = String(decoding: residual, as: UTF8.self)
+            residual.removeAll()
+            if !tail.isEmpty {
+                cont?.yield(tail)
             }
-            return (leftover, c)
         }
-        if let tail, !tail.isEmpty {
-            cont?.yield(tail)
-        }
+        source?.cancel()
         cont?.finish()
     }
 }
@@ -548,6 +578,7 @@ private final class CLISubprocessGuard: @unchecked Sendable {
     func markExited() {
         lock.withLock {
             exited = true
+            process = nil
         }
     }
 
@@ -570,8 +601,9 @@ private final class CLISubprocessGuard: @unchecked Sendable {
         }
 
         let shouldTerminateNow = lock.withLock { () -> Bool in
+            guard !exited else { return false }
             process = proc
-            return terminated && !exited
+            return terminated
         }
         if shouldTerminateNow {
             signalProcess(proc)
@@ -730,6 +762,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 guardController.attachStdoutBridge(stdoutBridge)
                 stdoutBridge.attach(to: stdoutPipe)
                 proc.terminationHandler = { p in
+                    p.terminationHandler = nil
                     guardController.markExited()
                     exitBox.complete(status: p.terminationStatus)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
@@ -740,11 +773,13 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 do {
                     let started = try guardController.attachAndStart(proc, stderrPipe: stderrPipe)
                     guard started else {
+                        proc.terminationHandler = nil
                         stdoutBridge.close()
                         continuation.finish(throwing: CancellationError())
                         return
                     }
                 } catch {
+                    proc.terminationHandler = nil
                     stdoutBridge.close()
                     continuation.finish(throwing: error)
                     return
@@ -991,6 +1026,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 guardController.attachStdoutBridge(stdoutBridge)
                 stdoutBridge.attach(to: stdoutPipe)
                 proc.terminationHandler = { p in
+                    p.terminationHandler = nil
                     guardController.markExited()
                     exitBox.complete(status: p.terminationStatus)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
@@ -1001,11 +1037,13 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 do {
                     let started = try guardController.attachAndStart(proc, stderrPipe: stderrPipe)
                     guard started else {
+                        proc.terminationHandler = nil
                         stdoutBridge.close()
                         continuation.finish(throwing: CancellationError())
                         return
                     }
                 } catch {
+                    proc.terminationHandler = nil
                     stdoutBridge.close()
                     continuation.finish(throwing: error)
                     return

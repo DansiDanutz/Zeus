@@ -122,7 +122,7 @@ public enum SpeechDecisionModel {
         }
         score = min(max(score, 0.0), 0.99)
 
-        let donePhrase = donePhrasesContains(normalized)
+        let donePhrase = donePhrasesContains(raw: cleaned, normalized: normalized)
         let isDone = donePhrase && (isRunning || hasWakeWord || hasPendingConfirmation)
         if donePhrase {
             reasons.append("done-phrase")
@@ -218,16 +218,117 @@ public enum SpeechDecisionModel {
         cuePhrases.contains { containsPhrase(normalized, phrase: $0) }
     }
 
-    private static func donePhrasesContains(_ normalized: String) -> Bool {
+    private static func donePhrasesContains(raw: String, normalized: String) -> Bool {
         let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
         if donePhrases.contains(trimmed) { return true }
-        let conditionalLeads = ["when", "once", "after", "if"]
-        return donePhrases.contains { phrase in
-            guard phrase.contains(" "), containsPhrase(trimmed, phrase: phrase) else { return false }
-            return !conditionalLeads.contains { lead in
-                containsPhrase(trimmed, phrase: "\(lead) \(phrase)")
+
+        // Wake-prefixed single-word done phrases (e.g. "Zeus, nevermind"), while
+        // rejecting arbitrary utterances such as "hey, nevermind, keep going".
+        let wakePrefixes = ["hey zeus ", "ok zeus ", "okay zeus ", "zeus "]
+        for prefix in wakePrefixes where trimmed.hasPrefix(prefix) {
+            let remainder = String(trimmed.dropFirst(prefix.count))
+            if !remainder.contains(" ") && donePhrases.contains(remainder) {
+                return true
             }
         }
+
+        // Strip matched quoted spans without breaking contractions like "that's" or "I'll".
+        let quoteStripped = stripQuotedSpans(raw)
+
+        // Split on strong sentence boundaries only (keep commas inside one sentence so
+        // "If that is good enough, continue..." and "When you are done, stop there" stay intact).
+        let sentenceSeparators = CharacterSet(charactersIn: ".!?;:\n")
+        let sentences = quoteStripped.components(separatedBy: sentenceSeparators)
+
+        let conditionalLeads: Set<String> = [
+            "when", "once", "after", "if", "until", "unless", "before", "whenever",
+        ]
+        let dictationLeads: Set<String> = [
+            "type", "write", "enter", "fill", "paste", "say", "dictate",
+        ]
+        let multiWordPhrases = donePhrases
+            .map { $0.split(separator: " ").map(String.init) }
+            .filter { $0.count >= 2 }
+
+        for sentence in sentences {
+            let words = normalize(sentence).split(separator: " ").map(String.init)
+            guard !words.isEmpty else { continue }
+            for phraseWords in multiWordPhrases where phraseWords.count <= words.count {
+                let limit = words.count - phraseWords.count
+                for start in 0...limit {
+                    var matched = true
+                    for offset in 0..<phraseWords.count {
+                        if words[start + offset] != phraseWords[offset] {
+                            matched = false
+                            break
+                        }
+                    }
+                    guard matched else { continue }
+                    let prefixWords = words[0..<start]
+                    let blockedByLead = prefixWords.contains { word in
+                        conditionalLeads.contains(word) || dictationLeads.contains(word)
+                    }
+                    if !blockedByLead {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func stripQuotedSpans(_ raw: String) -> String {
+        let chars = Array(raw)
+        let alnum = CharacterSet.alphanumerics
+        func isAlnum(_ c: Character) -> Bool {
+            c.unicodeScalars.allSatisfy { alnum.contains($0) }
+        }
+        var out = ""
+        out.reserveCapacity(chars.count)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\"" {
+                var closeIdx: Int?
+                var j = i + 1
+                while j < chars.count {
+                    if chars[j] == "\"" {
+                        closeIdx = j
+                        break
+                    }
+                    j += 1
+                }
+                if let closeIdx {
+                    out.append(" __quoted__ ")
+                    i = closeIdx + 1
+                    continue
+                }
+            } else if ch == "'" {
+                let prevIsAlnum = i > 0 && isAlnum(chars[i - 1])
+                if !prevIsAlnum {
+                    var closeIdx: Int?
+                    var j = i + 1
+                    while j < chars.count {
+                        if chars[j] == "'" {
+                            let nextIsAlnum = (j + 1 < chars.count) && isAlnum(chars[j + 1])
+                            if !nextIsAlnum {
+                                closeIdx = j
+                                break
+                            }
+                        }
+                        j += 1
+                    }
+                    if let closeIdx {
+                        out.append(" __quoted__ ")
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i += 1
+        }
+        return out
     }
 
     public static let approvalOrDenialPhrases: Set<String> = [
