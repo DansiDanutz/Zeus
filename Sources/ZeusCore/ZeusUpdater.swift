@@ -263,7 +263,7 @@ public final class ZeusUpdater: @unchecked Sendable {
         }
 
         guard let zipAsset = payload.assets.first(where: { asset in
-            asset.name.hasPrefix("Zeus-") && asset.name.hasSuffix("-macos-arm64.zip")
+            asset.name.hasPrefix("Zeus-") && asset.name.lowercased().hasSuffix("-macos-arm64.zip")
         }),
         let checksumAsset = payload.assets.first(where: { asset in
             asset.name == "\(zipAsset.name).sha256"

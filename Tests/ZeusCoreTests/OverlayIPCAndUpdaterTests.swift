@@ -318,6 +318,32 @@ struct OverlayIPCAndUpdaterTests {
         await #expect(throws: ZeusUpdaterError.missingReleaseAssets) {
             _ = try await noShaUpdater.checkForUpdate(currentVersion: "2.0.2")
         }
+
+        // 5) Accept mixed-case -macOS-arm64.zip when paired with exact .sha256 sidecar
+        let mixedCaseURL = URL(string: "https://api.github.com/repos/DansiDanutz/ZeusMixedCase-\(UUID().uuidString)/releases/latest")!
+        try MockUpdateURLProtocol.register(url: mixedCaseURL, statusCode: 200, jsonObject: [
+            "tag_name": "v2.1.1",
+            "html_url": "https://github.com/DansiDanutz/Zeus/releases/tag/v2.1.1",
+            "assets": [
+                [
+                    "name": "Zeus-2.1.1-macOS-arm64.zip",
+                    "browser_download_url": "https://github.com/DansiDanutz/Zeus/releases/download/v2.1.1/Zeus-2.1.1-macOS-arm64.zip",
+                ],
+                [
+                    "name": "Zeus-2.1.1-macOS-arm64.zip.sha256",
+                    "browser_download_url": "https://github.com/DansiDanutz/Zeus/releases/download/v2.1.1/Zeus-2.1.1-macOS-arm64.zip.sha256",
+                ],
+            ],
+        ])
+        defer { MockUpdateURLProtocol.unregister(url: mixedCaseURL) }
+        let mixedUpdater = ZeusUpdater(apiURL: mixedCaseURL, session: session)
+        let mixedResult = try await mixedUpdater.checkForUpdate(currentVersion: "2.1.0")
+        guard case let .updateAvailable(mixedInfo) = mixedResult else {
+            Issue.record("Expected updateAvailable for mixed-case zip, got \(mixedResult)")
+            return
+        }
+        #expect(mixedInfo.version == "2.1.1")
+        #expect(mixedInfo.checksumURL.lastPathComponent == "Zeus-2.1.1-macOS-arm64.zip.sha256")
     }
 
     @Test("ZeusConfig preserves autoCheckUpdates=true default when decoding legacy JSON")

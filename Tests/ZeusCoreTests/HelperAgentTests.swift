@@ -329,4 +329,33 @@ struct HelperAgentTests {
         let machServices = try #require(dict["MachServices"] as? [String: Any])
         #expect(machServices[ZeusHelperConstants.machServiceName] as? Bool == true)
     }
+
+    @Test("HelperAgentManager detects stale helper versions and surfaces upgrade notice")
+    func helperStaleVersionDetection() {
+        #expect(HelperAgentManager.shouldUpgradeHelper(runningVersion: nil, expectedVersion: "2.1.1") == false)
+        #expect(HelperAgentManager.shouldUpgradeHelper(runningVersion: "  ", expectedVersion: "2.1.1") == false)
+        #expect(HelperAgentManager.shouldUpgradeHelper(runningVersion: "2.1.1", expectedVersion: "2.1.1") == false)
+        #expect(HelperAgentManager.shouldUpgradeHelper(runningVersion: "2.0.4", expectedVersion: "2.1.1") == true)
+
+        let staleStatus = HelperAgentStatus(
+            serviceState: .enabled,
+            reachable: true,
+            helperVersion: "2.0.4",
+            registeredVoiceHotkey: "ctrl+space",
+            registeredCommandHotkey: "opt+space"
+        )
+        #expect(staleStatus.isVersionStale == true)
+        #expect(staleStatus.summaryText.contains("v2.0.4"))
+        #expect(staleStatus.summaryText.contains("upgrade to v\(zeusVersion) available"))
+
+        let currentStatus = HelperAgentStatus(
+            serviceState: .enabled,
+            reachable: true,
+            helperVersion: zeusVersion,
+            registeredVoiceHotkey: "ctrl+space",
+            registeredCommandHotkey: "opt+space"
+        )
+        #expect(currentStatus.isVersionStale == false)
+        #expect(!currentStatus.summaryText.contains("upgrade to"))
+    }
 }

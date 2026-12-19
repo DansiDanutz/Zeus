@@ -4,6 +4,7 @@ import Testing
 import ZeusBrain
 import ZeusCore
 import ZeusDesktop
+import ZeusUI
 import ZeusVoice
 
 private final class Decision2MockURLProtocol: URLProtocol {
@@ -783,6 +784,61 @@ struct HoverParityV21Tests {
         } catch Decision2Error.budgetExhausted {
             // Expected
         }
+    }
+
+    @MainActor
+    @Test("AppController promotes 2x workflow suggestions and reports v2.1 fields in smokeSummaryJSON")
+    func appControllerWorkflowSuggestionsAndSmokeFields() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v211-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cfgStore = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+        let learnStore = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        let now = ISO8601DateFormatter().string(from: Date())
+        try learnStore.save(SelfLearningMemory(
+            totalSessionsLearned: 2,
+            playbooks: [
+                LearnedPlaybook(
+                    appBundleID: "com.apple.Safari",
+                    appName: "Safari",
+                    goalPattern: "Open daily dashboard tab",
+                    keywords: ["open", "daily", "dashboard", "tab"],
+                    steps: ["open_app:Safari", "hotkey:cmd+l", "done:opened"],
+                    successCount: 2,
+                    failureCount: 0,
+                    lastUsedISO8601: now
+                ),
+            ]
+        ))
+
+        let controller = AppController(configStore: cfgStore, learningStore: learnStore)
+        controller.config.incognitoShieldEnabled = false
+        controller.config.decision2Enabled = true
+        controller.config.decision2DailyBudgetUSD = 1.25
+        controller.config.decision2ForVoiceIntent = false
+        controller.config.fishAgentID = "agent_abc123"
+        controller.refreshWorkflowSuggestions()
+
+        #expect(controller.pendingWorkflowSuggestions.count == 1)
+        let suggestion = controller.pendingWorkflowSuggestions[0]
+        #expect(suggestion.goalPattern == "Open daily dashboard tab")
+
+        controller.promoteWorkflowSuggestion(suggestion)
+        #expect(controller.config.workflows.contains { $0.prompt == "Open daily dashboard tab" })
+        #expect(controller.pendingWorkflowSuggestions.isEmpty)
+
+        let rawJSON = await controller.smokeSummaryJSON(refreshingReadiness: false)
+        let obj = try #require(JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any])
+        #expect(obj["version"] as? String == zeusVersion)
+        #expect(obj["incognitoShieldEnabled"] as? Bool == false)
+        #expect(obj["decision2Enabled"] as? Bool == true)
+        #expect(obj["decision2DailyBudgetUSD"] as? Double == 1.25)
+        #expect(obj["decision2ForVoiceIntent"] as? Bool == false)
+        #expect(obj["fishAgentConfigured"] as? Bool == true)
+        #expect(obj["pendingWorkflowSuggestionCount"] as? Int == 0)
+        #expect(obj["helperVersion"] is String)
     }
 
     private static func readBody(from request: URLRequest) -> Data {

@@ -3,6 +3,7 @@ import SwiftUI
 import ZeusBrain
 import ZeusCore
 import ZeusMCP
+import ZeusVoice
 
 public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case general
@@ -51,6 +52,8 @@ public final class SettingsUIState: ObservableObject {
     @Published public var keyStatusMessage: String? = nil
     @Published public var fishAPIKeyField: String = ""
     @Published public var fishKeyStatusMessage: String? = nil
+    @Published public var geminiAPIKeyField: String = ""
+    @Published public var geminiKeyStatusMessage: String? = nil
 
     @Published public var newFallbackProvider: ProviderKind = .freellmapi
     @Published public var newFallbackModel: String = "auto:free-first"
@@ -175,8 +178,10 @@ public struct SettingsView: View {
             await controller.refreshReadiness()
             uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
             uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio") ?? ""
+            uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini) ?? ""
             await uiState.refreshAuditLog()
             uiState.refreshLearningMemory(using: controller.learningStore)
+            controller.refreshWorkflowSuggestions()
         }
     }
 
@@ -526,6 +531,14 @@ public struct SettingsView: View {
                         .foregroundStyle(ZeusTheme.textSecondary)
                         .lineLimit(2)
                     Spacer()
+                    if controller.helperAgentStatus.isVersionStale {
+                        Button("Upgrade Helper") {
+                            controller.restartHelperAgent()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZeusTheme.electricGold)
+                        .controlSize(.small)
+                    }
                     Button("Refresh") {
                         controller.refreshHelperAgentStatus()
                     }
@@ -832,7 +845,7 @@ public struct SettingsView: View {
                     .onChange(of: controller.config.voiceCustomReferenceText) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Fish Audio Studio & Realtime1 Cloud", subtitle: "Stored securely in macOS Keychain under account `fish_audio`.") {
+            settingsCard(title: "Fish Audio Live 3 Private Agent & Cloud", subtitle: "Stored securely in macOS Keychain under account `fish_audio`.") {
                 HStack(spacing: 8) {
                     SecureField("Fish Audio API Key (Keychain)", text: $uiState.fishAPIKeyField)
                         .textFieldStyle(.roundedBorder)
@@ -873,6 +886,60 @@ public struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
                 }
+
+                TextField("Private Live 3 Agent ID (auto-filled by Setup)", text: $controller.config.fishAgentID)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onSubmit { controller.saveConfig() }
+                    .onChange(of: controller.config.fishAgentID) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await controller.setupFishLive3Agent() }
+                    } label: {
+                        if controller.isSettingUpFishAgent {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Setup Private Agent")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .controlSize(.small)
+                    .disabled(controller.isSettingUpFishAgent)
+
+                    Button {
+                        Task { await controller.refreshFishVoiceLibrary() }
+                    } label: {
+                        if controller.isLoadingFishVoices {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Load Voices")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.isLoadingFishVoices)
+
+                    if let agentMsg = controller.fishAgentStatusMessage {
+                        Text(agentMsg)
+                            .font(.system(size: 11))
+                            .foregroundStyle(agentMsg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
+                            .lineLimit(2)
+                    }
+                }
+
+                if let lib = controller.fishVoiceLibrary {
+                    Picker("Fish Voice Catalog", selection: $controller.config.fishAudioVoiceID) {
+                        Text("Account Default").tag("")
+                        ForEach(lib.mine) { voice in
+                            Text("[Clone] \(voice.name)").tag(voice.id)
+                        }
+                        ForEach(lib.stock) { voice in
+                            Text("[Official] \(voice.name)").tag(voice.id)
+                        }
+                    }
+                    .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
+                }
             }
 
             settingsCard(title: "SSD Neural Voice & Whisper Readiness", subtitle: "Live inspection of local MLX runtime, cached Hugging Face weights on XS1000, and speech recognition.") {
@@ -884,6 +951,7 @@ public struct SettingsView: View {
                     statusPill(label: "Kokoro 82M", ok: status.kokoroCached)
                     statusPill(label: "Chatterbox 8-bit", ok: status.chatterboxCached)
                     statusPill(label: "Fish Cloud Key", ok: status.fishCloudKeyPresent)
+                    statusPill(label: "Fish Live 3 Agent", ok: !controller.config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     statusPill(label: "Whisper CLI", ok: controller.whisperStatus.cliPath != nil)
                     statusPill(label: "Whisper Models (\(controller.whisperStatus.modelPaths.count))", ok: !controller.whisperStatus.modelPaths.isEmpty)
                     statusPill(label: "Apple Speech", ok: controller.whisperStatus.appleSpeechAvailable)
@@ -1090,6 +1158,65 @@ public struct SettingsView: View {
                 .onChange(of: controller.config.enableVisualActionVerifier) { _, _ in controller.saveConfig() }
             }
 
+            settingsCard(title: "Google Gemini Decision 2 (Fast Judge & Daily Budget)", subtitle: "Zero-output-token safety, click, injection, and voice-intent classifier backed by a shared persistent UTC daily cap.") {
+                Toggle("Enable Gemini Decision 2 Fast Judge", isOn: $controller.config.decision2Enabled)
+                    .onChange(of: controller.config.decision2Enabled) { _, _ in controller.saveConfig() }
+
+                Toggle("Use Decision 2 for Ambiguous Voice Intent", isOn: $controller.config.decision2ForVoiceIntent)
+                    .onChange(of: controller.config.decision2ForVoiceIntent) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Text("Daily cap")
+                        .font(.system(size: 12))
+                    Slider(value: $controller.config.decision2DailyBudgetUSD, in: 0.05...5.00, step: 0.05)
+                    Text(String(format: "$%.2f/day", controller.config.decision2DailyBudgetUSD))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                        .frame(width: 72, alignment: .trailing)
+                }
+                .onChange(of: controller.config.decision2DailyBudgetUSD) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 8) {
+                    Text(String(format: "Spent today (UTC): $%.4f / $%.2f", controller.decision2SpentTodayUSD, controller.config.decision2DailyBudgetUSD))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                    Spacer()
+                    statusPill(label: "Google AI Key", ok: controller.decision2KeyPresent)
+                    Button("Refresh") {
+                        Task { await controller.refreshDecision2Status() }
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    SecureField("GOOGLE_API_KEY / GEMINI_API_KEY (Keychain)", text: $uiState.geminiAPIKeyField)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save") {
+                        do {
+                            try controller.keychainStore.saveKey(uiState.geminiAPIKeyField, for: .gemini)
+                            uiState.geminiKeyStatusMessage = "Saved in Keychain."
+                            Task { await controller.refreshDecision2Status() }
+                        } catch {
+                            uiState.geminiKeyStatusMessage = error.localizedDescription
+                        }
+                    }
+                    .disabled(uiState.geminiAPIKeyField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("Clear") {
+                        uiState.geminiAPIKeyField = ""
+                        try? controller.keychainStore.deleteKey(for: .gemini)
+                        uiState.geminiKeyStatusMessage = "Cleared."
+                        Task { await controller.refreshDecision2Status() }
+                    }
+                }
+
+                if let gMsg = uiState.geminiKeyStatusMessage {
+                    Text(gMsg)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.guide)
+                }
+            }
+
             settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
                 HStack {
                     Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
@@ -1252,6 +1379,19 @@ public struct SettingsView: View {
             }
 
             settingsCard(title: "Privacy Blackout Shield", subtitle: "Excluded at the ScreenCaptureKit compositor level so sensitive apps never appear in captures.") {
+                Toggle(isOn: $controller.config.incognitoShieldEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live Incognito & Private Browser Shield")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Password vaults are always excluded unconditionally. When enabled, private/incognito browser windows dynamically update SCStream.updateContentFilter mid-stream. Local prompt-injection detection (SafetyGate.detectPromptInjection) stays active automatically.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.incognitoShieldEnabled) { _, _ in controller.saveConfig() }
+
+                Divider().overlay(Color.white.opacity(0.08))
+
                 HStack(spacing: 8) {
                     TextField("Add bundle ID (e.g. com.apple.Notes)", text: $uiState.newBlackoutBundleID)
                         .textFieldStyle(.roundedBorder)
@@ -1386,6 +1526,53 @@ public struct SettingsView: View {
                                 .foregroundStyle(ZeusTheme.warning)
                             }
                             .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.obsidianNight.opacity(0.72)))
+                        }
+                    }
+                }
+            }
+
+            settingsCard(title: "Suggested Workflows (2×+ Repeated Successes)", subtitle: "Error-free playbooks Zeus has completed at least twice, ready to promote to one-click Saved Workflows.") {
+                HStack {
+                    Spacer()
+                    Button("Refresh") {
+                        controller.refreshWorkflowSuggestions()
+                    }
+                    .controlSize(.small)
+                }
+
+                if controller.pendingWorkflowSuggestions.isEmpty {
+                    Text("Complete a task twice without errors and Zeus will suggest promoting it here.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(controller.pendingWorkflowSuggestions.prefix(6)) { suggestion in
+                            HStack(spacing: 8) {
+                                Text("\(suggestion.successCount)×")
+                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(ZeusTheme.guide.opacity(0.20)))
+                                    .foregroundStyle(ZeusTheme.guide)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(suggestion.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text("\(suggestion.appName) · \(suggestion.steps.count) steps")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(ZeusTheme.textSecondary)
+                                }
+                                Spacer()
+                                Button("Promote") {
+                                    controller.promoteWorkflowSuggestion(suggestion)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(ZeusTheme.electricGold)
+                                .controlSize(.small)
+                            }
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.obsidianNight.opacity(0.72)))
                         }

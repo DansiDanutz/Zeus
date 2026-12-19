@@ -1,4 +1,4 @@
-.PHONY: build test app install notarize demo doctor bench clean
+.PHONY: build test app install notarize package demo doctor bench clean
 
 build:
 	swift build -c release
@@ -14,6 +14,9 @@ install:
 
 notarize:
 	./scripts/build-app.sh --notarize
+
+package:
+	./scripts/package-release.sh
 
 demo:
 	swift run zeus demo
