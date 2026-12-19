@@ -98,7 +98,11 @@ public final class FishRealtimeClient: @unchecked Sendable {
         return components.url!
     }
 
-    public static func makeSessionUpdateJSON(instructions: String, voiceReferenceID: String? = nil) throws -> String {
+    public static func makeSessionUpdateJSON(
+        instructions: String,
+        voiceReferenceID: String? = nil,
+        createResponse: Bool = true
+    ) throws -> String {
         var outputAudio: [String: Any] = [
             "format": ["type": "audio/pcm", "rate": 24000],
         ]
@@ -110,14 +114,14 @@ public final class FishRealtimeClient: @unchecked Sendable {
             "session": [
                 "type": "realtime",
                 "instructions": instructions,
-                "output_modalities": ["audio", "text"],
+                "output_modalities": createResponse ? ["audio", "text"] : ["text"],
                 "audio": [
                     "input": [
                         "format": ["type": "audio/pcm", "rate": 24000],
                         "transcription": ["model": "whisper-1"],
                         "turn_detection": [
                             "type": "server_vad",
-                            "create_response": true,
+                            "create_response": createResponse,
                             "interrupt_response": true,
                         ],
                     ],
@@ -192,14 +196,20 @@ public final class FishRealtimeClient: @unchecked Sendable {
         return buffer
     }
 
-    public func connect(apiKey: String, instructions: String, voiceReferenceID: String? = nil) async throws {
+    public func connect(
+        apiKey: String,
+        instructions: String,
+        voiceReferenceID: String? = nil,
+        createResponse: Bool = true
+    ) async throws {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             throw FishRealtimeClientError.missingAPIKey
         }
         let sessionUpdate = try Self.makeSessionUpdateJSON(
             instructions: instructions,
-            voiceReferenceID: voiceReferenceID
+            voiceReferenceID: voiceReferenceID,
+            createResponse: createResponse
         )
         disconnect()
 

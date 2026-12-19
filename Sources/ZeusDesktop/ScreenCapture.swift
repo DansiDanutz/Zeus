@@ -77,6 +77,7 @@ public struct CapturedFrame: @unchecked Sendable {
 
 public protocol ScreenCapturing: Sendable {
     func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame
+    func capture(maxDimension: Int, blackoutBundleIDs: [String], incognitoShieldEnabled: Bool) async throws -> CapturedFrame
     /// Marks the point immediately after an action changed the UI. A streaming
     /// capturer must not return a pre-action sample on the next capture.
     func invalidateCachedFrame() async
@@ -92,10 +93,20 @@ public protocol ScreenCapturing: Sendable {
         maxDimension: Int,
         blackoutBundleIDs: [String]
     ) async throws -> CapturedFrame
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool
+    ) async throws -> CapturedFrame
     func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
 }
 
 public extension ScreenCapturing {
+    func capture(maxDimension: Int, blackoutBundleIDs: [String], incognitoShieldEnabled: Bool) async throws -> CapturedFrame {
+        try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+    }
     func invalidateCachedFrame() async {}
     func clearFrameBarrier() async {}
     func currentFrameEpoch() async -> UInt64 { 0 }
@@ -110,6 +121,20 @@ public extension ScreenCapturing {
     ) async throws -> CapturedFrame {
         try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
     }
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool
+    ) async throws -> CapturedFrame {
+        try await waitForSettledFrame(
+            afterEpoch: afterEpoch,
+            maxWaitMs: maxWaitMs,
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs
+        )
+    }
 }
 
 public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable {
@@ -122,21 +147,37 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
         try await capture(
             maxDimension: maxDimension,
             blackoutBundleIDs: blackoutBundleIDs,
-            displayID: nil
+            displayID: nil,
+            incognitoShieldEnabled: true
+        )
+    }
+
+    public func capture(
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool
+    ) async throws -> CapturedFrame {
+        try await capture(
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            displayID: nil,
+            incognitoShieldEnabled: incognitoShieldEnabled
         )
     }
 
     public func capture(
         maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
-        displayID: UInt32?
+        displayID: UInt32?,
+        incognitoShieldEnabled: Bool = true
     ) async throws -> CapturedFrame {
         let target = try await ScreenCaptureTargetBuilder.prepare(
             displayID: displayID,
             maxDimension: maxDimension,
             blackoutBundleIDs: blackoutBundleIDs,
             forStream: false,
-            frameRate: 10
+            frameRate: 10,
+            incognitoShieldEnabled: incognitoShieldEnabled
         )
 
         let cgImage: CGImage
@@ -223,19 +264,22 @@ public actor LiveScreenStream: ScreenCapturing {
         public let blackoutBundleIDs: [String]
         public let frameRate: Int
         public let compressionQuality: Double
+        public let incognitoShieldEnabled: Bool
 
         public init(
             displayID: UInt32? = nil,
             maxDimension: Int = 1280,
             blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
             frameRate: Int = 20,
-            compressionQuality: Double = 0.72
+            compressionQuality: Double = 0.72,
+            incognitoShieldEnabled: Bool = true
         ) {
             self.displayID = displayID
             self.maxDimension = maxDimension
             self.blackoutBundleIDs = blackoutBundleIDs
             self.frameRate = max(1, min(60, frameRate))
             self.compressionQuality = min(max(compressionQuality, 0.05), 1.0)
+            self.incognitoShieldEnabled = incognitoShieldEnabled
         }
     }
 
@@ -443,7 +487,8 @@ public actor LiveScreenStream: ScreenCapturing {
     }
 
     public let ringCapacity: Int
-    private let fallbackCapture: @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?) async throws -> CapturedFrame
+    private let fallbackCapture: @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?, _ incognitoShieldEnabled: Bool) async throws -> CapturedFrame
+    private let privacyWindowIDsProvider: @Sendable (_ incognitoShieldEnabled: Bool) -> Set<CGWindowID>
     private let sampleQueue = DispatchQueue(label: "dev.danslab.zeus.live-stream", qos: .userInteractive)
 
     private struct UncheckedStreamBox: @unchecked Sendable {
@@ -454,6 +499,7 @@ public actor LiveScreenStream: ScreenCapturing {
     private var relay: StreamOutputRelay?
     private var lifecycleGeneration: UInt64 = 0
     private var activeConfiguration: Configuration
+    private var activePrivacyWindowIDs: Set<CGWindowID> = []
     private var cachedSampleID: UInt64?
     private var cachedMaxDimension: Int = 1280
     private var cachedFrame: CapturedFrame?
@@ -463,13 +509,15 @@ public actor LiveScreenStream: ScreenCapturing {
         fallbackDriver: ScreenCaptureKitDriver = ScreenCaptureKitDriver()
     ) {
         self.ringCapacity = max(1, ringCapacity)
-        self.fallbackCapture = { maxDimension, blackoutBundleIDs, displayID in
+        self.fallbackCapture = { maxDimension, blackoutBundleIDs, displayID, incognitoShieldEnabled in
             try await fallbackDriver.capture(
                 maxDimension: maxDimension,
                 blackoutBundleIDs: blackoutBundleIDs,
-                displayID: displayID
+                displayID: displayID,
+                incognitoShieldEnabled: incognitoShieldEnabled
             )
         }
+        self.privacyWindowIDsProvider = { ScreenCaptureUtilities.currentPrivacyExcludedWindowIDs(incognitoShieldEnabled: $0) }
         self.activeConfiguration = Configuration()
     }
 
@@ -478,6 +526,20 @@ public actor LiveScreenStream: ScreenCapturing {
         fallbackCapture: @escaping @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?) async throws -> CapturedFrame
     ) {
         self.ringCapacity = max(1, ringCapacity)
+        self.fallbackCapture = { maxDimension, blackoutBundleIDs, displayID, _ in
+            try await fallbackCapture(maxDimension, blackoutBundleIDs, displayID)
+        }
+        self.privacyWindowIDsProvider = { ScreenCaptureUtilities.currentPrivacyExcludedWindowIDs(incognitoShieldEnabled: $0) }
+        self.activeConfiguration = Configuration()
+    }
+
+    public init(
+        ringCapacity: Int,
+        privacyWindowIDsProvider: @escaping @Sendable (_ incognitoShieldEnabled: Bool) -> Set<CGWindowID>,
+        fallbackCapture: @escaping @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?, _ incognitoShieldEnabled: Bool) async throws -> CapturedFrame
+    ) {
+        self.ringCapacity = max(1, ringCapacity)
+        self.privacyWindowIDsProvider = privacyWindowIDsProvider
         self.fallbackCapture = fallbackCapture
         self.activeConfiguration = Configuration()
     }
@@ -499,7 +561,8 @@ public actor LiveScreenStream: ScreenCapturing {
         maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         frameRate: Int = 20,
-        compressionQuality: Double = 0.72
+        compressionQuality: Double = 0.72,
+        incognitoShieldEnabled: Bool = true
     ) async throws {
         await stop()
         lifecycleGeneration &+= 1
@@ -510,7 +573,8 @@ public actor LiveScreenStream: ScreenCapturing {
             maxDimension: maxDimension,
             blackoutBundleIDs: blackoutBundleIDs,
             frameRate: frameRate,
-            compressionQuality: compressionQuality
+            compressionQuality: compressionQuality,
+            incognitoShieldEnabled: incognitoShieldEnabled
         )
         activeConfiguration = config
 
@@ -519,7 +583,8 @@ public actor LiveScreenStream: ScreenCapturing {
             maxDimension: config.maxDimension,
             blackoutBundleIDs: config.blackoutBundleIDs,
             forStream: true,
-            frameRate: config.frameRate
+            frameRate: config.frameRate,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
         )
 
         guard lifecycleGeneration == startGeneration else {
@@ -555,9 +620,50 @@ public actor LiveScreenStream: ScreenCapturing {
 
         self.relay = newRelay
         self.streamBox = newStreamBox
+        self.activePrivacyWindowIDs = target.privacyWindowIDs
         self.cachedSampleID = nil
         self.cachedMaxDimension = config.maxDimension
         self.cachedFrame = nil
+    }
+
+    /// Detects newly opened/closed private or vault windows (or changes to `incognitoShieldEnabled`)
+    /// and updates the live `SCContentFilter` before any frame is returned. Returns `true` when refreshed.
+    private func refreshPrivacyFilterIfNeeded(incognitoShieldEnabled: Bool) async throws -> Bool {
+        let liveIDs = privacyWindowIDsProvider(incognitoShieldEnabled)
+        guard liveIDs != activePrivacyWindowIDs || incognitoShieldEnabled != activeConfiguration.incognitoShieldEnabled else {
+            return false
+        }
+        cachedFrame = nil
+        cachedSampleID = nil
+        relay?.clear()
+        activeConfiguration = Configuration(
+            displayID: activeConfiguration.displayID,
+            maxDimension: activeConfiguration.maxDimension,
+            blackoutBundleIDs: activeConfiguration.blackoutBundleIDs,
+            frameRate: activeConfiguration.frameRate,
+            compressionQuality: activeConfiguration.compressionQuality,
+            incognitoShieldEnabled: incognitoShieldEnabled
+        )
+        activePrivacyWindowIDs = liveIDs
+        if let activeStream = streamBox?.stream {
+            do {
+                let target = try await ScreenCaptureTargetBuilder.prepare(
+                    displayID: activeConfiguration.displayID,
+                    maxDimension: activeConfiguration.maxDimension,
+                    blackoutBundleIDs: activeConfiguration.blackoutBundleIDs,
+                    forStream: true,
+                    frameRate: activeConfiguration.frameRate,
+                    incognitoShieldEnabled: incognitoShieldEnabled
+                )
+                try await activeStream.updateContentFilter(target.filter)
+                activePrivacyWindowIDs = target.privacyWindowIDs
+            } catch {
+                // Never leave an unfiltered live stream running after a failed privacy refresh.
+                await stop()
+                throw error
+            }
+        }
+        return true
     }
 
     public func currentFrameEpoch() async -> UInt64 {
@@ -579,10 +685,14 @@ public actor LiveScreenStream: ScreenCapturing {
     }
 
     public func latestFrame() async throws -> CapturedFrame {
-        try await latestFrame(targetMaxDimension: activeConfiguration.maxDimension)
+        try await latestFrame(
+            targetMaxDimension: activeConfiguration.maxDimension,
+            incognitoShieldEnabled: activeConfiguration.incognitoShieldEnabled
+        )
     }
 
-    private func latestFrame(targetMaxDimension: Int) async throws -> CapturedFrame {
+    private func latestFrame(targetMaxDimension: Int, incognitoShieldEnabled: Bool) async throws -> CapturedFrame {
+        let refreshed = try await refreshPrivacyFilterIfNeeded(incognitoShieldEnabled: incognitoShieldEnabled)
         let resolvedDim = max(64, min(targetMaxDimension, activeConfiguration.maxDimension))
         let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
 
@@ -590,9 +700,9 @@ public actor LiveScreenStream: ScreenCapturing {
             if activeRelay.lastError() != nil {
                 await stop()
             } else {
-                // Allow a short reactive wait for the initial SCStream frame right after start().
+                // Allow a short reactive wait for the initial (or post-filter-refresh) SCStream frame.
                 if activeRelay.latestSample() == nil {
-                    await activeRelay.waitForSampleSignal(afterEpoch: 0, timeoutMs: 140)
+                    await activeRelay.waitForSampleSignal(afterEpoch: 0, timeoutMs: refreshed ? 200 : 140)
                 }
 
                 if activeRelay.lastError() != nil {
@@ -629,7 +739,8 @@ public actor LiveScreenStream: ScreenCapturing {
         return try await fallbackCapture(
             resolvedDim,
             activeConfiguration.blackoutBundleIDs,
-            activeConfiguration.displayID
+            activeConfiguration.displayID,
+            incognitoShieldEnabled
         )
     }
 
@@ -639,12 +750,34 @@ public actor LiveScreenStream: ScreenCapturing {
         maxDimension: Int,
         blackoutBundleIDs: [String]
     ) async throws -> CapturedFrame {
-        guard streamBox != nil,
+        try await waitForSettledFrame(
+            afterEpoch: afterEpoch,
+            maxWaitMs: maxWaitMs,
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: activeConfiguration.incognitoShieldEnabled
+        )
+    }
+
+    public func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool
+    ) async throws -> CapturedFrame {
+        let refreshed = try await refreshPrivacyFilterIfNeeded(incognitoShieldEnabled: incognitoShieldEnabled)
+        guard !refreshed,
+              streamBox != nil,
               let activeRelay = relay,
               activeRelay.lastError() == nil,
               maxDimension <= activeConfiguration.maxDimension,
               Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) else {
-            return try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+            return try await capture(
+                maxDimension: maxDimension,
+                blackoutBundleIDs: blackoutBundleIDs,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
         }
 
         let resolvedDim = max(64, min(maxDimension, activeConfiguration.maxDimension))
@@ -728,6 +861,7 @@ public actor LiveScreenStream: ScreenCapturing {
         let activeRelay = relay
         streamBox = nil
         relay = nil
+        activePrivacyWindowIDs = []
         cachedSampleID = nil
         cachedFrame = nil
 
@@ -746,16 +880,33 @@ public actor LiveScreenStream: ScreenCapturing {
         maxDimension: Int = 1280,
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs
     ) async throws -> CapturedFrame {
+        try await capture(
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: activeConfiguration.incognitoShieldEnabled
+        )
+    }
+
+    public func capture(
+        maxDimension: Int = 1280,
+        blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool
+    ) async throws -> CapturedFrame {
+        let _ = try await refreshPrivacyFilterIfNeeded(incognitoShieldEnabled: incognitoShieldEnabled)
         if streamBox != nil,
            maxDimension <= activeConfiguration.maxDimension,
            Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) {
-            return try await latestFrame(targetMaxDimension: maxDimension)
+            return try await latestFrame(
+                targetMaxDimension: maxDimension,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
         }
 
         return try await fallbackCapture(
             maxDimension,
             blackoutBundleIDs,
-            activeConfiguration.displayID
+            activeConfiguration.displayID,
+            incognitoShieldEnabled
         )
     }
 }
@@ -766,6 +917,7 @@ private enum ScreenCaptureTargetBuilder {
         let configuration: SCStreamConfiguration
         let baseGeometry: DisplayGeometry
         let excludedBlackoutAppCount: Int
+        let privacyWindowIDs: Set<CGWindowID>
     }
 
     static func prepare(
@@ -773,7 +925,8 @@ private enum ScreenCaptureTargetBuilder {
         maxDimension: Int,
         blackoutBundleIDs: [String],
         forStream: Bool,
-        frameRate: Int
+        frameRate: Int,
+        incognitoShieldEnabled: Bool = true
     ) async throws -> PreparedTarget {
         guard CGPreflightScreenCaptureAccess() else {
             throw ScreenCaptureError.permissionDenied
@@ -813,12 +966,40 @@ private enum ScreenCaptureTargetBuilder {
             }
             return excludedBundleSet.contains(app.bundleIdentifier.lowercased())
         }
+        let excludedAppPIDs = Set(excludedApps.map(\.processID))
+        let privateOrVaultWindows = content.windows.filter { win in
+            let title = win.title ?? ""
+            let ownerBundle = win.owningApplication?.bundleIdentifier ?? ""
+            let ownerName = win.owningApplication?.applicationName ?? ""
+            return ScreenCaptureUtilities.matchesPrivacyExclusion(
+                windowTitle: title,
+                appName: ownerName,
+                bundleID: ownerBundle,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
+        }
+        let privacyWindowIDs = Set(privateOrVaultWindows.map(\.windowID))
 
-        let filter = SCContentFilter(
-            display: scDisplay,
-            excludingApplications: excludedApps,
-            exceptingWindows: []
-        )
+        let filter: SCContentFilter
+        if privateOrVaultWindows.isEmpty {
+            filter = SCContentFilter(
+                display: scDisplay,
+                excludingApplications: excludedApps,
+                exceptingWindows: []
+            )
+        } else {
+            var excludedWindowMap: [CGWindowID: SCWindow] = [:]
+            for win in content.windows where win.owningApplication.map({ excludedAppPIDs.contains($0.processID) }) == true {
+                excludedWindowMap[win.windowID] = win
+            }
+            for win in privateOrVaultWindows {
+                excludedWindowMap[win.windowID] = win
+            }
+            filter = SCContentFilter(
+                display: scDisplay,
+                excludingWindows: Array(excludedWindowMap.values)
+            )
+        }
 
         let bounds = CGDisplayBounds(scDisplay.displayID)
         let mode = CGDisplayCopyDisplayMode(scDisplay.displayID)
@@ -858,7 +1039,8 @@ private enum ScreenCaptureTargetBuilder {
             filter: filter,
             configuration: streamConfig,
             baseGeometry: baseGeometry,
-            excludedBlackoutAppCount: privacyExcludedCount
+            excludedBlackoutAppCount: privacyExcludedCount,
+            privacyWindowIDs: privacyWindowIDs
         )
     }
 
@@ -1072,5 +1254,62 @@ public enum ScreenCaptureUtilities {
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
         }
         return pixels
+    }
+
+    /// Vault windows are always excluded; private/incognito browser windows are excluded
+    /// only when `incognitoShieldEnabled` is true.
+    public static func matchesPrivacyExclusion(
+        windowTitle: String,
+        appName: String,
+        bundleID: String,
+        incognitoShieldEnabled: Bool
+    ) -> Bool {
+        if SafetyGate.isVaultWindow(windowTitle: windowTitle, appName: appName, bundleID: bundleID) {
+            return true
+        }
+        if incognitoShieldEnabled,
+           SafetyGate.isPrivateBrowserWindow(windowTitle: windowTitle, bundleID: bundleID) {
+            return true
+        }
+        return false
+    }
+
+    /// Lightweight on-screen window scan used by `LiveScreenStream` to detect newly opened
+    /// or retitled private/vault windows during an active capture session.
+    public static func currentPrivacyExcludedWindowIDs(incognitoShieldEnabled: Bool) -> Set<CGWindowID> {
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+        var bundleCache: [pid_t: String] = [:]
+        var excluded: Set<CGWindowID> = []
+        for info in windowList {
+            guard let rawID = info[kCGWindowNumber as String] as? NSNumber else { continue }
+            let windowID = CGWindowID(rawID.uint32Value)
+            let title = (info[kCGWindowName as String] as? String) ?? ""
+            let appName = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            let ownerPID = (info[kCGWindowOwnerPID as String] as? pid_t) ?? 0
+            let bundleID: String
+            if let cached = bundleCache[ownerPID] {
+                bundleID = cached
+            } else {
+                let resolved = ownerPID > 0
+                    ? (NSRunningApplication(processIdentifier: ownerPID)?.bundleIdentifier ?? "")
+                    : ""
+                bundleCache[ownerPID] = resolved
+                bundleID = resolved
+            }
+            if matchesPrivacyExclusion(
+                windowTitle: title,
+                appName: appName,
+                bundleID: bundleID,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            ) {
+                excluded.insert(windowID)
+            }
+        }
+        return excluded
     }
 }

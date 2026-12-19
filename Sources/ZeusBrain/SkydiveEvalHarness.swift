@@ -10,6 +10,7 @@ public struct EvalOptions: Sendable, Equatable {
     public var live: Bool
     public var audioHardware: Bool
     public var localGrounder: Bool
+    public var speakerToMic: Bool
     public var provider: ProviderKind?
     public var model: String?
     public var json: Bool
@@ -18,6 +19,7 @@ public struct EvalOptions: Sendable, Equatable {
         live: Bool = false,
         audioHardware: Bool = false,
         localGrounder: Bool = false,
+        speakerToMic: Bool = false,
         provider: ProviderKind? = nil,
         model: String? = nil,
         json: Bool = false
@@ -25,6 +27,7 @@ public struct EvalOptions: Sendable, Equatable {
         self.live = live
         self.audioHardware = audioHardware
         self.localGrounder = localGrounder
+        self.speakerToMic = speakerToMic
         self.provider = provider
         self.model = model
         self.json = json
@@ -42,6 +45,8 @@ public struct EvalOptions: Sendable, Equatable {
                 options.audioHardware = true
             case "--local-grounder":
                 options.localGrounder = true
+            case "--speaker-to-mic":
+                options.speakerToMic = true
             case "--json":
                 options.json = true
             case "--provider":
@@ -190,13 +195,17 @@ public enum SkydiveEvalHarness {
             cases.append(await runOpenAIResponsesLiveEval(config: config))
         }
 
+        if options.speakerToMic {
+            cases.append(await runSpeakerToMicAcousticEval(tempDir: tempDir))
+        }
+
         if options.live {
             cases.append(await runLiveChartPeakTroughEval(config: config, tempDir: tempDir))
         }
 
         let allPassed = cases.allSatisfy(\.passed)
         let report = EvalReport(
-            live: options.live || options.audioHardware || options.localGrounder,
+            live: options.live || options.audioHardware || options.localGrounder || options.speakerToMic,
             provider: config.provider.rawValue,
             model: config.model,
             passed: allPassed,
@@ -1226,6 +1235,123 @@ public enum SkydiveEvalHarness {
             }
             return wavURL
         }.value
+    }
+
+    // MARK: - Autonomous Speaker-to-Mic Acoustic Eval (Hover Playbook)
+
+    /// Extracts the final corrected reminder phrase from a mid-sentence voice correction
+    /// such as "Upload the video tomorrow. Actually wait, change that to Friday at noon."
+    public static func extractCorrectedReminder(from transcript: String) -> String? {
+        let cleaned = transcript
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+        let correctionMarkers = [
+            "actually wait, change that to ",
+            "actually wait change that to ",
+            "actually, change that to ",
+            "actually change that to ",
+            "change that to ",
+            "instead make it ",
+            "actually make it ",
+        ]
+        for marker in correctionMarkers {
+            if let range = lower.range(of: marker, options: .backwards) {
+                let tail = cleaned[range.upperBound...]
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;!?\"'")))
+                if !tail.isEmpty {
+                    return tail
+                }
+            }
+        }
+        return cleaned.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;!?\"'")))
+    }
+
+    private static func runSpeakerToMicAcousticEval(tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let phrase = "Save a reminder to memory. Upload the video tomorrow. Actually wait, change that to Friday at noon."
+        let recorder = AudioRecorder()
+        let peakBox = NSLock()
+        final class PeakTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Float = 0
+            func record(_ rms: Float) { lock.withLock { if rms > value { value = rms } } }
+            func get() -> Float { lock.withLock { value } }
+        }
+        _ = peakBox
+        let peak = PeakTracker()
+        let wavURL: URL
+        do {
+            wavURL = try await recorder.startRecording { rms in
+                peak.record(rms)
+            }
+        } catch {
+            return EvalCaseResult(
+                name: "speaker_to_mic_acoustic",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "mic capture failed: \(error.localizedDescription)"
+            )
+        }
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        await Task.detached {
+            let sayProc = Process()
+            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            sayProc.arguments = [phrase]
+            sayProc.standardOutput = FileHandle.nullDevice
+            sayProc.standardError = FileHandle.nullDevice
+            try? sayProc.run()
+            sayProc.waitUntilExit()
+        }.value
+        try? await Task.sleep(for: .milliseconds(350))
+        _ = recorder.stopRecording()
+
+        let peakRMS = peak.get()
+        if peakRMS < 0.005 {
+            return EvalCaseResult(
+                name: "speaker_to_mic_acoustic",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "mic heard silence (peak_rms=\(String(format: "%.4f", peakRMS)); check speaker volume)",
+                metrics: ["peak_rms": Double(peakRMS)]
+            )
+        }
+
+        await VoiceTranscriber.warmupServer()
+        defer { VoiceTranscriber.shutdownServerSync() }
+        let heard: String
+        do {
+            heard = try await VoiceTranscriber.transcribe(audioFileURL: wavURL)
+        } catch {
+            return EvalCaseResult(
+                name: "speaker_to_mic_acoustic",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "whisper failed: \(error.localizedDescription)"
+            )
+        }
+
+        guard let corrected = extractCorrectedReminder(from: heard) else {
+            return EvalCaseResult(
+                name: "speaker_to_mic_acoustic",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "empty corrected reminder from heard=\"\(heard)\""
+            )
+        }
+        let notesStore = NotesStore(rootURL: tempDir.appendingPathComponent("speaker-mic-notes", isDirectory: true))
+        _ = try? notesStore.write("reminder.md", content: corrected)
+        let persisted = notesStore.read("reminder.md")?.lowercased() ?? ""
+        let passed = persisted.contains("friday") && persisted.contains("noon") && !persisted.contains("tomorrow")
+        return EvalCaseResult(
+            name: "speaker_to_mic_acoustic",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "peak_rms=\(String(format: "%.4f", peakRMS)) saved=\"\(corrected)\" heard=\"\(heard)\"",
+            metrics: ["peak_rms": Double(peakRMS)]
+        )
     }
 
     // MARK: - Live Chart Grounding Eval

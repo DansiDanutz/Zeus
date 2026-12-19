@@ -131,6 +131,11 @@ public final class KeychainStore: @unchecked Sendable {
            !envVal.isEmpty {
             return ResolvedCredential(apiKey: envVal, source: "env:\(envName)")
         }
+        if provider == .gemini,
+           let googleVal = environment["GOOGLE_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !googleVal.isEmpty {
+            return ResolvedCredential(apiKey: googleVal, source: "env:GOOGLE_API_KEY")
+        }
         if provider == .freellmapi, let localKey = Self.loadOpenCodeFreeLLMKey() {
             return ResolvedCredential(apiKey: localKey, source: "opencode-config")
         }
@@ -232,5 +237,12 @@ public final class KeychainStore: @unchecked Sendable {
             return ResolvedCredential(apiKey: keychainVal, source: "keychain")
         }
         return ResolvedCredential(apiKey: nil, source: "missing")
+    }
+
+    public func resolveGoogleDecisionKey(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowKeychain: Bool = true
+    ) -> ResolvedCredential {
+        resolveCredential(for: .gemini, environment: environment, allowKeychain: allowKeychain)
     }
 }

@@ -106,6 +106,34 @@ public struct LearnedLesson: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var goalPattern: String
+    public var appName: String
+    public var steps: [String]
+    public var successCount: Int
+    public var successRate: Double
+
+    public init(
+        id: String,
+        name: String,
+        goalPattern: String,
+        appName: String,
+        steps: [String],
+        successCount: Int,
+        successRate: Double
+    ) {
+        self.id = id
+        self.name = name
+        self.goalPattern = goalPattern
+        self.appName = appName
+        self.steps = steps
+        self.successCount = successCount
+        self.successRate = successRate
+    }
+}
+
 public struct SelfLearningMemory: Codable, Sendable, Equatable {
     public var version: Int
     public var totalSessionsLearned: Int
@@ -455,6 +483,46 @@ public final class SelfLearningStore: @unchecked Sendable {
             memory.updatedAtISO8601 = nowISO
             prune(&memory)
             try? saveUnlocked(memory)
+        }
+    }
+
+    public func pendingWorkflowSuggestions(
+        existingWorkflows: [SavedWorkflow],
+        minimumSuccesses: Int = 2
+    ) -> [WorkflowSuggestion] {
+        let existingKeys = Set(
+            existingWorkflows.flatMap { wf -> [String] in
+                [
+                    wf.prompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    wf.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                ]
+            }.filter { !$0.isEmpty }
+        )
+        return lock.withLock {
+            let memory = loadUnlocked()
+            return memory.playbooks
+                .filter { pb in
+                    pb.successCount >= minimumSuccesses
+                        && pb.failureCount == 0
+                        && !pb.steps.isEmpty
+                        && !existingKeys.contains(pb.goalPattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                }
+                .sorted { lhs, rhs in
+                    if lhs.successCount != rhs.successCount { return lhs.successCount > rhs.successCount }
+                    return lhs.lastUsedISO8601 > rhs.lastUsedISO8601
+                }
+                .map { pb in
+                    let trimmedName = String(pb.goalPattern.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                    return WorkflowSuggestion(
+                        id: pb.id,
+                        name: trimmedName.isEmpty ? pb.appName : trimmedName,
+                        goalPattern: pb.goalPattern,
+                        appName: pb.appName,
+                        steps: pb.steps,
+                        successCount: pb.successCount,
+                        successRate: pb.successRate
+                    )
+                }
         }
     }
 

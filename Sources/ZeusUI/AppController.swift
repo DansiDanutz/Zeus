@@ -395,7 +395,8 @@ public final class AppController: ObservableObject {
                 try? await stream.start(
                     maxDimension: 1280,
                     blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
-                    frameRate: 20
+                    frameRate: 20,
+                    incognitoShieldEnabled: runConfig.incognitoShieldEnabled
                 )
             }
             guard !Task.isCancelled else { return }
@@ -562,7 +563,8 @@ public final class AppController: ObservableObject {
                     maxDimension: max(1280, remote.remoteScale),
                     blackoutBundleIDs: blackout,
                     frameRate: max(12, remote.fps),
-                    compressionQuality: 0.7
+                    compressionQuality: 0.7,
+                    incognitoShieldEnabled: self.config.incognitoShieldEnabled
                 )
                 let session = RemoteDesktopSession(
                     configuration: remote,
@@ -1105,7 +1107,8 @@ public final class AppController: ObservableObject {
                 try? await self.liveScreenStream.start(
                     maxDimension: 1280,
                     blackoutBundleIDs: runConfig.privacyBlackoutBundleIDs,
-                    frameRate: 20
+                    frameRate: 20,
+                    incognitoShieldEnabled: runConfig.incognitoShieldEnabled
                 )
             }
             let consumer = Task {
@@ -1204,6 +1207,16 @@ public final class AppController: ObservableObject {
                 }
             }
             return
+        }
+
+        if config.voiceEngine == .fishLive3Agent {
+            let cred = keychainStore.resolveFishAudioAPIKey()
+            if cred.isPresent, let apiKey = cred.apiKey {
+                startFishLive3AgentVoice(apiKey: apiKey)
+                return
+            } else {
+                appendLog("Fish Audio API key missing — falling back to local Live VAD.")
+            }
         }
 
         if config.voiceEngine == .fishRealtimeCloud && config.voiceSpeakBackEnabled {
@@ -1399,7 +1412,63 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func startFishRealtimeVoice(apiKey: String) {
+    private func startFishLive3AgentVoice(apiKey: String) {
+        let agentClient = FishAgentClient()
+        let savedAgentID = config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speakBack = config.voiceSpeakBackEnabled
+        let systemPrompt = "You are Zeus, a fast macOS desktop assistant. Listen silently, call client tools for actions, and never invent tool outcomes."
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let resolvedAgentID: String
+                if !savedAgentID.isEmpty,
+                   let check = try? await agentClient.verifyAgent(apiKey: apiKey, agentID: savedAgentID),
+                   check.isValid() {
+                    resolvedAgentID = savedAgentID
+                } else {
+                    resolvedAgentID = try await agentClient.setupPrivateAgent(
+                        apiKey: apiKey,
+                        voiceID: voiceID.isEmpty ? "clara" : voiceID,
+                        systemPrompt: systemPrompt
+                    )
+                    await MainActor.run {
+                        self.config.fishAgentID = resolvedAgentID
+                        self.saveConfig()
+                    }
+                }
+                let session = try await agentClient.createSession(
+                    apiKey: apiKey,
+                    agentID: resolvedAgentID,
+                    voiceID: voiceID,
+                    systemPrompt: systemPrompt
+                )
+                let host = URL(string: session.livekitURL)?.host ?? "pinned-host"
+                await MainActor.run {
+                    guard self.isLiveVoiceMode else { return }
+                    self.appendLog("Fish Live 3 agent session ready (\(resolvedAgentID) · \(host)).")
+                    self.startFishRealtimeVoice(
+                        apiKey: apiKey,
+                        createResponse: speakBack,
+                        voiceIDOverride: session.voiceID
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.isLiveVoiceMode else { return }
+                    self.appendLog("Fish Live 3 unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
+                    self.startLocalContinuousVAD()
+                }
+            }
+        }
+    }
+
+    private func startFishRealtimeVoice(
+        apiKey: String,
+        createResponse: Bool = true,
+        voiceIDOverride: String? = nil
+    ) {
         let client = FishRealtimeClient()
         let recorder = self.audioRecorder
         client.onUserTranscript = { [weak self] transcript in
@@ -1433,7 +1502,7 @@ public final class AppController: ObservableObject {
         }
         fishRealtimeClient = client
 
-        let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voiceID = (voiceIDOverride ?? config.fishAudioVoiceID).trimmingCharacters(in: .whitespacesAndNewlines)
         let instructions = "You are Zeus, a concise macOS desktop assistant. Acknowledge commands briefly and clearly."
 
         Task { [weak self] in
@@ -1442,7 +1511,8 @@ public final class AppController: ObservableObject {
                 try await client.connect(
                     apiKey: apiKey,
                     instructions: instructions,
-                    voiceReferenceID: voiceID.isEmpty ? nil : voiceID
+                    voiceReferenceID: voiceID.isEmpty ? nil : voiceID,
+                    createResponse: createResponse
                 )
             } catch {
                 await MainActor.run {
@@ -1804,7 +1874,8 @@ public final class AppController: ObservableObject {
         }
         guard config.voiceSpeakBackEnabled else { return }
 
-        if let realtime = fishRealtimeClient, config.voiceEngine == .fishRealtimeCloud {
+        if let realtime = fishRealtimeClient,
+           config.voiceEngine == .fishRealtimeCloud || config.voiceEngine == .fishLive3Agent {
             Task {
                 await realtime.sendAssistantPrompt(trimmed)
             }

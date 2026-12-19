@@ -163,7 +163,7 @@ public final class VoiceSpeaker {
         case .fishS2Local: route = .fishS2Local
         case .kokoroLocal: route = .kokoroLocal
         case .chatterboxLocal: route = .chatterboxLocal
-        case .fishStudioCloud, .fishRealtimeCloud:
+        case .fishStudioCloud, .fishRealtimeCloud, .fishLive3Agent:
             guard !request.fishAPIKey.isEmpty else {
                 return (label, 0, FishAudioTTSError.missingAPIKey.localizedDescription)
             }
@@ -207,7 +207,7 @@ public final class VoiceSpeaker {
             if readiness.kokoro { warm(instantBackend, Self.kokoroModelID) }
         case .chatterboxLocal:
             if readiness.chatterbox { warm(mlxBackend, Self.chatterboxModelID) }
-        case .fishRealtimeCloud, .fishStudioCloud, .systemApple:
+        case .fishRealtimeCloud, .fishLive3Agent, .fishStudioCloud, .systemApple:
             break
         }
     }
@@ -445,7 +445,7 @@ public final class VoiceSpeaker {
             preferred = [.kokoroLocal]
         case .chatterboxLocal:
             preferred = [.chatterboxLocal, .kokoroLocal]
-        case .fishStudioCloud, .fishRealtimeCloud:
+        case .fishStudioCloud, .fishRealtimeCloud, .fishLive3Agent:
             preferred = [.fishCloud, .kokoroLocal]
         }
         return VoicePlan(routes: preferred.filter { isReady($0, readiness) }, warmsFishS2: warmsFishS2)

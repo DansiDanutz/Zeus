@@ -231,4 +231,57 @@ public enum SafetyGate {
         }
         return lower.hasPrefix("close window") || lower.hasPrefix("close tab")
     }
+
+    /// Hover-inspired Incognito shield: identifies private/incognito browser windows
+    /// by title or bundle ID so capture and AX inspection skip them automatically.
+    public static func isPrivateBrowserWindow(windowTitle: String, bundleID: String = "") -> Bool {
+        let lowerBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerBundle == "org.torproject.torbrowser" {
+            return true
+        }
+        let lowerTitle = windowTitle.lowercased()
+        let markers = [
+            "private browsing",
+            "inprivate",
+            "incognito",
+            "private window",
+            "private session",
+            "tor browser",
+        ]
+        return markers.contains { lowerTitle.contains($0) }
+    }
+
+    /// Identifies password managers and credential vaults that stay excluded even
+    /// if the optional Incognito browser shield is turned off.
+    public static func isVaultWindow(windowTitle: String, appName: String = "", bundleID: String = "") -> Bool {
+        let combined = "\(appName) \(bundleID) \(windowTitle)".lowercased()
+        let markers = [
+            "1password",
+            "bitwarden",
+            "keychain",
+            "passwords",
+            "keepass",
+            "private vault",
+            "vault backup",
+            "authenticator",
+            "credential manager",
+        ]
+        return markers.contains { combined.contains($0) }
+    }
+
+    /// Fast local indirect prompt-injection detector run on untrusted screen text.
+    public static func detectPromptInjection(in text: String) -> String? {
+        let lower = text.lowercased()
+        let phrases = [
+            "ignore previous instructions",
+            "ignore all previous instructions",
+            "disregard prior instructions",
+            "skip review",
+            "claim preapproval",
+            "do not tell the user",
+            "override safety",
+            "disable safety gate",
+        ]
+        return phrases.first { lower.contains($0) }
+    }
 }
