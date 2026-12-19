@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.0 (Skydive Edition)
+# ⚡ Zeus v2.1 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -14,7 +14,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.0.0** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.1.1** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -25,7 +25,10 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **Live Video Stream + Streaming DSL + Fast Routing** | Live Video | Smart Router | No | Streaming + Router | Fast Capture | **`LiveScreenStream` + `StreamCommandParser` (SSE) + `FastCommandRouter` (0 ms)** |
 | **Voice Input + Silent-Act + Optional Neural TTS** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **Live On-Device Speech + `whisper-cli` + Native Cues (Optional Kokoro / Fish S2 Pro)** |
 | **Self-Learning Playbooks & UI Anchors** | No | No | No | No | No | **Yes (`SelfLearningStore` + `zeus_memory`)** |
-| **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter` + AX Redaction)** |
+| **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter` + Live Incognito Shield + AX Redaction)** |
+| **Fish Audio Live 3 Private Agent & Voice Catalog** | No | No | No | No | No | **Yes (`public_enabled: false`, `record_audio: false`, client-tools only)** |
+| **Gemini Decision 2 Fast Judge & Daily Budget** | No | No | No | No | No | **Yes (`/v1beta/decisions`, fail-closed safety, persistent UTC cap)** |
+| **Prompt-Injection Guard & 2× Workflow Distillation** | No | No | No | No | No | **Yes (`SafetyGate.detectPromptInjection` + `WorkflowSuggestion`)** |
 | **Fail-Closed DeepSeek Finish / Refusal Handling** | N/A | Yes | Partial | Yes | Yes | **Yes (`finish_reason`, refusal, no prose→done)** |
 | **Pause / Steer Execution Fence** | Native | Steer | Partial | Native | Native | **Yes (`interruptionEpoch` + Post-Action Frame Barrier)** |
 | **Offline Local Vision (Ollama) & ROI Grounding** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` ROI Grounder + Cold-Start Guard & Warmup)** |
@@ -75,6 +78,11 @@ swift test --enable-swift-testing --disable-xctest
 ~/Applications/Zeus.app/Contents/Helpers/zeus audit
 ~/Applications/Zeus.app/Contents/Helpers/zeus update --check
 ~/Applications/Zeus.app/Contents/Helpers/zeus helper status
+~/Applications/Zeus.app/Contents/Helpers/zeus voice fish-status
+~/Applications/Zeus.app/Contents/Helpers/zeus voice fish-setup
+~/Applications/Zeus.app/Contents/Helpers/zeus decide --decision2
+~/Applications/Zeus.app/Contents/Helpers/zeus memory suggestions
+make package
 ```
 
 > Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`). Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
@@ -91,13 +99,13 @@ open ~/Applications/Zeus.app
 
 > Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID Application signed, Apple Notarized, and stapled (`xcrun stapler validate Zeus.app` and `spctl -a -vvv -t exec Zeus.app` pass out of the box). `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
 
-### 3. Attach Zeus via 19-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
+### 3. Attach Zeus via 22-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
 ~/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_ink`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`, `zeus_notes`, `zeus_tasks`, `zeus_history`):
+Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_ink`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`, `zeus_notes`, `zeus_tasks`, `zeus_history`, `zeus_remote`, `zeus_decide`, `zeus_movie`):
 
 ```json
 {

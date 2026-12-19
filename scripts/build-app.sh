@@ -136,7 +136,7 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -171,7 +171,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -358,6 +358,9 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   if [[ "$NOTARIZE" -eq 1 ]]; then
     xcrun stapler validate "$INSTALL_APP"
     spctl -a -vvv -t exec "$INSTALL_APP"
+  fi
+  if launchctl print "gui/$(id -u)/com.danslab.zeus.agent" >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$(id -u)/com.danslab.zeus.agent" >/dev/null 2>&1 || true
   fi
   echo "Installed verified bundle at $INSTALL_APP"
 else

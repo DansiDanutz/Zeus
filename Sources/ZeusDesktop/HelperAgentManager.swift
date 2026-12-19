@@ -47,13 +47,21 @@ public struct HelperAgentStatus: Sendable, Equatable {
         registeredVoiceHotkey != nil || registeredCommandHotkey != nil
     }
 
+    public var isVersionStale: Bool {
+        reachable && HelperAgentManager.shouldUpgradeHelper(runningVersion: helperVersion)
+    }
+
     public var summaryText: String {
         if reachable {
             let voice = registeredVoiceHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
             let command = registeredCommandHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
-            var text = "Helper XPC active · Voice \(voice) · Command \(command)"
+            let versionLabel = helperVersion.flatMap { $0.isEmpty ? nil : $0 } ?? zeusVersion
+            var text = "Helper XPC v\(versionLabel) active · Voice \(voice) · Command \(command)"
             if !borrowedShortcuts.isEmpty {
                 text += " · Borrowed \(borrowedShortcuts.count)"
+            }
+            if isVersionStale {
+                text += " (upgrade to v\(zeusVersion) available)"
             }
             return text
         }
@@ -156,6 +164,82 @@ public enum HelperAgentManager {
         )
     }
 
+    public static func shouldUpgradeHelper(
+        runningVersion: String?,
+        expectedVersion: String = zeusVersion
+    ) -> Bool {
+        guard let v = runningVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !v.isEmpty else {
+            return false
+        }
+        return v != expectedVersion
+    }
+
+    @discardableResult
+    private static func relaunchEmbeddedAgent() -> String? {
+        guard embeddedPlistURL() != nil else { return nil }
+        let svc = service()
+        if svc.status == .enabled || svc.status == .requiresApproval {
+            try? svc.unregister()
+        }
+        var registrationError: String?
+        do {
+            try svc.register()
+        } catch {
+            registrationError = error.localizedDescription
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["kickstart", "-k", "gui/\(geteuid())/\(ZeusHelperConstants.machServiceName)"]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            let deadline = Date().addingTimeInterval(2.0)
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if process.isRunning {
+                process.terminate()
+            }
+        } catch {
+            // Best-effort kickstart; SMAppService registration above handles cold launches.
+        }
+        return registrationError
+    }
+
+    public static func resolvePostRestartStatus(
+        latestResponse: HelperResponse?,
+        serviceState: HelperServiceState,
+        registrationError: String? = nil
+    ) -> HelperAgentStatus {
+        if let latestResponse {
+            return makeStatus(response: latestResponse, state: serviceState, reachable: true)
+        }
+        return HelperAgentStatus(
+            serviceState: serviceState,
+            reachable: false,
+            lastError: registrationError ?? unreachableMessage(serviceState),
+            updatedAt: Date()
+        )
+    }
+
+    /// Forces an embedded helper relaunch and re-syncs shortcuts.
+    public static func restartHelper(
+        voiceHotkey: String,
+        commandHotkey: String,
+        borrowSystemConflicts: Bool
+    ) -> HelperAgentStatus {
+        if embeddedPlistURL() != nil {
+            _ = relaunchEmbeddedAgent()
+        }
+        return syncShortcuts(
+            voiceHotkey: voiceHotkey,
+            commandHotkey: commandHotkey,
+            borrowSystemConflicts: borrowSystemConflicts
+        )
+    }
+
     /// Ensures the helper is registered, syncs the configured shortcuts, and
     /// optionally borrows conflicting Spotlight/input-source shortcuts.
     public static func syncShortcuts(
@@ -171,6 +255,25 @@ public enum HelperAgentManager {
         )
 
         if let response = client.sync(request, timeout: 1.0) {
+            if shouldUpgradeHelper(runningVersion: response.helperVersion), embeddedPlistURL() != nil {
+                let registrationError = relaunchEmbeddedAgent()
+                var latestResponse: HelperResponse? = nil
+                let upgradeDeadline = Date().addingTimeInterval(2.5)
+                repeat {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    if let refreshed = client.sync(request, timeout: 0.8) {
+                        latestResponse = refreshed
+                        if !shouldUpgradeHelper(runningVersion: refreshed.helperVersion) {
+                            return makeStatus(response: refreshed, state: serviceState(), reachable: true)
+                        }
+                    }
+                } while Date() < upgradeDeadline
+                return resolvePostRestartStatus(
+                    latestResponse: latestResponse,
+                    serviceState: serviceState(),
+                    registrationError: registrationError
+                )
+            }
             return makeStatus(response: response, state: serviceState(), reachable: true)
         }
 

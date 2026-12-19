@@ -112,6 +112,13 @@ public final class AppController: ObservableObject {
     @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
     @Published public var remoteDesktopError: String?
     @Published public var movieExportMessage: String?
+    @Published public var decision2SpentTodayUSD: Double = 0.0
+    @Published public var decision2KeyPresent: Bool = false
+    @Published public var fishVoiceLibrary: FishVoiceLibrary? = nil
+    @Published public var isLoadingFishVoices: Bool = false
+    @Published public var isSettingUpFishAgent: Bool = false
+    @Published public var fishAgentStatusMessage: String? = nil
+    @Published public var pendingWorkflowSuggestions: [WorkflowSuggestion] = []
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -509,8 +516,71 @@ public final class AppController: ObservableObject {
         )
         readiness = report
         try? ReadinessStore.write(report)
+        await refreshDecision2Status()
+        refreshWorkflowSuggestions()
         if ollama.reachable {
             prewarmLocalGrounderIfEnabled()
+        }
+    }
+
+    public func refreshDecision2Status() async {
+        decision2SpentTodayUSD = await Decision2DailyBudget.shared.currentSpentUSD()
+        decision2KeyPresent = keychainStore.resolveCredential(for: .gemini).isPresent
+    }
+
+    public func refreshWorkflowSuggestions() {
+        pendingWorkflowSuggestions = learningStore.pendingWorkflowSuggestions(
+            existingWorkflows: config.workflows
+        )
+    }
+
+    public func promoteWorkflowSuggestion(_ suggestion: WorkflowSuggestion) {
+        addWorkflow(
+            name: suggestion.name,
+            prompt: suggestion.goalPattern,
+            mode: config.interactionMode,
+            reviewMode: nil
+        )
+        appendLog("Promoted repeated playbook to Saved Workflow: \(suggestion.name)")
+    }
+
+    public func setupFishLive3Agent() async {
+        guard let apiKey = keychainStore.resolveFishAudioAPIKey().apiKey, !apiKey.isEmpty else {
+            fishAgentStatusMessage = "Error: Save a Fish Audio API key first."
+            return
+        }
+        isSettingUpFishAgent = true
+        defer { isSettingUpFishAgent = false }
+        let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemPrompt = "You are Zeus, a fast macOS desktop assistant. Listen silently, call client tools for actions, and never invent tool outcomes."
+        do {
+            let agentID = try await FishAgentClient().setupPrivateAgent(
+                apiKey: apiKey,
+                voiceID: voiceID.isEmpty ? "clara" : voiceID,
+                systemPrompt: systemPrompt
+            )
+            config.fishAgentID = agentID
+            saveConfig()
+            fishAgentStatusMessage = "Private Live 3 agent ready (\(agentID))."
+            appendLog("Fish Live 3 private agent configured: \(agentID)")
+        } catch {
+            fishAgentStatusMessage = "Error: \(error.localizedDescription)"
+        }
+    }
+
+    public func refreshFishVoiceLibrary() async {
+        guard let apiKey = keychainStore.resolveFishAudioAPIKey().apiKey, !apiKey.isEmpty else {
+            fishAgentStatusMessage = "Error: Save a Fish Audio API key first."
+            return
+        }
+        isLoadingFishVoices = true
+        defer { isLoadingFishVoices = false }
+        do {
+            let lib = try await FishAgentClient().fetchVoiceLibrary(apiKey: apiKey)
+            fishVoiceLibrary = lib
+            fishAgentStatusMessage = "Loaded \(lib.mine.count) cloned + \(lib.stock.count) official Fish voices."
+        } catch {
+            fishAgentStatusMessage = "Error: \(error.localizedDescription)"
         }
     }
 
@@ -691,6 +761,24 @@ public final class AppController: ObservableObject {
         Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 HelperAgentManager.status()
+            }.value
+            guard let self else { return }
+            self.helperAgentStatus = status
+            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+        }
+    }
+
+    public func restartHelperAgent() {
+        let voice = config.voiceHotkey
+        let command = config.commandHotkey
+        let borrow = config.borrowSystemShortcuts
+        Task { [weak self] in
+            let status = await Task.detached(priority: .utility) {
+                HelperAgentManager.restartHelper(
+                    voiceHotkey: voice,
+                    commandHotkey: command,
+                    borrowSystemConflicts: borrow
+                )
             }.value
             guard let self else { return }
             self.helperAgentStatus = status
@@ -978,6 +1066,7 @@ public final class AppController: ObservableObject {
             )
         )
         saveConfig()
+        refreshWorkflowSuggestions()
     }
 
     public func updateWorkflow(
@@ -998,16 +1087,19 @@ public final class AppController: ObservableObject {
         config.workflows[index].mode = mode
         config.workflows[index].reviewMode = reviewMode
         saveConfig()
+        refreshWorkflowSuggestions()
     }
 
     public func deleteWorkflow(id: String) {
         config.workflows.removeAll { $0.id == id }
         saveConfig()
+        refreshWorkflowSuggestions()
     }
 
     public func restoreDefaultWorkflows() {
         config.workflows = SavedWorkflow.defaults
         saveConfig()
+        refreshWorkflowSuggestions()
     }
 
     public func restoreDefaultPrivacyBlackoutBundleIDs() {
@@ -2350,9 +2442,8 @@ public final class AppController: ObservableObject {
         }
     }
 
-    public func smokeSummaryJSON() async -> String {
-        await refreshReadiness()
-        let obj: [String: Any] = [
+    public func smokeSummarySnapshot() -> [String: Any] {
+        [
             "ok": true,
             "version": zeusVersion,
             "provider": config.provider.rawValue,
@@ -2385,7 +2476,21 @@ public final class AppController: ObservableObject {
             "enableLocalROIGrounder": config.enableLocalROIGrounder,
             "enableVisualActionVerifier": config.enableVisualActionVerifier,
             "autoCheckUpdates": config.autoCheckUpdates,
+            "incognitoShieldEnabled": config.incognitoShieldEnabled,
+            "decision2Enabled": config.decision2Enabled,
+            "decision2DailyBudgetUSD": config.decision2DailyBudgetUSD,
+            "decision2ForVoiceIntent": config.decision2ForVoiceIntent,
+            "fishAgentConfigured": !config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "pendingWorkflowSuggestionCount": pendingWorkflowSuggestions.count,
+            "helperVersion": helperAgentStatus.helperVersion ?? "",
         ]
+    }
+
+    public func smokeSummaryJSON(refreshingReadiness: Bool = true) async -> String {
+        if refreshingReadiness {
+            await refreshReadiness()
+        }
+        let obj = smokeSummarySnapshot()
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
             return "{\"ok\":true}"

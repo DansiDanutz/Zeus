@@ -2,6 +2,22 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.1.1] — Control Center v2.1 UI, Helper Auto-Upgrade, Updater Asset Fix & Docs
+- **Auto-updater asset contract & release packager (`Sources/ZeusCore/ZeusUpdater.swift`, `scripts/package-release.sh`, `Makefile`)**:
+  - Updated `ZeusUpdater.checkForUpdate` to match `-macos-arm64.zip` case-insensitively while keeping exact `<zip>.sha256` sidecar matching.
+  - Added `scripts/package-release.sh` (and `make package`) emitting verified `build/Zeus-<version>-macos-arm64.zip` + `.sha256` sidecar after `codesign`/`spctl` checks.
+- **Stale `ZeusHelper` auto-upgrade (`Sources/ZeusDesktop/HelperAgentManager.swift`, `scripts/build-app.sh`)**:
+  - Added `shouldUpgradeHelper`, `isVersionStale`, upgrade notice in `summaryText`, and `restartHelper(...)`, automatically re-registering/kickstarting stale helpers during `syncShortcuts(...)` and reloading `com.danslab.zeus.agent` after install in `scripts/build-app.sh`.
+- **Control Center v2.1 UI (`Sources/ZeusUI/AppController.swift`, `Sources/ZeusUI/SettingsView.swift`)**:
+  - Added **Upgrade Helper** action in **General & Speed** when the running XPC helper lags the app version.
+  - Added **Fish Audio Live 3** private agent ID, **Setup Private Agent**, **Load Voices** catalog picker, and readiness pill in **Voice & Audio**.
+  - Added **Google Gemini Decision 2** card (fast-judge toggle, voice-intent toggle, UTC daily spend cap slider, live spend status, inline Keychain key controls) in **Models & Fallbacks**.
+  - Added **Live Incognito & Private Browser Shield** toggle in **Safety & Shield**.
+  - Added **Suggested Workflows (2×+ Repeated Successes)** promotion card in **Memory & Workflows**.
+  - Expanded `--smoke-test` JSON with v2.1 flags (`incognitoShieldEnabled`, `decision2Enabled`, `decision2DailyBudgetUSD`, `decision2ForVoiceIntent`, `fishAgentConfigured`, `pendingWorkflowSuggestionCount`, `helperVersion`).
+- **Docs (`README.md`)**: Updated to Zeus v2.1.1, corrected 19 → 22 MCP tools (listing `zeus_remote`, `zeus_decide`, `zeus_movie`), and documented `fish-status`/`fish-setup`, `decide --decision2`, `memory suggestions`, and `make package`.
+- **Tests**: Added regression coverage across `OverlayIPCAndUpdaterTests.swift`, `HelperAgentTests.swift`, and `HoverParityV21Tests.swift`.
+
 ## [2.1.0] — Fish Audio Live 3, Gemini Decision 2, Live Incognito Shield & Autonomous Eval
 - **Fish Audio Live 3 private agent & voice library (`Sources/ZeusVoice/FishAgentClient.swift`, `FishRealtimeClient.swift`, `VoiceSpeaker.swift`, `AppController.swift`, `Sources/ZeusCLI/main.swift`)**:
   - Added `FishAgentClient` with private `live3` agent setup (`public_enabled: false`, `record_audio: false`, `response_wait_ms: 450`, `speculative_response: true`, `interruptible: true`), pinned LiveKit/Fish transport URLs, owned clone + official author voice library, and `FishVoiceSelector`.
