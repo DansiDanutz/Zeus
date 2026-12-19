@@ -1272,14 +1272,12 @@ public enum SkydiveEvalHarness {
         let start = ContinuousClock.now
         let phrase = "Save a reminder to memory. Upload the video tomorrow. Actually wait, change that to Friday at noon."
         let recorder = AudioRecorder()
-        let peakBox = NSLock()
         final class PeakTracker: @unchecked Sendable {
             private let lock = NSLock()
             private var value: Float = 0
             func record(_ rms: Float) { lock.withLock { if rms > value { value = rms } } }
             func get() -> Float { lock.withLock { value } }
         }
-        _ = peakBox
         let peak = PeakTracker()
         let wavURL: URL
         do {

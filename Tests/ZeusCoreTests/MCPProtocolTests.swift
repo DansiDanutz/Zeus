@@ -187,4 +187,48 @@ struct MCPProtocolTests {
         let genericNotif = await server.handleLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":50}}")
         #expect(genericNotif == nil)
     }
+
+    @Test("MCP zeus_memory supports suggestions and zeus_decide accepts use_decision2 with safe fallback")
+    func handlesV21SuggestionsAndDecision2Fallback() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-v21-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+        let audit = AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl"))
+        let memory = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        for _ in 0..<2 {
+            _ = memory.recordSessionOutcome(
+                goal: "Summarize inbox",
+                appBundleID: "com.apple.mail",
+                appName: "Mail",
+                succeeded: true,
+                steps: ["open app Mail", "read top message"],
+                avgLatencyMs: 600,
+                steeringDirectives: [],
+                recoveredFromStuckLoop: false
+            )
+        }
+
+        let server = MCPServer(
+            configStore: store,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: audit,
+            learningStore: memory,
+            dryRunByDefault: true
+        )
+
+        let suggestionsResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_memory\",\"arguments\":{\"action\":\"suggestions\"}}}")
+        let suggestionsPayload = decodeToolPayloadText(suggestionsResp)
+        #expect(suggestionsPayload?["ok"] as? Bool == true)
+        #expect(suggestionsPayload?["count"] as? Int == 1)
+        let rows = suggestionsPayload?["suggestions"] as? [[String: Any]] ?? []
+        #expect(rows.first?["goalPattern"] as? String == "Summarize inbox")
+        #expect(rows.first?["successCount"] as? Int == 2)
+
+        let decideResp = await server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"zeus_decide\",\"arguments\":{\"transcript\":\"open Safari\",\"use_decision2\":true,\"use_ollama\":false}}}")
+        let decidePayload = decodeToolPayloadText(decideResp)
+        #expect(decidePayload?["ok"] as? Bool == true)
+        #expect(decidePayload?["addressed"] as? Bool == true)
+    }
 }

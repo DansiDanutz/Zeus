@@ -2,6 +2,19 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.1.2] — Fix Mixed-Filter Blackout Leak, Honest Fish Agent Label, Live Voice Decision 2 & MCP Parity (#9)
+- **Privacy fix — mixed capture filter blackout-app window leak (`Sources/ZeusDesktop/ScreenCapture.swift`, closes #9)**:
+  - Added `ScreenCaptureUtilities.shouldExcludeWindow(...)` and `currentExcludedWindowIDs(blackoutBundleIDs:incognitoShieldEnabled:ownPID:)` scanning Zeus's own windows, all `privacyBlackoutBundleIDs` app windows, vault windows, and (when enabled) private browser windows.
+  - Switched `LiveScreenStream` from tracking only privacy-marker windows to tracking the full `activeExcludedWindowIDs` set plus `blackoutBundleIDs` changes, preventing newly opened blackout-app windows from leaking while an incognito/vault window is active.
+  - Fixed `waitForSettledFrame` fallback to forward `incognitoShieldEnabled`.
+- **Honest Fish Private Agent label (`Sources/ZeusCore/Models.swift`, `Sources/ZeusUI/AppController.swift`, `Sources/ZeusUI/SettingsView.swift`, #9)**:
+  - Renamed `VoiceEngineKind.fishLive3Agent` display label from `"Fish Audio Live 3 Agent (Full-Duplex)"` to `"Fish Audio Private Agent (Verified + Realtime WS)"` and badge to `"Fish Agent"`, accurately matching its verified private Live 3 agent setup + Fish Realtime WebSocket transport (persisted `rawValue` unchanged).
+- **Dead code cleanup (`Sources/ZeusBrain/SkydiveEvalHarness.swift`, #9)**: Removed leftover `peakBox` / `_ = peakBox` in `runSpeakerToMicAcousticEval`.
+- **Live voice `decision2ForVoiceIntent` wiring (`Sources/ZeusUI/AppController.swift`)**: Wired Gemini Decision 2 speech classification ahead of Ollama logprob fallback for ambiguous live-voice utterances when `decision2Enabled && decision2ForVoiceIntent` is set, refreshing `decision2SpentTodayUSD` and honoring `decisionUtteranceEpoch`.
+- **MCP v2.1 parity (`Sources/ZeusMCP/MCPServer.swift`)**: Added `zeus_memory` `action: "suggestions"` (2×+ workflow distillation) and `zeus_decide` `use_decision2` (with `allowKeychain: false` hygiene and graceful fallback).
+- **Test audit-log isolation (`Tests/ZeusCoreTests/SkydivePhase7Tests.swift`, `SkydivePhase8Tests.swift`, `SkydivePhase10Tests.swift`)**: Passed temp `auditLogger:` paths so offline tests never pollute `~/Library/Application Support/Zeus/audit.jsonl`.
+- **Tests**: Added regression coverage in `HoverParityV21Tests.swift` and `MCPProtocolTests.swift`.
+
 ## [2.1.1] — Control Center v2.1 UI, Helper Auto-Upgrade, Updater Asset Fix & Docs
 - **Auto-updater asset contract & release packager (`Sources/ZeusCore/ZeusUpdater.swift`, `scripts/package-release.sh`, `Makefile`)**:
   - Updated `ZeusUpdater.checkForUpdate` to match `-macos-arm64.zip` case-insensitively while keeping exact `<zip>.sha256` sidecar matching.

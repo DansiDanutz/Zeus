@@ -380,6 +380,7 @@ struct SkydivePhase10Tests {
             planner: ScriptedQueryPlannerP10(),
             capturer: StaticCapturerP10(frame: makeFrameP10(width: 1000, height: 1000)),
             inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             ocrProvider: { _, _ in [] },
             sessionsDirectory: tempDir,
