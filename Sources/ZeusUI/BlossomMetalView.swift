@@ -5,7 +5,7 @@ import simd
 
 /// Transparent `MTKView` host for the Blossom liquid-glass material.
 public final class BlossomMTKView: MTKView {
-    private var occlusionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
     private var contentIsActive = false
     private var freezeForReduceMotion = false
 
@@ -32,7 +32,7 @@ public final class BlossomMTKView: MTKView {
         applyRenderPolicy()
     }
 
-    isolated deinit {
+    deinit {
         if let occlusionObserver {
             NotificationCenter.default.removeObserver(occlusionObserver)
         }
