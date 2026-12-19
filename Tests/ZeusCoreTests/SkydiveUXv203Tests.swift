@@ -679,4 +679,64 @@ struct SkydiveUXv203Tests {
         #expect(fallbackCalled == false)
         #expect(cleanupAllCalled == true)
     }
+
+    @Test("Disconnected vertical strokes inside a 4x24 box are not suppressed as a caret blink")
+    func disconnectedVerticalStrokesNotSuppressed() {
+        let base = [UInt8](repeating: 0, count: FrameLumaFingerprint.byteCount)
+        var changed = base
+        for y in 40..<64 {
+            let row = y * FrameLumaFingerprint.width
+            changed[row + 50] = 255
+            changed[row + 53] = 255
+        }
+        #expect(FrameLumaFingerprint.isCaretBlinkOnly(base, changed) == false)
+        #expect(FrameLumaFingerprint.effectiveMeanAbsoluteDifference(base, changed) > 0.0)
+    }
+
+    @Test("VADStateMachine resets pre-playback pending speech so playback start cannot trigger a premature barge-in")
+    func prePlaybackPendingSpeechDoesNotTriggerBargeIn() {
+        var machine = VADStateMachine(config: VADConfig.forSpeedProfile(.careful))
+        #expect(machine.processFrame(rms: 0.10, durationMs: 43, totalElapsedMs: 43) == .none)
+        #expect(machine.processFrame(rms: 0.10, durationMs: 43, totalElapsedMs: 86) == .none)
+        #expect(machine.phase == .pendingSpeech)
+
+        machine.setSpeakerActive(true, elapsedMs: 86)
+        #expect(machine.phase == .idle)
+        #expect(machine.processFrame(rms: 0.10, durationMs: 43, totalElapsedMs: 129) == .none)
+        #expect(machine.processFrame(rms: 0.30, durationMs: 43, totalElapsedMs: 172) == .none)
+        #expect(machine.phase == .pendingSpeech)
+    }
+
+    @Test("VADOnsetBuffer sized for custom 3000ms speechMinDurationMs retains frame 1 across 70x43ms speech frames")
+    func vadOnsetBufferScalesForLongSpeechMinDuration() {
+        let config = VADConfig(speechMinDurationMs: 3000)
+        var onsetBuffer = VADOnsetBuffer<Int>(
+            leadCapacityMs: 300,
+            maxPendingMs: VADOnsetBuffer<Int>.pendingBufferCapacityMs(for: config)
+        )
+        for frame in 1...69 {
+            onsetBuffer.recordPending(frame, durationMs: 43)
+        }
+        let drained = onsetBuffer.drainOnSpeechStarted()
+        #expect(drained.first == 1)
+        #expect(drained.count == 69)
+    }
+
+    @Test("VADOnsetBuffer.clear discards stale pending frames after a failed open")
+    func vadOnsetBufferClearDropsStalePendingFrames() {
+        var onsetBuffer = VADOnsetBuffer<Int>(leadCapacityMs: 300, maxPendingMs: 2500)
+        onsetBuffer.recordPending(101, durationMs: 40)
+        onsetBuffer.recordPending(102, durationMs: 40)
+        onsetBuffer.clear()
+        onsetBuffer.recordPending(201, durationMs: 40)
+        let drained = onsetBuffer.drainOnSpeechStarted()
+        #expect(drained == [201])
+    }
+
+    @Test("AudioRecorder.shouldTearDown refuses to tear down a newer start generation")
+    func shouldTearDownProtectsNewerStartGeneration() {
+        #expect(AudioRecorder.shouldTearDown(currentGeneration: 3, stopGeneration: 2) == false)
+        #expect(AudioRecorder.shouldTearDown(currentGeneration: 2, stopGeneration: 2) == true)
+        #expect(AudioRecorder.shouldTearDown(currentGeneration: 1, stopGeneration: 2) == true)
+    }
 }

@@ -109,11 +109,22 @@ public enum FrameLumaFingerprint {
             return false
         }
         var boxAbsDelta = 0
+        var changedMask = [Bool](repeating: false, count: boxW * boxH)
+        var firstChangedIndex: Int?
         for y in minY...maxY {
             let rowOffset = y * width
+            let localRow = (y - minY) * boxW
             for x in minX...maxX {
                 let idx = rowOffset + x
-                boxAbsDelta += abs(Int(a[idx]) - Int(b[idx]))
+                let delta = abs(Int(a[idx]) - Int(b[idx]))
+                boxAbsDelta += delta
+                if delta >= pixelDeltaThreshold {
+                    let localIdx = localRow + (x - minX)
+                    changedMask[localIdx] = true
+                    if firstChangedIndex == nil {
+                        firstChangedIndex = localIdx
+                    }
+                }
             }
         }
         let outsideAbsDelta = max(0, totalAbsDelta - boxAbsDelta)
@@ -121,7 +132,37 @@ public enum FrameLumaFingerprint {
         let outsideMAD = outsidePixels > 0
             ? Double(outsideAbsDelta) / (Double(outsidePixels) * 255.0)
             : 0.0
-        return outsideMAD <= maxOutsideNormalizedMAD
+        guard outsideMAD <= maxOutsideNormalizedMAD, let startIdx = firstChangedIndex else {
+            return false
+        }
+
+        // Require all changed pixels within the caret bounding box to form a single 8-connected
+        // component so two disconnected vertical strokes (e.g., x=50 and x=53) are not suppressed.
+        var visited = [Bool](repeating: false, count: boxW * boxH)
+        var queue: [Int] = [startIdx]
+        visited[startIdx] = true
+        var head = 0
+        while head < queue.count {
+            let cur = queue[head]
+            head += 1
+            let cx = cur % boxW
+            let cy = cur / boxW
+            for dy in -1...1 {
+                let ny = cy + dy
+                guard ny >= 0, ny < boxH else { continue }
+                for dx in -1...1 {
+                    if dx == 0 && dy == 0 { continue }
+                    let nx = cx + dx
+                    guard nx >= 0, nx < boxW else { continue }
+                    let nIdx = ny * boxW + nx
+                    if changedMask[nIdx] && !visited[nIdx] {
+                        visited[nIdx] = true
+                        queue.append(nIdx)
+                    }
+                }
+            }
+        }
+        return queue.count == changedCount
     }
 
     /// Returns `0.0` when the only change between two frames is a blinking text caret; otherwise

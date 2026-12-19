@@ -96,6 +96,9 @@ public struct VADStateMachine: Sendable {
     }
 
     public mutating func setSpeakerActive(_ active: Bool, elapsedMs: Int) {
+        if !speakerActive && active && phase == .pendingSpeech {
+            reset()
+        }
         if speakerActive && !active {
             lastSpeakerEndedMs = elapsedMs
         }
@@ -190,6 +193,10 @@ struct PreRollBuffer<Element> {
 /// Retains lead-in pre-roll audio separately from pending-onset audio so tolerated plosive/syllable
 /// gaps never evict the first speech frame before onset is confirmed.
 struct VADOnsetBuffer<Element> {
+    static func pendingBufferCapacityMs(for config: VADConfig) -> Int {
+        max(2500, config.speechMinDurationMs + max(500, config.maxOnsetGapMs * 4))
+    }
+
     private var preRoll: PreRollBuffer<Element>
     private var pendingOnset: [(element: Element, durationMs: Int)] = []
     private var pendingTotalMs = 0
@@ -305,7 +312,10 @@ private final class VADSession: @unchecked Sendable {
     init(config: VADConfig, format: AVAudioFormat) {
         self.format = format
         self.machine = VADStateMachine(config: config)
-        self.onsetBuffer = VADOnsetBuffer(leadCapacityMs: Self.preRollLeadMs, maxPendingMs: 2500)
+        self.onsetBuffer = VADOnsetBuffer(
+            leadCapacityMs: Self.preRollLeadMs,
+            maxPendingMs: VADOnsetBuffer<AVAudioPCMBuffer>.pendingBufferCapacityMs(for: config)
+        )
     }
 
     func setSpeakerActive(_ active: Bool) {
@@ -319,7 +329,10 @@ private final class VADSession: @unchecked Sendable {
 
             switch machine.processFrame(rms: rms, durationMs: durationMs, totalElapsedMs: elapsedMs) {
             case let .speechStarted(bargeIn):
-                guard openFile() else { return Event() }
+                guard openFile() else {
+                    onsetBuffer.clear()
+                    return Event()
+                }
                 for earlier in onsetBuffer.drainOnSpeechStarted() {
                     write(earlier)
                 }
@@ -652,15 +665,25 @@ public final class AudioRecorder: @unchecked Sendable {
         }
     }
 
+    static func shouldTearDown(currentGeneration: UInt64, stopGeneration: UInt64) -> Bool {
+        currentGeneration <= stopGeneration
+    }
+
     public func stopContinuousVAD() {
-        lock.withLock { vadGeneration &+= 1 }
+        let stopGen: UInt64 = lock.withLock {
+            vadGeneration &+= 1
+            return vadGeneration
+        }
         vadEngineLock.withLock {
-            tearDownVADLocked()
+            tearDownVADLocked(ifGenerationAtMost: stopGen)
         }
     }
 
-    private func tearDownVADLocked() {
-        let session = lock.withLock {
+    private func tearDownVADLocked(ifGenerationAtMost maxGen: UInt64? = nil) {
+        let session = lock.withLock { () -> VADSession? in
+            if let maxGen, !Self.shouldTearDown(currentGeneration: vadGeneration, stopGeneration: maxGen) {
+                return nil
+            }
             let current = vadSession
             vadSession = nil
             return current
@@ -787,14 +810,20 @@ public final class AudioRecorder: @unchecked Sendable {
     }
 
     public func stopPCMStream() {
-        lock.withLock { pcmGeneration &+= 1 }
+        let stopGen: UInt64 = lock.withLock {
+            pcmGeneration &+= 1
+            return pcmGeneration
+        }
         pcmEngineLock.withLock {
-            tearDownPCMStreamLocked()
+            tearDownPCMStreamLocked(ifGenerationAtMost: stopGen)
         }
     }
 
-    private func tearDownPCMStreamLocked() {
-        let wasActive = lock.withLock {
+    private func tearDownPCMStreamLocked(ifGenerationAtMost maxGen: UInt64? = nil) {
+        let wasActive = lock.withLock { () -> Bool in
+            if let maxGen, !Self.shouldTearDown(currentGeneration: pcmGeneration, stopGeneration: maxGen) {
+                return false
+            }
             let cur = pcmStreamActive
             pcmStreamActive = false
             return cur
