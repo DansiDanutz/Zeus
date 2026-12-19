@@ -96,6 +96,24 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         self.sessionID = sessionID
     }
 
+    public static let maxScrollDelta: Double = 5_000.0
+
+    /// Rejects non-finite or oversized remote scroll deltas before they can reach
+    /// CoreGraphics `Int32` conversion.
+    public static func validatedScrollDeltas(deltaX: Double?, deltaY: Double?) -> (deltaX: Double, deltaY: Double)? {
+        let dx = deltaX ?? 0
+        let dy = deltaY ?? 0
+        guard dx.isFinite, dy.isFinite, abs(dx) <= maxScrollDelta, abs(dy) <= maxScrollDelta else {
+            return nil
+        }
+        return (deltaX: dx, deltaY: dy)
+    }
+
+    private static func clampedScrollDelta(_ raw: Double?) -> Double {
+        guard let raw, raw.isFinite else { return 0 }
+        return min(max(raw, -maxScrollDelta), maxScrollDelta)
+    }
+
     public func handle(_ event: RemoteInputEvent) async -> Bool {
         let geometry = geometryProvider()
         let point = Self.logicalPoint(for: event, geometry: geometry)
@@ -144,7 +162,18 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             case .doubleClick:
                 if let point { try await driver.click(at: point, button: .left, clicks: 2) }
             case .scroll:
-                try await driver.scroll(at: point, deltaX: event.deltaX ?? 0, deltaY: event.deltaY ?? 0)
+                guard let deltas = Self.validatedScrollDeltas(deltaX: event.deltaX, deltaY: event.deltaY) else {
+                    await record(
+                        event,
+                        action: decision.action,
+                        risk: decision.risk,
+                        verdict: "blocked",
+                        durationMs: elapsedMs(since: start),
+                        note: "Scroll delta out of valid range (±\(Int(Self.maxScrollDelta)))"
+                    )
+                    return false
+                }
+                try await driver.scroll(at: point, deltaX: deltas.deltaX, deltaY: deltas.deltaY)
             case .type:
                 if let text = event.text, !text.isEmpty {
                     try await driver.typeText(text, submit: false)
@@ -229,7 +258,11 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         case .doubleClick:
             return .doubleClick(target: target)
         case .scroll:
-            return .scroll(target: point == nil ? nil : target, deltaX: event.deltaX ?? 0, deltaY: event.deltaY ?? 0)
+            return .scroll(
+                target: point == nil ? nil : target,
+                deltaX: clampedScrollDelta(event.deltaX),
+                deltaY: clampedScrollDelta(event.deltaY)
+            )
         case .type:
             return .typeText(text: event.text ?? "", submit: false)
         case .key:

@@ -122,6 +122,28 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         }
     }
 
+    enum StartupTransition: Sendable, Equatable {
+        case ready
+        case failed(String)
+        case cancelled
+        case ignore
+    }
+
+    static func startupAction(for state: NWListener.State) -> StartupTransition {
+        switch state {
+        case .ready:
+            return .ready
+        case let .failed(error):
+            return .failed(error.localizedDescription)
+        case .cancelled:
+            return .cancelled
+        case .setup, .waiting:
+            return .ignore
+        @unknown default:
+            return .ignore
+        }
+    }
+
     /// Starts listening. Port 0 binds an ephemeral port; the bound port is returned.
     /// Unless `allowLAN` is set, the listener binds strictly to 127.0.0.1.
     public func start() async throws -> Endpoint {
@@ -153,15 +175,17 @@ public final class RemoteDesktopServer: @unchecked Sendable {
 
         return try await withCheckedThrowingContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            newListener.stateUpdateHandler = { [weak self] state in
-                let first = resumed.withLock { value -> Bool in
+            @Sendable func claimResume() -> Bool {
+                resumed.withLock { value in
                     if value { return false }
                     value = true
                     return true
                 }
-                guard first, let self else { return }
-                switch state {
+            }
+            newListener.stateUpdateHandler = { [weak self] state in
+                switch Self.startupAction(for: state) {
                 case .ready:
+                    guard claimResume(), let self else { return }
                     let actualPort = newListener.port?.rawValue ?? self.configuration.port
                     self.stateLock.withLock {
                         self.listener = newListener
@@ -176,13 +200,24 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                         allowsLAN: self.configuration.allowLAN
                     )
                     continuation.resume(returning: resolved)
-                case let .failed(error):
-                    self.stateLock.withLock {
-                        self.running = false
-                        self.lastError = error.localizedDescription
+                case let .failed(message):
+                    guard claimResume() else { return }
+                    if let self {
+                        self.stateLock.withLock {
+                            self.running = false
+                            self.lastError = message
+                        }
                     }
-                    continuation.resume(throwing: RemoteDesktopServerError.listenerFailed(error.localizedDescription))
-                default:
+                    continuation.resume(throwing: RemoteDesktopServerError.listenerFailed(message))
+                case .cancelled:
+                    guard claimResume() else { return }
+                    if let self {
+                        self.stateLock.withLock {
+                            self.running = false
+                        }
+                    }
+                    continuation.resume(throwing: RemoteDesktopServerError.listenerFailed("Listener cancelled before becoming ready"))
+                case .ignore:
                     break
                 }
             }
@@ -916,11 +951,17 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     function bindKeyboard() {
       window.addEventListener('keydown', (event) => {
         if (document.activeElement === codeInput) return;
+        if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead'].includes(event.key)) return;
+        if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) {
+          sendInput({ kind: 'type', text: event.key });
+          if (event.key === ' ') event.preventDefault();
+          return;
+        }
         const parts = [];
         if (event.metaKey) parts.push('cmd');
         if (event.ctrlKey) parts.push('ctrl');
         if (event.altKey) parts.push('opt');
-        if (event.shiftKey && event.key.length > 1) parts.push('shift');
+        if (event.shiftKey) parts.push('shift');
         parts.push(keyNameFromEvent(event));
         sendInput({ kind: 'key', key: parts.join('+') });
         if (event.metaKey || event.ctrlKey || ['Backspace','Tab','Enter',' '].includes(event.key)) event.preventDefault();

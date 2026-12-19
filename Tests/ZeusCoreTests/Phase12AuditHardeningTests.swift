@@ -1,6 +1,8 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import Network
 import Testing
 import UniformTypeIdentifiers
 @testable import ZeusBrain
@@ -816,5 +818,72 @@ struct SQLiteHistoryPermissionsTests {
         let dirMode = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         #expect(fileMode & 0o777 == 0o600)
         #expect(dirMode & 0o777 == 0o700)
+    }
+}
+
+// MARK: - PR #5 Codex P2 Regression Tests
+
+@Suite("PR5CodexP2Hardening")
+struct PR5CodexP2HardeningTests {
+    @Test("RemoteDesktopServer ignores non-terminal listener states and handles terminal states")
+    func listenerStartupTransitionIgnoresWaiting() {
+        #expect(RemoteDesktopServer.startupAction(for: .setup) == .ignore)
+        #expect(RemoteDesktopServer.startupAction(for: .waiting(.posix(.EADDRINUSE))) == .ignore)
+        #expect(RemoteDesktopServer.startupAction(for: .ready) == .ready)
+        #expect(RemoteDesktopServer.startupAction(for: .cancelled) == .cancelled)
+        if case .failed = RemoteDesktopServer.startupAction(for: .failed(.posix(.EACCES))) {
+            // expected
+        } else {
+            Issue.record("Expected .failed transition for NWListener.State.failed")
+        }
+    }
+
+    @Test("RemoteDesktopServer browser player preserves shifted printable characters and shortcut modifiers")
+    func playerKeyboardPreservesPrintableAndShift() {
+        let html = RemoteDesktopServer.playerHTML
+        #expect(html.contains("if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead'].includes(event.key)) return;"))
+        #expect(html.contains("if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1)"))
+        #expect(html.contains("sendInput({ kind: 'type', text: event.key });"))
+        #expect(html.contains("if (event.shiftKey) parts.push('shift');"))
+    }
+
+    @Test("RemoteDesktopInputDriver rejects oversized and non-finite scroll deltas and logs blocked audit entry")
+    func scrollDeltaValidationRejectsOverflowAndNonFinite() async throws {
+        #expect(RemoteDesktopInputDriver.validatedScrollDeltas(deltaX: 2_147_483_648, deltaY: 0) == nil)
+        #expect(RemoteDesktopInputDriver.validatedScrollDeltas(deltaX: 0, deltaY: -2_147_483_649) == nil)
+        #expect(RemoteDesktopInputDriver.validatedScrollDeltas(deltaX: .nan, deltaY: 10) == nil)
+        #expect(RemoteDesktopInputDriver.validatedScrollDeltas(deltaX: 10, deltaY: .infinity) == nil)
+        let valid = RemoteDesktopInputDriver.validatedScrollDeltas(deltaX: -5_000, deltaY: 5_000)
+        #expect(valid?.deltaX == -5_000)
+        #expect(valid?.deltaY == 5_000)
+
+        let root = try auditTempDirectory("scroll-block")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let auditURL = root.appendingPathComponent("audit.jsonl")
+        let audit = AuditLogger(logURL: auditURL)
+        let driver = RemoteDesktopInputDriver(
+            geometryProvider: { DisplayGeometry(logicalOriginX: 0, logicalOriginY: 0, logicalWidth: 1440, logicalHeight: 900, pixelWidth: 1440, pixelHeight: 900, backingScaleFactor: 1) },
+            contextProvider: { WindowContextSnapshot() },
+            interactionMode: .act,
+            reviewMode: .safe,
+            auditLogger: audit,
+            sessionID: "remote-scroll-test"
+        )
+        let ok = await driver.handle(RemoteInputEvent(kind: .scroll, deltaX: 0, deltaY: 2_147_483_648))
+        #expect(ok == false)
+        let logText = (try? String(contentsOf: auditURL, encoding: .utf8)) ?? ""
+        let entries: [[String: Any]] = logText
+            .split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        #expect(entries.contains { ($0["sessionID"] as? String) == "remote-scroll-test" && ($0["verdict"] as? String) == "blocked" })
+    }
+
+    @Test("SessionMovieExporter aborts readiness waits on failed or cancelled writer states")
+    func movieExporterAbortsOnFailedOrCancelledWriter() {
+        #expect(SessionMovieExporter.shouldAbortReadinessWait(status: .failed) == true)
+        #expect(SessionMovieExporter.shouldAbortReadinessWait(status: .cancelled) == true)
+        #expect(SessionMovieExporter.shouldAbortReadinessWait(status: .writing) == false)
+        #expect(SessionMovieExporter.shouldAbortReadinessWait(status: .completed) == false)
+        #expect(SessionMovieExporter.shouldAbortReadinessWait(status: .unknown) == false)
     }
 }

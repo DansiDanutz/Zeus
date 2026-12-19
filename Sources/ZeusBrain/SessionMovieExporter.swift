@@ -105,6 +105,27 @@ public enum SessionMovieExporter {
         return lines.joined(separator: "\n")
     }
 
+    static func shouldAbortReadinessWait(status: AVAssetWriter.Status) -> Bool {
+        status == .failed || status == .cancelled
+    }
+
+    private static func waitUntilReady(input: AVAssetWriterInput, writer: AVAssetWriter) async throws {
+        while !input.isReadyForMoreMediaData {
+            if shouldAbortReadinessWait(status: writer.status) {
+                throw MovieExportError.writerFailed(
+                    writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"
+                )
+            }
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        if shouldAbortReadinessWait(status: writer.status) {
+            throw MovieExportError.writerFailed(
+                writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"
+            )
+        }
+    }
+
     public static func export(_ request: MovieExportRequest) async throws -> MovieExportResult {
         let transcript = request.transcript
         let width = evenDimension(request.width)
@@ -241,12 +262,14 @@ public enum SessionMovieExporter {
             let frameCount = max(1, Int((item.duration * Double(fps)).rounded()))
             guard let pixelBuffer = makePixelBuffer(from: item.image, width: width, height: height) else { continue }
             for _ in 0..<frameCount {
-                while !videoInput.isReadyForMoreMediaData {
-                    try await Task.sleep(for: .milliseconds(4))
-                }
+                try await waitUntilReady(input: videoInput, writer: writer)
                 let time = CMTime(seconds: cursorSeconds, preferredTimescale: timescale)
                 if adaptor.append(pixelBuffer, withPresentationTime: time) {
                     appendCount += 1
+                } else if shouldAbortReadinessWait(status: writer.status) {
+                    throw MovieExportError.writerFailed(
+                        writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"
+                    )
                 }
                 cursorSeconds += 1.0 / Double(fps)
             }
@@ -261,11 +284,13 @@ public enum SessionMovieExporter {
             if audioReader.startReading() {
                 var appendedAudio = false
                 while let sampleBuffer = audioReaderOutput.copyNextSampleBuffer() {
-                    while !audioInput.isReadyForMoreMediaData {
-                        try await Task.sleep(for: .milliseconds(4))
-                    }
+                    try await waitUntilReady(input: audioInput, writer: writer)
                     if audioInput.append(sampleBuffer) {
                         appendedAudio = true
+                    } else if shouldAbortReadinessWait(status: writer.status) {
+                        throw MovieExportError.writerFailed(
+                            writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"
+                        )
                     }
                 }
                 audioInput.markAsFinished()

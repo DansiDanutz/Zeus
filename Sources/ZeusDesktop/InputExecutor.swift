@@ -526,13 +526,15 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             try await move(to: point)
             try await Task.sleep(for: .milliseconds(15))
         }
+        let safeDeltaY: Int32 = deltaY.isFinite ? Int32(max(-10_000.0, min(10_000.0, deltaY.rounded()))) : 0
+        let safeDeltaX: Int32 = deltaX.isFinite ? Int32(max(-10_000.0, min(10_000.0, deltaX.rounded()))) : 0
         guard let source = CGEventSource(stateID: .hidSystemState),
               let event = CGEvent(
                   scrollWheelEvent2Source: source,
                   units: .pixel,
                   wheelCount: 2,
-                  wheel1: Int32(deltaY.rounded()),
-                  wheel2: Int32(deltaX.rounded()),
+                  wheel1: safeDeltaY,
+                  wheel2: safeDeltaX,
                   wheel3: 0
               ) else {
             throw InputExecutionError.eventCreationFailed("scroll")
