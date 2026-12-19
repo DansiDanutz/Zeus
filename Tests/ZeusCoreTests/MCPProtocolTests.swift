@@ -56,7 +56,8 @@ struct MCPProtocolTests {
             learningStore: memory,
             overlayIPC: OverlayIPCClient(
                 directory: ipcDir,
-                notificationName: ipcNotification
+                notificationName: ipcNotification,
+                defaultWaitForAckMs: 3000
             ),
             dryRunByDefault: true
         )

@@ -180,19 +180,23 @@ public final class OverlayIPCClient: @unchecked Sendable {
 
     public let directory: URL
     public let notificationName: Notification.Name
+    public let defaultWaitForAckMs: Int
 
     public init(
         directory: URL = ZeusPaths.overlayIPCDirectory,
-        notificationName: Notification.Name = OverlayIPCClient.defaultNotificationName
+        notificationName: Notification.Name = OverlayIPCClient.defaultNotificationName,
+        defaultWaitForAckMs: Int = 750
     ) {
         self.directory = directory
         self.notificationName = notificationName
+        self.defaultWaitForAckMs = max(40, defaultWaitForAckMs)
     }
 
     public func send(
         _ command: OverlayIPCCommand,
-        waitForAckMs: Int = 500
+        waitForAckMs: Int? = nil
     ) async -> OverlayIPCDeliveryResult {
+        let effectiveWaitMs = max(40, waitForAckMs ?? defaultWaitForAckMs)
         guard OverlayIPCHelpers.isSafeCommandID(command.id) else {
             return OverlayIPCDeliveryResult(
                 delivered: false,
@@ -242,7 +246,7 @@ public final class OverlayIPCClient: @unchecked Sendable {
         )
 
         let clock = ContinuousClock()
-        let deadline = clock.now + .milliseconds(max(40, waitForAckMs))
+        let deadline = clock.now + .milliseconds(effectiveWaitMs)
         let fm = FileManager.default
 
         while clock.now < deadline {
@@ -280,7 +284,7 @@ public final class OverlayIPCClient: @unchecked Sendable {
         return OverlayIPCDeliveryResult(
             delivered: false,
             ack: nil,
-            note: "Zeus.app overlay did not acknowledge within \(max(40, waitForAckMs))ms; launch Zeus.app to display live annotations on screen."
+            note: "Zeus.app overlay did not acknowledge within \(effectiveWaitMs)ms; launch Zeus.app to display live annotations on screen."
         )
     }
 }
@@ -334,42 +338,13 @@ public final class OverlayIPCReceiver {
         isRunning = true
         let generation = startGeneration
 
-        let observer = DistributedNotificationCenter.default().addObserver(
-            forName: notificationName,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isRunning, self.startGeneration == generation else { return }
-                self.drainPendingCommands()
-            }
-        }
-
-        var dirSource: (any DispatchSourceFileSystemObject)?
-        let fd = open(directory.path, O_EVTONLY)
-        if fd >= 0 {
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: fd,
-                eventMask: [.write, .rename, .extend],
-                queue: .main
-            )
-            source.setEventHandler { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isRunning, self.startGeneration == generation else { return }
-                    self.drainPendingCommands()
-                }
-            }
-            source.setCancelHandler {
-                close(fd)
-            }
-            source.resume()
-            dirSource = source
-        }
-
-        resources.lock.withLock {
-            resources.observer = observer
-            resources.directorySource = dirSource
-        }
+        Self.installWatchers(
+            directory: directory,
+            notificationName: notificationName,
+            generation: generation,
+            receiver: self,
+            resources: resources
+        )
 
         drainPendingCommands()
     }
@@ -457,6 +432,52 @@ public final class OverlayIPCReceiver {
     private struct TeardownPayload: @unchecked Sendable {
         let observer: (any NSObjectProtocol)?
         let source: (any DispatchSourceFileSystemObject)?
+    }
+
+    private nonisolated static func installWatchers(
+        directory: URL,
+        notificationName: Notification.Name,
+        generation: UInt64,
+        receiver: OverlayIPCReceiver,
+        resources: Resources
+    ) {
+        let observer = DistributedNotificationCenter.default().addObserver(
+            forName: notificationName,
+            object: nil,
+            queue: nil
+        ) { [weak receiver] _ in
+            Task { @MainActor [weak receiver] in
+                guard let receiver, receiver.isRunning, receiver.startGeneration == generation else { return }
+                receiver.drainPendingCommands()
+            }
+        }
+
+        var dirSource: (any DispatchSourceFileSystemObject)?
+        let fd = open(directory.path, O_EVTONLY)
+        if fd >= 0 {
+            let watchQueue = DispatchQueue(label: "dev.danslab.zeus.overlay-ipc.watch", qos: .userInteractive)
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename, .extend],
+                queue: watchQueue
+            )
+            source.setEventHandler { [weak receiver] in
+                Task { @MainActor [weak receiver] in
+                    guard let receiver, receiver.isRunning, receiver.startGeneration == generation else { return }
+                    receiver.drainPendingCommands()
+                }
+            }
+            source.setCancelHandler {
+                close(fd)
+            }
+            source.resume()
+            dirSource = source
+        }
+
+        resources.lock.withLock {
+            resources.observer = observer
+            resources.directorySource = dirSource
+        }
     }
 
     private nonisolated static func tearDown(resources: Resources) {

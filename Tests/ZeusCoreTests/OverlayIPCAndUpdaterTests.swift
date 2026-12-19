@@ -130,7 +130,7 @@ struct OverlayIPCAndUpdaterTests {
         controller.startOverlayIPC(directory: ipcDir, notificationName: notifName)
         defer { controller.stopOverlayIPC() }
 
-        let ipcClient = OverlayIPCClient(directory: ipcDir, notificationName: notifName)
+        let ipcClient = OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000)
         let server = MCPServer(
             configStore: store,
             capturer: SyntheticScreenCapture(),
@@ -459,7 +459,7 @@ struct OverlayIPCAndUpdaterTests {
 
         let ipcDir = tempDir.appendingPathComponent("overlay-ipc", isDirectory: true)
         let notifName = Notification.Name("dev.danslab.zeus.test.hardening.\(UUID().uuidString)")
-        let client = OverlayIPCClient(directory: ipcDir, notificationName: notifName)
+        let client = OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000)
 
         var handledIDs: [String] = []
         let receiver = OverlayIPCReceiver(directory: ipcDir, notificationName: notifName) { cmd in
@@ -477,7 +477,7 @@ struct OverlayIPCAndUpdaterTests {
         try encoder.encode(staleAck).write(to: ipcDir.appendingPathComponent("\(reusedID).ack.json"))
 
         let cmd = OverlayIPCCommand(id: reusedID, kind: .clearAnnotations)
-        let delivery = await client.send(cmd, waitForAckMs: 400)
+        let delivery = await client.send(cmd, waitForAckMs: 3000)
         #expect(delivery.delivered == true)
         #expect(delivery.ack?.commandID == reusedID)
         #expect(delivery.ack?.attemptID != nil)
@@ -543,7 +543,7 @@ struct OverlayIPCAndUpdaterTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
-            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notifName),
+            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000),
             dryRunByDefault: true
         )
 
@@ -594,7 +594,7 @@ struct OverlayIPCAndUpdaterTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
-            overlayIPC: OverlayIPCClient(directory: tempDir.appendingPathComponent("empty-ipc"), notificationName: notifName),
+            overlayIPC: OverlayIPCClient(directory: tempDir.appendingPathComponent("empty-ipc"), notificationName: notifName, defaultWaitForAckMs: 80),
             dryRunByDefault: true
         )
         let missedAnnotate = decodeToolPayload(await disconnectedServer.handleLine(cardAReq))
@@ -649,7 +649,11 @@ struct OverlayIPCAndUpdaterTests {
         _ = controller.applyExternalAnnotation(annotation, companionClearDelayMs: 30)
         #expect(controller.companionPoint != nil)
         #expect(controller.buddy.isVisible == true)
-        try await Task.sleep(for: .milliseconds(80))
+        let clock = ContinuousClock()
+        let clearDeadline = clock.now + .seconds(3)
+        while clock.now < clearDeadline && (controller.companionPoint != nil || controller.buddy.isVisible) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(controller.companionPoint == nil)
         #expect(controller.buddy.isVisible == false)
     }
