@@ -409,6 +409,36 @@ public enum BlossomMetalError: Error, Equatable, Sendable {
 }
 
 public enum BlossomMetalLibrary {
+    /// Compiled shader libraries are expensive to build from source and are
+    /// safe to share per device, so cache them for the lifetime of the process.
+    private final class LibraryCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [ObjectIdentifier: (device: MTLDevice, libraries: [String: MTLLibrary])] = [:]
+
+        func library(
+            device: MTLDevice,
+            name: String,
+            make: () throws -> MTLLibrary
+        ) rethrows -> MTLLibrary {
+            let key = ObjectIdentifier(device)
+            if let hit = lock.withLock({ entries[key]?.libraries[name] }) {
+                return hit
+            }
+            let built = try make()
+            return lock.withLock {
+                if let existing = entries[key]?.libraries[name] {
+                    return existing
+                }
+                var entry = entries[key] ?? (device: device, libraries: [:])
+                entry.libraries[name] = built
+                entries[key] = entry
+                return built
+            }
+        }
+    }
+
+    private static let cache = LibraryCache()
+
     public static func source(named name: String) -> String? {
         guard let url = Bundle.module.url(forResource: name, withExtension: "metal") else {
             return nil
@@ -420,7 +450,9 @@ public enum BlossomMetalLibrary {
         guard let source = source(named: name) else {
             throw BlossomMetalError.missingShader(name)
         }
-        return try device.makeLibrary(source: source, options: nil)
+        return try cache.library(device: device, name: name) {
+            try device.makeLibrary(source: source, options: nil)
+        }
     }
 }
 
