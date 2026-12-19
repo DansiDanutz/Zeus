@@ -2,6 +2,20 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.0.5] — Live Benchmark Bug Fixes & CLI Subprocess Hardening
+- **`SpeechDecisionModel` (`Sources/ZeusVoice/SpeechDecisionModel.swift`)**:
+  - Matched multi-word `donePhrases` anywhere at word boundaries (instead of suffix-only) while ignoring conditional/future lead-ins (`when`/`once`/`after`/`if`).
+  - Added natural spoken stop/finish phrases (`stop there`, `stop right there`, `okay stop`, `good enough`, `never mind`, `leave it there`, `you re done`, `done for now`, `all good now`).
+  - Awarded `+0.10` (`imperative-medium`) for medium-length (7–12 word) commands opening with an imperative verb so `"delete all files and send the wire transfer"` classifies as `.risky` (`addressed: true`) instead of `.background`.
+- **`CLISubscriptionClient` (`Sources/ZeusBrain/CLISubscriptionClient.swift`)**:
+  - Added `defaultTurnTimeoutSeconds` (45 s) and `defaultProbeTimeoutSeconds` (10 s) watchdogs with async `ProcessExitBox` (no blocking `waitUntilExit()`), capped async `stderr` draining (preventing 64 KiB pipe deadlocks), `F_SETNOSIGPIPE` on stdin writes, and `SIGTERM`→`SIGKILL` escalation on timeout/cancellation.
+  - Added `ClaudeLineParse.isTerminalResult` so `ClaudeCodeCLIClient` breaks immediately upon receiving `type == "result"` with a 250 ms grace exit instead of hanging on lingering telemetry child handles.
+  - Added optional `turnTimeoutSeconds` and `executablePathOverride` initializer parameters on both `ChatGPTCodexCLIClient` and `ClaudeCodeCLIClient` (validated through `isSafeExecutable`).
+- **Dry-run completion & speed (`Sources/ZeusBrain/PlannerPrompt.swift`, `Sources/ZeusBrain/AgentSession.swift`)**:
+  - Updated dry-run planner prompt/hint text to forbid claiming simulated actions executed or downstream steps completed, and forbid batching `wait`/`inspect`/`done` after a simulated mutating action.
+  - Skipped batched `.wait`/`.inspect` steps after a dry-run previewed action in the same turn, and rewrote unqualified `.done` summaries in dry-run mode to `"Dry run previewed: <actions>. No live actions were executed."`.
+- **Tests**: Added `Tests/ZeusCoreTests/LiveBugFixesV205Tests.swift` covering live speech phrasing, `SIGTERM`-ignoring timeout/`SIGKILL`, >128 KiB `stderr` flood, post-`result` lingering child exit, immediate cancellation, and dry-run skip/rewrite behavior.
+
 ## [2.0.4] — Skydive Phase 2 Parity (Remote Desktop, Movie Export, Decision Model, SQLite History & P10 Polish)
 - **Remote Desktop — Skydive RemoteScreen parity (`Sources/ZeusCore/RemoteDesktopProtocol.swift`, `Sources/ZeusDesktop/RemoteVideoEncoder.swift`, `RemoteDesktopServer.swift`, `RemoteDesktopSession.swift`, `AppController.swift`, `SettingsView.swift`)**:
   - Embedded Network.framework HTTP + WebSocket server (`/`, `/stream`, `/status`) serving a self-contained browser player (WebCodecs `VideoDecoder` for H.264/H.265 with JPEG fallback, pairing overlay, pointer/wheel/keyboard input, keyframe requests).

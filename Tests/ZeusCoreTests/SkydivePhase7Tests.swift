@@ -223,8 +223,10 @@ struct SkydivePhase7Tests {
             planner: planner,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driver, delta: 0, tileFraction: 0),
             inputDriver: driver,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-close-\(UUID().uuidString)"),
-            closeButtonInspector: { _ in "AXCloseButton" }
+            closeButtonInspector: { _ in "AXCloseButton" },
+            screenLockChecker: { false }
         )
 
         let collect = Task<Bool, Never> {
@@ -301,8 +303,10 @@ struct SkydivePhase7Tests {
             planner: plannerMutated,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driverMutated, delta: 0.25, tileFraction: 0.50),
             inputDriver: driverMutated,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch1-\(UUID().uuidString)"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let resMutated = await sessionMutated.run()
         if case .failure(let err) = resMutated {
@@ -324,8 +328,10 @@ struct SkydivePhase7Tests {
             planner: plannerMinor,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driverMinor, delta: 0.02, tileFraction: 0.125),
             inputDriver: driverMinor,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch2-\(UUID().uuidString)"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
         let resMinor = await sessionMinor.run()
         if case .failure(let err) = resMinor {
@@ -364,8 +370,10 @@ struct SkydivePhase7Tests {
             planner: planner,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driver, delta: 0, tileFraction: 0),
             inputDriver: driver,
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-refuse-\(UUID().uuidString)"),
-            closeButtonInspector: { _ in nil }
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
         )
 
         let result = await session.run()
