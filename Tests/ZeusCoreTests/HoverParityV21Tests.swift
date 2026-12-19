@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import Testing
 import ZeusBrain
@@ -911,6 +912,19 @@ struct HoverParityV21Tests {
         #expect(scans[0].0 == ["com.bitwarden.desktop"] && scans[0].1 == true)
         #expect(scans[1].0 == ["com.bitwarden.desktop"] && scans[1].1 == true)
         #expect(scans.contains { $0.0 == ["com.bitwarden.desktop", "com.apple.Notes"] && $0.1 == true })
+
+        // Verify filter-refresh suspension and host-clock PTS cutoff barrier
+        let cutoff = CMTime(seconds: 10.0, preferredTimescale: 600)
+        let beforeCutoff = CMTime(seconds: 9.9, preferredTimescale: 600)
+        let atCutoff = CMTime(seconds: 10.0, preferredTimescale: 600)
+        let afterCutoff = CMTime(seconds: 10.2, preferredTimescale: 600)
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: true, samplePTS: afterCutoff, minAcceptedPTS: .invalid))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: true, samplePTS: afterCutoff, minAcceptedPTS: cutoff))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: beforeCutoff, minAcceptedPTS: cutoff))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: .invalid, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: atCutoff, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: afterCutoff, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: .invalid, minAcceptedPTS: .invalid))
     }
 
     @Test("Fish Private Agent label accurately reflects Realtime WS transport without Full-Duplex claim")

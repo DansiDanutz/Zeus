@@ -297,19 +297,23 @@ public actor LiveScreenStream: ScreenCapturing {
             var totalReceived: UInt64 = 0
             var lastErrorDescription: String?
             var lastDiffMs: Double = 0
+            var excludedAppCount: Int
+            var isSuspendedForFilterRefresh: Bool = false
+            var minAcceptedPTS: CMTime = .invalid
             var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         }
 
         private let stateLock: OSAllocatedUnfairLock<RelayState>
         private let baseGeometry: DisplayGeometry
-        private let excludedAppCount: Int
 
         init(ringCapacity: Int, baseGeometry: DisplayGeometry, excludedAppCount: Int) {
             self.stateLock = OSAllocatedUnfairLock(
-                initialState: RelayState(buffer: FrameRingBuffer<RawFrameSample>(capacity: ringCapacity))
+                initialState: RelayState(
+                    buffer: FrameRingBuffer<RawFrameSample>(capacity: ringCapacity),
+                    excludedAppCount: excludedAppCount
+                )
             )
             self.baseGeometry = baseGeometry
-            self.excludedAppCount = excludedAppCount
             super.init()
         }
 
@@ -333,6 +337,18 @@ public actor LiveScreenStream: ScreenCapturing {
                 }
             }
 
+            let samplePTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let allowedBeforeDecode = stateLock.withLock { state in
+                ScreenCaptureUtilities.shouldAcceptStreamSample(
+                    isSuspended: state.isSuspendedForFilterRefresh,
+                    samplePTS: samplePTS,
+                    minAcceptedPTS: state.minAcceptedPTS
+                )
+            }
+            guard allowedBeforeDecode else {
+                return
+            }
+
             guard let cgImage = ScreenCaptureUtilities.cgImage(from: sampleBuffer) else {
                 return
             }
@@ -341,9 +357,16 @@ public actor LiveScreenStream: ScreenCapturing {
             let diffStart = ContinuousClock.now
             let luma = FrameLumaFingerprint.compute(from: cgImage)
             let geom = baseGeometry
-            let excluded = excludedAppCount
 
             let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
+                // Re-check under the lock in case beginFilterRefresh() fired during decode/luma.
+                guard ScreenCaptureUtilities.shouldAcceptStreamSample(
+                    isSuspended: state.isSuspendedForFilterRefresh,
+                    samplePTS: samplePTS,
+                    minAcceptedPTS: state.minAcceptedPTS
+                ) else {
+                    return []
+                }
                 let delta: Double
                 if let prev = state.buffer.latest {
                     delta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(prev.luma, luma)
@@ -358,7 +381,7 @@ public actor LiveScreenStream: ScreenCapturing {
                     baseGeometry: geom,
                     luma: luma,
                     deltaFromPrevious: delta,
-                    excludedAppCount: excluded
+                    excludedAppCount: state.excludedAppCount
                 )
                 state.nextSampleID &+= 1
                 state.totalReceived &+= 1
@@ -470,6 +493,34 @@ public actor LiveScreenStream: ScreenCapturing {
 
         func lastError() -> String? {
             stateLock.withLock { $0.lastErrorDescription }
+        }
+
+        func beginFilterRefresh() {
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
+                state.isSuspendedForFilterRefresh = true
+                state.buffer.removeAll()
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
+            }
+        }
+
+        func endFilterRefresh(excludedAppCount: Int, minAcceptedPTS: CMTime) {
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
+                state.excludedAppCount = excludedAppCount
+                state.minAcceptedPTS = minAcceptedPTS
+                state.buffer.removeAll()
+                state.isSuspendedForFilterRefresh = false
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
+            }
         }
 
         func clear() {
@@ -663,33 +714,47 @@ public actor LiveScreenStream: ScreenCapturing {
         }
         cachedFrame = nil
         cachedSampleID = nil
-        relay?.clear()
-        activeConfiguration = Configuration(
-            displayID: activeConfiguration.displayID,
-            maxDimension: activeConfiguration.maxDimension,
-            blackoutBundleIDs: blackoutBundleIDs,
-            frameRate: activeConfiguration.frameRate,
-            compressionQuality: activeConfiguration.compressionQuality,
-            incognitoShieldEnabled: incognitoShieldEnabled
-        )
-        activeExcludedWindowIDs = liveIDs
+        relay?.beginFilterRefresh()
         if let activeStream = streamBox?.stream {
             do {
                 let target = try await ScreenCaptureTargetBuilder.prepare(
                     displayID: activeConfiguration.displayID,
                     maxDimension: activeConfiguration.maxDimension,
-                    blackoutBundleIDs: activeConfiguration.blackoutBundleIDs,
+                    blackoutBundleIDs: blackoutBundleIDs,
                     forStream: true,
                     frameRate: activeConfiguration.frameRate,
                     incognitoShieldEnabled: incognitoShieldEnabled
                 )
                 try await activeStream.updateContentFilter(target.filter)
+                let cutoffPTS = CMClockGetTime(CMClockGetHostTimeClock())
+                activeConfiguration = Configuration(
+                    displayID: activeConfiguration.displayID,
+                    maxDimension: activeConfiguration.maxDimension,
+                    blackoutBundleIDs: blackoutBundleIDs,
+                    frameRate: activeConfiguration.frameRate,
+                    compressionQuality: activeConfiguration.compressionQuality,
+                    incognitoShieldEnabled: incognitoShieldEnabled
+                )
                 activeExcludedWindowIDs = target.excludedWindowIDs
+                relay?.endFilterRefresh(
+                    excludedAppCount: target.excludedBlackoutAppCount,
+                    minAcceptedPTS: cutoffPTS
+                )
             } catch {
                 // Never leave an unfiltered live stream running after a failed privacy refresh.
                 await stop()
                 throw error
             }
+        } else {
+            activeConfiguration = Configuration(
+                displayID: activeConfiguration.displayID,
+                maxDimension: activeConfiguration.maxDimension,
+                blackoutBundleIDs: blackoutBundleIDs,
+                frameRate: activeConfiguration.frameRate,
+                compressionQuality: activeConfiguration.compressionQuality,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
+            activeExcludedWindowIDs = liveIDs
         }
         return true
     }
@@ -738,7 +803,10 @@ public actor LiveScreenStream: ScreenCapturing {
             } else {
                 // Allow a short reactive wait for the initial (or post-filter-refresh) SCStream frame.
                 if activeRelay.latestSample() == nil {
-                    await activeRelay.waitForSampleSignal(afterEpoch: 0, timeoutMs: refreshed ? 200 : 140)
+                    await activeRelay.waitForSampleSignal(
+                        afterEpoch: activeRelay.currentEpoch(),
+                        timeoutMs: refreshed ? 200 : 140
+                    )
                 }
 
                 if activeRelay.lastError() != nil {
@@ -1319,6 +1387,25 @@ public enum ScreenCaptureUtilities {
             return true
         }
         return false
+    }
+
+    /// Returns `true` only when the relay is not suspended for a privacy filter refresh
+    /// and (when a post-refresh host-clock cutoff is set) the sample presentation timestamp
+    /// is valid and at or after that cutoff.
+    public static func shouldAcceptStreamSample(
+        isSuspended: Bool,
+        samplePTS: CMTime,
+        minAcceptedPTS: CMTime
+    ) -> Bool {
+        if isSuspended {
+            return false
+        }
+        if minAcceptedPTS.isValid {
+            guard samplePTS.isValid, CMTimeCompare(samplePTS, minAcceptedPTS) >= 0 else {
+                return false
+            }
+        }
+        return true
     }
 
     /// Returns `true` if a window belongs to Zeus itself, a privacy-blackout app, a vault app/window,
