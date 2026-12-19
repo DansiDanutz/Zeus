@@ -183,7 +183,7 @@ private struct MockDecision2Judge: Decision2Judging {
     }
 }
 
-@Suite("HoverParityV21")
+@Suite("HoverParityV21", .serialized)
 struct HoverParityV21Tests {
     @Test("GeminiDecision2Client validates URLs, parses 5-check & speech verdicts, enforces fail-closed safety & daily budget")
     func decision2ClientContracts() async throws {
@@ -660,6 +660,129 @@ struct HoverParityV21Tests {
 
         let existing = [SavedWorkflow(id: "w1", name: "Weekly", prompt: "Compile weekly report")]
         #expect(store.pendingWorkflowSuggestions(existingWorkflows: existing).isEmpty)
+    }
+
+    @Test("ScreenCapture privacy predicate honors incognitoShieldEnabled and LiveScreenStream tracks mid-stream privacy changes")
+    func liveCapturePrivacyRefreshAndToggle() async throws {
+        // Vault windows always stay excluded regardless of incognitoShieldEnabled.
+        #expect(ScreenCaptureUtilities.matchesPrivacyExclusion(
+            windowTitle: "Vault Backup",
+            appName: "1Password",
+            bundleID: "com.1password.1password",
+            incognitoShieldEnabled: false
+        ))
+        // Private browser windows honor incognitoShieldEnabled.
+        #expect(ScreenCaptureUtilities.matchesPrivacyExclusion(
+            windowTitle: "New Tab — Incognito",
+            appName: "Google Chrome",
+            bundleID: "com.google.Chrome",
+            incognitoShieldEnabled: true
+        ))
+        #expect(!ScreenCaptureUtilities.matchesPrivacyExclusion(
+            windowTitle: "New Tab — Incognito",
+            appName: "Google Chrome",
+            bundleID: "com.google.Chrome",
+            incognitoShieldEnabled: false
+        ))
+
+        actor CaptureProbe {
+            var observedShieldFlags: [Bool] = []
+            var privacyIDs: Set<CGWindowID> = []
+            func record(_ flag: Bool) { observedShieldFlags.append(flag) }
+            func setIDs(_ ids: Set<CGWindowID>) { privacyIDs = ids }
+            func getIDs() -> Set<CGWindowID> { privacyIDs }
+        }
+        final class IDBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Set<CGWindowID> = []
+            func set(_ ids: Set<CGWindowID>) { lock.withLock { value = ids } }
+            func get() -> Set<CGWindowID> { lock.withLock { value } }
+        }
+
+        let probe = CaptureProbe()
+        let idBox = IDBox()
+        let stream = LiveScreenStream(
+            ringCapacity: 4,
+            privacyWindowIDsProvider: { enabled in enabled ? idBox.get() : [] },
+            fallbackCapture: { maxDim, blackout, _, shieldEnabled in
+                await probe.record(shieldEnabled)
+                return try await SyntheticScreenCapture().capture(maxDimension: maxDim, blackoutBundleIDs: blackout)
+            }
+        )
+
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: [], incognitoShieldEnabled: true)
+        idBox.set([4242])
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: [], incognitoShieldEnabled: true)
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: [], incognitoShieldEnabled: false)
+        #expect(await probe.observedShieldFlags == [true, true, false])
+    }
+
+    @Test("Decision2DailyBudget shares spend across clients and persists across restarts")
+    func decision2SharedPersistentBudget() async throws {
+        defer { Decision2MockURLProtocol.setHandler(nil) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-d2-budget-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let budgetURL = tempDir.appendingPathComponent("decision2-budget.json")
+
+        let session = makeMockSession(protocolClass: Decision2MockURLProtocol.self)
+        Decision2MockURLProtocol.setHandler { _ in
+            let body: [String: Any] = [
+                "usage": ["total_input_tokens": 1000, "total_output_tokens": 0],
+                "answers": [
+                    "speech_intent": [
+                        "type": "choice",
+                        "choice": "command",
+                        "confidence": 0.92,
+                        "probabilities": ["command": 0.92, "background_chatter": 0.08],
+                    ],
+                    "is_risky_request": ["type": "noul", "probability": 0.05],
+                ],
+            ]
+            return (200, try JSONSerialization.data(withJSONObject: body))
+        }
+
+        // $0.00010 per call; limit $0.00010 allows 1 call across BOTH clients and persists to disk.
+        let sharedBudget = Decision2DailyBudget(dailyLimitUSD: 0.00010, storageURL: budgetURL)
+        let clientA = GeminiDecision2Client(
+            apiKey: "test-key",
+            baseURL: "http://127.0.0.1:9999",
+            session: session,
+            dailyBudgetUSD: 0.00010,
+            budget: sharedBudget
+        )
+        let clientB = GeminiDecision2Client(
+            apiKey: "test-key",
+            baseURL: "http://127.0.0.1:9999",
+            session: session,
+            dailyBudgetUSD: 0.00010,
+            budget: sharedBudget
+        )
+
+        _ = try await clientA.classifySpeech(transcript: "open mail", isRunning: false, hasPendingConfirmation: false)
+        // Reload from disk simulating app restart.
+        let reloadedBudget = Decision2DailyBudget(dailyLimitUSD: 0.00010, storageURL: budgetURL)
+        let clientAfterRestart = GeminiDecision2Client(
+            apiKey: "test-key",
+            baseURL: "http://127.0.0.1:9999",
+            session: session,
+            dailyBudgetUSD: 0.00010,
+            budget: reloadedBudget
+        )
+        #expect(await reloadedBudget.currentSpentUSD() >= 0.000099)
+
+        do {
+            _ = try await clientB.classifySpeech(transcript: "scroll down", isRunning: false, hasPendingConfirmation: false)
+            Issue.record("Expected shared budget exhaustion on second client")
+        } catch Decision2Error.budgetExhausted {
+            // Expected
+        }
+        do {
+            _ = try await clientAfterRestart.classifySpeech(transcript: "scroll down", isRunning: false, hasPendingConfirmation: false)
+            Issue.record("Expected persisted budget exhaustion after restart")
+        } catch Decision2Error.budgetExhausted {
+            // Expected
+        }
     }
 
     private static func readBody(from request: URLRequest) -> Data {

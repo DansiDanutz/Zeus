@@ -597,7 +597,8 @@ public actor AgentSession {
                 do {
                     frame = try await capturer.capture(
                         maxDimension: captureDim,
-                        blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled
                     )
                 } catch {
                     transcript.append(TranscriptStep(
@@ -2047,7 +2048,8 @@ public actor AgentSession {
                         afterEpoch: postMutatingEpoch,
                         maxWaitMs: adaptiveMaxWaitMs,
                         maxDimension: captureDim,
-                        blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled
                     )
                 } else {
                     let settleMs = typedTextInStep
@@ -2230,7 +2232,8 @@ public actor AgentSession {
         let streamEpochBefore = await capturer.currentFrameEpoch()
         guard let frame = try? await capturer.capture(
             maxDimension: 1280,
-            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
         ), !Task.isCancelled else {
             return nil
         }

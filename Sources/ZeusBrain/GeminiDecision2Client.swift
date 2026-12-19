@@ -185,18 +185,46 @@ public protocol Decision2Judging: Sendable {
 }
 
 public actor Decision2DailyBudget {
+    private struct PersistedState: Codable {
+        let utcDate: String
+        let spentUSD: Double
+    }
+
+    public static var defaultStorageURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Zeus", isDirectory: true)
+            .appendingPathComponent("decision2-budget.json")
+    }
+
+    public static let shared = Decision2DailyBudget(
+        dailyLimitUSD: 0.50,
+        storageURL: Decision2DailyBudget.defaultStorageURL
+    )
+
     private var currentUTCDate: String
     private var spentUSD: Double = 0
     private let dailyLimitUSD: Double
+    private let storageURL: URL?
 
-    public init(dailyLimitUSD: Double) {
+    public init(dailyLimitUSD: Double, storageURL: URL? = nil) {
         self.dailyLimitUSD = max(0, dailyLimitUSD)
-        self.currentUTCDate = Self.utcDayKey()
+        self.storageURL = storageURL
+        let today = Self.utcDayKey()
+        self.currentUTCDate = today
+        if let storageURL,
+           let data = try? Data(contentsOf: storageURL),
+           let saved = try? JSONDecoder().decode(PersistedState.self, from: data),
+           saved.utcDate == today,
+           saved.spentUSD.isFinite,
+           saved.spentUSD > 0 {
+            self.spentUSD = saved.spentUSD
+        }
     }
 
-    public func ensureRemaining() throws {
+    public func ensureRemaining(limitUSD: Double? = nil) throws {
         rollDayIfNeeded()
-        if dailyLimitUSD > 0 && spentUSD >= dailyLimitUSD {
+        let effectiveLimit = max(0, limitUSD ?? dailyLimitUSD)
+        if effectiveLimit > 0 && spentUSD >= effectiveLimit {
             throw Decision2Error.budgetExhausted
         }
     }
@@ -205,6 +233,7 @@ public actor Decision2DailyBudget {
         rollDayIfNeeded()
         if costUSD.isFinite && costUSD > 0 {
             spentUSD += costUSD
+            persist()
         }
     }
 
@@ -218,6 +247,24 @@ public actor Decision2DailyBudget {
         if today != currentUTCDate {
             currentUTCDate = today
             spentUSD = 0
+            persist()
+        }
+    }
+
+    private func persist() {
+        guard let storageURL else { return }
+        let dir = storageURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let data = try JSONEncoder().encode(PersistedState(utcDate: currentUTCDate, spentUSD: spentUSD))
+            try data.write(to: storageURL, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
+        } catch {
+            // Budget persistence must never crash planning.
         }
     }
 
@@ -248,6 +295,7 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     public let baseURL: String
     private let apiKey: String
     private let session: URLSession
+    private let enforcedLimitUSD: Double?
     private let budget: Decision2DailyBudget?
 
     public init(
@@ -260,12 +308,16 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.session = session
+        let clampedLimit = max(0, dailyBudgetUSD)
         if let budget {
             self.budget = budget
-        } else if dailyBudgetUSD > 0 {
-            self.budget = Decision2DailyBudget(dailyLimitUSD: dailyBudgetUSD)
+            self.enforcedLimitUSD = nil
+        } else if clampedLimit > 0 {
+            self.budget = Decision2DailyBudget.shared
+            self.enforcedLimitUSD = clampedLimit
         } else {
             self.budget = nil
+            self.enforcedLimitUSD = nil
         }
     }
 
@@ -550,7 +602,7 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     private func send(payload: [String: Any]) async throws -> ([String: Any], Double) {
         guard !apiKey.isEmpty else { throw Decision2Error.missingAPIKey }
         if let budget {
-            try await budget.ensureRemaining()
+            try await budget.ensureRemaining(limitUSD: enforcedLimitUSD)
         }
         let base = try Self.validateBaseURL(baseURL)
         let endpoint = base.appendingPathComponent("decisions")

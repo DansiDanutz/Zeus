@@ -2,6 +2,23 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.1.0] — Fish Audio Live 3, Gemini Decision 2, Live Incognito Shield & Autonomous Eval
+- **Fish Audio Live 3 private agent & voice library (`Sources/ZeusVoice/FishAgentClient.swift`, `FishRealtimeClient.swift`, `VoiceSpeaker.swift`, `AppController.swift`, `Sources/ZeusCLI/main.swift`)**:
+  - Added `FishAgentClient` with private `live3` agent setup (`public_enabled: false`, `record_audio: false`, `response_wait_ms: 450`, `speculative_response: true`, `interruptible: true`), pinned LiveKit/Fish transport URLs, owned clone + official author voice library, and `FishVoiceSelector`.
+  - Wired `VoiceEngineKind.fishLive3Agent` into `AppController.startLiveVoiceMode()` (`verifyAgent`/`setupPrivateAgent` → `createSession` → `FishRealtimeClient` honoring Silent-Act `createResponse: config.voiceSpeakBackEnabled`, with automatic fallback to local VAD).
+  - Added `zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]`.
+- **Google Gemini Decision 2 fast judge & shared persistent daily budget (`Sources/ZeusBrain/GeminiDecision2Client.swift`, `AgentSession.swift`, `KeychainStore.swift`)**:
+  - Added `/v1beta/decisions` (`gemini-decision-2`) client with single-pass 5-check click/safety/injection/verify/clarity verdict, speech intent classification, fail-closed `safetyBlocked`, zero-output-token & probability-sum validation, and `GOOGLE_API_KEY` alias for `.gemini`.
+  - Wired `Decision2DailyBudget.shared` persisted atomically (`0700`/`0600`) to `~/Library/Application Support/Zeus/decision2-budget.json` across sessions and restarts, enforcing each session's configured daily spend cap dynamically.
+  - Added `zeus decide --decision2` and `AgentSession` fast-judge integration that preserves existing `.block` verdicts and elevates destructive flags.
+- **Live Incognito shield & local prompt-injection detector (`Sources/ZeusCore/SafetyGate.swift`, `Sources/ZeusDesktop/AccessibilityInspector.swift`, `ScreenCapture.swift`)**:
+  - Added `isPrivateBrowserWindow`, `isVaultWindow`, and `detectPromptInjection` with `ScreenCaptureUtilities.matchesPrivacyExclusion` honoring `incognitoShieldEnabled` (while vaults remain excluded unconditionally).
+  - Added mid-stream `LiveScreenStream.refreshPrivacyFilterIfNeeded(...)` calling `SCStream.updateContentFilter` whenever private/vault windows appear/close or `incognitoShieldEnabled` changes, invalidating stale cached frames and stopping capture on refresh failure.
+- **2× workflow distillation & autonomous eval (`Sources/ZeusCore/SelfLearningStore.swift`, `Sources/ZeusBrain/SkydiveEvalHarness.swift`)**:
+  - Added `WorkflowSuggestion` + `pendingWorkflowSuggestions(...)` and `zeus memory suggestions [--json]`.
+  - Added `--speaker-to-mic` acoustic eval harness and `extractCorrectedReminder(from:)`.
+- **Tests**: Added `Tests/ZeusCoreTests/HoverParityV21Tests.swift` covering Fish Live 3, Decision 2, shared persistent budget enforcement, live Incognito filter refresh, prompt-injection detection, and 2× workflow suggestions.
+
 ## [2.0.5] — Live Benchmark Bug Fixes & CLI Subprocess Hardening
 - **`SpeechDecisionModel` (`Sources/ZeusVoice/SpeechDecisionModel.swift`)**:
   - Matched multi-word `donePhrases` anywhere at word boundaries (instead of suffix-only) while ignoring conditional/future lead-ins (`when`/`once`/`after`/`if`).
