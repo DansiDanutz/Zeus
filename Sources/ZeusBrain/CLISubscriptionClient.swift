@@ -101,9 +101,15 @@ public enum CLISubscriptionHelpers {
 
     static func systemPrompt(for request: PlannerRequest) -> String {
         if request.useStreamingCommands {
-            return PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+            return PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
         }
-        return PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+        return PlannerPrompt.appendingCustomInstructions(
+            PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
+            instructions: request.customInstructions
+        )
             + "\n\nRespond with a single raw JSON object (no markdown fences or prose) containing {\"actions\": [{\"action\": \"...\", ...}]} matching Zeus tool calls."
     }
 

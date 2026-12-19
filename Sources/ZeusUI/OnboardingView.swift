@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import ZeusBrain
 import ZeusCore
@@ -38,6 +39,7 @@ public struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
             stepProgressPills
+            OnboardingMediaBanner(step: Self.mediaStep(for: uiState.step))
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
             Group {
@@ -54,7 +56,7 @@ public struct OnboardingView: View {
             footer
         }
         .padding(24)
-        .frame(width: 700, height: 560)
+        .frame(width: 700, height: 690)
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
         .tint(ZeusTheme.electricGold)
@@ -64,6 +66,10 @@ public struct OnboardingView: View {
                 uiState.apiKeyInput = existing
             }
         }
+    }
+
+    private static func mediaStep(for step: Int) -> OnboardingMediaStep {
+        OnboardingMediaStep.all.first { $0.id == step } ?? OnboardingMediaStep.all[0]
     }
 
     // MARK: - Header & 4-Step Pill Progress Bar
@@ -497,5 +503,173 @@ public struct OnboardingView: View {
                         .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
                 )
         )
+    }
+}
+
+// MARK: - Onboarding Video Tour (Skydive webcam-style onboarding parity)
+
+public struct OnboardingMediaStep: Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let caption: String
+    public let videoResourceName: String
+    public let fallbackSymbol: String
+
+    public init(id: Int, title: String, caption: String, videoResourceName: String, fallbackSymbol: String) {
+        self.id = id
+        self.title = title
+        self.caption = caption
+        self.videoResourceName = videoResourceName
+        self.fallbackSymbol = fallbackSymbol
+    }
+
+    public static let all: [OnboardingMediaStep] = [
+        OnboardingMediaStep(
+            id: 1,
+            title: "Meet Blossom",
+            caption: "Press ⌃Space and speak. Zeus hears you, sees your screen, and shows each action as it happens.",
+            videoResourceName: "onboarding-1-meet",
+            fallbackSymbol: "sparkles"
+        ),
+        OnboardingMediaStep(
+            id: 2,
+            title: "Bring your own model",
+            caption: "Use DeepSeek, OpenAI, Anthropic, Gemini, Kimi or fully local Ollama — no cloud lock-in.",
+            videoResourceName: "onboarding-2-connect",
+            fallbackSymbol: "cpu"
+        ),
+        OnboardingMediaStep(
+            id: 3,
+            title: "Grant permissions once",
+            caption: "Accessibility, Screen Recording, Microphone and Full Disk Access power precise, private control.",
+            videoResourceName: "onboarding-3-permissions",
+            fallbackSymbol: "checkmark.shield.fill"
+        ),
+        OnboardingMediaStep(
+            id: 4,
+            title: "Launch and fly",
+            caption: "Try “open Notes and write a shopping list”, or switch to Guide mode and just ask where things are.",
+            videoResourceName: "onboarding-4-launch",
+            fallbackSymbol: "bolt.fill"
+        ),
+    ]
+
+    /// Finds a bundled onboarding clip (mov/mp4/m4v) if one was shipped with the app.
+    public static func bundleURL(for step: OnboardingMediaStep, bundle: Bundle = .main) -> URL? {
+        for ext in ["mov", "mp4", "m4v"] {
+            if let url = bundle.url(forResource: step.videoResourceName, withExtension: ext) {
+                return url
+            }
+        }
+        return nil
+    }
+}
+
+private struct OnboardingMediaBanner: View {
+    let step: OnboardingMediaStep
+
+    var body: some View {
+        HStack(spacing: 14) {
+            if let url = OnboardingMediaStep.bundleURL(for: step) {
+                OnboardingLoopingVideoView(url: url)
+                    .frame(width: 176, height: 102)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(ZeusTheme.cardGlassBorder, lineWidth: 1)
+                    )
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [ZeusTheme.obsidianSurface, ZeusTheme.obsidianElevated],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: step.fallbackSymbol)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                }
+                .frame(width: 176, height: 102)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(ZeusTheme.cardGlassBorder, lineWidth: 1)
+                )
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(step.title)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                Text(step.caption)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ZeusTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(ZeusTheme.obsidianSurface.opacity(0.8))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+        )
+    }
+}
+
+private struct OnboardingLoopingVideoView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> OnboardingVideoNSView {
+        let view = OnboardingVideoNSView()
+        view.play(url: url)
+        return view
+    }
+
+    func updateNSView(_ nsView: OnboardingVideoNSView, context: Context) {
+        if nsView.currentURL != url {
+            nsView.play(url: url)
+        }
+    }
+}
+
+final class OnboardingVideoNSView: NSView {
+    private let playerLayer = AVPlayerLayer()
+    private var queuePlayer: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+    private(set) var currentURL: URL?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.addSublayer(playerLayer)
+        playerLayer.videoGravity = .resizeAspectFill
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        layer?.addSublayer(playerLayer)
+        playerLayer.videoGravity = .resizeAspectFill
+    }
+
+    override func layout() {
+        super.layout()
+        playerLayer.frame = bounds
+    }
+
+    func play(url: URL) {
+        currentURL = url
+        let item = AVPlayerItem(url: url)
+        let queue = AVQueuePlayer()
+        queue.isMuted = true
+        looper = AVPlayerLooper(player: queue, templateItem: item)
+        playerLayer.player = queue
+        queuePlayer = queue
+        queue.play()
     }
 }

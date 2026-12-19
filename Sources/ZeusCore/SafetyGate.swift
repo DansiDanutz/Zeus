@@ -46,10 +46,10 @@ public enum SafetyGate {
         resolvedTargetLabel: String? = nil
     ) -> RiskLevel {
         switch action {
-        case .wait, .inspect, .zoomInspect, .say, .annotate, .eraseAnnotation, .clearAnnotations, .done, .askUser, .move, .scroll, .holdMouse, .releaseMouse:
+        case .wait, .inspect, .zoomInspect, .say, .annotate, .eraseAnnotation, .clearAnnotations, .done, .askUser, .move, .scroll, .holdMouse, .releaseMouse, .confirmPause, .hangup, .releaseAll, .ink:
             return .low
 
-        case .openApp:
+        case .openApp, .spotlight:
             return .elevated
 
         case let .openURL(raw):
@@ -63,16 +63,12 @@ public enum SafetyGate {
             return .elevated
 
         case let .typeText(text, _):
-            if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
-                return .destructive
-            }
-            let lower = text.lowercased()
-            if destructiveTextPatterns.contains(where: { lower.contains($0) }) ||
-                (lower.contains("curl ") && lower.contains("| sh")) ||
-                (lower.contains("curl ") && lower.contains("| bash")) {
-                return .destructive
-            }
-            return .low
+            return textRisk(text, context: context)
+
+        case let .paste(text):
+            // `paste` injects text just like `typeText`, so it must inherit the
+            // exact same secure-field and destructive-command protections.
+            return textRisk(text, context: context)
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
@@ -108,6 +104,19 @@ public enum SafetyGate {
         case .drag, .drawPath, .drawArc:
             return .elevated
         }
+    }
+
+    private static func textRisk(_ text: String, context: WindowContextSnapshot) -> RiskLevel {
+        if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+            return .destructive
+        }
+        let lower = text.lowercased()
+        if destructiveTextPatterns.contains(where: { lower.contains($0) }) ||
+            (lower.contains("curl ") && lower.contains("| sh")) ||
+            (lower.contains("curl ") && lower.contains("| bash")) {
+            return .destructive
+        }
+        return .low
     }
 
     public static func evaluate(

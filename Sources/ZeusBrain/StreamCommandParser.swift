@@ -11,6 +11,10 @@ public enum StreamCommandParser {
     public static func parse(line: String) -> DesktopAction? {
         guard let command = Command(line: line), let args = Arguments(command.rest) else { return nil }
 
+        if let ink = inkAction(verb: command.verb, rest: command.rest) {
+            return .ink(command: ink)
+        }
+
         switch command.verb {
         case "click", "double", "right":
             return pointerAction(verb: command.verb, args: args)
@@ -18,7 +22,14 @@ public enum StreamCommandParser {
             if let semantic = extractAtQuotedTarget(from: command.rest), semantic.remainder.isEmpty {
                 return .move(target: .query(semantic.query))
             }
-            guard args.isUnquoted, let values = coordinates(args.head, count: 2) else { return nil }
+            // Skydive: `move X,Y [SPEED]` — SPEED is an optional preset or points/second value.
+            guard args.isUnquoted, (2...3).contains(args.head.count),
+                  let values = coordinates(Array(args.head.prefix(2)), count: 2) else { return nil }
+            if args.head.count == 3 {
+                let speed = args.head[2].lowercased()
+                let presets: Set<String> = ["deliberate", "balanced", "fast", "slow", "normal", "instant"]
+                guard presets.contains(speed) || (Double(speed).map { $0.isFinite && $0 > 0 } ?? false) else { return nil }
+            }
             return .move(target: point(values[0], values[1]))
         case "drag":
             guard args.isUnquoted, let values = coordinates(args.head, count: 4) else { return nil }
@@ -33,13 +44,27 @@ public enum StreamCommandParser {
             return mouseButtonAction(verb: command.verb, args: args)
         case "scroll":
             return scrollAction(args)
+        case "confirm":
+            return confirmAction(args)
         case "type":
             return typeAction(args)
-        case "press":
+        case "press", "hotkey":
             return args.isUnquoted ? hotkeyAction(command.rest) : nil
-        case "open":
+        case "open", "launch":
             return openAction(args)
-        case "wait":
+        case "spotlight":
+            return spotlightAction(args)
+        case "paste":
+            return pasteAction(args)
+        case "space_left", "spaceleft":
+            return command.rest.isEmpty ? .hotkey(keys: ["ctrl", "left"]) : nil
+        case "space_right", "spaceright":
+            return command.rest.isEmpty ? .hotkey(keys: ["ctrl", "right"]) : nil
+        case "screenshot":
+            return command.rest.isEmpty ? .inspect(reason: "screenshot") : nil
+        case "hangup":
+            return command.rest.isEmpty ? .hangup : nil
+        case "wait", "sleep":
             return waitAction(args)
         case "zoom":
             return zoomAction(args)
@@ -70,8 +95,22 @@ public enum StreamCommandParser {
 
     private static let inputVerbs: Set<String> = [
         "click", "double", "right", "move", "drag", "draw_path", "draw_circle", "draw_arc",
-        "hold", "release", "scroll", "type", "press", "open", "wait", "zoom",
+        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "spotlight",
+        "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
+        "hangup", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
+        "pen7", "eraser", "bg", "selection", "up", "text1",
     ]
+
+    private static func inkAction(verb: String, rest: String) -> InkCommand? {
+        switch verb {
+        case "ink":
+            return InkDSLParser.parse(line: rest)
+        case "pen1", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "bg", "selection", "up", "text1":
+            return InkDSLParser.parse(line: rest.isEmpty ? verb : verb + " " + rest)
+        default:
+            return nil
+        }
+    }
 
     private struct Command {
         let verb: String
@@ -200,6 +239,12 @@ public enum StreamCommandParser {
     }
 
     private static func mouseButtonAction(verb: String, args: Arguments) -> DesktopAction? {
+        if verb == "release", args.isUnquoted, args.head.isEmpty {
+            return .releaseAll
+        }
+        if verb == "release", args.isUnquoted, args.head.map({ $0.lowercased() }) == ["keys"] {
+            return .releaseAll
+        }
         let words = args.head.map { $0.lowercased() }
         guard args.isUnquoted, words.first == "mouse", words.count <= 2,
               let button = MouseButton(rawValue: words.count == 2 ? words[1] : "left") else { return nil }
@@ -247,6 +292,13 @@ public enum StreamCommandParser {
     }
 
     private static func scrollAction(_ args: Arguments) -> DesktopAction? {
+        // Skydive: `scroll DY` or `scroll DY,DX` with integer pixels.
+        if args.isUnquoted, args.rawRest.contains(",") {
+            let commaTokens = args.rawRest.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            if commaTokens.count == 2, let values = numbers(commaTokens), values.allSatisfy({ abs($0) <= 5_000 }) {
+                return .scroll(target: nil, deltaX: values[1], deltaY: values[0])
+            }
+        }
         if let semantic = extractAtQuotedTarget(from: args.rawRest) {
             let tailTokens = Arguments.tokens(semantic.remainder[...])
             guard let values = numbers(tailTokens), values.count == 2,
@@ -256,6 +308,8 @@ public enum StreamCommandParser {
         guard args.isUnquoted, let values = numbers(args.head),
               values.allSatisfy({ abs($0) <= 5_000 }) else { return nil }
         switch values.count {
+        case 1:
+            return .scroll(target: nil, deltaX: 0, deltaY: values[0])
         case 2:
             return .scroll(target: nil, deltaX: values[0], deltaY: values[1])
         case 4:
@@ -321,6 +375,42 @@ public enum StreamCommandParser {
         guard args.isUnquoted, args.head.count == 1,
               let milliseconds = numbers(args.head)?.first, milliseconds >= 0 else { return nil }
         return .wait(seconds: min(30.0, max(0.1, milliseconds / 1000.0)))
+    }
+
+    private static func confirmAction(_ args: Arguments) -> DesktopAction? {
+        guard args.isUnquoted, args.text == nil, args.head.count == 1 || args.head.count == 3,
+              let ms = numbers([args.head[0]])?.first, ms >= 100, ms <= 30_000 else { return nil }
+        var target: ActionTarget?
+        if args.head.count == 3 {
+            guard let values = coordinates(Array(args.head.dropFirst()), count: 2) else { return nil }
+            target = point(values[0], values[1])
+        }
+        return .confirmPause(target: target, milliseconds: Int(ms.rounded()))
+    }
+
+    private static func spotlightAction(_ args: Arguments) -> DesktopAction? {
+        let query: String
+        if let text = args.text {
+            guard args.head.isEmpty, args.tail.isEmpty else { return nil }
+            query = text
+        } else {
+            query = args.rawRest
+        }
+        let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count <= 400 else { return nil }
+        return .spotlight(query: cleaned)
+    }
+
+    private static func pasteAction(_ args: Arguments) -> DesktopAction? {
+        let text: String
+        if let quoted = args.text {
+            guard args.head.isEmpty, args.tail.isEmpty else { return nil }
+            text = quoted
+        } else {
+            text = args.rawRest
+        }
+        guard !text.isEmpty, text.count <= 20_000 else { return nil }
+        return .paste(text: text)
     }
 
     private static func zoomAction(_ args: Arguments) -> DesktopAction? {

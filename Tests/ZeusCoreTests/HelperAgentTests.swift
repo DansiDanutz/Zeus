@@ -1,0 +1,332 @@
+import Foundation
+import Testing
+import ZeusCore
+import ZeusDesktop
+
+private final class ReloadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+private struct TempHelperDefaults {
+    let hotkeys: UserDefaults
+    let state: UserDefaults
+    let hotkeySuite: String
+    let stateSuite: String
+}
+
+private func makeTempHelperDefaults() -> TempHelperDefaults {
+    let uuid = UUID().uuidString
+    let hotkeySuite = "zeus.tests.symbolichotkeys.\(uuid)"
+    let stateSuite = "zeus.tests.helper.\(uuid)"
+    let hotkeys = UserDefaults(suiteName: hotkeySuite)!
+    let state = UserDefaults(suiteName: stateSuite)!
+    hotkeys.removePersistentDomain(forName: hotkeySuite)
+    state.removePersistentDomain(forName: stateSuite)
+    return TempHelperDefaults(
+        hotkeys: hotkeys,
+        state: state,
+        hotkeySuite: hotkeySuite,
+        stateSuite: stateSuite
+    )
+}
+
+private func seedSymbolicHotkeys(_ defaults: UserDefaults) {
+    // 60: previous input source (ctrl+space) — borrowable
+    // 61: next input source (ctrl+opt+space) — borrowable, no conflict
+    // 64: Spotlight (cmd+space) — borrowable
+    // 32: Mission Control (cmd+space) — not borrowed by policy
+    let raw: [String: Any] = [
+        "60": ["enabled": 1, "value": ["parameters": [32, 49, 262144], "type": "standard"]],
+        "61": ["enabled": 1, "value": ["parameters": [32, 49, 786432], "type": "standard"]],
+        "64": ["enabled": 1, "value": ["parameters": [32, 49, 1048576], "type": "standard"]],
+        "32": ["enabled": 1, "value": ["parameters": [32, 49, 1048576], "type": "standard"]],
+    ]
+    defaults.set(raw, forKey: "AppleSymbolicHotKeys")
+    defaults.synchronize()
+}
+
+private func enabledMap(_ defaults: UserDefaults) -> [String: Bool] {
+    let raw = defaults.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
+    var result: [String: Bool] = [:]
+    for (key, value) in raw {
+        guard let entry = value as? [String: Any] else { continue }
+        if let intValue = entry["enabled"] as? Int {
+            result[key] = intValue != 0
+        } else if let boolValue = entry["enabled"] as? Bool {
+            result[key] = boolValue
+        }
+    }
+    return result
+}
+
+@Suite("ZeusHelper XPC Agent")
+struct HelperAgentTests {
+    // MARK: - Shortcut Parsing
+
+    @Test("ShortcutSpec parses canonical chords into Carbon key codes and modifiers")
+    func shortcutSpecParsing() {
+        let voice = ShortcutSpec(shortcut: "Control+Space")
+        #expect(voice != nil)
+        #expect(voice?.keyCode == 49)
+        #expect(voice?.carbonModifiers == ShortcutSpec.carbonControl)
+        #expect(voice?.normalized == "ctrl+space")
+        #expect(voice?.displaySymbol == "⌃Space")
+        #expect(voice?.matches(keyCode: 49, carbonModifiers: ShortcutSpec.carbonControl) == true)
+        #expect(voice?.matches(keyCode: 49, carbonModifiers: ShortcutSpec.carbonOption) == false)
+
+        let command = ShortcutSpec(shortcut: "option + space")
+        #expect(command?.keyCode == 49)
+        #expect(command?.carbonModifiers == ShortcutSpec.carbonOption)
+        #expect(command?.normalized == "opt+space")
+        #expect(command?.displaySymbol == "⌥Space")
+
+        let shiftCommandK = ShortcutSpec(shortcut: "Shift+Command+K")
+        #expect(shiftCommandK?.keyCode == 40)
+        #expect(shiftCommandK?.carbonModifiers == (ShortcutSpec.carbonCommand | ShortcutSpec.carbonShift))
+        #expect(shiftCommandK?.normalized == "cmd+shift+k")
+        #expect(shiftCommandK?.displaySymbol == "⇧⌘K")
+
+        #expect(ShortcutSpec(shortcut: "cmd+notakey") == nil)
+        #expect(ShortcutSpec(shortcut: "   ") == nil)
+        #expect(ShortcutSpec(shortcut: "space") == nil)
+        #expect(ShortcutSpec(shortcut: "a") == nil)
+        #expect(ShortcutSpec(shortcut: "fn+space") == nil)
+        #expect(ShortcutSpec(shortcut: "f5") != nil)
+        #expect(ShortcutSpec(shortcut: "f5")?.carbonModifiers == 0)
+        #expect(ShortcutNormalizer.normalizeShortcut("Option+Control+Space") == "ctrl+opt+space")
+    }
+
+    // MARK: - Borrowing & Restoring
+
+    @Test("Helper borrows eligible Spotlight/input-source conflicts and restores them")
+    func borrowSyncLifecycle() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let reloads = ReloadCounter()
+        let borrower = SystemShortcutBorrower(
+            defaults: temp.hotkeys,
+            stateDefaults: temp.state,
+            reloader: { reloads.increment() }
+        )
+
+        // Baseline conflicts: ctrl+space vs #60, cmd+space vs #64 and #32.
+        let initial = ShortcutConflictChecker.conflicts(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+space",
+            systemShortcuts: ShortcutConflictChecker.enabledSystemShortcuts(defaults: temp.hotkeys)
+        )
+        #expect(Set(initial.map(\.symbolID)) == [32, 60, 64])
+
+        let first = borrower.sync(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+space",
+            borrowSystemConflicts: true
+        )
+        #expect(Set(first.newlyBorrowed.map(\.symbolID)) == [60, 64])
+        #expect(Set(first.borrowed.map(\.symbolID)) == [60, 64])
+        #expect(first.skippedSymbolIDs == [32])
+        #expect(reloads.value == 1)
+        var map = enabledMap(temp.hotkeys)
+        #expect(map["60"] == false)
+        #expect(map["64"] == false)
+        #expect(map["61"] == true)
+        #expect(map["32"] == true)
+
+        // Re-syncing must keep the borrowed shortcuts disabled rather than returning them.
+        let second = borrower.sync(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+space",
+            borrowSystemConflicts: true
+        )
+        #expect(second.newlyBorrowed.isEmpty)
+        #expect(Set(second.borrowed.map(\.symbolID)) == [60, 64])
+        #expect(second.restored.isEmpty)
+        #expect(Set(second.conflicts.map(\.symbolID)) == [32, 60, 64])
+        map = enabledMap(temp.hotkeys)
+        #expect(map["60"] == false)
+        #expect(map["64"] == false)
+
+        // Status helper still reports conflicts while shortcuts are borrowed.
+        let includingBorrowed = borrower.conflictsIncludingBorrowed(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+space"
+        )
+        #expect(Set(includingBorrowed.map(\.symbolID)) == [32, 60, 64])
+
+        // Changing the command hotkey releases Spotlight (#64) but keeps input source (#60).
+        let changed = borrower.sync(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+k",
+            borrowSystemConflicts: true
+        )
+        #expect(Set(changed.borrowed.map(\.symbolID)) == [60])
+        #expect(Set(changed.restored.map(\.symbolID)) == [64])
+        map = enabledMap(temp.hotkeys)
+        #expect(map["60"] == false)
+        #expect(map["64"] == true)
+
+        // A new borrower instance sees the persisted borrowed state.
+        let restoredInstance = SystemShortcutBorrower(
+            defaults: temp.hotkeys,
+            stateDefaults: temp.state,
+            reloader: {}
+        )
+        #expect(restoredInstance.activeBorrowed().map(\.symbolID) == [60])
+
+        // Disabling borrowing returns all borrowed shortcuts.
+        let disabled = restoredInstance.sync(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "cmd+k",
+            borrowSystemConflicts: false
+        )
+        #expect(disabled.borrowed.isEmpty)
+        #expect(disabled.restored.map(\.symbolID) == [60])
+        map = enabledMap(temp.hotkeys)
+        #expect(map["60"] == true)
+        #expect(map["64"] == true)
+        #expect(restoredInstance.activeBorrowed().isEmpty)
+
+        // Explicit borrow + restoreAll restores every borrowed shortcut.
+        _ = restoredInstance.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space")
+        #expect(Set(restoredInstance.activeBorrowed().map(\.symbolID)) == [60, 64])
+        let restored = restoredInstance.restoreAll()
+        #expect(Set(restored.map(\.symbolID)) == [60, 64])
+        map = enabledMap(temp.hotkeys)
+        #expect(map["60"] == true)
+        #expect(map["64"] == true)
+        #expect(restoredInstance.activeBorrowed().isEmpty)
+    }
+
+    @Test("Borrowing is a no-op for non-borrowable conflicts")
+    func nonBorrowableConflict() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        let raw: [String: Any] = [
+            "32": ["enabled": 1, "value": ["parameters": [32, 49, 262144], "type": "standard"]],
+        ]
+        temp.hotkeys.set(raw, forKey: "AppleSymbolicHotKeys")
+        let borrower = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: {})
+        let outcome = borrower.sync(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "opt+space",
+            borrowSystemConflicts: true
+        )
+        #expect(outcome.borrowed.isEmpty)
+        #expect(outcome.newlyBorrowed.isEmpty)
+        #expect(outcome.skippedSymbolIDs == [32])
+        #expect(enabledMap(temp.hotkeys)["32"] == true)
+    }
+
+    // MARK: - Protocol & Config
+
+    @Test("Helper shared defaults suite is distinct from the helper and app bundle identifiers")
+    func sharedDefaultsSuiteDistinct() {
+        #expect(!ZeusHelperConstants.sharedDefaultsSuite.isEmpty)
+        #expect(ZeusHelperConstants.sharedDefaultsSuite != ZeusHelperConstants.bundleIdentifier)
+        #expect(ZeusHelperConstants.sharedDefaultsSuite != ZeusHelperConstants.mainAppBundleIdentifier)
+    }
+
+    @Test("Helper protocol envelopes round-trip through JSON")
+    func protocolRoundTrip() throws {
+        let borrowed = HelperBorrowedShortcut(
+            symbolID: 60,
+            name: "Select the previous input source",
+            shortcut: "ctrl+space"
+        )
+        let conflict = ShortcutConflict(
+            shortcut: "ctrl+space",
+            zeusAction: "Voice",
+            systemOwner: "Select the previous input source",
+            symbolID: 60
+        )
+        let response = HelperResponse(
+            ok: true,
+            helperVersion: "2.0.3",
+            registeredVoiceHotkey: "ctrl+space",
+            registeredCommandHotkey: "opt+space",
+            borrowedShortcuts: [borrowed],
+            conflicts: [conflict],
+            message: "Borrowed 1 shortcut"
+        )
+        let encoded = try #require(response.encoded())
+        let decoded = try #require(HelperResponse.decoded(from: encoded))
+        #expect(decoded == response)
+        #expect(decoded.hasRegisteredHotkeys)
+
+        let request = HelperSyncRequest(
+            voiceHotkey: "ctrl+space",
+            commandHotkey: "opt+space",
+            borrowSystemConflicts: true
+        )
+        let requestData = try JSONEncoder().encode(request)
+        #expect(try JSONDecoder().decode(HelperSyncRequest.self, from: requestData) == request)
+
+        let action = HelperHotkeyAction(
+            action: ZeusHelperConstants.voiceAction,
+            timestamp: Date(timeIntervalSince1970: 1_000)
+        )
+        let actionData = try JSONEncoder().encode(action)
+        let decodedAction = try JSONDecoder().decode(HelperHotkeyAction.self, from: actionData)
+        #expect(decodedAction == action)
+        #expect(decodedAction.isFresh(now: Date(timeIntervalSince1970: 1_002)))
+        #expect(!decodedAction.isFresh(now: Date(timeIntervalSince1970: 1_010)))
+    }
+
+    @Test("ZeusConfig decodes legacy payloads with shortcut borrowing disabled by default")
+    func configBorrowDefault() throws {
+        let legacy = #"{"provider":"deepseek","model":"deepseek-flash","voiceHotkey":"ctrl+space","commandHotkey":"opt+space"}"#
+        let decoded = try JSONDecoder().decode(ZeusConfig.self, from: Data(legacy.utf8))
+        #expect(decoded.borrowSystemShortcuts == false)
+
+        let enabled = #"{"borrowSystemShortcuts":true}"#
+        let decodedEnabled = try JSONDecoder().decode(ZeusConfig.self, from: Data(enabled.utf8))
+        #expect(decodedEnabled.borrowSystemShortcuts == true)
+
+        let disabled = #"{"borrowSystemShortcuts":false}"#
+        let decodedDisabled = try JSONDecoder().decode(ZeusConfig.self, from: Data(disabled.utf8))
+        #expect(decodedDisabled.borrowSystemShortcuts == false)
+
+        let roundTrip = ZeusConfig(borrowSystemShortcuts: false)
+        let data = try JSONEncoder().encode(roundTrip)
+        let encodedRoundTrip = try JSONDecoder().decode(ZeusConfig.self, from: data)
+        #expect(encodedRoundTrip.borrowSystemShortcuts == false)
+    }
+
+    @Test("Embedded LaunchAgent plist targets the helper app and Mach service")
+    func launchAgentPlist() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let plistURL = packageRoot.appendingPathComponent("packaging/com.danslab.zeus.agent.plist")
+        let data = try Data(contentsOf: plistURL)
+        let object = try PropertyListSerialization.propertyList(from: data, format: nil)
+        let dict = try #require(object as? [String: Any])
+        #expect(dict["Label"] as? String == ZeusHelperConstants.machServiceName)
+        #expect(dict["BundleProgram"] as? String == "Contents/SharedSupport/ZeusHelper.app/Contents/MacOS/ZeusHelper")
+        #expect(dict["RunAtLoad"] as? Bool == true)
+        #expect(dict["KeepAlive"] as? Bool == true)
+        let machServices = try #require(dict["MachServices"] as? [String: Any])
+        #expect(machServices[ZeusHelperConstants.machServiceName] as? Bool == true)
+    }
+}

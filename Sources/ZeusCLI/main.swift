@@ -33,6 +33,24 @@ struct ZeusCLI {
             await runAudit(args: rest)
         case "memory":
             runMemory(args: rest)
+        case "notes":
+            runNotes(args: rest)
+        case "tasks":
+            runTasks(args: rest)
+        case "history":
+            runHistory(args: rest)
+        case "remote":
+            await runRemote(args: rest)
+        case "movie":
+            await runMovie(args: rest)
+        case "decide":
+            await runDecide(args: rest)
+        case "config":
+            runConfig(args: rest)
+        case "ink":
+            await runInk(args: rest)
+        case "helper":
+            await runHelper(args: rest)
         case "bench", "benchmark-speed":
             await runBench(args: rest)
         case "eval":
@@ -145,6 +163,10 @@ struct ZeusCLI {
         if perms.accessibility != .granted {
             problems.append("Accessibility not granted (\(perms.accessibilitySettingsLabel)).")
         }
+        let shortcutConflicts = ShortcutConflictChecker.conflicts(
+            voiceHotkey: config.voiceHotkey,
+            commandHotkey: config.commandHotkey
+        )
         if config.provider == .chatgptCLI && ChatGPTCodexCLIClient.locateBinary() == nil {
             problems.append("Codex CLI (`codex`) not found in PATH or ~/.local/bin/codex.")
         }
@@ -216,6 +238,23 @@ struct ZeusCLI {
         print("  Screen Recording:  \(perms.screenRecording.rawValue) (\(perms.screenRecordingSettingsLabel))")
         print("  Accessibility:     \(perms.accessibility.rawValue) (\(perms.accessibilitySettingsLabel))")
         print("  Microphone:        \(perms.microphone.rawValue) (\(perms.microphoneSettingsLabel))")
+        print("  Full Disk Access:  \(perms.fullDiskAccess.rawValue) (\(perms.fullDiskAccessSettingsLabel))")
+        if shortcutConflicts.isEmpty {
+            print("  Shortcut Conflicts: none (voice \(config.voiceHotkey), command \(config.commandHotkey))")
+        } else {
+            print("  Shortcut Conflicts: \(shortcutConflicts.count)")
+            for conflict in shortcutConflicts {
+                print("    • \(conflict.message)")
+            }
+        }
+        if let helper = ZeusHelperClient().status(timeout: 0.6) {
+            let borrowed = helper.borrowedShortcuts.isEmpty
+                ? ""
+                : " · borrowed \(helper.borrowedShortcuts.map(\.name).joined(separator: ", "))"
+            print("  Shortcut Helper:   active (v\(helper.helperVersion), voice \(helper.registeredVoiceHotkey ?? "off"), command \(helper.registeredCommandHotkey ?? "off")\(borrowed))")
+        } else {
+            print("  Shortcut Helper:   not running (in-process hotkeys; Zeus registers the helper automatically)")
+        }
         print("  Local Ollama:      \(ollama.reachable ? "reachable (\(ollama.models.count) models)" : "offline")")
         for m in ollama.models.prefix(5) {
             print("    - \(m.name) [\(m.supportsVision ? "vision" : "text")]")
@@ -785,6 +824,284 @@ struct ZeusCLI {
         }
     }
 
+    private static func runNotes(args: [String]) {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "list"
+        let jsonOutput = hasFlag("--json", in: args)
+        let store = NotesStore()
+        do {
+            switch action {
+            case "list":
+                let notes = store.list()
+                if jsonOutput {
+                    print(String(data: try JSONSerialization.data(withJSONObject: ["notes": notes], options: [.prettyPrinted, .sortedKeys]), encoding: .utf8) ?? "{}")
+                } else if notes.isEmpty {
+                    print("No notes yet. Create one with: zeus notes write notes.md \"text\"")
+                } else {
+                    for note in notes { print(note) }
+                }
+
+            case "read":
+                let path = positional.count > 1 ? positional[1] : NotesStore.defaultNotePath
+                if let content = store.read(path) {
+                    print(content)
+                } else {
+                    fputs("Note not found: \(path)\n", stderr)
+                    exit(1)
+                }
+
+            case "write":
+                let path = positional.count > 2 ? positional[1] : NotesStore.defaultNotePath
+                let content = positional.count > 2 ? positional.dropFirst(2).joined(separator: " ") : (positional.dropFirst().joined(separator: " "))
+                let normalized = try store.write(path, content: content)
+                print(jsonOutput ? "{\"ok\":true,\"path\":\"\(normalized)\"}" : "Wrote \(normalized) (\(content.utf8.count) bytes).")
+
+            case "append":
+                let path = positional.count > 2 ? positional[1] : NotesStore.defaultNotePath
+                let text = positional.dropFirst(positional.count > 2 ? 2 : 1).joined(separator: " ")
+                let normalized = try store.append(path, text: text)
+                print("Appended to \(normalized).")
+
+            case "delete":
+                guard positional.count > 1 else {
+                    fputs("Usage: zeus notes delete <path>\n", stderr)
+                    exit(2)
+                }
+                try store.delete(positional[1])
+                print("Deleted \(positional[1]).")
+
+            default:
+                fputs("Unknown notes action: \(action)\n", stderr)
+                exit(2)
+            }
+        } catch {
+            fputs("Notes error: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+    }
+
+    private static func runTasks(args: [String]) {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "list"
+        let jsonOutput = hasFlag("--json", in: args)
+        let store = TaskQueueStore()
+        do {
+            switch action {
+            case "list":
+                let tasks = store.list()
+                if jsonOutput {
+                    let payload = tasks.map { ["id": $0.id.uuidString, "title": $0.title, "priority": String($0.priority), "status": $0.status.rawValue] }
+                    print(String(data: try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]), encoding: .utf8) ?? "[]")
+                } else if tasks.isEmpty {
+                    print("Task queue is empty. Add one with: zeus tasks add \"title\" [--priority N]")
+                } else {
+                    for task in tasks {
+                        print("[\(task.status.rawValue)] p\(task.priority) \(task.idPrefix)  \(task.title)")
+                    }
+                }
+
+            case "add":
+                guard positional.count > 1 else {
+                    fputs("Usage: zeus tasks add \"<title>\" [--priority N] [--detail D]\n", stderr)
+                    exit(2)
+                }
+                let priority = Int(flagValue("--priority", in: args) ?? "") ?? 0
+                let task = try store.add(
+                    title: positional[1],
+                    detail: flagValue("--detail", in: args) ?? "",
+                    priority: priority
+                )
+                print("Added task \(task.idPrefix): \(task.title) (priority \(task.priority))")
+
+            case "next":
+                if let task = store.next() {
+                    print("[\(task.status.rawValue)] p\(task.priority) \(task.idPrefix)  \(task.title)")
+                } else {
+                    print("No queued tasks.")
+                }
+
+            case "activate":
+                guard positional.count > 1 else { fputs("Usage: zeus tasks activate <id>\n", stderr); exit(2) }
+                let task = try store.activate(positional[1])
+                print("Activated \(task.idPrefix): \(task.title)")
+
+            case "done", "complete":
+                guard positional.count > 1 else { fputs("Usage: zeus tasks done <id>\n", stderr); exit(2) }
+                let task = try store.complete(positional[1])
+                print("Completed \(task.idPrefix): \(task.title)")
+
+            case "priority":
+                guard positional.count > 2, let priority = Int(positional[2]) else {
+                    fputs("Usage: zeus tasks priority <id> <n>\n", stderr); exit(2)
+                }
+                let task = try store.setPriority(positional[1], priority: priority)
+                print("Set \(task.idPrefix) priority to \(task.priority).")
+
+            case "remove", "delete":
+                guard positional.count > 1 else { fputs("Usage: zeus tasks remove <id>\n", stderr); exit(2) }
+                try store.remove(positional[1])
+                print("Removed \(positional[1]).")
+
+            default:
+                fputs("Unknown tasks action: \(action)\n", stderr)
+                exit(2)
+            }
+        } catch {
+            fputs("Tasks error: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+    }
+
+    private static func runHistory(args: [String]) {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "recent"
+        let jsonOutput = hasFlag("--json", in: args)
+        let limit = Int(flagValue("--limit", in: args) ?? "") ?? 20
+        let backend: HistoryBackendKind
+        if let raw = flagValue("--backend", in: args)?.lowercased(), let parsed = HistoryBackendKind(rawValue: raw) {
+            backend = parsed
+        } else {
+            backend = hasFlag("--sqlite", in: args) ? .sqlite : ConfigStore().load().historyBackend
+        }
+        let index = HistoryIndex(backend: backend)
+        if action == "reindex" {
+            do {
+                let count = try index.reindex(force: true)
+                if jsonOutput {
+                    print("{\"ok\":true,\"indexed\":\(count),\"backend\":\"sqlite\"}")
+                } else {
+                    print("Indexed \(count) session(s) into SQLite history.")
+                }
+            } catch {
+                fputs("Reindex failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            return
+        }
+        if action == "transcript" || action == "replay" {
+            guard positional.count > 1 else {
+                fputs("Usage: zeus history transcript <sessionID> [--json]\n", stderr)
+                exit(2)
+            }
+            do {
+                let transcript = try index.transcript(sessionID: positional[1])
+                if jsonOutput {
+                    let steps: [[String: Any]] = transcript.steps.enumerated().map { offset, step in
+                        [
+                            "index": offset,
+                            "step": step.step,
+                            "action": step.actionSummary,
+                            "risk": step.risk,
+                            "verdict": step.verdict,
+                            "logical_x": step.logicalX ?? NSNull(),
+                            "logical_y": step.logicalY ?? NSNull(),
+                            "frame_changed": step.frameChanged,
+                            "latency_ms": step.latencyMs,
+                        ] as [String: Any]
+                    }
+                    let payload: [String: Any] = [
+                        "id": transcript.sessionID,
+                        "goal": transcript.goal,
+                        "outcome": transcript.outcome,
+                        "steps": steps,
+                    ]
+                    print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+                } else {
+                    print("Session \(transcript.sessionID): \(transcript.goal) [\(transcript.outcome)]")
+                    for (offset, step) in transcript.steps.enumerated() {
+                        print(String(format: "%02d [%@] %@ (%dms)", offset + 1, step.verdict, step.actionSummary, step.latencyMs))
+                    }
+                }
+            } catch {
+                fputs("Session not found: \(positional[1])\n", stderr)
+                exit(1)
+            }
+            return
+        }
+        let sessions: [HistorySessionSummary]
+        switch action {
+        case "search":
+            guard positional.count > 1 else { fputs("Usage: zeus history search \"<query>\"\n", stderr); exit(2) }
+            sessions = index.search(positional[1], limit: limit)
+        default:
+            sessions = index.recent(limit: limit)
+        }
+        if jsonOutput {
+            let payload: [[String: Any]] = sessions.map {
+                [
+                    "id": $0.id, "goal": $0.goal, "provider": $0.provider, "model": $0.model,
+                    "outcome": $0.outcome, "steps": $0.stepCount, "final_summary": $0.finalSummary ?? "",
+                ]
+            }
+            print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data(), encoding: .utf8) ?? "[]")
+            return
+        }
+        if sessions.isEmpty {
+            print("No session history yet.")
+            return
+        }
+        for s in sessions {
+            print("[\(s.outcome)] \(s.id)  \(s.goal)  (\(s.stepCount) steps, \(s.provider)/\(s.model))")
+        }
+    }
+
+    private static func runInk(args: [String]) async {
+        let jsonOutput = hasFlag("--json", in: args)
+        let send = hasFlag("--send", in: args)
+        let clearFirst = hasFlag("--clear", in: args)
+        let raw = args.filter { !$0.hasPrefix("--") }.joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty || clearFirst else {
+            fputs("Usage: zeus ink \"<Skydive Ink DSL lines>\" [--send] [--clear] [--json]\n", stderr)
+            exit(2)
+        }
+        var commands: [InkCommand] = []
+        if clearFirst { commands.append(.clear) }
+        var invalid: [String] = []
+        for rawLine in raw.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if let command = InkDSLParser.parse(line: line) {
+                commands.append(command)
+            } else {
+                invalid.append(line)
+            }
+        }
+        guard invalid.isEmpty, !commands.isEmpty else {
+            fputs("Invalid ink command(s): \(invalid.joined(separator: " | "))\n", stderr)
+            exit(2)
+        }
+        var delivered = false
+        var activeItems: Int?
+        var note: String?
+        if send {
+            let client = OverlayIPCClient()
+            let delivery = await client.send(.ink(commands))
+            delivered = delivery.delivered
+            activeItems = delivery.ack?.activeAnnotationCount
+            note = delivery.note
+        }
+        if jsonOutput {
+            var payload: [String: Any] = [
+                "ok": true,
+                "parsed": commands.count,
+                "commands": commands.map(\.summary),
+                "sent": send,
+                "deliveredToOverlay": delivered,
+            ]
+            if let activeItems { payload["activeInkItems"] = activeItems }
+            if let note { payload["note"] = note }
+            print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+        } else {
+            for command in commands {
+                print(command.summary)
+            }
+            if send {
+                print(delivered ? "Delivered to running Zeus overlay." : "Zeus overlay not running (commands parsed only).")
+            }
+        }
+    }
+
     private static func durationMs(since start: ContinuousClock.Instant) -> Double {
         let d = start.duration(to: .now)
         return Double(d.components.seconds) * 1000.0 + Double(d.components.attoseconds) / 1_000_000_000_000_000.0
@@ -809,6 +1126,9 @@ struct ZeusCLI {
         let valuedFlags: Set<String> = [
             "--provider", "--model", "--mode", "--review", "--max-steps", "--limit",
             "--client", "--binary", "--app", "--engine", "--voice", "--rate", "--out",
+            "--port", "--scale", "--fps", "--codec", "--session", "--audio",
+            "--seconds-per-step", "--threshold", "--ollama-model", "--priority",
+            "--detail", "--backend",
         ]
         guard let idx = args.firstIndex(of: value), idx > 0 else { return false }
         return valuedFlags.contains(args[idx - 1])
@@ -1029,6 +1349,125 @@ struct ZeusCLI {
         proc.waitUntilExit()
     }
 
+    // MARK: - Helper XPC Agent
+
+    private static func runHelper(args: [String]) async {
+        let action = (args.first ?? "status").lowercased()
+        let jsonOutput = args.contains("--json")
+            let client = ZeusHelperClient()
+
+        switch action {
+        case "status", "ping":
+            let response = action == "ping" ? client.ping() : client.status()
+            if jsonOutput {
+                if let response, let data = response.encoded(),
+                   let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                } else {
+                    print("{\"ok\":false,\"message\":\"helper not reachable\"}")
+                }
+            } else if let response {
+                print("ZeusHelper v\(response.helperVersion) — \(response.ok ? "active" : "error")")
+                print("  Service:            \(ZeusHelperConstants.machServiceName)")
+                print("  Voice Hotkey:       \(response.registeredVoiceHotkey ?? "off")")
+                print("  Command Hotkey:     \(response.registeredCommandHotkey ?? "off")")
+                if response.borrowedShortcuts.isEmpty {
+                    print("  Borrowed Shortcuts: none")
+                } else {
+                    print("  Borrowed Shortcuts: \(response.borrowedShortcuts.count)")
+                    for item in response.borrowedShortcuts {
+                        print("    • \(item.name) (\(item.shortcut)) [symbol #\(item.symbolID)]")
+                    }
+                }
+                if !response.conflicts.isEmpty {
+                    print("  Conflicts:")
+                    for conflict in response.conflicts {
+                        print("    • \(conflict.message)")
+                    }
+                }
+                if let message = response.message {
+                    print("  Note:               \(message)")
+                }
+            } else {
+                print("ZeusHelper is not reachable on \(ZeusHelperConstants.machServiceName).")
+                print("Launch Zeus.app once to register the helper, or run `zeus helper sync` after it is installed.")
+            }
+
+        case "sync":
+            let config = ConfigStore().load()
+            let borrow: Bool
+            if args.contains("--no-borrow") {
+                borrow = false
+            } else if args.contains("--borrow") {
+                borrow = true
+            } else {
+                borrow = config.borrowSystemShortcuts
+            }
+            let request = HelperSyncRequest(
+                voiceHotkey: config.voiceHotkey,
+                commandHotkey: config.commandHotkey,
+                borrowSystemConflicts: borrow
+            )
+            if let response = client.sync(request) {
+                if jsonOutput, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                } else {
+                    print("Synced helper: voice \(response.registeredVoiceHotkey ?? "off"), command \(response.registeredCommandHotkey ?? "off"), borrowed \(response.borrowedShortcuts.count)")
+                    if let message = response.message { print("  \(message)") }
+                }
+            } else {
+                // First run: register the embedded agent from the host app bundle if possible.
+                let status = HelperAgentManager.syncShortcuts(
+                    voiceHotkey: request.voiceHotkey,
+                    commandHotkey: request.commandHotkey,
+                    borrowSystemConflicts: borrow
+                )
+                if status.reachable, let response = client.sync(request) {
+                    if jsonOutput, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
+                        print(text)
+                    } else {
+                        print("Synced helper: voice \(response.registeredVoiceHotkey ?? "off"), command \(response.registeredCommandHotkey ?? "off"), borrowed \(response.borrowedShortcuts.count)")
+                        if let message = response.message { print("  \(message)") }
+                    }
+                } else if jsonOutput {
+                    print("{\"ok\":false,\"message\":\"helper not reachable\"}")
+                } else {
+                    print(status.summaryText)
+                }
+            }
+
+        case "restore":
+            let response = client.restoreBorrowed()
+            let locallyRestored = response == nil
+                ? SystemShortcutBorrower().restoreAll(reload: true)
+                : []
+            if jsonOutput {
+                if let response, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                } else {
+                    print("{\"ok\":true,\"restored\":\(locallyRestored.count)}")
+                }
+            } else if let response {
+                print(response.message ?? "Borrowed shortcuts restored")
+                print("  Borrowed remaining: \(response.borrowedShortcuts.count)")
+            } else if locallyRestored.isEmpty {
+                print("No borrowed shortcuts to restore (helper not running).")
+            } else {
+                print("Restored \(locallyRestored.count) borrowed shortcut(s) locally (helper not running).")
+            }
+
+        case "unregister":
+            if let error = HelperAgentManager.unregister() {
+                print(error)
+            } else {
+                print("ZeusHelper unregistered; borrowed shortcuts restored.")
+            }
+
+        default:
+            print("Usage: zeus helper [status|ping|sync [--borrow|--no-borrow]|restore|unregister] [--json]")
+        }
+    }
+
     private static func printUsage() {
         print("""
         Zeus \(zeusVersion) — Skydive-Grade macOS Desktop & Voice Agent (CLI + MCP)
@@ -1042,6 +1481,16 @@ struct ZeusCLI {
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
           zeus audit [--limit N] [--json]
           zeus memory [stats|list|teach "<rule>" [--app <bundleID>]|reset] [--json]
+          zeus notes [list|read [path]|write [path] <text>|append [path] <text>|delete <path>] [--json]
+          zeus tasks [list|add "<title>" [--priority N]|next|activate <id>|done <id>|remove <id>|priority <id> <n>] [--json]
+          zeus history [recent|search "<query>"|transcript <sessionID>] [--limit N] [--json]
+          zeus history reindex [--json]        (index JSONL transcripts into SQLite)
+          zeus remote [status|serve] [--port N] [--scale N] [--fps N] [--codec jpeg|h264|hevc] [--lan] [--no-pairing] [--no-input] [--json]
+          zeus movie [export] [<sessionID>] [--out <path.mov>] [--audio <audio file>] [--json]
+          zeus decide "<transcript>" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--json]
+          zeus config [show|instructions "<text>"|instructions --clear|history-backend jsonl|sqlite] [--json]
+          zeus ink "<circle/line/box/polyline/arc/platter/label/text1/pen1..7/eraser/bg/selection/up/clear lines>" [--send] [--clear] [--json]
+          zeus helper [status|ping|sync [--borrow|--no-borrow]|restore|unregister] [--json]
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
           zeus eval [--live] [--audio-hw] [--local-grounder] [--provider <p>] [--model <m>] [--json]
@@ -1049,5 +1498,300 @@ struct ZeusCLI {
           zeus update [--check] [--install] [--json]
           zeus version
         """)
+    }
+
+    // MARK: - Remote Desktop, Movie Export, Decision Model, Config
+
+    private static func runRemote(args: [String]) async {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "status"
+        let jsonOutput = hasFlag("--json", in: args)
+        let config = ConfigStore().load()
+        var remote = config.remoteDesktop
+
+        switch action {
+        case "serve", "start":
+            if let port = flagValue("--port", in: args).flatMap(UInt16.init) { remote.port = port }
+            if let scale = flagValue("--scale", in: args).flatMap(Int.init) { remote.remoteScale = scale }
+            if let fps = flagValue("--fps", in: args).flatMap(Int.init) { remote.fps = fps }
+            if let rawCodec = flagValue("--codec", in: args)?.lowercased(), let codec = RemoteVideoCodec(rawValue: rawCodec) {
+                remote.codec = codec
+            }
+            if hasFlag("--no-pairing", in: args) { remote.requirePairing = false }
+            if hasFlag("--no-input", in: args) { remote.allowRemoteInput = false }
+            if hasFlag("--lan", in: args) { remote.allowLAN = true }
+            remote.enabled = true
+
+            let stream = LiveScreenStream(ringCapacity: 4)
+            try? await stream.start(
+                maxDimension: max(1280, remote.remoteScale),
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                frameRate: max(12, remote.fps),
+                compressionQuality: 0.7
+            )
+            let session = RemoteDesktopSession(
+                configuration: remote,
+                capturer: stream,
+                inputDriver: RemoteDesktopInputDriver(
+                    geometryProvider: { ScreenCaptureKitDriver.currentPrimaryGeometry() },
+                    contextProvider: { AccessibilityInspector.captureWindowContext() },
+                    interactionMode: config.interactionMode,
+                    reviewMode: config.reviewMode,
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    auditLogger: AuditLogger(),
+                    sessionID: "cli-remote"
+                ),
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs
+            )
+            do {
+                let info = try await session.start()
+                if jsonOutput {
+                    let payload: [String: Any] = [
+                        "ok": true,
+                        "port": Int(info.port),
+                        "pairingCode": info.pairingCode,
+                        "playerURL": info.playerURLString,
+                        "streamURL": info.streamURLString,
+                        "codec": info.codec.rawValue,
+                        "remoteScale": info.remoteScale,
+                        "fps": info.fps,
+                        "allowLAN": info.allowLAN,
+                        "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: info.port),
+                    ]
+                    print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+                    fflush(stdout)
+                } else {
+                    print("Zeus Remote Desktop is live.")
+                    print("  Open:   \(info.playerURLString)")
+                    print("  Code:   \(info.pairingCode)")
+                    print("  Stream: \(info.streamURLString) (\(info.codec.displayName), \(info.remoteScale) px @ \(info.fps) fps)")
+                    if info.allowLAN {
+                        print("  LAN:    http://<this-mac-lan-ip>:\(info.port)/ (plain HTTP — use Tailscale/VPN on untrusted Wi-Fi)")
+                    }
+                    print("  \(RemoteDesktopHints.tailscaleHTTPSNote(port: info.port))")
+                    print("Press Ctrl+C to stop.")
+                    fflush(stdout)
+                }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                fputs("Remote desktop failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+
+        default:
+            let payload: [String: Any] = [
+                "enabled": remote.enabled,
+                "port": Int(remote.port),
+                "remoteScale": remote.remoteScale,
+                "fps": remote.fps,
+                "codec": remote.codec.rawValue,
+                "requirePairing": remote.requirePairing,
+                "allowRemoteInput": remote.allowRemoteInput,
+                "allowLAN": remote.allowLAN,
+                "playerURL": "http://127.0.0.1:\(remote.port)/",
+                "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: remote.port),
+            ]
+            if jsonOutput {
+                print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+            } else {
+                let scope = remote.allowLAN ? "LAN (all interfaces, pairing required)" : "loopback 127.0.0.1 only"
+                print("Remote Desktop: \(remote.enabled ? "enabled" : "disabled") · \(remote.codec.displayName) · \(remote.remoteScale) px @ \(remote.fps) fps · port \(remote.port) · \(scope)")
+                print("  \(RemoteDesktopHints.tailscaleHTTPSNote(port: remote.port))")
+                print("Run `zeus remote serve` or enable it in Settings → Remote & Export to receive a pairing code.")
+            }
+        }
+    }
+
+    private static func runMovie(args: [String]) async {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let jsonOutput = hasFlag("--json", in: args)
+        var sessionID: String?
+        if let first = positional.first?.lowercased(), first == "export" {
+            if positional.count > 1 { sessionID = positional[1] }
+        } else if let first = positional.first {
+            sessionID = first
+        }
+        if let explicit = flagValue("--session", in: args) { sessionID = explicit }
+        let store = HistoryStore()
+        do {
+            let transcript: SessionTranscript
+            if let sessionID {
+                transcript = try store.transcript(sessionID: sessionID)
+            } else if let latest = store.recent(limit: 1).first {
+                transcript = try store.transcript(sessionID: latest.id)
+            } else {
+                fputs("No recorded sessions to export.\n", stderr)
+                exit(1)
+            }
+            let outputPath: String
+            if let explicit = flagValue("--out", in: args) {
+                outputPath = explicit
+            } else {
+                let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Zeus", isDirectory: true)
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                outputPath = directory.appendingPathComponent("zeus-\(transcript.sessionID).mov").path
+            }
+            let audioURL = flagValue("--audio", in: args).map { URL(fileURLWithPath: $0) }
+            var request = MovieExportRequest(
+                transcript: transcript,
+                outputURL: URL(fileURLWithPath: outputPath),
+                audioURL: audioURL,
+                sessionsDirectory: store.directory
+            )
+            if let seconds = flagValue("--seconds-per-step", in: args).flatMap(Double.init) {
+                request.secondsPerStep = max(0.4, seconds)
+            }
+            let result = try await SessionMovieExporter.export(request)
+            if jsonOutput {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "output": result.outputURL.path,
+                    "durationSeconds": result.durationSeconds,
+                    "frames": result.videoFrameCount,
+                    "liveFrames": result.liveFrameCount,
+                    "width": result.width,
+                    "height": result.height,
+                    "hasAudio": result.hasAudioTrack,
+                ]
+                print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+            } else {
+                print("Exported \(result.videoFrameCount) frames (\(String(format: "%.1f", result.durationSeconds))s, \(result.width)×\(result.height), audio: \(result.hasAudioTrack ? "yes" : "no"))")
+                print("→ \(result.outputURL.path)")
+            }
+        } catch {
+            fputs("Movie export failed: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+    }
+
+    private static func runDecide(args: [String]) async {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let transcript = positional.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else {
+            fputs("Usage: zeus decide \"<transcript>\" [--running] [--pending] [--threshold 0.55] [--ollama] [--ollama-model <id>] [--json]\n", stderr)
+            exit(2)
+        }
+        let config = ConfigStore().load()
+        let threshold = flagValue("--threshold", in: args).flatMap(Double.init) ?? config.decisionModelThreshold
+        let isRunning = hasFlag("--running", in: args)
+        let pending = hasFlag("--pending", in: args)
+        let useOllama = hasFlag("--ollama", in: args) || config.decisionModelUseOllama
+        let decision: SpeechDecision
+        if useOllama {
+            let model = flagValue("--ollama-model", in: args) ?? config.decisionModelOllamaModel
+            let classifier = OllamaLogprobClassifier(model: model)
+            decision = await classifier.classify(
+                transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending,
+                threshold: threshold
+            )
+        } else {
+            decision = SpeechDecisionModel.evaluate(
+                transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending,
+                threshold: threshold
+            )
+        }
+        if hasFlag("--json", in: args) {
+            let payload: [String: Any] = [
+                "kind": decision.kind.rawValue,
+                "addressed": decision.isAddressedToMe,
+                "confidence": decision.addressedConfidence,
+                "done": decision.isDone,
+                "risky": decision.isRisky,
+                "riskTerms": decision.matchedRiskTerms,
+                "reasons": decision.reasons,
+                "source": decision.source,
+            ]
+            print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+        } else {
+            print("\(decision.kind.rawValue) (confidence \(String(format: "%.2f", decision.addressedConfidence)), source \(decision.source))")
+            if decision.isDone { print("  done: yes") }
+            if decision.isRisky { print("  risky: \(decision.matchedRiskTerms.joined(separator: ", "))") }
+            if !decision.reasons.isEmpty { print("  reasons: \(decision.reasons.joined(separator: ", "))") }
+        }
+    }
+
+    private static func runConfig(args: [String]) {
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "show"
+        let jsonOutput = hasFlag("--json", in: args)
+        let store = ConfigStore()
+        var config = store.load()
+
+        switch action {
+        case "instructions", "custom-instructions":
+            if hasFlag("--clear", in: args) {
+                config.customInstructions = ""
+                do { try store.save(config) } catch {
+                    fputs("Could not save config: \(error.localizedDescription)\n", stderr); exit(1)
+                }
+                print("Custom instructions cleared.")
+                return
+            }
+            let textArgs = Array(args.drop(while: { $0.lowercased() != action })).dropFirst()
+            let text = textArgs.filter { !$0.hasPrefix("--") }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                config.customInstructions = text
+                do { try store.save(config) } catch {
+                    fputs("Could not save config: \(error.localizedDescription)\n", stderr); exit(1)
+                }
+            }
+            let resolved = config.resolvedCustomInstructions
+            if jsonOutput {
+                let payload: [String: Any] = [
+                    "instructions": resolved,
+                    "bytes": resolved.utf8.count,
+                    "maxBytes": ZeusConfig.customInstructionsMaxBytes,
+                ]
+                print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+            } else {
+                print(resolved.isEmpty ? "(no custom instructions)" : resolved)
+                print("— \(resolved.utf8.count)/\(ZeusConfig.customInstructionsMaxBytes) bytes")
+            }
+
+        case "history-backend":
+            guard positional.count > 1, let parsed = HistoryBackendKind(rawValue: positional[1].lowercased()) else {
+                fputs("Usage: zeus config history-backend jsonl|sqlite\n", stderr); exit(2)
+            }
+            config.historyBackend = parsed
+            do { try store.save(config) } catch {
+                fputs("Could not save config: \(error.localizedDescription)\n", stderr); exit(1)
+            }
+            print("History backend set to \(parsed.rawValue).")
+
+        default:
+            let payload: [String: Any] = [
+                "provider": config.provider.rawValue,
+                "model": config.model,
+                "customInstructionsBytes": config.resolvedCustomInstructions.utf8.count,
+                "historyBackend": config.historyBackend.rawValue,
+                "cursorStyle": config.cursorStyle.rawValue,
+                "decisionModelEnabled": config.decisionModelEnabled,
+                "decisionModelThreshold": config.decisionModelThreshold,
+                "decisionModelUseOllama": config.decisionModelUseOllama,
+                "remoteDesktopEnabled": config.remoteDesktop.enabled,
+                "remoteDesktopPort": Int(config.remoteDesktop.port),
+                "remoteDesktopScale": config.remoteDesktop.remoteScale,
+                "remoteDesktopCodec": config.remoteDesktop.codec.rawValue,
+                "remoteDesktopAllowLAN": config.remoteDesktop.allowLAN,
+                "costBudgetUSD": config.costBudgetUSD,
+                "maxSteps": config.maxSteps,
+            ]
+            if jsonOutput {
+                print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
+            } else {
+                print("Provider: \(config.provider.rawValue) / \(config.model)")
+                print("Custom instructions: \(config.resolvedCustomInstructions.utf8.count) bytes")
+                print("History backend: \(config.historyBackend.rawValue)")
+                print("Cursor style: \(config.cursorStyle.rawValue)")
+                print("Decision model: \(config.decisionModelEnabled ? "enabled" : "disabled") (threshold \(config.decisionModelThreshold), Ollama logprobs: \(config.decisionModelUseOllama ? "on" : "off"))")
+                print("Remote desktop: \(config.remoteDesktop.enabled ? "enabled on :\(config.remoteDesktop.port)" : "disabled")")
+            }
+        }
     }
 }

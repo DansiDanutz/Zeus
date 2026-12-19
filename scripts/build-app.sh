@@ -62,16 +62,18 @@ if command -v danslab-workflow >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/dansla
   "$WORKFLOW_BIN" check --path "$ROOT_DIR" --command "swift build -c release"
 fi
 
-echo "==> Building release binaries (ZeusApp + zeus)..."
+echo "==> Building release binaries (ZeusApp + zeus + ZeusHelper)..."
 swift build -c release --product ZeusApp
 swift build -c release --product zeus
+swift build -c release --product ZeusHelper
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 GUI_BIN="$BIN_DIR/ZeusApp"
 CLI_BIN="$BIN_DIR/zeus"
+HELPER_BIN="$BIN_DIR/ZeusHelper"
 
-if [[ ! -x "$GUI_BIN" || ! -x "$CLI_BIN" ]]; then
-  echo "Missing built binaries in $BIN_DIR ($GUI_BIN, $CLI_BIN)" >&2
+if [[ ! -x "$GUI_BIN" || ! -x "$CLI_BIN" || ! -x "$HELPER_BIN" ]]; then
+  echo "Missing built binaries in $BIN_DIR ($GUI_BIN, $CLI_BIN, $HELPER_BIN)" >&2
   exit 1
 fi
 
@@ -89,18 +91,63 @@ fi
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
+HELPER_APP="$APP_BUNDLE/Contents/SharedSupport/ZeusHelper.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/Library/LaunchAgents" "$HELPER_APP/Contents/MacOS"
 
 # Keep GUI binary at Contents/MacOS/Zeus and CLI binary at Contents/Helpers/zeus
 # to prevent case-insensitive APFS filename collisions.
 cp "$GUI_BIN" "$APP_BUNDLE/Contents/MacOS/Zeus"
 cp "$CLI_BIN" "$APP_BUNDLE/Contents/Helpers/zeus"
+cp "$HELPER_BIN" "$HELPER_APP/Contents/MacOS/ZeusHelper"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/Zeus.icns"
+cp "$ROOT_DIR/packaging/com.danslab.zeus.agent.plist" "$APP_BUNDLE/Contents/Library/LaunchAgents/com.danslab.zeus.agent.plist"
+if [[ -d "$BIN_DIR/Zeus_ZeusUI.bundle" ]]; then
+  cp -R "$BIN_DIR/Zeus_ZeusUI.bundle" "$APP_BUNDLE/Contents/Resources/Zeus_ZeusUI.bundle"
+else
+  echo "Missing Zeus_ZeusUI.bundle (Metal shader resources) in $BIN_DIR" >&2
+  exit 1
+fi
 if [[ -f "$ROOT_DIR/scripts/zeus_tts_worker.py" ]]; then
   cp "$ROOT_DIR/scripts/zeus_tts_worker.py" "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
   chmod 755 "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
 fi
-chmod 755 "$APP_BUNDLE/Contents/MacOS/Zeus" "$APP_BUNDLE/Contents/Helpers/zeus"
+chmod 755 "$APP_BUNDLE/Contents/MacOS/Zeus" "$APP_BUNDLE/Contents/Helpers/zeus" "$HELPER_APP/Contents/MacOS/ZeusHelper"
+
+cat > "$HELPER_APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>ZeusHelper</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.danslab.zeus.agent</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Zeus Helper</string>
+	<key>CFBundleDisplayName</key>
+	<string>Zeus Helper</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${VERSION_STR}</string>
+	<key>CFBundleVersion</key>
+	<string>21</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>
+EOF
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -175,9 +222,11 @@ echo "==> Signing bundle with identity: $SIGN_IDENTITY"
 ENTITLEMENTS="$ROOT_DIR/packaging/Zeus.entitlements"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE/Contents/Helpers/zeus"
+  codesign --force --sign - "$HELPER_APP"
   codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
 else
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE/Contents/Helpers/zeus"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$HELPER_APP"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
 fi
 

@@ -115,10 +115,13 @@ private struct ZeusMenuBarContentView: View {
             onShowCommandBar()
             controller.toggleVoiceRecording()
         }
+        Button("History Console…") {
+            controller.requestHistoryConsole()
+        }
         Button("Clear On-Screen Drawings") {
             controller.clearAnnotations()
         }
-        .disabled(controller.annotations.isEmpty && controller.reticleHighlight == nil)
+        .disabled(controller.annotations.isEmpty && controller.inkCanvas.items.isEmpty && controller.reticleHighlight == nil)
 
         Divider()
 
@@ -205,6 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let takeoverGuard = TakeoverGuard()
     private var globalHotkeyMonitor: Any?
     private var localHotkeyMonitor: Any?
+    private var helperNotificationObserver: NSObjectProtocol?
+    private var lastHelperAction: (action: String, date: Date)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -228,6 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.startOverlayIPC()
 
         installGlobalHotkeys()
+        installHelperNotificationObserver()
+        controller.syncHelperAgent()
 
         Task {
             await controller.refreshReadiness()
@@ -242,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             overlays.showCommandBar()
         }
+        consumePendingHelperAction()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -251,6 +259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         takeoverGuard.stop()
         if let globalHotkeyMonitor { NSEvent.removeMonitor(globalHotkeyMonitor) }
         if let localHotkeyMonitor { NSEvent.removeMonitor(localHotkeyMonitor) }
+        if let helperNotificationObserver {
+            DistributedNotificationCenter.default().removeObserver(helperNotificationObserver)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -259,30 +270,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installGlobalHotkeys() {
-        let handler: (NSEvent) -> Void = { [weak self] event in
-            guard let self else { return }
-            let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
-            if event.keyCode == 49 && flags == .option {
-                Task { @MainActor in
-                    self.overlayController?.toggleCommandBar()
-                }
-            } else if event.keyCode == 49 && flags == .control {
-                Task { @MainActor in
-                    self.overlayController?.showCommandBar()
-                    self.controller.toggleVoiceRecording()
-                }
-            } else if event.keyCode == 53 && flags.isEmpty {
-                Task { @MainActor in
-                    if !self.controller.annotations.isEmpty && !self.controller.isRunning {
-                        self.controller.clearAnnotations()
-                    }
-                }
+        globalHotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let mask = Self.carbonMask(from: event.modifierFlags)
+            Task { @MainActor in
+                self?.handleInProcessHotkey(keyCode: keyCode, carbonModifiers: mask)
             }
         }
-        globalHotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler)
-        localHotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            handler(event)
+        localHotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let mask = Self.carbonMask(from: event.modifierFlags)
+            Task { @MainActor in
+                self?.handleInProcessHotkey(keyCode: keyCode, carbonModifiers: mask)
+            }
             return event
+        }
+    }
+
+    private static func carbonMask(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var mask: UInt32 = 0
+        if flags.contains(.control) { mask |= ShortcutSpec.carbonControl }
+        if flags.contains(.option) { mask |= ShortcutSpec.carbonOption }
+        if flags.contains(.command) { mask |= ShortcutSpec.carbonCommand }
+        if flags.contains(.shift) { mask |= ShortcutSpec.carbonShift }
+        return mask
+    }
+
+    /// Runs when no XPC helper is registered. When the helper is active its
+    /// Carbon hotkeys and XPC notifications own voice/command; only Escape
+    /// drawing-clear remains in-process.
+    private func handleInProcessHotkey(keyCode: UInt16, carbonModifiers: UInt32) {
+        if keyCode == 53 && carbonModifiers == 0 {
+            if (!controller.annotations.isEmpty || !controller.inkCanvas.items.isEmpty) && !controller.isRunning {
+                controller.clearAnnotations()
+            }
+            return
+        }
+        guard !controller.helperHotkeysActive else { return }
+        let voice = ShortcutSpec(shortcut: controller.config.voiceHotkey)
+            ?? ShortcutSpec(shortcut: "ctrl+space")
+        let command = ShortcutSpec(shortcut: controller.config.commandHotkey)
+            ?? ShortcutSpec(shortcut: "opt+space")
+        if let command, command.matches(keyCode: UInt32(keyCode), carbonModifiers: carbonModifiers) {
+            overlayController?.toggleCommandBar()
+        } else if let voice, voice.matches(keyCode: UInt32(keyCode), carbonModifiers: carbonModifiers) {
+            overlayController?.showCommandBar()
+            controller.toggleVoiceRecording()
+        }
+    }
+
+    private func installHelperNotificationObserver() {
+        helperNotificationObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ZeusHelperConstants.hotkeyNotificationName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            // The distributed notification is only a wake-up hint; the action itself
+            // is fetched over the code-signing-restricted XPC connection.
+            Task { @MainActor in
+                self?.consumePendingHelperAction()
+            }
+        }
+    }
+
+    private func consumePendingHelperAction() {
+        Task { [weak self] in
+            let pending = await Task.detached(priority: .userInitiated) {
+                ZeusHelperClient().consumePendingAction(timeout: 0.8)
+            }.value
+            guard let pending, pending.isFresh() else { return }
+            self?.handleHelperAction(pending.action)
+        }
+    }
+
+    private func handleHelperAction(_ action: String) {
+        let now = Date()
+        if let last = lastHelperAction,
+           last.action == action,
+           now.timeIntervalSince(last.date) < 0.45 {
+            return
+        }
+        lastHelperAction = (action: action, date: now)
+        switch action {
+        case ZeusHelperConstants.voiceAction:
+            overlayController?.showCommandBar()
+            controller.toggleVoiceRecording()
+        case ZeusHelperConstants.commandAction:
+            overlayController?.toggleCommandBar()
+        default:
+            break
         }
     }
 }

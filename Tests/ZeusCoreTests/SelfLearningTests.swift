@@ -278,6 +278,7 @@ struct SelfLearningTests {
         #expect(hints[1]?.contains("DRY RUN PREVIEW MODE") == true)
 
         let transcriptFiles = try FileManager.default.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "json" }
         #expect(transcriptFiles.count == 1)
         let transcriptData = try String(contentsOf: transcriptFiles[0], encoding: .utf8)
         #expect(transcriptData.contains("\"verdict\" : \"dry_run\"") || transcriptData.contains("\"verdict\":\"dry_run\""))

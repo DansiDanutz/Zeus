@@ -61,6 +61,10 @@ public struct ReticleOverlayView: View {
                     }
                 }
 
+                if !controller.inkCanvas.items.isEmpty {
+                    inkCanvasLayer(size: geo.size)
+                }
+
                 if let reticle = controller.reticleHighlight,
                    (!controller.config.showCompanionPointer || reticle.mode == .guide) {
                     let pt = toViewPoint(
@@ -78,7 +82,8 @@ public struct ReticleOverlayView: View {
                     ZeusBuddyCompanionOverlayView(
                         buddy: controller.buddy,
                         screenSize: geo.size,
-                        reduceMotion: reduceMotion
+                        reduceMotion: reduceMotion,
+                        cursorStyle: controller.config.cursorStyle
                     )
                 }
             }
@@ -154,6 +159,205 @@ public struct ReticleOverlayView: View {
             }
             .frame(width: size.width, height: size.height)
         }
+    }
+
+    // MARK: - Skydive Ink DSL Canvas (pen1..pen7, eraser, bg, shapes, labels)
+
+    @ViewBuilder
+    private func inkCanvasLayer(size: CGSize) -> some View {
+        Canvas { context, canvasSize in
+            let scaleX = canvasSize.width / 1_000.0
+            let scaleY = canvasSize.height / 1_000.0
+            let minScale = min(scaleX, scaleY)
+
+            func point(_ x: Double, _ y: Double) -> CGPoint {
+                CGPoint(x: CGFloat(x) * scaleX, y: CGFloat(y) * scaleY)
+            }
+
+            func width(_ raw: Double) -> CGFloat {
+                max(1.0, CGFloat(raw) * minScale)
+            }
+
+            context.drawLayer { layer in
+                for item in controller.inkCanvas.items {
+                    switch item.content {
+                    case let .background(x, y, colorHex):
+                        let w = canvasSize.width * 0.72
+                        let h = canvasSize.height * 0.28
+                        let center = point(x, y)
+                        let rawRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
+                        let rect = rawRect.intersection(CGRect(origin: .zero, size: canvasSize))
+                        guard !rect.isNull, rect.width > 1, rect.height > 1 else { continue }
+                        let path = Path(roundedRect: rect, cornerRadius: 18, style: .continuous)
+                        layer.fill(path, with: .color(ZeusTheme.color(fromHex: colorHex, fallback: Color.black.opacity(0.6))))
+
+                    case let .circle(cx, cy, radius, strokeHex, fillHex, lineWidth):
+                        let r = CGFloat(radius) * minScale
+                        let center = point(cx, cy)
+                        let path = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+                        if let fillHex {
+                            layer.fill(path, with: .color(ZeusTheme.color(fromHex: fillHex, fallback: .clear)))
+                        }
+                        layer.stroke(
+                            path,
+                            with: .color(ZeusTheme.color(fromHex: strokeHex)),
+                            style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                        )
+
+                    case let .line(x1, y1, x2, y2, strokeHex, lineWidth):
+                        var path = Path()
+                        path.move(to: point(x1, y1))
+                        path.addLine(to: point(x2, y2))
+                        layer.stroke(
+                            path,
+                            with: .color(ZeusTheme.color(fromHex: strokeHex)),
+                            style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round)
+                        )
+
+                    case let .box(minX, minY, maxX, maxY, strokeHex, fillHex, lineWidth):
+                        let a = point(minX, minY)
+                        let b = point(maxX, maxY)
+                        let rect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+                        let path = Path(roundedRect: rect, cornerRadius: 8, style: .continuous)
+                        if let fillHex {
+                            layer.fill(path, with: .color(ZeusTheme.color(fromHex: fillHex, fallback: .clear)))
+                        }
+                        layer.stroke(
+                            path,
+                            with: .color(ZeusTheme.color(fromHex: strokeHex)),
+                            style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                        )
+
+                    case let .polyline(points, strokeHex, lineWidth):
+                        guard points.count >= 2 else { continue }
+                        var path = Path()
+                        path.move(to: point(points[0].x, points[0].y))
+                        for p in points.dropFirst() {
+                            path.addLine(to: point(p.x, p.y))
+                        }
+                        layer.stroke(
+                            path,
+                            with: .color(ZeusTheme.color(fromHex: strokeHex)),
+                            style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                        )
+
+                    case let .arc(cx, cy, radius, startDegrees, endDegrees, strokeHex, lineWidth):
+                        var path = Path()
+                        path.addArc(
+                            center: point(cx, cy),
+                            radius: max(1, CGFloat(radius) * minScale),
+                            startAngle: .degrees(startDegrees),
+                            endAngle: .degrees(endDegrees),
+                            clockwise: endDegrees < startDegrees
+                        )
+                        layer.stroke(
+                            path,
+                            with: .color(ZeusTheme.color(fromHex: strokeHex)),
+                            style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                        )
+
+                    case let .platter(minX, minY, maxX, maxY, tintHex, cornerRadius):
+                        let a = point(minX, minY)
+                        let b = point(maxX, maxY)
+                        let rect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+                        let r = max(0, CGFloat(cornerRadius) * minScale)
+                        let path = Path(roundedRect: rect, cornerRadius: r, style: .continuous)
+                        layer.fill(path, with: .color(ZeusTheme.color(fromHex: tintHex, fallback: Color.black.opacity(0.55))))
+                        layer.stroke(
+                            path,
+                            with: .color(Color.white.opacity(0.18)),
+                            style: StrokeStyle(lineWidth: max(1, minScale))
+                        )
+
+                    case let .stroke(points, colorHex, lineWidth, isEraser, _):
+                        guard !points.isEmpty else { continue }
+                        let path = inkStrokePath(points.map { point($0.x, $0.y) })
+                        if isEraser {
+                            layer.blendMode = .destinationOut
+                            layer.stroke(
+                                path,
+                                with: .color(.black),
+                                style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                            )
+                            layer.blendMode = .normal
+                        } else {
+                            layer.stroke(
+                                path,
+                                with: .color(ZeusTheme.color(fromHex: colorHex)),
+                                style: StrokeStyle(lineWidth: width(lineWidth), lineCap: .round, lineJoin: .round)
+                            )
+                        }
+
+                    case .label, .text:
+                        break
+                    }
+                }
+            }
+
+            for item in controller.inkCanvas.items {
+                switch item.content {
+                case let .label(x, y, text, colorHex, fontSize, style, fontName, emphasized):
+                    let fontPx = max(8, min(96, CGFloat(fontSize) * minScale))
+                    let weight: Font.Weight = {
+                        if emphasized { return .heavy }
+                        switch (style ?? "").lowercased() {
+                        case "largetitle", "title1", "title2", "title3", "headline":
+                            return .bold
+                        case "body", "callout", "subheadline":
+                            return .semibold
+                        default:
+                            return .medium
+                        }
+                    }()
+                    let font: Font = {
+                        if let fontName, !fontName.isEmpty, NSFont(name: fontName, size: fontPx) != nil {
+                            return .custom(fontName, size: fontPx)
+                        }
+                        return .system(size: fontPx, weight: weight, design: .rounded)
+                    }()
+                    let styled = Text(text).font(font)
+                    var resolved = context.resolve(styled)
+                    resolved.shading = .color(ZeusTheme.color(fromHex: colorHex))
+                    context.draw(resolved, at: point(x, y), anchor: .topLeading)
+
+                case let .text(x, y, text, colorHex, fontSize):
+                    let fontPx = max(8, min(60, CGFloat(fontSize) * minScale))
+                    let styled = Text(text).font(.system(size: fontPx, weight: .bold, design: .rounded))
+                    var resolved = context.resolve(styled)
+                    resolved.shading = .color(ZeusTheme.color(fromHex: colorHex))
+                    context.draw(resolved, at: point(x, y), anchor: .topLeading)
+
+                default:
+                    break
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+    }
+
+    private func inkStrokePath(_ points: [CGPoint]) -> Path {
+        if points.count == 1 {
+            let p = points[0]
+            return Path(ellipseIn: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5))
+        }
+        var path = Path()
+        path.move(to: points[0])
+        if points.count == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+        for index in 1..<(points.count - 1) {
+            let mid = CGPoint(
+                x: (points[index].x + points[index + 1].x) / 2.0,
+                y: (points[index].y + points[index + 1].y) / 2.0
+            )
+            path.addQuadCurve(to: mid, control: points[index])
+        }
+        if let last = points.last {
+            path.addLine(to: last)
+        }
+        return path
     }
 
     // MARK: - Rich Skydive 9-Shape Annotation Dispatcher
@@ -1008,6 +1212,7 @@ private struct ZeusBuddyCompanionOverlayView: View {
     @ObservedObject var buddy: ZeusBuddyModel
     let screenSize: CGSize
     let reduceMotion: Bool
+    var cursorStyle: ZeusCursorStyle = .blossom
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -1077,7 +1282,7 @@ private struct ZeusBuddyCompanionOverlayView: View {
                         concentricMicRings
                     }
 
-                    lightningDropBadge
+                    cursorBadge
                         .rotationEffect(.degrees(buddy.tiltDegrees))
                 }
                 .position(x: headPt.x, y: headPt.y + bobOffset)
@@ -1114,6 +1319,15 @@ private struct ZeusBuddyCompanionOverlayView: View {
         case .done: return ZeusTheme.auraEmerald
         case .error: return ZeusTheme.dryRun
         case .hidden: return ZeusTheme.auraCyan
+        }
+    }
+
+    private var blossomState: BlossomVisualState {
+        switch buddy.state {
+        case .listening: return .listening
+        case .thinking, .acting, .waiting: return .acting
+        case .done: return .done
+        case .error, .hidden: return .idle
         }
     }
 
@@ -1157,6 +1371,15 @@ private struct ZeusBuddyCompanionOverlayView: View {
                     )
                 )
                 .frame(width: 48, height: 48)
+
+            // Skydive Blossom liquid-glass orb framing the cursor, driven by live mic level.
+            BlossomMetalSurface(
+                state: blossomState,
+                micLevel: buddy.micLevel,
+                reduceMotion: reduceMotion
+            )
+            .frame(width: 40, height: 40)
+            .allowsHitTesting(false)
 
             // Aerodynamic Lightning-Drop silhouette (pointed tip at top-left, rounded core)
             LightningDropShape()
@@ -1232,6 +1455,88 @@ private struct ZeusBuddyCompanionOverlayView: View {
             }
             .offset(y: 2.5)
         }
+    }
+
+    @ViewBuilder
+    private var cursorBadge: some View {
+        switch cursorStyle {
+        case .blossom:
+            lightningDropBadge
+        case .agent:
+            agentCursorBadge
+        case .angled:
+            angledCursorBadge
+        }
+    }
+
+    private var agentCursorBadge: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [accentColor.opacity(0.42), secondaryAccentColor.opacity(0.16), Color.clear],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 24
+                    )
+                )
+                .frame(width: 48, height: 48)
+            BlossomMetalSurface(state: blossomState, micLevel: buddy.micLevel, reduceMotion: reduceMotion)
+                .frame(width: 40, height: 40)
+                .allowsHitTesting(false)
+            Circle()
+                .fill(ZeusTheme.obsidianElevated.opacity(0.96))
+                .frame(width: 28, height: 28)
+                .overlay(
+                    Circle().stroke(
+                        LinearGradient(colors: [accentColor, secondaryAccentColor], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1.9
+                    )
+                )
+            Image(systemName: agentEmblem)
+                .font(.system(size: 11.5, weight: .black))
+                .foregroundStyle(accentColor)
+        }
+        .shadow(color: accentColor.opacity(0.55), radius: 9)
+        .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
+    }
+
+    private var agentEmblem: String {
+        switch buddy.state {
+        case .done: "checkmark"
+        case .error: "exclamationmark"
+        case .listening: "waveform"
+        case .thinking: "ellipsis"
+        default: "chevron.right"
+        }
+    }
+
+    private var angledCursorBadge: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [accentColor.opacity(0.42), secondaryAccentColor.opacity(0.16), Color.clear],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 24
+                    )
+                )
+                .frame(width: 48, height: 48)
+            BlossomMetalSurface(state: blossomState, micLevel: buddy.micLevel, reduceMotion: reduceMotion)
+                .frame(width: 40, height: 40)
+                .allowsHitTesting(false)
+            Image(systemName: "cursorarrow.fill")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(
+                    LinearGradient(colors: [ZeusTheme.goldBright, accentColor], startPoint: .top, endPoint: .bottom)
+                )
+                .rotationEffect(.degrees(-18))
+                .offset(x: 4, y: 4)
+                .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
+        }
+        .shadow(color: accentColor.opacity(0.55), radius: 9)
+        .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
     }
 
     private func verbBubble(text: String) -> some View {

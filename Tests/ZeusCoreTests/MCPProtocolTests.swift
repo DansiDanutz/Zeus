@@ -21,7 +21,7 @@ struct MCPProtocolTests {
         return decodeJSON(firstText)
     }
 
-    @Test("Handles initialize, 15 tools, displays, clear_annotations, memory, dry-run click, and destructive blocking")
+    @Test("Handles initialize, 22 tools, displays, clear_annotations, ink, memory, dry-run click, and destructive blocking")
     @MainActor
     func handlesJSONRPCWorkflow() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-test-\(UUID().uuidString)")
@@ -42,6 +42,8 @@ struct MCPProtocolTests {
                 activeAnnotations = max(0, activeAnnotations - 1)
             case .clearAnnotations:
                 activeAnnotations = 0
+            case .ink:
+                break
             }
             return activeAnnotations
         }
@@ -70,13 +72,14 @@ struct MCPProtocolTests {
         let listResult = listJSON?["result"] as? [String: Any]
         let tools = listResult?["tools"] as? [[String: Any]] ?? []
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
-        #expect(MCPServer.toolDefinitions.count == 15)
-        #expect(tools.count == 15)
+        #expect(MCPServer.toolDefinitions.count == 22)
+        #expect(tools.count == 22)
         #expect(toolNames.contains("zeus_status"))
         #expect(toolNames.contains("zeus_annotate"))
         #expect(toolNames.contains("zeus_screenshot"))
         #expect(toolNames.contains("zeus_list_displays"))
         #expect(toolNames.contains("zeus_clear_annotations"))
+        #expect(toolNames.contains("zeus_ink"))
         #expect(toolNames.contains("zeus_memory"))
 
         // Flattened target inside zeus_click (DeskDive PR #103 tolerance over MCP)

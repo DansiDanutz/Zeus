@@ -23,6 +23,16 @@ public enum ZeusPaths {
         appSupportDirectory.appendingPathComponent("memory.json")
     }
 
+    /// Skydive-style notes VFS root (`notes.md`, `task1/notes.md`, `memory.md`, `preferences.md`).
+    public static var notesDirectory: URL {
+        appSupportDirectory.appendingPathComponent("notes", isDirectory: true)
+    }
+
+    /// Priority task queue persisted across launches.
+    public static var taskQueueURL: URL {
+        appSupportDirectory.appendingPathComponent("tasks.json")
+    }
+
     public static func ensureAppSupportDirectory() throws {
         let dir = appSupportDirectory
         if !FileManager.default.fileExists(atPath: dir.path) {

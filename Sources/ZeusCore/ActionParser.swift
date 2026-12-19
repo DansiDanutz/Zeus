@@ -50,8 +50,7 @@ public enum ActionParser {
             var actions: [DesktopAction] = []
             for call in toolCalls {
                 let dict = try decodeDictionary(from: call.argumentsJSON)
-                let action = try parseAction(name: call.name, args: dict)
-                actions.append(action)
+                actions.append(contentsOf: try parseActions(name: call.name, args: dict))
             }
             return ParsedPlannerTurn(actions: actions, thought: assistantText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
@@ -173,6 +172,55 @@ public enum ActionParser {
                 throw ActionParseError.missingRequiredArgument("name")
             }
             return .openApp(name: app.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        case "open_url", "open_link", "navigate":
+            guard let raw = (args["url"] as? String) ?? (args["value"] as? String),
+                  let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+                  (scheme == "https" || scheme == "http"), url.host != nil else {
+                throw ActionParseError.missingRequiredArgument("url")
+            }
+            return .openURL(url: raw)
+
+        case "spotlight", "spotlight_search":
+            guard let query = (args["query"] as? String) ?? (args["text"] as? String),
+                  !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ActionParseError.missingRequiredArgument("query")
+            }
+            return .spotlight(query: query.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        case "paste", "paste_text":
+            guard let text = args["text"] as? String, !text.isEmpty else {
+                throw ActionParseError.missingRequiredArgument("text")
+            }
+            return .paste(text: text)
+
+        case "space_left", "desktop_left", "previous_desktop", "prev_desktop":
+            return .hotkey(keys: ["ctrl", "left"])
+
+        case "space_right", "desktop_right", "next_desktop":
+            return .hotkey(keys: ["ctrl", "right"])
+
+        case "release", "release_all", "release_keys":
+            return .releaseAll
+
+        case "confirm", "confirm_pause", "review":
+            let rawMs = intValue(args["milliseconds"] ?? args["ms"] ?? args["duration_ms"]) ?? 1_000
+            let ms = min(30_000, max(100, rawMs))
+            let target = try? extractTarget(from: args)
+            return .confirmPause(target: target, milliseconds: ms)
+
+        case "screenshot", "refresh", "look":
+            return .inspect(reason: "screenshot")
+
+        case "hangup", "hang_up":
+            return .hangup
+
+        case "ink", "draw_ink", "canvas":
+            guard let raw = (args["command"] as? String) ?? (args["text"] as? String),
+                  let command = InkDSLParser.parse(line: raw) else {
+                throw ActionParseError.missingRequiredArgument("command")
+            }
+            return .ink(command: command)
 
         case "wait", "sleep":
             let seconds = min(30.0, max(0.1, doubleValue(args["seconds"] ?? args["duration"]) ?? 1.0))
@@ -387,6 +435,21 @@ public enum ActionParser {
             ?? (dict["args"] as? [String: Any])
             ?? dict
         return try parseAction(name: rawName, args: args)
+    }
+
+    private static func parseActions(name rawName: String, args: [String: Any]) throws -> [DesktopAction] {
+        let name = normalizeActionName(rawName)
+        if name == "ink" || name == "draw_ink" || name == "canvas" {
+            if let commands = args["commands"] as? [String], !commands.isEmpty {
+                return try commands.map { line in
+                    guard let command = InkDSLParser.parse(line: line) else {
+                        throw ActionParseError.invalidJSON("Invalid ink command: \(line)")
+                    }
+                    return .ink(command: command)
+                }
+            }
+        }
+        return [try parseAction(name: rawName, args: args)]
     }
 
     private static func extractTarget(

@@ -46,6 +46,46 @@ public enum ScreenLockInspector {
     }
 }
 
+/// A value snapshot of the general pasteboard, used to restore the user's
+/// clipboard after Zeus injects temporary `paste` text.
+public struct PasteboardSnapshot: Sendable {
+    public struct Item: Sendable {
+        public let data: [String: Data]
+    }
+
+    public let items: [Item]
+
+    public init(items: [Item]) {
+        self.items = items
+    }
+
+    public static func capture(from pasteboard: NSPasteboard) -> PasteboardSnapshot {
+        let captured = (pasteboard.pasteboardItems ?? []).map { item -> Item in
+            var values: [String: Data] = [:]
+            for type in item.types {
+                if let data = item.data(forType: type) {
+                    values[type.rawValue] = data
+                }
+            }
+            return Item(data: values)
+        }
+        return PasteboardSnapshot(items: captured)
+    }
+
+    public func restore(to pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        guard !items.isEmpty else { return }
+        let objects = items.map { item -> NSPasteboardItem in
+            let pasteboardItem = NSPasteboardItem()
+            for (type, data) in item.data {
+                pasteboardItem.setData(data, forType: NSPasteboard.PasteboardType(type))
+            }
+            return pasteboardItem
+        }
+        pasteboard.writeObjects(objects)
+    }
+}
+
 public protocol DesktopInputDriver: Sendable {
     func move(to point: CGPoint) async throws
     func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws
@@ -59,6 +99,8 @@ public protocol DesktopInputDriver: Sendable {
     func hotkey(_ keys: [String]) async throws
     func openApp(_ name: String) async throws
     func openURL(_ urlString: String) async throws
+    func spotlight(_ query: String) async throws
+    func pasteText(_ text: String) async throws
 }
 
 public extension DesktopInputDriver {
@@ -72,6 +114,24 @@ public extension DesktopInputDriver {
             try await move(to: pt)
         }
         try await releaseMouse(button: .left)
+    }
+
+    /// Skydive `spotlight "query"`: summon Spotlight, type the query, submit it.
+    func spotlight(_ query: String) async throws {
+        try await hotkey(["cmd", "space"])
+        try await Task.sleep(for: .milliseconds(220))
+        try await typeText(query, submit: true)
+    }
+
+    /// Skydive `paste "text"`: put text on the pasteboard, then Cmd+V into the focused field.
+    func pasteText(_ text: String) async throws {
+        await MainActor.run {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        try await hotkey(["cmd", "v"])
     }
 }
 
@@ -466,13 +526,15 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             try await move(to: point)
             try await Task.sleep(for: .milliseconds(15))
         }
+        let safeDeltaY: Int32 = deltaY.isFinite ? Int32(max(-10_000.0, min(10_000.0, deltaY.rounded()))) : 0
+        let safeDeltaX: Int32 = deltaX.isFinite ? Int32(max(-10_000.0, min(10_000.0, deltaX.rounded()))) : 0
         guard let source = CGEventSource(stateID: .hidSystemState),
               let event = CGEvent(
                   scrollWheelEvent2Source: source,
                   units: .pixel,
                   wheelCount: 2,
-                  wheel1: Int32(deltaY.rounded()),
-                  wheel2: Int32(deltaX.rounded()),
+                  wheel1: safeDeltaY,
+                  wheel2: safeDeltaX,
                   wheel3: 0
               ) else {
             throw InputExecutionError.eventCreationFailed("scroll")
@@ -555,6 +617,58 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             throw InputExecutionError.invalidHotkey(keys.joined(separator: "+"))
         }
         try await pressVirtualKey(keyCode, flags: flags, source: source)
+    }
+
+    /// Skydive `spotlight "query"`: summon Spotlight without colliding with
+    /// Zeus's own global hotkeys, then type and submit the query.
+    public func spotlight(_ query: String) async throws {
+        try ensureTrusted()
+        if let tokens = SpotlightShortcutResolver.preferredTokens() {
+            try await hotkey(tokens)
+            try await Task.sleep(for: .milliseconds(240))
+        } else {
+            let spotlightApp = URL(fileURLWithPath: "/System/Library/CoreServices/Spotlight.app")
+            if FileManager.default.fileExists(atPath: spotlightApp.path) {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                _ = try? await NSWorkspace.shared.openApplication(
+                    at: spotlightApp,
+                    configuration: configuration
+                )
+                try await Task.sleep(for: .milliseconds(300))
+            } else {
+                try await hotkey(["cmd", "space"])
+                try await Task.sleep(for: .milliseconds(240))
+            }
+        }
+        try await typeText(query, submit: true)
+    }
+
+    /// Skydive `paste "text"`: put text on the pasteboard, press Cmd+V, then
+    /// restore the user's previous clipboard contents.
+    public func pasteText(_ text: String) async throws {
+        try ensureTrusted()
+        let snapshot = await MainActor.run {
+            PasteboardSnapshot.capture(from: NSPasteboard.general)
+        }
+        await MainActor.run {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+        do {
+            try await Task.sleep(for: .milliseconds(30))
+            try await hotkey(["cmd", "v"])
+            try await Task.sleep(for: .milliseconds(140))
+        } catch {
+            await MainActor.run {
+                snapshot.restore(to: NSPasteboard.general)
+            }
+            throw error
+        }
+        await MainActor.run {
+            snapshot.restore(to: NSPasteboard.general)
+        }
     }
 
     public func openApp(_ name: String) async throws {
@@ -687,6 +801,11 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         "left": 123, "right": 124, "down": 125, "up": 126,
         "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
     ]
+
+    /// Public lookup used by remote-desktop key input and other external drivers.
+    public static func keyCode(for token: String) -> CGKeyCode? {
+        keyCodeMap[token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
 }
 
 public actor DryRunInputDriver: DesktopInputDriver {
@@ -751,5 +870,13 @@ public actor DryRunInputDriver: DesktopInputDriver {
 
     public func openURL(_ urlString: String) async throws {
         recordedOperations.append("openURL(\(urlString))")
+    }
+
+    public func spotlight(_ query: String) async throws {
+        recordedOperations.append("spotlight(\(query))")
+    }
+
+    public func pasteText(_ text: String) async throws {
+        recordedOperations.append("paste(\(text))")
     }
 }

@@ -123,9 +123,15 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
     ) -> [String: Any] {
         let instructions: String
         if streaming {
-            instructions = PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+            instructions = PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
         } else {
-            instructions = PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+            instructions = PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
                 + "\n\nRespond ONLY with a raw JSON object containing {\"actions\": [{\"action\": \"...\", ...}]} matching Zeus tool calls."
         }
 

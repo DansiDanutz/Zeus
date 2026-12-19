@@ -2,9 +2,9 @@
 
 # ⚡ Zeus v2.0 (Skydive Edition)
 
-**Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 15-tool stdio MCP).**
+**Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
-Unified parity with **OpenAI Skydive** (*top-center liquid-glass morphing pill, 60fps arcing companion pointer & click ripples, living screen-edge aura, line-by-line SSE command streaming, live on-device speech streaming with "I talk, Zeus acts" silent audio cues, live ScreenCaptureKit video feed, Guide annotations & Act mode, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU + AX App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, **Fail-Closed DeepSeek Safety**, and **Multi-Model Fallback Chains**.
+Unified parity with **OpenAI Skydive** (*top-center Blossom Metal liquid-glass morphing pill with magnetic top-corner snapping, 60fps arcing companion pointer with Blossom cursor orb & click ripples, living screen-edge aura, line-by-line SSE command streaming, live on-device speech streaming with "I talk, Zeus acts" silent audio cues, live ScreenCaptureKit video feed, Guide annotations & Act mode, live Ink DSL drawing overlay with pen1–7/eraser/bg/selection, History Replay Console, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU + AX App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, **Fail-Closed DeepSeek Safety**, and **Multi-Model Fallback Chains**.
 
 See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 
@@ -21,6 +21,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **Image + Display Dimension Prompting** | Native | Partial | PR #52 | Yes | Partial | **0..1000 Grid + `zoom_inspect` Close-Up Crop** |
 | **Hover-Safe Click Execution (Zero Self-Pause)** | Native | Bug #291 | Experimental Mac | Good | Good | **ZEUS-Tagged CGEvent + Background AX + HUD Drop** |
 | **Dual Guide (Annotations) + Act + Live Steer** | Yes | Partial | Yes | Partial | No | **Yes (9 Annotation Styles + 60fps Companion Pointer)** |
+| **Ink DSL Overlay + History Replay Console** | Yes (Ink DSL + replay) | Partial | Partial | Click-through ink | Task history Console | **Yes (circle/line/box/polyline/arc/platter/label styles/text1/pen1–7/eraser/bg/selection/@id + Session Replay Console + magnetic top-corner snap)** |
 | **Live Video Stream + Streaming DSL + Fast Routing** | Live Video | Smart Router | No | Streaming + Router | Fast Capture | **`LiveScreenStream` + `StreamCommandParser` (SSE) + `FastCommandRouter` (0 ms)** |
 | **Voice Input + Silent-Act + Optional Neural TTS** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **Live On-Device Speech + `whisper-cli` + Native Cues (Optional Kokoro / Fish S2 Pro)** |
 | **Self-Learning Playbooks & UI Anchors** | No | No | No | No | No | **Yes (`SelfLearningStore` + `zeus_memory`)** |
@@ -30,7 +31,11 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **Offline Local Vision (Ollama) & ROI Grounding** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` ROI Grounder + Cold-Start Guard & Warmup)** |
 | **Conditional Visual Action Verification (`os_then_vlm`)** | N/A | No | No | No | DeskDive | **Yes (0 ms OS + Luma Tier-1, Local Vision Tier-2)** |
 | **OpenAI Stateful `/v1/responses` Adapter** | Native | No | No | No | Yes | **Yes (`OpenAIResponsesClient` + Epoch/Steer Reset)** |
-| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **15-Tool MCP + Developer ID `.app`** |
+| **Remote Desktop (pair phone / browser → Mac)** | RemoteScreen v2 (pairing, H.264/265, remote input) | No | No | No | No | **Yes (loopback by default, opt-in `--lan` with forced pairing, H.264/H.265/JPEG WebSocket player, code TTL + lockout, SafetyGate-gated input, scale ≥64 px, Tailscale HTTPS hints)** |
+| **Session Movie Export** | Movie writer with audio + instructions | No | No | No | No | **Yes (real captured step screenshots when recorded, replay-card fallback, optional AAC narration, embedded instructions metadata)** |
+| **Voice Decision Model (“is this for me? done? risky?”)** | Audio-token decision model | No | Partial | No | No | **Yes (deterministic rules + optional Ollama first-token logprobs)** |
+| **Queryable History** | SQLite history DB | Session logs | Session logs | Task history | Task history | **Yes (JSONL + optional SQLite backend, reindex, transcript replay Console)** |
+| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **22-Tool MCP + Developer ID `.app`** |
 
 ---
 
@@ -69,10 +74,11 @@ swift test --enable-swift-testing --disable-xctest
 ~/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
 ~/Applications/Zeus.app/Contents/Helpers/zeus audit
 ~/Applications/Zeus.app/Contents/Helpers/zeus update --check
+~/Applications/Zeus.app/Contents/Helpers/zeus helper status
 ```
 
 > Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`). Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
-> Live MCP calls to `zeus_annotate` and `zeus_clear_annotations` render directly on the running `Zeus.app` overlay canvas via a user-private local Overlay IPC mailbox (0700/0600, same-user processes only).
+> Live MCP calls to `zeus_annotate`, `zeus_clear_annotations`, and `zeus_ink` render directly on the running `Zeus.app` overlay canvas via a user-private local Overlay IPC mailbox (0700/0600, same-user processes only). The History Replay Console opens from the Menu Bar, Command Bar, or **Control Center → History & Audit**.
 
 ### 2. Build, Notarize & Install Signed `Zeus.app`
 
@@ -85,13 +91,13 @@ open ~/Applications/Zeus.app
 
 > Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID Application signed, Apple Notarized, and stapled (`xcrun stapler validate Zeus.app` and `spctl -a -vvv -t exec Zeus.app` pass out of the box). `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
 
-### 3. Attach Zeus via 15-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
+### 3. Attach Zeus via 19-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 
 ```sh
 ~/Applications/Zeus.app/Contents/Helpers/zeus setup-mcp --client claude
 ```
 
-Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`):
+Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers/zeus mcp --print-config`, or use in your MCP configuration (`zeus_status`, `zeus_screenshot`, `zeus_ocr`, `zeus_inspect_ui`, `zeus_click`, `zeus_type`, `zeus_hotkey`, `zeus_scroll`, `zeus_drag`, `zeus_open_app`, `zeus_annotate`, `zeus_clear_annotations`, `zeus_ink`, `zeus_list_displays`, `zeus_run_task`, `zeus_memory`, `zeus_notes`, `zeus_tasks`, `zeus_history`):
 
 ```json
 {
@@ -109,6 +115,7 @@ Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers
 - `⌃Space`: Hold/toggle Voice Command via local `whisper-cli` (falls back to Apple Speech)
 - `Esc` twice (`< 600ms`): Instant emergency stop
 - Move the mouse or press another key: Pause autonomous control and hand back to you. `⌃Space` and `⌥Space` are reserved for voice/command bar and steer the run.
+- **Global hotkeys run in the embedded `ZeusHelper` XPC agent** (`com.danslab.zeus.agent`), so they keep working while the main app is closed and can borrow conflicting Spotlight / input-source shortcuts via `com.apple.symbolichotkeys` (persisted and restorable). Check or manage it with `zeus helper status`, `zeus helper sync`, and `zeus helper restore` (add `--json` for scripts).
 
 ---
 
