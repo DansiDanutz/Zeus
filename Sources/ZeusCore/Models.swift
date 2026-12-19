@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.0.3"
+public let zeusVersion = "2.0.4"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -900,6 +900,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case scroll(target: ActionTarget?, deltaX: Double, deltaY: Double)
     case openApp(name: String)
     case openURL(url: String)
+    case spotlight(query: String)
+    case paste(text: String)
+    case releaseAll
+    case confirmPause(target: ActionTarget?, milliseconds: Int)
+    case hangup
+    case ink(command: InkCommand)
     case wait(seconds: Double)
     case inspect(reason: String)
     case zoomInspect(box: Box2D, reason: String)
@@ -947,7 +953,9 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         switch self {
         case .wait, .inspect, .zoomInspect, .say, .annotate, .eraseAnnotation, .clearAnnotations, .done, .askUser:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL:
+        case .confirmPause, .hangup, .ink:
+            false
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll:
             true
         }
     }
@@ -969,6 +977,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .scroll: "scroll"
         case .openApp: "open_app"
         case .openURL: "open_url"
+        case .spotlight: "spotlight"
+        case .paste: "paste"
+        case .releaseAll: "release"
+        case .confirmPause: "confirm"
+        case .hangup: "hangup"
+        case .ink: "ink"
         case .wait: "wait"
         case .inspect: "inspect"
         case .zoomInspect: "zoom_inspect"
@@ -997,6 +1011,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case let .drawArc(center, _, _, _):
             .point(center)
         case let .scroll(target, _, _):
+            target
+        case let .confirmPause(target, _):
             target
         default:
             nil
@@ -1039,6 +1055,20 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "open app \"\(name)\""
         case let .openURL(url):
             return "open URL \"\(url)\""
+        case let .spotlight(query):
+            return "spotlight \"\(query)\""
+        case let .paste(text):
+            let clipped = text.count > 160 ? String(text.prefix(160)) + "…" : text
+            return "paste \"\(clipped)\""
+        case .releaseAll:
+            return "release all keys and buttons"
+        case let .confirmPause(target, milliseconds):
+            let where_ = target.map { " at \($0.displaySummary)" } ?? ""
+            return "confirm \(milliseconds)ms\(where_)"
+        case .hangup:
+            return "hang up voice session"
+        case let .ink(command):
+            return command.summary
         case let .wait(seconds):
             return String(format: "wait %.1fs", seconds)
         case let .inspect(reason):
@@ -1261,22 +1291,27 @@ public struct PermissionStatus: Codable, Sendable, Equatable {
     public let screenRecording: PermissionCheckState
     public let accessibility: PermissionCheckState
     public let microphone: PermissionCheckState
+    /// Skydive ships a Full Disk Access onboarding guide; ZEUS probes it the same way.
+    public let fullDiskAccess: PermissionCheckState
     public let macOSVersion: String
     public let isMacOS27OrLater: Bool
     public let accessibilitySettingsLabel: String
     public let screenRecordingSettingsLabel: String
     public let microphoneSettingsLabel: String
+    public let fullDiskAccessSettingsLabel: String
 
     public init(
         screenRecording: PermissionCheckState,
         accessibility: PermissionCheckState,
         microphone: PermissionCheckState,
+        fullDiskAccess: PermissionCheckState = .notDetermined,
         macOSVersion: String,
         isMacOS27OrLater: Bool
     ) {
         self.screenRecording = screenRecording
         self.accessibility = accessibility
         self.microphone = microphone
+        self.fullDiskAccess = fullDiskAccess
         self.macOSVersion = macOSVersion
         self.isMacOS27OrLater = isMacOS27OrLater
         self.accessibilitySettingsLabel = isMacOS27OrLater
@@ -1284,6 +1319,32 @@ public struct PermissionStatus: Codable, Sendable, Equatable {
             : "System Settings → Privacy & Security → Accessibility"
         self.screenRecordingSettingsLabel = "System Settings → Privacy & Security → Screen & System Audio Recording"
         self.microphoneSettingsLabel = "System Settings → Privacy & Security → Microphone"
+        self.fullDiskAccessSettingsLabel = "System Settings → Privacy & Security → Full Disk Access"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case screenRecording, accessibility, microphone, fullDiskAccess
+        case macOSVersion, isMacOS27OrLater
+        case accessibilitySettingsLabel, screenRecordingSettingsLabel, microphoneSettingsLabel
+        case fullDiskAccessSettingsLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        screenRecording = try c.decode(PermissionCheckState.self, forKey: .screenRecording)
+        accessibility = try c.decode(PermissionCheckState.self, forKey: .accessibility)
+        microphone = try c.decode(PermissionCheckState.self, forKey: .microphone)
+        fullDiskAccess = try c.decodeIfPresent(PermissionCheckState.self, forKey: .fullDiskAccess) ?? .notDetermined
+        macOSVersion = try c.decodeIfPresent(String.self, forKey: .macOSVersion) ?? ""
+        isMacOS27OrLater = try c.decodeIfPresent(Bool.self, forKey: .isMacOS27OrLater) ?? false
+        accessibilitySettingsLabel = try c.decodeIfPresent(String.self, forKey: .accessibilitySettingsLabel)
+            ?? "System Settings → Privacy & Security → Accessibility"
+        screenRecordingSettingsLabel = try c.decodeIfPresent(String.self, forKey: .screenRecordingSettingsLabel)
+            ?? "System Settings → Privacy & Security → Screen & System Audio Recording"
+        microphoneSettingsLabel = try c.decodeIfPresent(String.self, forKey: .microphoneSettingsLabel)
+            ?? "System Settings → Privacy & Security → Microphone"
+        fullDiskAccessSettingsLabel = try c.decodeIfPresent(String.self, forKey: .fullDiskAccessSettingsLabel)
+            ?? "System Settings → Privacy & Security → Full Disk Access"
     }
 }
 
@@ -1377,9 +1438,9 @@ public enum SpeedProfile: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var displayName: String {
         switch self {
-        case .careful: "Careful (400ms settle)"
+        case .careful: "Deliberate (400ms settle)"
         case .balanced: "Balanced (160ms settle)"
-        case .fastest: "Fastest (50ms Skydive pace)"
+        case .fastest: "Fast (50ms Skydive pace)"
         }
     }
 
@@ -1404,6 +1465,36 @@ public enum MouseSpeed: String, CaseIterable, Codable, Sendable, Identifiable {
         case .instant: "Instant (Skydive)"
         case .fast: "Fast Glide"
         case .natural: "Natural Glide"
+        }
+    }
+}
+
+public enum HistoryBackendKind: String, CaseIterable, Codable, Sendable, Identifiable {
+    case jsonl
+    case sqlite
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .jsonl: "JSONL transcripts (default, portable)"
+        case .sqlite: "SQLite index (fast search, Skydive-style)"
+        }
+    }
+}
+
+public enum ZeusCursorStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case blossom
+    case agent
+    case angled
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .blossom: "Blossom (Skydive liquid glass)"
+        case .agent: "Agent (chevron spark)"
+        case .angled: "Angled (tilted arrow)"
         }
     }
 }
@@ -1545,6 +1636,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var allowDestructiveInNeverMode: Bool
     public var voiceHotkey: String
     public var commandHotkey: String
+    public var borrowSystemShortcuts: Bool
     public var maxSteps: Int
     public var includeAccessibilityContext: Bool
     public var includeOCRContext: Bool
@@ -1586,6 +1678,17 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var localGrounderModel: String
     public var enableVisualActionVerifier: Bool
     public var autoCheckUpdates: Bool
+    public var customInstructions: String
+    public var historyBackend: HistoryBackendKind
+    public var remoteDesktop: RemoteDesktopConfiguration
+    public var decisionModelEnabled: Bool
+    public var decisionModelThreshold: Double
+    public var decisionModelUseOllama: Bool
+    public var decisionModelOllamaModel: String
+    public var cursorStyle: ZeusCursorStyle
+    public var costBudgetUSD: Double
+
+    public static let customInstructionsMaxBytes = 32_768
 
     public init(
         provider: ProviderKind = .deepseek,
@@ -1596,6 +1699,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         allowDestructiveInNeverMode: Bool = false,
         voiceHotkey: String = "ctrl+space",
         commandHotkey: String = "opt+space",
+        borrowSystemShortcuts: Bool = false,
         maxSteps: Int = 20,
         includeAccessibilityContext: Bool = true,
         includeOCRContext: Bool = false,
@@ -1636,7 +1740,16 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableLocalROIGrounder: Bool = false,
         localGrounderModel: String = "qwen3-vl:8b-instruct",
         enableVisualActionVerifier: Bool = true,
-        autoCheckUpdates: Bool = true
+        autoCheckUpdates: Bool = true,
+        customInstructions: String = "",
+        historyBackend: HistoryBackendKind = .jsonl,
+        remoteDesktop: RemoteDesktopConfiguration = RemoteDesktopConfiguration(),
+        decisionModelEnabled: Bool = false,
+        decisionModelThreshold: Double = 0.55,
+        decisionModelUseOllama: Bool = false,
+        decisionModelOllamaModel: String = "qwen3:4b-instruct",
+        cursorStyle: ZeusCursorStyle = .blossom,
+        costBudgetUSD: Double = 0
     ) {
         self.provider = provider
         self.model = model
@@ -1646,6 +1759,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
         self.voiceHotkey = voiceHotkey
         self.commandHotkey = commandHotkey
+        self.borrowSystemShortcuts = borrowSystemShortcuts
         self.maxSteps = maxSteps
         self.includeAccessibilityContext = includeAccessibilityContext
         self.includeOCRContext = includeOCRContext
@@ -1687,6 +1801,15 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.localGrounderModel = localGrounderModel
         self.enableVisualActionVerifier = enableVisualActionVerifier
         self.autoCheckUpdates = autoCheckUpdates
+        self.customInstructions = customInstructions
+        self.historyBackend = historyBackend
+        self.remoteDesktop = remoteDesktop.effective
+        self.decisionModelEnabled = decisionModelEnabled
+        self.decisionModelThreshold = min(max(decisionModelThreshold, 0.0), 1.0)
+        self.decisionModelUseOllama = decisionModelUseOllama
+        self.decisionModelOllamaModel = decisionModelOllamaModel
+        self.cursorStyle = cursorStyle
+        self.costBudgetUSD = max(0, costBudgetUSD)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1699,6 +1822,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         allowDestructiveInNeverMode = try container.decodeIfPresent(Bool.self, forKey: .allowDestructiveInNeverMode) ?? false
         voiceHotkey = try container.decodeIfPresent(String.self, forKey: .voiceHotkey) ?? "ctrl+space"
         commandHotkey = try container.decodeIfPresent(String.self, forKey: .commandHotkey) ?? "opt+space"
+        borrowSystemShortcuts = try container.decodeIfPresent(Bool.self, forKey: .borrowSystemShortcuts) ?? false
         maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 20
         includeAccessibilityContext = try container.decodeIfPresent(Bool.self, forKey: .includeAccessibilityContext) ?? true
         includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
@@ -1740,6 +1864,31 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         localGrounderModel = try container.decodeIfPresent(String.self, forKey: .localGrounderModel) ?? "qwen3-vl:8b-instruct"
         enableVisualActionVerifier = try container.decodeIfPresent(Bool.self, forKey: .enableVisualActionVerifier) ?? true
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        customInstructions = try container.decodeIfPresent(String.self, forKey: .customInstructions) ?? ""
+        historyBackend = try container.decodeIfPresent(HistoryBackendKind.self, forKey: .historyBackend) ?? .jsonl
+        remoteDesktop = try container.decodeIfPresent(RemoteDesktopConfiguration.self, forKey: .remoteDesktop) ?? RemoteDesktopConfiguration()
+        decisionModelEnabled = try container.decodeIfPresent(Bool.self, forKey: .decisionModelEnabled) ?? false
+        decisionModelThreshold = min(max(try container.decodeIfPresent(Double.self, forKey: .decisionModelThreshold) ?? 0.55, 0.0), 1.0)
+        decisionModelUseOllama = try container.decodeIfPresent(Bool.self, forKey: .decisionModelUseOllama) ?? false
+        decisionModelOllamaModel = try container.decodeIfPresent(String.self, forKey: .decisionModelOllamaModel) ?? "qwen3:4b-instruct"
+        cursorStyle = try container.decodeIfPresent(ZeusCursorStyle.self, forKey: .cursorStyle) ?? .blossom
+        costBudgetUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .costBudgetUSD) ?? 0)
+    }
+
+    /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.
+    public var resolvedCustomInstructions: String {
+        let trimmed = customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard trimmed.utf8.count > Self.customInstructionsMaxBytes else { return trimmed }
+        var bytes = 0
+        var result = ""
+        for character in trimmed {
+            let size = character.utf8.count
+            if bytes + size > Self.customInstructionsMaxBytes { break }
+            result.append(character)
+            bytes += size
+        }
+        return result
     }
 
     public func resolvedBaseURL() -> String {

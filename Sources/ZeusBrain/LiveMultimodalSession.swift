@@ -786,6 +786,7 @@ public actor LiveMultimodalCoordinator {
     private let onCaption: @Sendable (String) -> Void
     private let onAnnotate: @Sendable (ScreenAnnotation) -> Void
     private let onClearAnnotations: @Sendable () -> Void
+    private let onInkCommand: @Sendable (InkCommand) -> Void
     private let onActionLog: @Sendable (String) -> Void
     private let onAudioChunk: @Sendable (Data, Int) -> Void
     private let onBargeIn: @Sendable () -> Void
@@ -805,6 +806,7 @@ public actor LiveMultimodalCoordinator {
         onCaption: @escaping @Sendable (String) -> Void = { _ in },
         onAnnotate: @escaping @Sendable (ScreenAnnotation) -> Void = { _ in },
         onClearAnnotations: @escaping @Sendable () -> Void = {},
+        onInkCommand: @escaping @Sendable (InkCommand) -> Void = { _ in },
         onActionLog: @escaping @Sendable (String) -> Void = { _ in },
         onAudioChunk: @escaping @Sendable (Data, Int) -> Void = { _, _ in },
         onBargeIn: @escaping @Sendable () -> Void = {}
@@ -817,6 +819,7 @@ public actor LiveMultimodalCoordinator {
         self.onCaption = onCaption
         self.onAnnotate = onAnnotate
         self.onClearAnnotations = onClearAnnotations
+        self.onInkCommand = onInkCommand
         self.onActionLog = onActionLog
         self.onAudioChunk = onAudioChunk
         self.onBargeIn = onBargeIn
@@ -836,7 +839,9 @@ public actor LiveMultimodalCoordinator {
         }
         let intervalMs = Int(max(500.0, 1000.0 / max(0.25, backend.maxVideoFPS)).rounded())
         videoPumpTask = Task {
+            var pacer = VideoPumpPacer(targetIntervalMs: intervalMs)
             while !Task.isCancelled {
+                let started = ContinuousClock.now
                 if let frame = try? await capturer.capture(
                     maxDimension: 960,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs
@@ -844,7 +849,11 @@ public actor LiveMultimodalCoordinator {
                     let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
                     await backend.sendVideoFrame(jpeg)
                 }
-                try? await Task.sleep(for: .milliseconds(intervalMs))
+                let elapsedMs = started.elapsedMilliseconds
+                if pacer.record(elapsedMs: elapsedMs) {
+                    onActionLog("Video pump behind: the model has fallen too far behind the video (\(pacer.consecutiveBehind) frames).")
+                }
+                try? await Task.sleep(for: .milliseconds(pacer.remainingDelayMs(elapsedMs: elapsedMs)))
             }
         }
         onActionLog("Duplex live session connected (\(backend.backendName))")
@@ -969,6 +978,8 @@ public actor LiveMultimodalCoordinator {
                     }
                 } else if case .clearAnnotations = action {
                     onClearAnnotations()
+                } else if case let .ink(command) = action {
+                    onInkCommand(command)
                 }
             }
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"drawn":\#(placed)}"#)
@@ -1024,6 +1035,16 @@ public actor LiveMultimodalCoordinator {
                             try await inputDriver.openApp(name)
                         case let .openURL(url):
                             try await inputDriver.openURL(url)
+                        case let .spotlight(query):
+                            try await inputDriver.spotlight(query)
+                        case let .paste(text):
+                            try await inputDriver.pasteText(text)
+                        case .releaseAll:
+                            await inputDriver.releaseAllHeld()
+                        case .hangup:
+                            onActionLog("Live hangup requested")
+                        case let .ink(command):
+                            onInkCommand(command)
                         default:
                             break
                         }

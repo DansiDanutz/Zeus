@@ -30,6 +30,15 @@ public enum FastCommandRouter {
             return instant
         }
 
+        // Skydive `spotlight "query"` parity: deterministic global search.
+        for prefix in ["spotlight ", "search spotlight for ", "open spotlight and search for "] where normalized.hasPrefix(prefix) {
+            let query = extractSuffix(preservingCaseFrom: phrase, prefixWordCount: prefix.split(separator: " ").count)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if !query.isEmpty, query.count <= 400 {
+                return .spotlight(query: query)
+            }
+        }
+
         // App launching / switching ("open <App>", "launch <App>", "switch to <App>")
         for prefix in ["open ", "launch ", "switch to "] where normalized.hasPrefix(prefix) {
             let rawArg = extractSuffix(preservingCaseFrom: phrase, prefixWordCount: prefix.split(separator: " ").count)
@@ -261,6 +270,10 @@ public enum FastCommandRouter {
             (["new tab", "open new tab", "open a new tab"], .hotkey(keys: ["cmd", "t"])),
             (["next tab"], .hotkey(keys: ["ctrl", "tab"])),
             (["previous tab", "prev tab"], .hotkey(keys: ["ctrl", "shift", "tab"])),
+            (["next desktop", "next space", "space right", "switch desktop right", "move to space right", "go to next desktop"],
+             .hotkey(keys: ["ctrl", "right"])),
+            (["previous desktop", "prev desktop", "previous space", "space left", "switch desktop left", "move to space left", "go to previous desktop"],
+             .hotkey(keys: ["ctrl", "left"])),
             (["reopen tab", "reopen closed tab"], .hotkey(keys: ["cmd", "shift", "t"])),
             (["address bar", "focus address bar"], .hotkey(keys: ["cmd", "l"])),
             (["zoom in"], .hotkey(keys: ["cmd", "="])),
@@ -269,6 +282,9 @@ public enum FastCommandRouter {
             (["new window", "open new window", "open a new window"], .hotkey(keys: ["cmd", "n"])),
             (["press enter", "hit enter", "press return", "hit return"], .hotkey(keys: ["return"])),
             (["press escape", "hit escape", "press esc", "hit esc"], .hotkey(keys: ["escape"])),
+            (["screenshot", "take a screenshot", "capture screen", "take screenshot"], .inspect(reason: "screenshot")),
+            (["hang up", "hangup", "end voice", "stop listening", "end the call"], .hangup),
+            (["release all", "release keys", "release everything"], .releaseAll),
             (["clear", "clear screen", "clear drawings", "clear annotations", "clear highlights", "clear overlay"],
              .clearAnnotations),
         ]

@@ -20,6 +20,7 @@ public enum SessionEvent: Sendable {
     case annotationsCleared
     case steered(String)
     case awaitingConfirmation(step: Int, action: DesktopAction, reason: String, logicalX: Double? = nil, logicalY: Double? = nil)
+    case confirmReview(step: Int, logicalX: Double?, logicalY: Double?, milliseconds: Int)
     case dryRunPreview(step: Int, action: DesktopAction, logicalX: Double?, logicalY: Double?, reason: String)
     case executing(step: Int, action: DesktopAction)
     case stepCompleted(step: Int, summary: String, frameChanged: Bool, durationMs: Int)
@@ -29,6 +30,8 @@ public enum SessionEvent: Sendable {
     case learned(String)
     case spoke(String)
     case askedUser(question: String)
+    case hangupRequested
+    case inkCommand(InkCommand)
     case fallbackActivated(from: String, to: String, reason: String)
     case completed(summary: String)
     case failed(error: String)
@@ -87,6 +90,8 @@ public actor AgentSession {
     private let sessionsDirectory: URL
     private let learningStore: SelfLearningStore
     private let shouldRecordLearning: Bool
+    private let notesStore: NotesStore
+    private let taskQueueStore: TaskQueueStore
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
@@ -113,6 +118,7 @@ public actor AgentSession {
     private var interruptionEpoch: UInt64 = 0
 
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var announcedBudgetLevel: SessionBudgetSnapshot.Level = .ok
     private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
     private var inFlightPlannerCancel: (@Sendable () -> Void)?
 
@@ -128,6 +134,8 @@ public actor AgentSession {
         ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) },
         sessionsDirectory: URL = SessionTranscript.defaultDirectory,
         learningStore: SelfLearningStore? = nil,
+        notesStore: NotesStore? = nil,
+        taskQueueStore: TaskQueueStore? = nil,
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
@@ -153,6 +161,8 @@ public actor AgentSession {
         self.sessionsDirectory = sessionsDirectory
         self.learningStore = learningStore ?? SelfLearningStore()
         self.shouldRecordLearning = config.selfLearningEnabled && (learningStore != nil || config.provider != .demo)
+        self.notesStore = notesStore ?? NotesStore()
+        self.taskQueueStore = taskQueueStore ?? TaskQueueStore()
         self.backgroundPressProvider = backgroundPressProvider
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
@@ -328,6 +338,9 @@ public actor AgentSession {
         transcript.finalize(with: result)
         lastTranscript = transcript
         _ = try? transcript.save(to: sessionsDirectory)
+        if config.historyBackend == .sqlite {
+            try? SQLiteHistoryStore().upsert(transcript)
+        }
 
         if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
             let isSuccess = completedExplicitly
@@ -505,7 +518,8 @@ public actor AgentSession {
                     let dispatchStart = ContinuousClock.now
                     _ = try await executeResolvedAction(
                         action: fastAction,
-                        resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
+                        resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil),
+                        step: 1
                     )
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let duration = elapsedMs(since: fastStart)
@@ -674,6 +688,15 @@ public actor AgentSession {
             } else {
                 guidanceSection = nil
             }
+            // Skydive parity: shared notes VFS + priority task queue are small, read-only prompt blocks.
+            let notesSection = notesStore.renderForPrompt()
+            let taskSection = taskQueueStore.renderForPrompt()
+            let memorySections = [guidanceSection, notesSection, taskSection]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            let combinedMemorySection: String? = memorySections.isEmpty
+                ? nil
+                : Self.boundedMemorySection(memorySections, maxCharacters: 3_000)
 
             if !axSnapshot.elements.isEmpty {
                 eventContinuation.yield(.setOfMarksUpdated(axSnapshot.elements))
@@ -725,7 +748,7 @@ public actor AgentSession {
                     correctionFeedback: correctionFeedback,
                     recoveryHint: recoveryHint,
                     activeAnnotations: activeAnnotations,
-                    learnedMemorySection: guidanceSection,
+                    learnedMemorySection: combinedMemorySection,
                     reviewMode: reviewMode,
                     useCoordinateGrid: stepUseGrid,
                     deepSeekFastMode: config.deepSeekFastMode,
@@ -736,7 +759,8 @@ public actor AgentSession {
                     priorTurns: (config.deepSeekFastMode && attempt == 0) ? activePriorTurns : [],
                     preEncodedFrameData: encodedFrameData,
                     preEncodedFrameMimeType: encodedFrameMime,
-                    omitImageBecauseUnchanged: attempt == 0 ? omitImageBecauseUnchanged : false
+                    omitImageBecauseUnchanged: attempt == 0 ? omitImageBecauseUnchanged : false,
+                    customInstructions: config.resolvedCustomInstructions
                 )
             }
 
@@ -778,6 +802,20 @@ public actor AgentSession {
                     usedFastPath: usedFastPathOverride ?? isContextualFastPath,
                     modelUsed: resolvedModel
                 ))
+                let budget = SessionBudget(maxSteps: config.maxSteps, maxCostUSD: config.costBudgetUSD)
+                let snapshot = budget.snapshot(
+                    step: step,
+                    inputTokens: sessionTokenUsage.inputTokens,
+                    cachedTokens: sessionTokenUsage.cachedTokens,
+                    outputTokens: sessionTokenUsage.outputTokens,
+                    provider: config.provider
+                )
+                if snapshot.level != .ok,
+                   snapshot.level > announcedBudgetLevel,
+                   let message = snapshot.message {
+                    announcedBudgetLevel = snapshot.level
+                    eventContinuation.yield(.spoke(message))
+                }
             }
 
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
@@ -1665,7 +1703,7 @@ public actor AgentSession {
                         nonZoomActionExecuted = true
                         executedEffectiveActionInStep = true
                         let execStart = ContinuousClock.now
-                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution)
+                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step)
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -1944,6 +1982,14 @@ public actor AgentSession {
         return .success(msg)
     }
 
+    /// Keeps injected memory (guidance + notes + tasks) compact so every step
+    /// doesn't pay for several kilobytes of prompt overhead.
+    static func boundedMemorySection(_ sections: [String], maxCharacters: Int) -> String {
+        let joined = sections.joined(separator: "\n\n")
+        guard joined.count > maxCharacters, maxCharacters > 1 else { return joined }
+        return String(joined.prefix(maxCharacters - 1)) + "…"
+    }
+
     // MARK: - Private Resolution & Execution
 
     private final class StreamCancellationBridge: @unchecked Sendable {
@@ -2079,7 +2125,8 @@ public actor AgentSession {
             reviewMode: config.reviewMode,
             useCoordinateGrid: useGrid,
             deepSeekFastMode: config.deepSeekFastMode,
-            useStreamingCommands: config.useStreamingCommands
+            useStreamingCommands: config.useStreamingCommands,
+            customInstructions: config.resolvedCustomInstructions
         )
 
         if config.useStreamingCommands {
@@ -2378,6 +2425,13 @@ public actor AgentSession {
             let firstPt = sampled.first.map { CGPoint(x: $0[0], y: $0[1]) }
             return ResolvedTargets(primaryPoint: firstPt, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil, points: sampled)
 
+        case let .confirmPause(target, _):
+            if let target {
+                let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
+                return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
+            }
+            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
+
         case let .scroll(target, _, _):
             if let target {
                 let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
@@ -2457,7 +2511,7 @@ public actor AgentSession {
     }
 
     @discardableResult
-    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws -> ScreenAnnotation? {
+    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets, step: Int) async throws -> ScreenAnnotation? {
         if config.reviewMode != .dryRun, action.isMutating, screenLockChecker() {
             throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
         }
@@ -2504,6 +2558,31 @@ public actor AgentSession {
             try await inputDriver.openApp(name)
         case let .openURL(url):
             try await inputDriver.openURL(url)
+        case let .spotlight(query):
+            try await inputDriver.spotlight(query)
+        case let .paste(text):
+            try await inputDriver.pasteText(text)
+        case .releaseAll:
+            await inputDriver.releaseAllHeld()
+        case let .confirmPause(_, milliseconds):
+            let pt = resolution.primaryPoint
+            eventContinuation.yield(.confirmReview(
+                step: step,
+                logicalX: pt.map { Double($0.x) },
+                logicalY: pt.map { Double($0.y) },
+                milliseconds: milliseconds
+            ))
+            let choice = await awaitConfirmationOrTimeout(milliseconds: milliseconds)
+            if case .deny = choice {
+                throw AgentSessionError.stopped("Review cancelled by user.")
+            }
+        case .hangup:
+            eventContinuation.yield(.hangupRequested)
+        case let .ink(command):
+            eventContinuation.yield(.inkCommand(command))
+            if case let .sleep(milliseconds) = command {
+                try await Task.sleep(for: .milliseconds(milliseconds))
+            }
         case let .holdMouse(button):
             try await inputDriver.holdMouse(button: button)
         case let .releaseMouse(button):
@@ -2560,6 +2639,20 @@ public actor AgentSession {
         await withCheckedContinuation { continuation in
             confirmationContinuation = continuation
         }
+    }
+
+    /// Skydive `confirm MILLISECONDS X,Y`: wait for the user's click/key or the model-chosen
+    /// timeout, whichever comes first. Timeout continues; an explicit deny cancels the turn.
+    private func awaitConfirmationOrTimeout(milliseconds: Int) async -> ConfirmationChoice {
+        let bounded = min(max(milliseconds, 100), 30_000)
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(bounded))
+            guard !Task.isCancelled else { return }
+            await self?.resolveConfirmation(.allowOnce)
+        }
+        let choice = await awaitUserConfirmation()
+        timeoutTask.cancel()
+        return choice
     }
 
     private func elapsedMs(since start: ContinuousClock.Instant) -> Int {

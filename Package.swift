@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "ZeusApp", targets: ["ZeusApp"]),
+        .executable(name: "ZeusHelper", targets: ["ZeusHelper"]),
         .executable(name: "zeus", targets: ["ZeusCLI"]),
         .library(name: "ZeusCore", targets: ["ZeusCore"]),
     ],
@@ -35,7 +36,15 @@ let package = Package(
         ),
         .target(
             name: "ZeusBrain",
-            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusVoice"]
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusVoice"],
+            linkerSettings: [
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreText"),
+                .linkedFramework("VideoToolbox"),
+                .linkedLibrary("sqlite3"),
+            ]
         ),
         .target(
             name: "ZeusVoice",
@@ -54,6 +63,14 @@ let package = Package(
             dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP"]
         ),
         .executableTarget(
+            name: "ZeusHelper",
+            dependencies: ["ZeusCore", "ZeusDesktop"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
+            ]
+        ),
+        .executableTarget(
             name: "ZeusApp",
             dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP", "ZeusUI"],
             linkerSettings: [
@@ -64,8 +81,16 @@ let package = Package(
         .target(
             name: "ZeusUI",
             dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP"],
+            resources: [
+                .copy("Resources/BlossomSurface.metal"),
+                .copy("Resources/DockMotionBlur.metal"),
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("QuartzCore"),
                 .linkedFramework("SwiftUI"),
             ]
         ),

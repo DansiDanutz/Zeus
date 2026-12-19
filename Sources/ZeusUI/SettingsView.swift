@@ -12,6 +12,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case memory
     case mcp
     case history
+    case remote
 
     public var id: String { rawValue }
 
@@ -24,6 +25,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .memory: "Memory & Workflows"
         case .mcp: "MCP & Diagnostics"
         case .history: "History & Audit"
+        case .remote: "Remote & Export"
         }
     }
 
@@ -36,6 +38,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .memory: "brain.head.profile"
         case .mcp: "terminal"
         case .history: "clock.arrow.circlepath"
+        case .remote: "wifi.router"
         }
     }
 }
@@ -330,6 +333,7 @@ public struct SettingsView: View {
                 case .memory: memoryWorkflowsPane
                 case .mcp: mcpDiagnosticsPane
                 case .history: historyAuditPane
+                case .remote: remoteExportPane
                 }
             }
             .padding(18)
@@ -342,6 +346,42 @@ public struct SettingsView: View {
 
     private var generalSpeedPane: some View {
         VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Cursor Style & Custom Instructions", subtitle: "Choose the companion cursor material and add persistent instructions for every task (capped at 32 KB).") {
+                Picker("Companion Cursor", selection: $controller.config.cursorStyle) {
+                    ForEach(ZeusCursorStyle.allCases) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                .onChange(of: controller.config.cursorStyle) { _, _ in controller.saveConfig() }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Custom Instructions")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Text("\(controller.config.resolvedCustomInstructions.utf8.count)/\(ZeusConfig.customInstructionsMaxBytes) bytes")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                    TextEditor(text: $controller.config.customInstructions)
+                        .font(.system(size: 11.5))
+                        .frame(minHeight: 84, maxHeight: 120)
+                        .background(ZeusTheme.obsidianNight)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
+                        )
+                    HStack {
+                        Text("Injected into every planner prompt (e.g. “Always answer in Romanian”, “Prefer keyboard shortcuts”).")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                        Spacer()
+                        Button("Save Instructions") { controller.saveConfig() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+
             settingsCard(title: "Execution & Pace", subtitle: "Control how Zeus interacts with macOS and how fast each step settles.") {
                 Picker("Interaction Mode", selection: $controller.config.interactionMode) {
                     ForEach(InteractionMode.allCases) { mode in
@@ -433,11 +473,101 @@ public struct SettingsView: View {
                 .onChange(of: controller.config.showVLMCoordinateGrid) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Global Hotkey Cheat Sheet", subtitle: "Instant macOS shortcuts available in any Space or full-screen app.") {
-                hotkeyRow(keys: "⌥Space", title: "Toggle Zeus Command Bar", detail: "Show or hide the floating HUD anywhere")
-                hotkeyRow(keys: "⌃Space", title: "Talk to Zeus (Live Voice / Mic)", detail: "Toggle hands-free VAD voice conversation or push-to-talk")
+            settingsCard(
+                title: "Global Hotkeys & XPC Helper",
+                subtitle: "Registered globally by the com.danslab.zeus.agent helper when available, with an in-process fallback so shortcuts never stop working."
+            ) {
+                HStack(spacing: 8) {
+                    Text("Voice")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .frame(width: 62, alignment: .leading)
+                    TextField("ctrl+space", text: $controller.config.voiceHotkey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Text("Command")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .frame(width: 64, alignment: .leading)
+                    TextField("opt+space", text: $controller.config.commandHotkey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Button("Apply & Sync") {
+                        controller.saveConfig()
+                        controller.syncHelperAgent()
+                    }
+                    .controlSize(.small)
+                }
+                .onSubmit {
+                    controller.saveConfig()
+                    controller.syncHelperAgent()
+                }
+
+                Toggle(isOn: $controller.config.borrowSystemShortcuts) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Borrow Conflicting macOS Shortcuts")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Temporarily disables Spotlight / previous-input-source shortcuts that collide with Zeus's hotkeys, and remembers the originals.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.borrowSystemShortcuts) { _, _ in
+                    controller.saveConfig()
+                    controller.syncHelperAgent()
+                }
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(controller.helperAgentStatus.reachable ? ZeusTheme.doneEmerald : ZeusTheme.textMuted)
+                        .frame(width: 7, height: 7)
+                    Text(controller.helperAgentStatus.summaryText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Refresh") {
+                        controller.refreshHelperAgentStatus()
+                    }
+                    .controlSize(.small)
+                    Button("Return Borrowed Shortcuts") {
+                        controller.restoreBorrowedShortcuts()
+                    }
+                    .controlSize(.small)
+                    .disabled(!controller.config.borrowSystemShortcuts && controller.helperAgentStatus.borrowedShortcuts.isEmpty)
+                }
+
+                if !controller.helperAgentStatus.borrowedShortcuts.isEmpty {
+                    Text("Borrowed: " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (\($0.shortcut))" }.joined(separator: ", "))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                        .lineLimit(2)
+                }
+
+                ForEach(Array(controller.helperAgentStatus.conflicts.enumerated()), id: \.offset) { _, conflict in
+                    Text(conflict.message)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ZeusTheme.dryRun)
+                        .lineLimit(2)
+                }
+
+                Divider().overlay(Color.white.opacity(0.08))
+
+                hotkeyRow(
+                    keys: ShortcutSpec(shortcut: controller.config.commandHotkey)?.displaySymbol ?? "⌥Space",
+                    title: "Toggle Zeus Command Bar",
+                    detail: "Show or hide the floating HUD anywhere"
+                )
+                hotkeyRow(
+                    keys: ShortcutSpec(shortcut: controller.config.voiceHotkey)?.displaySymbol ?? "⌃Space",
+                    title: "Talk to Zeus (Live Voice / Mic)",
+                    detail: "Toggle hands-free VAD voice conversation or push-to-talk"
+                )
                 hotkeyRow(keys: "Esc × 2", title: "Instant Emergency Stop", detail: "Immediately halts active automation and releases control")
                 hotkeyRow(keys: "Esc", title: "Clear On-Screen Drawings", detail: "Clears active Skydive annotations when idle")
+            }
+            .onAppear {
+                controller.refreshHelperAgentStatus()
             }
 
             settingsCard(title: "Software Updates", subtitle: "Downloads signed, SHA-256 checksummed, and Apple-notarized releases from GitHub.") {
@@ -495,6 +625,36 @@ public struct SettingsView: View {
 
     private var voiceAudioPane: some View {
         VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "Speech Decision Model (Cheap Tier)", subtitle: "Fast local classifier answering: is this speech for me, is the user done, and is the instruction risky — before a planner runs.") {
+                Toggle(isOn: $controller.config.decisionModelEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable Decision Model Filtering")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Ignores background chatter in live voice mode, steers active tasks to finish when you say “that’s all”, and logs risky instructions.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.decisionModelEnabled) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Text("Addressed threshold")
+                        .font(.system(size: 12))
+                    Slider(value: $controller.config.decisionModelThreshold, in: 0.3...0.9, step: 0.05)
+                    Text(String(format: "%.2f", controller.config.decisionModelThreshold))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 36, alignment: .trailing)
+                }
+                .onChange(of: controller.config.decisionModelThreshold) { _, _ in controller.saveConfig() }
+
+                Toggle("Use local Ollama first-token logprob confidence when rules are uncertain", isOn: $controller.config.decisionModelUseOllama)
+                    .onChange(of: controller.config.decisionModelUseOllama) { _, _ in controller.saveConfig() }
+                TextField("Ollama decision model", text: $controller.config.decisionModelOllamaModel)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onSubmit { controller.saveConfig() }
+            }
+
             settingsCard(title: "Skydive Neural Voice Engine", subtitle: "Choose local MLX synthesis on Apple Silicon, Fish Audio Cloud, or Apple System Voice.") {
                 Picker("Voice Engine", selection: $controller.config.voiceEngine) {
                     ForEach(VoiceEngineKind.allCases) { engine in
@@ -1483,8 +1643,43 @@ public struct SettingsView: View {
 
     private var historyAuditPane: some View {
         VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "History Backend & Movie Export", subtitle: "JSONL transcripts stay portable; the optional SQLite index makes search fast across thousands of sessions.") {
+                Picker("History Backend", selection: $controller.config.historyBackend) {
+                    ForEach(HistoryBackendKind.allCases) { backend in
+                        Text(backend.displayName).tag(backend)
+                    }
+                }
+                .onChange(of: controller.config.historyBackend) { _, newValue in
+                    controller.saveConfig()
+                    if newValue == .sqlite {
+                        _ = controller.reindexSQLiteHistory()
+                    }
+                }
+                HStack {
+                    Button("Reindex SQLite Now") {
+                        _ = controller.reindexSQLiteHistory()
+                    }
+                    .controlSize(.small)
+                    Button("Export Latest Session as Movie") {
+                        Task { await controller.exportLatestSessionMovie() }
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+                if let message = controller.movieExportMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .textSelection(.enabled)
+                }
+            }
+
             settingsCard(title: "Recent Sessions (Last 8)", subtitle: "Persisted Zeus session transcripts with mode, model, and outcome.") {
                 HStack {
+                    Button("Open History Console") {
+                        controller.requestHistoryConsole()
+                    }
+                    .controlSize(.small)
                     Spacer()
                     if uiState.isLoadingAudit {
                         ProgressView().controlSize(.small)
@@ -1519,6 +1714,123 @@ public struct SettingsView: View {
                             auditEntryRow(entry)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: - 8. Remote Desktop & Export
+
+    private var remoteExportPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(
+                title: "Remote Desktop (Skydive RemoteScreen Parity)",
+                subtitle: "Pair a phone or tablet browser with a 6-digit code; stream JPEG/H.264/H.265 frames at ≥64 px remote scale and send pointer/keyboard input back."
+            ) {
+                Toggle(isOn: Binding(
+                    get: { controller.config.remoteDesktop.enabled },
+                    set: { controller.config.remoteDesktop.enabled = $0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable Remote Desktop Server")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Runs inside Zeus on the port below, respects Privacy Blackout, and stops when you quit Zeus.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.remoteDesktop.enabled) { _, _ in controller.saveConfig() }
+
+                Picker("Codec", selection: $controller.config.remoteDesktop.codec) {
+                    ForEach(RemoteVideoCodec.allCases, id: \.self) { codec in
+                        Text(codec.displayName).tag(codec)
+                    }
+                }
+                .onChange(of: controller.config.remoteDesktop.codec) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 8) {
+                    Text("Port")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .frame(width: 42, alignment: .leading)
+                    TextField("8790", value: $controller.config.remoteDesktop.port, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 76)
+                    Text("Scale")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .frame(width: 42, alignment: .leading)
+                    TextField("1280", value: $controller.config.remoteDesktop.remoteScale, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 76)
+                    Text("FPS")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .frame(width: 34, alignment: .leading)
+                    TextField("12", value: $controller.config.remoteDesktop.fps, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 54)
+                    Button("Apply") { controller.saveConfig() }
+                        .controlSize(.small)
+                }
+
+                Toggle("Require pairing code", isOn: $controller.config.remoteDesktop.requirePairing)
+                    .onChange(of: controller.config.remoteDesktop.requirePairing) { _, _ in controller.saveConfig() }
+                Toggle("Allow LAN access (all interfaces; pairing always required)", isOn: $controller.config.remoteDesktop.allowLAN)
+                    .onChange(of: controller.config.remoteDesktop.allowLAN) { _, _ in controller.saveConfig() }
+                Toggle("Allow remote pointer & keyboard input", isOn: $controller.config.remoteDesktop.allowRemoteInput)
+                    .onChange(of: controller.config.remoteDesktop.allowRemoteInput) { _, _ in controller.saveConfig() }
+
+                if let info = controller.remoteDesktopInfo {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Live at \(info.playerURLString)")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text("Pairing code:")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ZeusTheme.textSecondary)
+                            Text(info.pairingCode)
+                                .font(.system(size: 16, weight: .heavy, design: .monospaced))
+                                .foregroundStyle(ZeusTheme.electricGold)
+                                .textSelection(.enabled)
+                            Button("Copy URL") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(info.playerURLString, forType: .string)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(ZeusTheme.obsidianNight.opacity(0.7)))
+                } else if let error = controller.remoteDesktopError {
+                    Text(error)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZeusTheme.warning)
+                } else {
+                    Text("Enable the server to receive a 6-digit pairing code and open the player URL from any phone or tablet on your network.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                }
+            }
+
+            settingsCard(title: "Session Movie Export", subtitle: "Render the latest session as a QuickTime .mov with replay cards, optional narration audio, and embedded instructions.") {
+                HStack(spacing: 8) {
+                    Button("Export Latest Session…") {
+                        Task { await controller.exportLatestSessionMovie() }
+                    }
+                    Spacer()
+                }
+                if let message = controller.movieExportMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .textSelection(.enabled)
+                } else {
+                    Text("Movies are written to ~/Movies/Zeus. Use `zeus movie --audio <file>` from the CLI to attach a narration track.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ZeusTheme.textSecondary)
                 }
             }
         }

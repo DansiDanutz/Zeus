@@ -6,6 +6,8 @@ import ZeusCore
 import ZeusDesktop
 import ZeusVoice
 
+import AVFoundation
+
 public struct ReticleHighlight: Identifiable, Sendable {
     public let id = UUID()
     public let logicalX: Double
@@ -66,8 +68,22 @@ public final class AppController: ObservableObject {
     @Published public var stepLogs: [String] = []
     @Published public var isActivityExpanded: Bool = false
     @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)?
+    @Published public var pendingReview: (step: Int, milliseconds: Int, deadline: Date)?
     @Published public var reticleHighlight: ReticleHighlight?
     @Published public var annotations: [ScreenAnnotation] = []
+    @Published public var inkCanvas = InkCanvasState()
+    @Published public var isHistoryConsoleOpen: Bool = false
+    @Published public var historyConsoleSessions: [HistorySessionSummary] = []
+    @Published public var historyConsoleQuery: String = "" {
+        didSet {
+            if isHistoryConsoleOpen && oldValue != historyConsoleQuery {
+                refreshHistoryConsole()
+            }
+        }
+    }
+    @Published public var historyConsoleSelectedID: String?
+    @Published public var historyConsoleTranscript: SessionTranscript?
+    @Published public var historyConsoleReplayIndex: Int?
     @Published public var setOfMarksElements: [UIElementSummary] = []
     @Published public var companionPoint: CGPoint?
     @Published public var activeFallbackNotice: String?
@@ -87,6 +103,15 @@ public final class AppController: ObservableObject {
     @Published public var updateStatus: UpdateCheckStatus = .idle
     @Published public var lastUpdateErrorMessage: String?
     @Published public var isConfirmationAllowArmed: Bool = false
+    @Published public var helperAgentStatus: HelperAgentStatus = HelperAgentStatus(
+        serviceState: .notFound,
+        reachable: false
+    )
+    @Published public var helperHotkeysActive: Bool = false
+    @Published public var remoteDesktopInfo: RemoteDesktopConnectionInfo?
+    @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
+    @Published public var remoteDesktopError: String?
+    @Published public var movieExportMessage: String?
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -96,6 +121,7 @@ public final class AppController: ObservableObject {
     public var onSnapHUDToCenter: (() -> Void)?
     public var onResignHUDFocus: (() -> Void)?
     public var onSpatialTargetUpdated: ((CGPoint?) -> Void)?
+    public var onRequestOpenHistoryConsole: (() -> Void)?
 
     /// Decoupled Lane 2 integration hooks (LiveSpeechRecognizer & ZeusSoundCues).
     public var startExternalLiveSpeechHandler: (() async throws -> Void)?
@@ -116,6 +142,7 @@ public final class AppController: ObservableObject {
     public let keychainStore: KeychainStore
     public let learningStore: SelfLearningStore
     private let updater: ZeusUpdater
+    private let historyConsoleModel: HistoryConsoleModel
     private var overlayIPCReceiver: OverlayIPCReceiver?
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
@@ -125,6 +152,16 @@ public final class AppController: ObservableObject {
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
     private var liveCoordinator: LiveMultimodalCoordinator?
+    private var remoteDesktopSession: RemoteDesktopSession?
+    private var remoteDesktopConfigSignature: String?
+    private var remoteDesktopGeneration: UInt64 = 0
+    private var decisionUtteranceEpoch: UInt64 = 0
+    private lazy var decisionClassifierSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 1.5
+        configuration.timeoutIntervalForResource = 2.5
+        return URLSession(configuration: configuration)
+    }()
 
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
@@ -153,6 +190,7 @@ public final class AppController: ObservableObject {
     private var companionOwnershipToken: UInt64 = 0
     private var confirmationAppearedAt: ContinuousClock.Instant?
     private var confirmationArmTask: Task<Void, Never>?
+    private var reviewClearTask: Task<Void, Never>?
     private var preConfirmationFrontmostPID: pid_t?
     private var lastExternalFrontmostPID: pid_t?
 
@@ -160,12 +198,14 @@ public final class AppController: ObservableObject {
         configStore: ConfigStore = ConfigStore(),
         keychainStore: KeychainStore = KeychainStore(),
         learningStore: SelfLearningStore = SelfLearningStore(),
-        updater: ZeusUpdater = ZeusUpdater()
+        updater: ZeusUpdater = ZeusUpdater(),
+        historyStore: HistoryStore = HistoryStore()
     ) {
         self.configStore = configStore
         self.keychainStore = keychainStore
         self.learningStore = learningStore
         self.updater = updater
+        self.historyConsoleModel = HistoryConsoleModel(store: historyStore)
         self.config = configStore.load()
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
@@ -326,7 +366,7 @@ public final class AppController: ObservableObject {
                    trimmed,
                    isRunning: true,
                    isPaused: isPaused,
-                   hasPendingConfirmation: pendingConfirmation != nil
+                   hasPendingConfirmation: pendingConfirmation != nil || pendingReview != nil
                ) {
                 resetTurnAssembly()
                 emergencyStop()
@@ -488,6 +528,182 @@ public final class AppController: ObservableObject {
             buddy.hide()
         }
         prewarmLocalGrounderIfEnabled()
+        syncRemoteDesktopWithConfig()
+    }
+
+    // MARK: - Remote Desktop (Skydive RemoteScreen parity)
+
+    /// Starts or stops the embedded Remote Desktop server to follow `config.remoteDesktop`.
+    public func syncRemoteDesktopWithConfig() {
+        let remote = config.remoteDesktop.effective
+        guard remote.enabled else {
+            stopRemoteDesktop()
+            return
+        }
+        let signature = [
+            "\(remote.port)", "\(remote.remoteScale)", "\(remote.fps)", remote.codec.rawValue,
+            "\(remote.requirePairing)", "\(remote.allowRemoteInput)", "\(remote.allowLAN)",
+            config.reviewMode.rawValue, config.interactionMode.rawValue,
+            "\(config.allowDestructiveInNeverMode)",
+        ].joined(separator: "|")
+        if remoteDesktopSession != nil && remoteDesktopConfigSignature == signature {
+            return
+        }
+        stopRemoteDesktop()
+        remoteDesktopConfigSignature = signature
+        remoteDesktopError = nil
+        remoteDesktopGeneration &+= 1
+        let generation = remoteDesktopGeneration
+        let blackout = config.privacyBlackoutBundleIDs
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try? await self.liveScreenStream.start(
+                    maxDimension: max(1280, remote.remoteScale),
+                    blackoutBundleIDs: blackout,
+                    frameRate: max(12, remote.fps),
+                    compressionQuality: 0.7
+                )
+                let session = RemoteDesktopSession(
+                    configuration: remote,
+                    capturer: self.liveScreenStream,
+                    inputDriver: RemoteDesktopInputDriver(
+                        geometryProvider: { ScreenCaptureKitDriver.currentPrimaryGeometry() },
+                        contextProvider: { AccessibilityInspector.captureWindowContext() },
+                        interactionMode: config.interactionMode,
+                        reviewMode: config.reviewMode,
+                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                        auditLogger: AuditLogger(),
+                        sessionID: "remote"
+                    ),
+                    pairingCode: .generate(),
+                    blackoutBundleIDs: blackout
+                )
+                session.onPairingCodeChanged = { [weak self] code in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let info = self.remoteDesktopInfo {
+                            self.remoteDesktopInfo = info.replacingPairingCode(code)
+                        }
+                        if let active = self.remoteDesktopSession {
+                            self.remoteDesktopStatus = active.status()
+                        }
+                        self.appendLog("Remote desktop pairing code rotated: \(code)")
+                    }
+                }
+                let info = try await session.start()
+                guard self.remoteDesktopGeneration == generation else {
+                    session.stop()
+                    return
+                }
+                self.remoteDesktopSession = session
+                self.remoteDesktopInfo = info
+                self.remoteDesktopStatus = session.status()
+                self.appendLog("Remote desktop ready at \(info.playerURLString) (code \(info.pairingCode))")
+            } catch {
+                guard self.remoteDesktopGeneration == generation else { return }
+                self.remoteDesktopError = error.localizedDescription
+                self.remoteDesktopSession = nil
+                self.remoteDesktopInfo = nil
+            }
+        }
+    }
+
+    public func stopRemoteDesktop() {
+        remoteDesktopGeneration &+= 1
+        remoteDesktopSession?.stop()
+        remoteDesktopSession = nil
+        remoteDesktopConfigSignature = nil
+        remoteDesktopInfo = nil
+        remoteDesktopStatus = nil
+    }
+
+    public func refreshRemoteDesktopStatus() {
+        guard let session = remoteDesktopSession else { return }
+        let status = session.status()
+        remoteDesktopStatus = status
+        if let info = remoteDesktopInfo, info.pairingCode != status.pairingCode {
+            remoteDesktopInfo = info.replacingPairingCode(status.pairingCode)
+        }
+    }
+
+    // MARK: - History Backend & Movie Export
+
+    public func reindexSQLiteHistory() -> Int {
+        let index = HistoryIndex(backend: .sqlite)
+        let count = (try? index.reindex(force: true)) ?? 0
+        appendLog("Indexed \(count) session(s) into SQLite history.")
+        return count
+    }
+
+    /// Exports the most recent recorded session as a `.mov` movie (with any
+    /// recorded narration audio) into ~/Movies/Zeus.
+    public func exportLatestSessionMovie() async {
+        let history = HistoryStore()
+        guard let latest = history.recent(limit: 1).first else {
+            movieExportMessage = "No recorded sessions to export yet."
+            return
+        }
+        do {
+            let transcript = try history.transcript(sessionID: latest.id)
+            let moviesDirectory = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Movies/Zeus", isDirectory: true)
+            try? FileManager.default.createDirectory(at: moviesDirectory, withIntermediateDirectories: true)
+            let outputURL = moviesDirectory.appendingPathComponent("zeus-\(latest.id).mov")
+            let result = try await SessionMovieExporter.export(
+                MovieExportRequest(transcript: transcript, outputURL: outputURL)
+            )
+            movieExportMessage = "Exported \(result.videoFrameCount) frames (\(String(format: "%.1f", result.durationSeconds))s) → \(result.outputURL.path)"
+            appendLog("Movie exported: \(result.outputURL.path)")
+        } catch {
+            movieExportMessage = "Movie export failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Syncs configured shortcuts with the XPC helper and borrows conflicting
+    /// Spotlight/input-source shortcuts when enabled in config.
+    public func syncHelperAgent() {
+        let voice = config.voiceHotkey
+        let command = config.commandHotkey
+        let borrow = config.borrowSystemShortcuts
+        Task { [weak self] in
+            let status = await Task.detached(priority: .utility) {
+                HelperAgentManager.syncShortcuts(
+                    voiceHotkey: voice,
+                    commandHotkey: command,
+                    borrowSystemConflicts: borrow
+                )
+            }.value
+            guard let self else { return }
+            self.helperAgentStatus = status
+            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+        }
+    }
+
+    public func refreshHelperAgentStatus() {
+        Task { [weak self] in
+            let status = await Task.detached(priority: .utility) {
+                HelperAgentManager.status()
+            }.value
+            guard let self else { return }
+            self.helperAgentStatus = status
+            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+        }
+    }
+
+    /// Returns borrowed Spotlight/input-source shortcuts to macOS and stops
+    /// automatic borrowing until the user re-enables it.
+    public func restoreBorrowedShortcuts() {
+        config.borrowSystemShortcuts = false
+        saveConfig()
+        Task { [weak self] in
+            let status = await Task.detached(priority: .utility) {
+                HelperAgentManager.restoreBorrowed()
+            }.value
+            guard let self else { return }
+            self.helperAgentStatus = status
+            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+        }
     }
 
     private func prewarmLocalGrounderIfEnabled() {
@@ -1091,6 +1307,11 @@ public final class AppController: ObservableObject {
                     self?.clearAnnotations()
                 }
             },
+            onInkCommand: { [weak self] command in
+                Task { @MainActor [weak self] in
+                    self?.applyInk(command)
+                }
+            },
             onActionLog: { [weak self] message in
                 Task { @MainActor [weak self] in
                     self?.appendLog(message)
@@ -1387,13 +1608,69 @@ public final class AppController: ObservableObject {
     }
 
     private func processVoiceTranscript(_ rawText: String) {
+        decisionUtteranceEpoch &+= 1
+        let utteranceEpoch = decisionUtteranceEpoch
         let intent = VoiceIntentRouter.classify(
             rawText,
             isRunning: isRunning,
             isPaused: isPaused,
-            hasPendingConfirmation: pendingConfirmation != nil
+            hasPendingConfirmation: pendingConfirmation != nil || pendingReview != nil
         )
+        if config.decisionModelEnabled, case let .command(text) = intent {
+            let hasPending = pendingConfirmation != nil || pendingReview != nil
+            let rules = SpeechDecisionModel.evaluate(
+                text,
+                isRunning: isRunning,
+                hasPendingConfirmation: hasPending,
+                threshold: config.decisionModelThreshold
+            )
+            let isAmbiguous = !rules.isDone
+                && rules.addressedConfidence > 0.25
+                && rules.addressedConfidence < 0.80
+            if config.decisionModelUseOllama && isAmbiguous {
+                let classifier = OllamaLogprobClassifier(
+                    model: config.decisionModelOllamaModel,
+                    session: decisionClassifierSession
+                )
+                let threshold = config.decisionModelThreshold
+                let running = isRunning
+                Task { [weak self] in
+                    let decision = await classifier.classify(
+                        text,
+                        isRunning: running,
+                        hasPendingConfirmation: hasPending,
+                        threshold: threshold
+                    )
+                    guard let self, self.decisionUtteranceEpoch == utteranceEpoch else { return }
+                    if !self.handleDecisionModel(decision) {
+                        self.handleVoiceIntent(intent)
+                    }
+                }
+                return
+            }
+            if handleDecisionModel(rules) { return }
+        }
         handleVoiceIntent(intent)
+    }
+
+    /// Returns true when the decision model already resolved the utterance.
+    private func handleDecisionModel(_ decision: SpeechDecision) -> Bool {
+        if decision.isDone && isRunning {
+            resetTurnAssembly()
+            if let session = activeSession {
+                Task { await session.steer("The user says the goal is complete — finish up and call done now.") }
+            }
+            speakUpdate("Finishing.")
+            return true
+        }
+        if decision.kind == .background && isLiveVoiceMode && !isRunning && !isPaused {
+            statusLabel = "Listening…"
+            return true
+        }
+        if decision.isRisky && isRunning {
+            appendLog("Decision model: risky instruction (\(decision.matchedRiskTerms.joined(separator: ", ")))")
+        }
+        return false
     }
 
     private func handleVoiceIntent(_ intent: VoiceIntent) {
@@ -1472,7 +1749,7 @@ public final class AppController: ObservableObject {
                 clean,
                 isRunning: isRunning,
                 isPaused: isPaused,
-                hasPendingConfirmation: pendingConfirmation != nil
+                hasPendingConfirmation: pendingConfirmation != nil || pendingReview != nil
             ) {
             case let .dispatch(fullCommand):
                 turnFlushTask?.cancel()
@@ -1597,7 +1874,10 @@ public final class AppController: ObservableObject {
     }
 
     public func approveConfirmation(sessionWide: Bool, fromUserClick: Bool = true) {
-        guard pendingConfirmation != nil else { return }
+        if pendingConfirmation == nil {
+            if pendingReview != nil { approveReview() }
+            return
+        }
         if fromUserClick {
             guard isConfirmationAllowArmed || Self.isConfirmationApprovalArmed(appearedAt: confirmationAppearedAt) else {
                 return
@@ -1618,12 +1898,36 @@ public final class AppController: ObservableObject {
     }
 
     public func denyConfirmation() {
+        if pendingConfirmation == nil {
+            if pendingReview != nil { cancelReview() }
+            return
+        }
         _ = restoreFocusAfterConfirmation()
         clearPendingConfirmationState()
         guard let session = activeSession else { return }
         Task {
             await session.resolveConfirmation(.deny)
         }
+    }
+
+    /// Continue past a Skydive `confirm MILLISECONDS X,Y` review pause immediately.
+    public func approveReview() {
+        guard pendingReview != nil else { return }
+        reviewClearTask?.cancel()
+        reviewClearTask = nil
+        pendingReview = nil
+        guard let session = activeSession else { return }
+        Task { await session.resolveConfirmation(.allowOnce) }
+    }
+
+    /// Cancel the current turn while a Skydive review pause is waiting.
+    public func cancelReview() {
+        guard pendingReview != nil else { return }
+        reviewClearTask?.cancel()
+        reviewClearTask = nil
+        pendingReview = nil
+        guard let session = activeSession else { return }
+        Task { await session.resolveConfirmation(.deny) }
     }
 
     public func pauseOrResume() {
@@ -1694,6 +1998,7 @@ public final class AppController: ObservableObject {
         }
         annotationExpirationTasks.removeAll()
         annotations.removeAll()
+        inkCanvas = InkCanvasState()
         reticleClearTask?.cancel()
         reticleClearTask = nil
         reticleHighlight = nil
@@ -1715,6 +2020,78 @@ public final class AppController: ObservableObject {
         if annotations.isEmpty && !isRunning && !isLiveVoiceMode && companionPoint == nil {
             buddy.hide()
         }
+    }
+
+    // MARK: - Skydive Ink DSL & History Console
+
+    @discardableResult
+    public func applyInk(_ command: InkCommand) -> InkApplyResult {
+        let result = inkCanvas.apply(command)
+        if !result.changed, let message = result.message {
+            appendLog(message)
+        }
+        return result
+    }
+
+    public func clearInkCanvas() {
+        inkCanvas = InkCanvasState()
+    }
+
+    public func openHistoryConsole() {
+        isHistoryConsoleOpen = true
+        refreshHistoryConsole()
+    }
+
+    /// Opens the History Console state and asks the UI layer to present its window.
+    public func requestHistoryConsole() {
+        openHistoryConsole()
+        onRequestOpenHistoryConsole?()
+    }
+
+    public func closeHistoryConsole() {
+        isHistoryConsoleOpen = false
+    }
+
+    public func refreshHistoryConsole() {
+        historyConsoleSessions = historyConsoleModel.sessions(query: historyConsoleQuery)
+        if let selected = historyConsoleSelectedID,
+           !historyConsoleSessions.contains(where: { $0.id == selected }) {
+            historyConsoleSelectedID = nil
+            historyConsoleTranscript = nil
+            historyConsoleReplayIndex = nil
+        }
+        if historyConsoleSelectedID == nil, let first = historyConsoleSessions.first {
+            selectHistorySession(first.id)
+        }
+    }
+
+    public func selectHistorySession(_ id: String) {
+        historyConsoleSelectedID = id
+        let transcript = historyConsoleModel.transcript(sessionID: id)
+        historyConsoleTranscript = transcript
+        historyConsoleReplayIndex = (transcript?.steps.isEmpty == false) ? 0 : nil
+    }
+
+    public func setHistoryReplayIndex(_ index: Int?) {
+        guard let transcript = historyConsoleTranscript, !transcript.steps.isEmpty else {
+            historyConsoleReplayIndex = nil
+            return
+        }
+        guard let index else {
+            historyConsoleReplayIndex = nil
+            return
+        }
+        historyConsoleReplayIndex = min(max(index, 0), transcript.steps.count - 1)
+    }
+
+    public func historyReplayNext() {
+        let count = historyConsoleTranscript?.steps.count ?? 0
+        historyConsoleReplayIndex = HistoryConsoleModel.nextReplayIndex(after: historyConsoleReplayIndex, stepCount: count)
+    }
+
+    public func historyReplayPrevious() {
+        let count = historyConsoleTranscript?.steps.count ?? 0
+        historyConsoleReplayIndex = HistoryConsoleModel.previousReplayIndex(before: historyConsoleReplayIndex, stepCount: count)
     }
 
     @discardableResult
@@ -1784,6 +2161,14 @@ public final class AppController: ObservableObject {
                 return self.annotations.count
             case .clearAnnotations:
                 return self.clearExternalAnnotations()
+            case .ink:
+                guard let commands = command.inkCommands, !commands.isEmpty else {
+                    return self.inkCanvas.items.count
+                }
+                for cmd in commands {
+                    self.applyInk(cmd)
+                }
+                return self.inkCanvas.items.count
             }
         }
         receiver.start()
@@ -2094,7 +2479,7 @@ public final class AppController: ObservableObject {
 
     // MARK: - Private Event Handling & Buddy Sync
 
-    private func handle(event: SessionEvent) {
+    func handle(event: SessionEvent) {
         switch event {
         case let .started(_, _, mode):
             activeRunMode = mode
@@ -2201,6 +2586,38 @@ public final class AppController: ObservableObject {
             }
             speakUpdate("Approval needed to \(action.summary). Say yes to allow, or no to deny.")
 
+        case let .confirmReview(step, lx, ly, milliseconds):
+            liveActionVerb = "Review before clicking…"
+            statusLabel = "Review"
+            pendingReview = (step, milliseconds, Date().addingTimeInterval(Double(milliseconds) / 1000.0))
+            reviewClearTask?.cancel()
+            reviewClearTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(milliseconds + 40))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.pendingReview?.step == step else { return }
+                    self.pendingReview = nil
+                    if !self.isRunning && !self.isLiveVoiceMode {
+                        self.liveActionVerb = ""
+                        self.statusLabel = "Ready"
+                    }
+                }
+            }
+            if let lx, let ly {
+                let targetPoint = CGPoint(x: lx, y: ly)
+                lastResolvedTargetPoint = targetPoint
+                if config.showCompanionPointer {
+                    companionClearTask?.cancel()
+                    companionPoint = targetPoint
+                    buddy.fly(to: targetPoint, verb: "Review")
+                }
+                showReticle(x: lx, y: ly, label: "Review", isDryRun: true, mode: activeRunMode)
+            } else if config.showCompanionPointer {
+                buddy.setWaiting(verb: "Review")
+            }
+            playCueKind("confirm")
+            appendLog("Review: waiting up to \(milliseconds)ms before continuing")
+
         case let .dryRunPreview(_, action, lx, ly, _):
             let verb = "Preview: \(Self.conciseVerb(for: action))"
             liveActionVerb = verb
@@ -2263,6 +2680,9 @@ public final class AppController: ObservableObject {
 
         case let .stopped(reason):
             onSpatialTargetUpdated?(nil)
+            reviewClearTask?.cancel()
+            reviewClearTask = nil
+            pendingReview = nil
             isRunning = false
             isPaused = false
             liveActionVerb = ""
@@ -2300,6 +2720,15 @@ public final class AppController: ObservableObject {
             speakUpdate(question)
             scheduleCompanionClear()
 
+        case .hangupRequested:
+            appendLog("Hang up requested by model")
+            if isLiveVoiceMode {
+                stopLiveVoiceMode()
+            }
+
+        case let .inkCommand(command):
+            applyInk(command)
+
         case let .fallbackActivated(from, to, reason):
             let notice = "\(from) → \(to) (\(reason))"
             activeFallbackNotice = notice
@@ -2313,6 +2742,9 @@ public final class AppController: ObservableObject {
 
         case let .completed(summary):
             onSpatialTargetUpdated?(nil)
+            reviewClearTask?.cancel()
+            reviewClearTask = nil
+            pendingReview = nil
             isRunning = false
             isPaused = false
             liveActionVerb = ""
@@ -2329,6 +2761,9 @@ public final class AppController: ObservableObject {
 
         case let .failed(error):
             onSpatialTargetUpdated?(nil)
+            reviewClearTask?.cancel()
+            reviewClearTask = nil
+            pendingReview = nil
             isRunning = false
             isPaused = false
             liveActionVerb = ""
@@ -2405,6 +2840,18 @@ public final class AppController: ObservableObject {
             return "Opening \(short)…"
         case .openURL:
             return "Opening link…"
+        case .spotlight:
+            return "Searching Spotlight…"
+        case .paste:
+            return "Pasting text…"
+        case .releaseAll:
+            return "Releasing inputs…"
+        case .confirmPause:
+            return "Reviewing…"
+        case .hangup:
+            return "Hanging up…"
+        case .ink:
+            return "Inking…"
         case .wait:
             return "Waiting…"
         case .inspect:

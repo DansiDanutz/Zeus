@@ -30,9 +30,28 @@ public enum PermissionInspector {
             screenRecording: screenGranted ? .granted : .denied,
             accessibility: axGranted ? .granted : .denied,
             microphone: micState,
+            fullDiskAccess: fullDiskAccessState(),
             macOSVersion: versionString,
             isMacOS27OrLater: isMacOS27OrLater
         )
+    }
+
+    /// Probe Full Disk Access by attempting to read TCC's database, which macOS protects behind
+    /// the Full Disk Access TCC service. Returns `.notDetermined` when neither TCC database exists.
+    public static func fullDiskAccessState() -> PermissionCheckState {
+        let candidates = [
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db").path,
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+        ]
+        var sawCandidate = false
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            sawCandidate = true
+            if FileManager.default.isReadableFile(atPath: path) {
+                return .granted
+            }
+        }
+        return sawCandidate ? .denied : .notDetermined
     }
 
     @discardableResult
@@ -61,6 +80,10 @@ public enum PermissionInspector {
 
     public static func openMicrophoneSettings() {
         openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+    }
+
+    public static func openFullDiskAccessSettings() {
+        openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
 
     private static func openPrivacyURL(_ rawURL: String) {

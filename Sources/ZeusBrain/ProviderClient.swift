@@ -151,6 +151,7 @@ public struct PlannerRequest: Sendable {
     public let preEncodedFrameData: Data?
     public let preEncodedFrameMimeType: String?
     public let omitImageBecauseUnchanged: Bool
+    public let customInstructions: String?
 
     public init(
         goal: String,
@@ -176,7 +177,8 @@ public struct PlannerRequest: Sendable {
         priorTurns: [AppendOnlyTurn] = [],
         preEncodedFrameData: Data? = nil,
         preEncodedFrameMimeType: String? = nil,
-        omitImageBecauseUnchanged: Bool = false
+        omitImageBecauseUnchanged: Bool = false,
+        customInstructions: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -202,6 +204,7 @@ public struct PlannerRequest: Sendable {
         self.preEncodedFrameData = preEncodedFrameData
         self.preEncodedFrameMimeType = preEncodedFrameMimeType
         self.omitImageBecauseUnchanged = omitImageBecauseUnchanged
+        self.customInstructions = customInstructions
     }
 
     public func formattedUserText() -> String {
@@ -701,7 +704,10 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         var urlRequest = try chatRequest()
         var payload = chatPayload(
             request: request,
-            systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+            systemPrompt: PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
         )
         payload["stream"] = true
         payload["stream_options"] = ["include_usage": true]
@@ -851,7 +857,10 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
     ) async throws -> PlannerResponse {
         var urlRequest = try chatRequest()
 
-        var systemPrompt = PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+        var systemPrompt = PlannerPrompt.appendingCustomInstructions(
+            PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
+            instructions: request.customInstructions
+        )
         if !includeTools {
             systemPrompt += "\nRespond ONLY with a JSON object: {\"action\": \"...\", \"target\": {\"point\": {\"x\": 500, \"y\": 300}}, \"thought\": \"...\"}."
         }
@@ -953,7 +962,10 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         let start = ContinuousClock.now
         var body = messagesBody(
             request: request,
-            systemPrompt: PlannerPrompt.systemPrompt(interactionMode: request.interactionMode)
+            systemPrompt: PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
         )
         body["tools"] = PlannerPrompt.anthropicToolsPayload()
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -1022,7 +1034,10 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         let start = ContinuousClock.now
         var body = messagesBody(
             request: request,
-            systemPrompt: PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode)
+            systemPrompt: PlannerPrompt.appendingCustomInstructions(
+                PlannerPrompt.streamingSystemPrompt(interactionMode: request.interactionMode),
+                instructions: request.customInstructions
+            )
         )
         body["stream"] = true
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])

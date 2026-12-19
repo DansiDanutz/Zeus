@@ -5,6 +5,16 @@ import ZeusCore
 import ZeusDesktop
 import ZeusVoice
 
+private enum MCPInputError: Error, LocalizedError {
+    case invalidPath(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .invalidPath(message): message
+        }
+    }
+}
+
 public final class MCPServer: @unchecked Sendable {
     private let configStore: ConfigStore
     private let keychainStore: KeychainStore
@@ -15,6 +25,14 @@ public final class MCPServer: @unchecked Sendable {
     private let overlayIPC: OverlayIPCClient
     private let screenLockChecker: @Sendable () -> Bool
     private let dryRunByDefault: Bool
+    private let notesStore: NotesStore
+    private let taskQueueStore: TaskQueueStore
+    private let historyStore: HistoryStore
+    private let homeDirectory: URL
+    private let moviesDirectory: URL
+    private let remoteLock = NSLock()
+    private var remoteSession: RemoteDesktopSession?
+    private var remoteStream: LiveScreenStream?
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -25,7 +43,12 @@ public final class MCPServer: @unchecked Sendable {
         learningStore: SelfLearningStore = SelfLearningStore(),
         overlayIPC: OverlayIPCClient = OverlayIPCClient(),
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
-        dryRunByDefault: Bool = false
+        dryRunByDefault: Bool = false,
+        notesStore: NotesStore = NotesStore(),
+        taskQueueStore: TaskQueueStore = TaskQueueStore(),
+        historyStore: HistoryStore = HistoryStore(),
+        homeDirectory: URL? = nil,
+        moviesDirectory: URL? = nil
     ) {
         self.configStore = configStore
         self.keychainStore = keychainStore
@@ -36,6 +59,15 @@ public final class MCPServer: @unchecked Sendable {
         self.overlayIPC = overlayIPC
         self.screenLockChecker = screenLockChecker
         self.dryRunByDefault = dryRunByDefault
+        self.notesStore = notesStore
+        self.taskQueueStore = taskQueueStore
+        self.historyStore = historyStore
+        let resolvedHome = (homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser)
+            .standardizedFileURL
+        self.homeDirectory = resolvedHome
+        self.moviesDirectory = (moviesDirectory
+            ?? resolvedHome.appendingPathComponent("Movies/Zeus", isDirectory: true))
+            .standardizedFileURL
     }
 
     public func runStdioLoop() async {
@@ -252,6 +284,18 @@ public final class MCPServer: @unchecked Sendable {
                 ],
             ],
             [
+                "name": "zeus_ink",
+                "description": "Apply Skydive Ink DSL lines (circle, line, box, polyline, arc, platter, label, text1, pen1..7, eraser, bg, selection, up, clear, sleep) on the live Zeus.app overlay canvas.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "commands": ["type": "array", "items": ["type": "string"]],
+                        "command": ["type": "string"],
+                        "clear": ["type": "boolean"],
+                    ],
+                ],
+            ],
+            [
                 "name": "zeus_list_displays",
                 "description": "Enumerate active macOS displays with displayID, logical origin/size, pixel size, and backing scale factor.",
                 "inputSchema": ["type": "object", "properties": [:]],
@@ -283,6 +327,95 @@ public final class MCPServer: @unchecked Sendable {
                         "max_steps": ["type": "integer"],
                     ],
                     "required": ["goal"],
+                ],
+            ],
+            [
+                "name": "zeus_notes",
+                "description": "Skydive-style notes VFS (notes.md, task1/notes.md, memory.md, preferences.md). Actions: list, read, write, append, delete.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["list", "read", "write", "append", "delete"]],
+                        "path": ["type": "string"],
+                        "content": ["type": "string"],
+                    ],
+                    "required": ["action"],
+                ],
+            ],
+            [
+                "name": "zeus_tasks",
+                "description": "Priority task queue (Skydive task list parity). Actions: list, add, next, activate, complete, remove, priority.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["list", "add", "next", "activate", "complete", "remove", "priority"]],
+                        "title": ["type": "string"],
+                        "detail": ["type": "string"],
+                        "priority": ["type": "integer"],
+                        "id": ["type": "string"],
+                    ],
+                    "required": ["action"],
+                ],
+            ],
+            [
+                "name": "zeus_history",
+                "description": "Query persisted ZEUS session history (recent sessions, search by goal/action, transcript, or reindex JSONL into SQLite).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["recent", "search", "transcript", "reindex"]],
+                        "query": ["type": "string"],
+                        "session_id": ["type": "string"],
+                        "limit": ["type": "integer"],
+                    ],
+                ],
+            ],
+            [
+                "name": "zeus_remote",
+                "description": "Control ZEUS Remote Desktop (Skydive RemoteScreen parity): pairing-code protected browser player streaming JPEG/H.264/H.265 screen frames with remote pointer/keyboard input.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["status", "start", "stop"]],
+                        "port": ["type": "integer"],
+                        "remote_scale": ["type": "integer"],
+                        "fps": ["type": "integer"],
+                        "codec": ["type": "string", "enum": ["jpeg", "h264", "hevc"]],
+                        "require_pairing": ["type": "boolean", "description": "Always enforced by MCP (pairing is mandatory over MCP)."],
+                        "allow_remote_input": ["type": "boolean"],
+                    ],
+                    "required": ["action"],
+                ],
+            ],
+            [
+                "name": "zeus_decide",
+                "description": "Run the cheap local speech decision tier: is this transcript addressed to Zeus, is the user done, and is the instruction risky? Optional local Ollama first-token logprob confidence.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "transcript": ["type": "string"],
+                        "is_running": ["type": "boolean"],
+                        "pending_confirmation": ["type": "boolean"],
+                        "threshold": ["type": "number"],
+                        "use_ollama": ["type": "boolean"],
+                        "model": ["type": "string"],
+                    ],
+                    "required": ["transcript"],
+                ],
+            ],
+            [
+                "name": "zeus_movie",
+                "description": "Export a recorded ZEUS session as a .mov movie with replay cards (or captured frames), optional audio and embedded instructions.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["export"]],
+                        "session_id": ["type": "string"],
+                        "output": ["type": "string", "description": "Destination .mov confined to ~/Movies/Zeus (relative paths resolve inside it)."],
+                        "audio_path": ["type": "string", "description": "Optional WAV/M4A/MP3/AIFF/CAF narration inside your home directory."],
+                        "seconds_per_step": ["type": "number"],
+                    ],
+                    "required": ["action"],
                 ],
             ],
         ]
@@ -528,11 +661,32 @@ public final class MCPServer: @unchecked Sendable {
                 }
                 return textResult(encodePrettyJSON(payload))
 
+            case "zeus_ink":
+                return await handleInkTool(args: args)
+
             case "zeus_list_displays":
                 return textResult(encodePrettyJSON(listActiveDisplaysPayload()))
 
             case "zeus_memory":
                 return handleMemoryTool(args: args)
+
+            case "zeus_notes":
+                return handleNotesTool(args: args)
+
+            case "zeus_tasks":
+                return handleTasksTool(args: args)
+
+            case "zeus_history":
+                return handleHistoryTool(args: args)
+
+            case "zeus_remote":
+                return await handleRemoteTool(args: args)
+
+            case "zeus_decide":
+                return await handleDecideTool(args: args)
+
+            case "zeus_movie":
+                return await handleMovieTool(args: args)
 
             case "zeus_run_task":
                 guard let goal = args["goal"] as? String, !goal.isEmpty else {
@@ -810,6 +964,497 @@ public final class MCPServer: @unchecked Sendable {
             }
             throw AgentSessionError.targetNotFound("No UI element or OCR match for \"\(query)\".")
         }
+    }
+
+
+    private func handleNotesTool(args: [String: Any]) -> [String: Any] {
+        let store = notesStore
+        let action = ((args["action"] as? String) ?? "list").lowercased()
+        let path = (args["path"] as? String) ?? NotesStore.defaultNotePath
+        do {
+            switch action {
+            case "list":
+                return textResult(encodePrettyJSON(["ok": true, "notes": store.list()]))
+            case "read":
+                guard let content = store.read(path) else {
+                    return errorResult("Note \(path) not found.")
+                }
+                guard let normalized = NotesStore.normalize(path) else {
+                    return errorResult("Invalid note path \(path).")
+                }
+                return textResult(encodePrettyJSON(["ok": true, "path": normalized, "content": content]))
+            case "write":
+                let content = (args["content"] as? String) ?? ""
+                let normalized = try store.write(path, content: content)
+                return textResult(encodePrettyJSON(["ok": true, "path": normalized, "bytes": content.utf8.count]))
+            case "append":
+                let content = (args["content"] as? String) ?? ""
+                let normalized = try store.append(path, text: content)
+                return textResult(encodePrettyJSON(["ok": true, "path": normalized, "appended": content.utf8.count]))
+            case "delete":
+                try store.delete(path)
+                return textResult(encodePrettyJSON(["ok": true, "deleted": path]))
+            default:
+                return errorResult("Unknown notes action: \(action)")
+            }
+        } catch {
+            return errorResult(error.localizedDescription)
+        }
+    }
+
+    private func handleTasksTool(args: [String: Any]) -> [String: Any] {
+        let store = taskQueueStore
+        let action = ((args["action"] as? String) ?? "list").lowercased()
+        do {
+            switch action {
+            case "list":
+                let tasks = store.list().map(Self.taskPayload)
+                return textResult(encodePrettyJSON(["ok": true, "tasks": tasks]))
+            case "add":
+                guard let title = args["title"] as? String else {
+                    return errorResult("Missing required argument `title` for add.")
+                }
+                let task = try store.add(
+                    title: title,
+                    detail: (args["detail"] as? String) ?? "",
+                    priority: (args["priority"] as? Int) ?? 0
+                )
+                return textResult(encodePrettyJSON(["ok": true, "task": Self.taskPayload(task)]))
+            case "next":
+                guard let task = store.next() else {
+                    return textResult(encodePrettyJSON(["ok": true, "task": NSNull()]))
+                }
+                return textResult(encodePrettyJSON(["ok": true, "task": Self.taskPayload(task)]))
+            case "activate":
+                let task = try store.activate((args["id"] as? String) ?? "")
+                return textResult(encodePrettyJSON(["ok": true, "task": Self.taskPayload(task)]))
+            case "complete":
+                let task = try store.complete((args["id"] as? String) ?? "")
+                return textResult(encodePrettyJSON(["ok": true, "task": Self.taskPayload(task)]))
+            case "priority":
+                let task = try store.setPriority((args["id"] as? String) ?? "", priority: (args["priority"] as? Int) ?? 0)
+                return textResult(encodePrettyJSON(["ok": true, "task": Self.taskPayload(task)]))
+            case "remove":
+                try store.remove((args["id"] as? String) ?? "")
+                return textResult(encodePrettyJSON(["ok": true, "removed": args["id"] ?? ""]))
+            default:
+                return errorResult("Unknown tasks action: \(action)")
+            }
+        } catch {
+            return errorResult(error.localizedDescription)
+        }
+    }
+
+    private static func taskPayload(_ task: ZeusTask) -> [String: Any] {
+        [
+            "id": task.id.uuidString,
+            "short_id": task.idPrefix,
+            "title": task.title,
+            "detail": task.detail,
+            "priority": task.priority,
+            "status": task.status.rawValue,
+        ]
+    }
+
+    private func handleHistoryTool(args: [String: Any]) -> [String: Any] {
+        let store = historyStore
+        let action = ((args["action"] as? String) ?? "recent").lowercased()
+        if action == "reindex" {
+            let index = HistoryIndex(transcriptDirectory: store.directory, backend: .sqlite)
+            do {
+                let count = try index.reindex(force: true)
+                return textResult(encodePrettyJSON(["ok": true, "indexed": count, "backend": "sqlite"]))
+            } catch {
+                return errorResult("SQLite reindex failed: \(error.localizedDescription)")
+            }
+        }
+        if action == "transcript" {
+            guard let sessionID = (args["session_id"] as? String) ?? (args["id"] as? String), !sessionID.isEmpty else {
+                return errorResult("Missing required argument `session_id` for transcript.")
+            }
+            do {
+                let transcript = try store.transcript(sessionID: sessionID)
+                let steps: [[String: Any]] = transcript.steps.enumerated().map { offset, step in
+                    [
+                        "index": offset,
+                        "step": step.step,
+                        "timestamp": step.timestamp,
+                        "action": step.actionSummary,
+                        "risk": step.risk,
+                        "verdict": step.verdict,
+                        "logical_x": step.logicalX ?? NSNull(),
+                        "logical_y": step.logicalY ?? NSNull(),
+                        "frame_changed": step.frameChanged,
+                        "latency_ms": step.latencyMs,
+                        "steering": step.steeringDirectives,
+                    ] as [String: Any]
+                }
+                return textResult(encodePrettyJSON([
+                    "ok": true,
+                    "session": [
+                        "id": transcript.sessionID,
+                        "goal": transcript.goal,
+                        "provider": transcript.provider.rawValue,
+                        "model": transcript.model,
+                        "mode": transcript.interactionMode.rawValue,
+                        "review_mode": transcript.reviewMode.rawValue,
+                        "started_at": transcript.startedAt,
+                        "ended_at": transcript.endedAt ?? NSNull(),
+                        "outcome": transcript.outcome,
+                        "final_summary": transcript.finalSummary ?? NSNull(),
+                    ] as [String: Any],
+                    "steps": steps,
+                ]))
+            } catch {
+                return errorResult("Session transcript not found: \(sessionID)")
+            }
+        }
+        let limit = max(1, min(100, (args["limit"] as? Int) ?? 20))
+        let summaries: [HistorySessionSummary]
+        switch action {
+        case "search":
+            summaries = store.search((args["query"] as? String) ?? "", limit: limit)
+        default:
+            summaries = store.recent(limit: limit)
+        }
+        let payload: [[String: Any]] = summaries.map { s in
+            [
+                "id": s.id,
+                "goal": s.goal,
+                "provider": s.provider,
+                "model": s.model,
+                "started_at": s.startedAt,
+                "ended_at": s.endedAt ?? NSNull(),
+                "outcome": s.outcome,
+                "final_summary": s.finalSummary ?? NSNull(),
+                "steps": s.stepCount,
+            ]
+        }
+        return textResult(encodePrettyJSON(["ok": true, "sessions": payload]))
+    }
+
+    private func handleRemoteTool(args: [String: Any]) async -> [String: Any] {
+        let action = ((args["action"] as? String) ?? "status").lowercased()
+        let config = configStore.load()
+        switch action {
+        case "start":
+            if dryRunByDefault || config.reviewMode == .dryRun || config.interactionMode == .guide {
+                return errorResult("Remote desktop cannot start in dry-run or Guide mode. Switch to Act mode with live review first.")
+            }
+            var remote = config.remoteDesktop
+            if let port = args["port"] as? Int, let parsed = UInt16(exactly: port) { remote.port = parsed }
+            if let scale = args["remote_scale"] as? Int { remote.remoteScale = scale }
+            if let fps = args["fps"] as? Int { remote.fps = fps }
+            if let raw = args["codec"] as? String, let codec = RemoteVideoCodec(rawValue: raw.lowercased()) {
+                remote.codec = codec
+            }
+            // MCP callers may never disable pairing: an unpaired listener would
+            // expose remote control of the Mac without a secret.
+            remote.requirePairing = true
+            if let allow = args["allow_remote_input"] as? Bool { remote.allowRemoteInput = allow }
+            // LAN exposure is a local CLI/Settings action; MCP sessions bind loopback only.
+            remote.allowLAN = false
+            remote.enabled = true
+            let stream = LiveScreenStream(ringCapacity: 4)
+            do {
+                try? await stream.start(
+                    maxDimension: max(1280, remote.remoteScale),
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    frameRate: max(12, remote.fps),
+                    compressionQuality: 0.7
+                )
+                let session = RemoteDesktopSession(
+                    configuration: remote,
+                    capturer: stream,
+                    inputDriver: RemoteDesktopInputDriver(
+                        geometryProvider: { ScreenCaptureKitDriver.currentPrimaryGeometry() },
+                        contextProvider: { AccessibilityInspector.captureWindowContext() },
+                        interactionMode: config.interactionMode,
+                        reviewMode: config.reviewMode,
+                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                        auditLogger: auditLogger,
+                        sessionID: "mcp-remote"
+                    ),
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                )
+                let info = try await session.start()
+                remoteLock.withLock {
+                    remoteSession?.stop()
+                    remoteSession = session
+                    remoteStream = stream
+                }
+                return textResult(encodePrettyJSON([
+                    "ok": true,
+                    "running": true,
+                    "port": Int(info.port),
+                    "pairingCode": info.pairingCode,
+                    "playerURL": info.playerURLString,
+                    "streamURL": info.streamURLString,
+                    "codec": info.codec.rawValue,
+                    "remoteScale": info.remoteScale,
+                    "fps": info.fps,
+                    "pairingRequired": true,
+                    "allowLAN": info.allowLAN,
+                ]))
+            } catch {
+                return errorResult("Remote desktop failed to start: \(error.localizedDescription)")
+            }
+        case "stop":
+            let stream: LiveScreenStream? = remoteLock.withLock {
+                remoteSession?.stop()
+                remoteSession = nil
+                let old = remoteStream
+                remoteStream = nil
+                return old
+            }
+            if let stream { await stream.stop() }
+            return textResult(encodePrettyJSON(["ok": true, "running": false]))
+        default:
+            let (status, info) = remoteLock.withLock { (remoteSession?.status(), remoteSession != nil) }
+            var payload: [String: Any] = [
+                "ok": true,
+                "running": remoteSession != nil,
+                "configuredEnabled": config.remoteDesktop.enabled,
+                "configuredPort": Int(config.remoteDesktop.port),
+                "configuredCodec": config.remoteDesktop.codec.rawValue,
+                "configuredRemoteScale": config.remoteDesktop.remoteScale,
+                "configuredAllowLAN": config.remoteDesktop.allowLAN,
+            ]
+            if let status {
+                payload["port"] = Int(status.port)
+                payload["clients"] = status.connectedClients
+                payload["pairedClients"] = status.pairedClients
+                payload["pairingCode"] = status.pairingCode
+                payload["playerURL"] = "http://127.0.0.1:\(status.port)/"
+            }
+            payload["infoAvailable"] = info
+            return textResult(encodePrettyJSON(payload))
+        }
+    }
+
+    private func handleDecideTool(args: [String: Any]) async -> [String: Any] {
+        guard let transcript = args["transcript"] as? String, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return errorResult("Missing required argument `transcript`.")
+        }
+        let config = configStore.load()
+        let isRunning = args["is_running"] as? Bool ?? false
+        let pending = args["pending_confirmation"] as? Bool ?? false
+        let threshold = (args["threshold"] as? NSNumber)?.doubleValue ?? config.decisionModelThreshold
+        let useOllama = args["use_ollama"] as? Bool ?? config.decisionModelUseOllama
+        let decision: SpeechDecision
+        if useOllama {
+            let model = (args["model"] as? String) ?? config.decisionModelOllamaModel
+            decision = await OllamaLogprobClassifier(model: model).classify(
+                transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending,
+                threshold: threshold
+            )
+        } else {
+            decision = SpeechDecisionModel.evaluate(
+                transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending,
+                threshold: threshold
+            )
+        }
+        return textResult(encodePrettyJSON([
+            "ok": true,
+            "kind": decision.kind.rawValue,
+            "addressed": decision.isAddressedToMe,
+            "confidence": decision.addressedConfidence,
+            "done": decision.isDone,
+            "risky": decision.isRisky,
+            "riskTerms": decision.matchedRiskTerms,
+            "reasons": decision.reasons,
+            "source": decision.source,
+        ]))
+    }
+
+    private func handleMovieTool(args: [String: Any]) async -> [String: Any] {
+        let action = ((args["action"] as? String) ?? "export").lowercased()
+        guard action == "export" else {
+            return errorResult("Unsupported zeus_movie action `\(action)`. Use `export`.")
+        }
+        do {
+            let transcript: SessionTranscript
+            if let sessionID = (args["session_id"] as? String) ?? (args["id"] as? String), !sessionID.isEmpty {
+                transcript = try historyStore.transcript(sessionID: sessionID)
+            } else if let latest = historyStore.recent(limit: 1).first {
+                transcript = try historyStore.transcript(sessionID: latest.id)
+            } else {
+                return errorResult("No recorded sessions to export.")
+            }
+            let moviesDirectory = try zeusMoviesDirectory()
+            let outputURL: URL
+            if let explicit = args["output"] as? String, !explicit.isEmpty {
+                outputURL = try confinedMovieOutputURL(explicit, in: moviesDirectory)
+            } else {
+                outputURL = moviesDirectory.appendingPathComponent("zeus-\(transcript.sessionID).mov")
+            }
+            try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let audioURL: URL?
+            if let audioPath = args["audio_path"] as? String, !audioPath.isEmpty {
+                audioURL = try confinedAudioURL(audioPath)
+            } else {
+                audioURL = nil
+            }
+            let seconds = (args["seconds_per_step"] as? NSNumber)?.doubleValue ?? 2.4
+            let result = try await SessionMovieExporter.export(MovieExportRequest(
+                transcript: transcript,
+                outputURL: outputURL,
+                audioURL: audioURL,
+                secondsPerStep: seconds
+            ))
+            return textResult(encodePrettyJSON([
+                "ok": true,
+                "output": result.outputURL.path,
+                "durationSeconds": result.durationSeconds,
+                "frames": result.videoFrameCount,
+                "width": result.width,
+                "height": result.height,
+                "hasAudio": result.hasAudioTrack,
+            ]))
+        } catch {
+            return errorResult("Movie export failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func zeusMoviesDirectory() throws -> URL {
+        let fm = FileManager.default
+        let base = moviesDirectory
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let resolved = base.resolvingSymlinksInPath().standardizedFileURL
+        let attrs = try? fm.attributesOfItem(atPath: resolved.path)
+        if let type = attrs?[.type] as? FileAttributeType, type != .typeDirectory {
+            throw MCPInputError.invalidPath("~/Movies/Zeus is not a directory.")
+        }
+        return resolved
+    }
+
+    /// Confines MCP movie output to `~/Movies/Zeus`, rejecting `..`, symlinks,
+    /// non-`.mov` extensions and directories.
+    private func confinedMovieOutputURL(_ raw: String, in base: URL) throws -> URL {
+        let fm = FileManager.default
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw MCPInputError.invalidPath("Empty output path.") }
+        if (trimmed as NSString).pathComponents.contains("..") {
+            throw MCPInputError.invalidPath("Output path must not contain `..`.")
+        }
+        let candidate: URL
+        if trimmed.hasPrefix("/") {
+            candidate = URL(fileURLWithPath: trimmed)
+        } else if trimmed.hasPrefix("~") {
+            candidate = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        } else {
+            candidate = base.appendingPathComponent(trimmed)
+        }
+        let standardized = candidate.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath().standardizedFileURL
+        guard standardized.pathExtension.lowercased() == "mov" else {
+            throw MCPInputError.invalidPath("Output path must end with .mov.")
+        }
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: standardized.path), !dest.isEmpty {
+            throw MCPInputError.invalidPath("Output path must not be a symlink.")
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: standardized.path),
+           let type = attrs[.type] as? FileAttributeType, type != .typeRegular {
+            throw MCPInputError.invalidPath("Output path must be a regular file.")
+        }
+        guard resolved.path.hasPrefix(base.path + "/") else {
+            throw MCPInputError.invalidPath("Output path must be inside ~/Movies/Zeus.")
+        }
+        let resolvedParent = resolved.deletingLastPathComponent()
+        guard resolvedParent.path == base.path || resolvedParent.path.hasPrefix(base.path + "/") else {
+            throw MCPInputError.invalidPath("Output directory resolves outside ~/Movies/Zeus.")
+        }
+        return resolved
+    }
+
+    /// Validates an optional narration file: inside the home directory, no `..`,
+    /// no symlinks, one of the supported audio extensions, regular file.
+    private func confinedAudioURL(_ raw: String) throws -> URL {
+        let fm = FileManager.default
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw MCPInputError.invalidPath("Empty audio path.") }
+        if (trimmed as NSString).pathComponents.contains("..") {
+            throw MCPInputError.invalidPath("Audio path must not contain `..`.")
+        }
+        let home = homeDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let candidate: URL
+        if trimmed.hasPrefix("/") {
+            candidate = URL(fileURLWithPath: trimmed)
+        } else if trimmed.hasPrefix("~") {
+            candidate = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        } else {
+            candidate = home.appendingPathComponent(trimmed)
+        }
+        let standardized = candidate.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath().standardizedFileURL
+        let allowedExtensions: Set<String> = ["wav", "m4a", "mp3", "aiff", "aif", "caf"]
+        guard allowedExtensions.contains(standardized.pathExtension.lowercased()) else {
+            throw MCPInputError.invalidPath("Audio path must be a WAV, M4A, MP3, AIFF or CAF file.")
+        }
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: standardized.path), !dest.isEmpty {
+            throw MCPInputError.invalidPath("Audio path must not be a symlink.")
+        }
+        guard resolved.path.hasPrefix(home.path + "/") else {
+            throw MCPInputError.invalidPath("Audio path must be inside your home directory.")
+        }
+        guard let attrs = try? fm.attributesOfItem(atPath: standardized.path),
+              let type = attrs[.type] as? FileAttributeType,
+              type == .typeRegular else {
+            throw MCPInputError.invalidPath("Audio file not found or not a regular file.")
+        }
+        return resolved
+    }
+
+    private func handleInkTool(args: [String: Any]) async -> [String: Any] {
+        var rawLines: [String] = []
+        if let commands = args["commands"] as? [String] {
+            rawLines.append(contentsOf: commands)
+        } else if let commands = args["commands"] as? String {
+            rawLines.append(contentsOf: commands.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        if let command = args["command"] as? String {
+            rawLines.append(contentsOf: command.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        let lines = rawLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else {
+            return errorResult("Missing required argument `commands` (Skydive Ink DSL lines).")
+        }
+        var parsed: [InkCommand] = []
+        if (args["clear"] as? Bool) == true {
+            parsed.append(.clear)
+        }
+        var invalid: [String] = []
+        for line in lines {
+            if let command = InkDSLParser.parse(line: line) {
+                parsed.append(command)
+            } else {
+                invalid.append(line)
+            }
+        }
+        guard invalid.isEmpty else {
+            return errorResult("Invalid ink command(s): " + invalid.joined(separator: " | "))
+        }
+        let delivery = await overlayIPC.send(.ink(parsed))
+        var payload: [String: Any] = [
+            "ok": delivery.delivered,
+            "applied": parsed.count,
+            "commands": parsed.map(\.summary),
+            "deliveredToOverlay": delivery.delivered,
+        ]
+        if let ack = delivery.ack {
+            payload["activeInkItems"] = ack.activeAnnotationCount
+            payload["overlayPID"] = ack.pid
+        }
+        if let note = delivery.note {
+            payload["note"] = note
+        }
+        return textResult(encodePrettyJSON(payload))
     }
 
     private func handleMemoryTool(args: [String: Any]) -> [String: Any] {

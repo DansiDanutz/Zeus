@@ -231,6 +231,37 @@ public enum HUDDodgePolicy {
     }
 }
 
+/// Skydive-style composer docking: dragging the pill near either top corner snaps it flush.
+public enum HUDSnapPolicy {
+    public enum Corner: String, Sendable, Equatable {
+        case topLeft
+        case topRight
+    }
+
+    public static func snappedOrigin(
+        for frame: CGRect,
+        in visibleFrame: CGRect,
+        threshold: CGFloat = 28.0,
+        topInset: CGFloat = 8.0,
+        sideInset: CGFloat = 8.0
+    ) -> (origin: CGPoint, corner: Corner)? {
+        guard frame.width > 0, frame.height > 0, visibleFrame.width > frame.width else { return nil }
+        let topTargetY = round(visibleFrame.maxY - frame.height - topInset)
+        guard abs(frame.origin.y - topTargetY) <= threshold else { return nil }
+        let leftTargetX = round(visibleFrame.minX + sideInset)
+        let rightTargetX = round(visibleFrame.maxX - frame.width - sideInset)
+        let dLeft = abs(frame.origin.x - leftTargetX)
+        let dRight = abs(frame.origin.x - rightTargetX)
+        if dLeft <= threshold && dLeft <= dRight {
+            return (CGPoint(x: leftTargetX, y: topTargetY), .topLeft)
+        }
+        if dRight <= threshold {
+            return (CGPoint(x: rightTargetX, y: topTargetY), .topRight)
+        }
+        return nil
+    }
+}
+
 @MainActor
 public final class OverlayWindowController {
     nonisolated private static let centerXKey = "zeus.hud.v2.centerX"
@@ -249,12 +280,15 @@ public final class OverlayWindowController {
     private var canvasPanel: CanvasOverlayPanel?
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var historyConsoleWindow: NSWindow?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screenChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var historyConsoleCloseObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
     private var isProgrammaticResize: Bool = false
     private var isHUDGhosted: Bool = false
     private var isHUDDodged: Bool = false
+    private var hudSnapCorner: HUDSnapPolicy.Corner?
     private var anchoredCenterX: CGFloat?
     private var anchoredTopY: CGFloat?
 
@@ -280,9 +314,15 @@ public final class OverlayWindowController {
         if let screenChangeObserver {
             NotificationCenter.default.removeObserver(screenChangeObserver)
         }
+        if let historyConsoleCloseObserver {
+            NotificationCenter.default.removeObserver(historyConsoleCloseObserver)
+        }
     }
 
     public func ensureOverlaysCreated() {
+        controller.onRequestOpenHistoryConsole = { [weak self] in
+            self?.showHistoryConsole()
+        }
         if canvasPanel == nil {
             let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let panel = CanvasOverlayPanel(
@@ -353,7 +393,8 @@ public final class OverlayWindowController {
                     onOpenSettings: { [weak self] in self?.showSettings() },
                     onOpenOnboarding: { [weak self] in self?.showOnboarding() },
                     onHideCommandBar: { [weak self] in self?.hideCommandBar() },
-                    onSnapToCenter: { [weak self] in self?.snapHUDToCenter() }
+                    onSnapToCenter: { [weak self] in self?.snapHUDToCenter() },
+                    onOpenHistoryConsole: { [weak self] in self?.showHistoryConsole() }
                 )
             )
             hosting.sizingOptions = []
@@ -384,6 +425,17 @@ public final class OverlayWindowController {
                     self.anchoredTopY = frame.maxY
                     UserDefaults.standard.set(Double(frame.midX), forKey: OverlayWindowController.centerXKey)
                     UserDefaults.standard.set(Double(frame.maxY), forKey: OverlayWindowController.topYKey)
+                    let visible = self.safeVisibleFrame(for: panel?.screen ?? NSScreen.main)
+                    if let snap = HUDSnapPolicy.snappedOrigin(for: frame, in: visible) {
+                        self.hudSnapCorner = snap.corner
+                        self.anchoredCenterX = snap.origin.x + frame.width / 2.0
+                        self.anchoredTopY = snap.origin.y + frame.height
+                        UserDefaults.standard.set(Double(self.anchoredCenterX ?? frame.midX), forKey: OverlayWindowController.centerXKey)
+                        UserDefaults.standard.set(Double(self.anchoredTopY ?? frame.maxY), forKey: OverlayWindowController.topYKey)
+                        self.applyHUDFrame(NSRect(origin: snap.origin, size: frame.size), animated: !ZeusTheme.shouldReduceMotion)
+                    } else {
+                        self.hudSnapCorner = nil
+                    }
                 }
             }
 
@@ -417,6 +469,7 @@ public final class OverlayWindowController {
 
     public func snapHUDToCenter() {
         guard let panel = hudPanel else { return }
+        hudSnapCorner = nil
         UserDefaults.standard.removeObject(forKey: Self.centerXKey)
         UserDefaults.standard.removeObject(forKey: Self.topYKey)
 
@@ -450,11 +503,20 @@ public final class OverlayWindowController {
 
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
 
-        let (centerX, topY) = Self.resolvedAnchor(
+        var (centerX, topY) = Self.resolvedAnchor(
             anchoredCenterX: anchoredCenterX,
             anchoredTopY: anchoredTopY,
             fallbackFrame: panel.frame
         )
+        if let corner = hudSnapCorner {
+            switch corner {
+            case .topLeft:
+                centerX = visible.minX + 8.0 + desiredWidth / 2.0
+            case .topRight:
+                centerX = visible.maxX - 8.0 - desiredWidth / 2.0
+            }
+            anchoredCenterX = centerX
+        }
 
         // Smoothly anchor horizontal center AND top edge so expanding never jumps.
         var newX = round(centerX - desiredWidth / 2.0)
@@ -698,6 +760,43 @@ public final class OverlayWindowController {
         let uiState = SettingsUIState()
         window.contentView = NSHostingView(rootView: SettingsView(controller: controller, uiState: uiState))
         settingsWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func showHistoryConsole() {
+        controller.openHistoryConsole()
+        if let existing = historyConsoleWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Zeus History Console"
+        window.minSize = NSSize(width: 820, height: 560)
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: HistoryConsoleView(
+                controller: controller,
+                onClose: { [weak window] in window?.close() }
+            )
+        )
+        historyConsoleWindow = window
+        historyConsoleCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.controller.closeHistoryConsole()
+            }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

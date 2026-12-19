@@ -10,6 +10,7 @@ public struct CommandBarView: View {
     let onOpenOnboarding: () -> Void
     let onHideCommandBar: () -> Void
     let onSnapToCenter: () -> Void
+    let onOpenHistoryConsole: () -> Void
 
     private enum PillVisualMode {
         case listening
@@ -23,13 +24,15 @@ public struct CommandBarView: View {
         onOpenSettings: @escaping () -> Void,
         onOpenOnboarding: @escaping () -> Void,
         onHideCommandBar: @escaping () -> Void = {},
-        onSnapToCenter: @escaping () -> Void = {}
+        onSnapToCenter: @escaping () -> Void = {},
+        onOpenHistoryConsole: @escaping () -> Void = {}
     ) {
         self.controller = controller
         self.onOpenSettings = onOpenSettings
         self.onOpenOnboarding = onOpenOnboarding
         self.onHideCommandBar = onHideCommandBar
         self.onSnapToCenter = onSnapToCenter
+        self.onOpenHistoryConsole = onOpenHistoryConsole
     }
 
     private var pillMode: PillVisualMode {
@@ -51,6 +54,15 @@ public struct CommandBarView: View {
 
     private var hasInputText: Bool {
         !controller.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var blossomState: BlossomVisualState {
+        switch pillMode {
+        case .listening: return .listening
+        case .acting: return .acting
+        case .done: return .done
+        case .idle: return .idle
+        }
     }
 
     public var body: some View {
@@ -131,6 +143,16 @@ public struct CommandBarView: View {
                         )
                     )
             }
+
+            // Skydive Blossom Metal liquid-glass material over the top pill row.
+            BlossomMetalSurface(
+                state: blossomState,
+                micLevel: controller.micLevel,
+                reduceMotion: ZeusTheme.shouldReduceMotion
+            )
+            .frame(height: 52)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
 
             // Background drag area: drag pill anywhere, double-click snaps back to top-center.
             WindowDragArea(showsOpenHandCursor: false, onDoubleClick: onSnapToCenter)
@@ -301,6 +323,19 @@ public struct CommandBarView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle history & steps drawer")
+
+            // History replay console
+            Button(action: onOpenHistoryConsole) {
+                Image(systemName: "play.rectangle.on.rectangle")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(controller.isHistoryConsoleOpen ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle().fill(controller.isHistoryConsoleOpen ? ZeusTheme.electricGold.opacity(0.18) : ZeusTheme.pillControlFill)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Open History Replay Console")
 
             // Settings gear
             Button(action: onOpenSettings) {
@@ -686,7 +721,7 @@ public struct CommandBarView: View {
                 }
                 .buttonStyle(.plain)
 
-                if !controller.annotations.isEmpty {
+                if !controller.annotations.isEmpty || !controller.inkCanvas.items.isEmpty {
                     Button {
                         controller.clearAnnotations()
                     } label: {

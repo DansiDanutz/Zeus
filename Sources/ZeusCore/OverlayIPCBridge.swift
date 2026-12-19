@@ -10,6 +10,7 @@ public enum OverlayIPCCommandKind: String, Codable, Sendable {
     case annotate
     case eraseAnnotation = "erase_annotation"
     case clearAnnotations = "clear_annotations"
+    case ink
 }
 
 public struct OverlayIPCCommand: Codable, Sendable, Equatable {
@@ -19,6 +20,7 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
     public let kind: OverlayIPCCommandKind
     public let annotation: ScreenAnnotation?
     public let eraseID: String?
+    public let inkCommands: [InkCommand]?
 
     public init(
         id: String = UUID().uuidString,
@@ -26,7 +28,8 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
         createdAtISO8601: String = ISO8601DateFormatter().string(from: Date()),
         kind: OverlayIPCCommandKind,
         annotation: ScreenAnnotation? = nil,
-        eraseID: String? = nil
+        eraseID: String? = nil,
+        inkCommands: [InkCommand]? = nil
     ) {
         self.id = id
         self.attemptID = attemptID
@@ -34,6 +37,7 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
         self.kind = kind
         self.annotation = annotation
         self.eraseID = eraseID
+        self.inkCommands = inkCommands
     }
 
     public func withAttemptID(_ attemptID: String) -> OverlayIPCCommand {
@@ -43,7 +47,8 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
             createdAtISO8601: createdAtISO8601,
             kind: kind,
             annotation: annotation,
-            eraseID: eraseID
+            eraseID: eraseID,
+            inkCommands: inkCommands
         )
     }
 
@@ -58,6 +63,11 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
             return nil
         case .clearAnnotations:
             return nil
+        case .ink:
+            guard let inkCommands, !inkCommands.isEmpty else {
+                return "Overlay ink command is missing ink commands."
+            }
+            return nil
         }
     }
 
@@ -71,6 +81,10 @@ public struct OverlayIPCCommand: Codable, Sendable, Equatable {
 
     public static func clearAnnotations() -> OverlayIPCCommand {
         OverlayIPCCommand(kind: .clearAnnotations)
+    }
+
+    public static func ink(_ commands: [InkCommand]) -> OverlayIPCCommand {
+        OverlayIPCCommand(kind: .ink, inkCommands: commands)
     }
 }
 

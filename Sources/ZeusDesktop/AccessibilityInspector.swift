@@ -241,6 +241,32 @@ public enum AccessibilityInspector {
         return AccessibilitySnapshot(windowContext: context, elements: elements)
     }
 
+    /// Lightweight window context (frontmost app, focused role, secure-field
+    /// flag) for callers that only need SafetyGate classification, such as the
+    /// Remote Desktop input driver. Avoids traversing the AX element tree.
+    public static func captureWindowContext() -> WindowContextSnapshot {
+        guard let targetApp = resolveTargetApplication() else {
+            return WindowContextSnapshot()
+        }
+        let appName = targetApp.localizedName ?? ""
+        let bundleID = targetApp.bundleIdentifier ?? ""
+        guard AXIsProcessTrusted() else {
+            return WindowContextSnapshot(
+                frontmostAppName: appName,
+                frontmostBundleID: bundleID
+            )
+        }
+        let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
+        let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
+        let focusedRole = focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? ""
+        return WindowContextSnapshot(
+            frontmostAppName: appName,
+            frontmostBundleID: bundleID,
+            focusedRole: focusedRole,
+            isSecureTextFieldFocused: focusedRole == "AXSecureTextField"
+        )
+    }
+
     private static func resolveTargetApplication() -> NSRunningApplication? {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let front = NSWorkspace.shared.frontmostApplication

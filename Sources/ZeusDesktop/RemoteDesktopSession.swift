@@ -1,0 +1,540 @@
+import CoreGraphics
+import Foundation
+import os
+import ZeusCore
+
+public struct RemoteDesktopConnectionInfo: Sendable, Equatable {
+    public let port: UInt16
+    public let pairingCode: String
+    public let playerURLString: String
+    public let streamURLString: String
+    public let codec: RemoteVideoCodec
+    public let remoteScale: Int
+    public let fps: Int
+    public let allowLAN: Bool
+
+    public init(
+        port: UInt16,
+        pairingCode: String,
+        playerURLString: String,
+        streamURLString: String,
+        codec: RemoteVideoCodec,
+        remoteScale: Int,
+        fps: Int,
+        allowLAN: Bool = false
+    ) {
+        self.port = port
+        self.pairingCode = pairingCode
+        self.playerURLString = playerURLString
+        self.streamURLString = streamURLString
+        self.codec = codec
+        self.remoteScale = remoteScale
+        self.fps = fps
+        self.allowLAN = allowLAN
+    }
+
+    public func replacingPairingCode(_ code: String) -> RemoteDesktopConnectionInfo {
+        RemoteDesktopConnectionInfo(
+            port: port,
+            pairingCode: code,
+            playerURLString: playerURLString,
+            streamURLString: streamURLString,
+            codec: codec,
+            remoteScale: remoteScale,
+            fps: fps,
+            allowLAN: allowLAN
+        )
+    }
+}
+
+public struct RemoteInputSafetyDecision: Sendable, Equatable {
+    public let action: DesktopAction
+    public let risk: RiskLevel
+    public let verdict: SafetyVerdict
+    public let shouldExecute: Bool
+
+    public init(action: DesktopAction, risk: RiskLevel, verdict: SafetyVerdict, shouldExecute: Bool) {
+        self.action = action
+        self.risk = risk
+        self.verdict = verdict
+        self.shouldExecute = shouldExecute
+    }
+}
+
+/// Maps normalized remote input events onto the local display via the same
+/// CoreGraphics driver used by the desktop agent, gated by `SafetyGate`
+/// (review mode + Guide/dry-run enforcement) and recorded in `AuditLogger`.
+public final class RemoteDesktopInputDriver: @unchecked Sendable {
+    public typealias InputHandler = @Sendable (RemoteInputEvent) async -> Bool
+
+    private let geometryProvider: @Sendable () -> DisplayGeometry
+    private let driver: CoreGraphicsInputDriver
+    private let contextProvider: @Sendable () -> WindowContextSnapshot
+    private let interactionMode: InteractionMode
+    private let reviewMode: ReviewMode
+    private let allowDestructiveInNeverMode: Bool
+    private let auditLogger: AuditLogger
+    private let sessionID: String
+
+    public init(
+        geometryProvider: @escaping @Sendable () -> DisplayGeometry = { ScreenCaptureKitDriver.currentPrimaryGeometry() },
+        driver: CoreGraphicsInputDriver = CoreGraphicsInputDriver(),
+        contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { WindowContextSnapshot() },
+        interactionMode: InteractionMode = .act,
+        reviewMode: ReviewMode = .safe,
+        allowDestructiveInNeverMode: Bool = false,
+        auditLogger: AuditLogger = AuditLogger(),
+        sessionID: String = "remote"
+    ) {
+        self.geometryProvider = geometryProvider
+        self.driver = driver
+        self.contextProvider = contextProvider
+        self.interactionMode = interactionMode
+        self.reviewMode = reviewMode
+        self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
+        self.auditLogger = auditLogger
+        self.sessionID = sessionID
+    }
+
+    public func handle(_ event: RemoteInputEvent) async -> Bool {
+        let geometry = geometryProvider()
+        let point = Self.logicalPoint(for: event, geometry: geometry)
+        let context = contextProvider()
+        let decision = Self.evaluateSafety(
+            event: event,
+            point: point,
+            context: context,
+            interactionMode: interactionMode,
+            reviewMode: reviewMode,
+            allowDestructiveInNeverMode: allowDestructiveInNeverMode
+        )
+        let start = ContinuousClock.now
+        switch decision.verdict {
+        case let .confirm(reason), let .block(reason):
+            await record(
+                event,
+                action: decision.action,
+                risk: decision.risk,
+                verdict: "blocked",
+                durationMs: elapsedMs(since: start),
+                note: reason
+            )
+            return false
+        case let .dryRunPreview(reason):
+            await record(
+                event,
+                action: decision.action,
+                risk: decision.risk,
+                verdict: "dry_run",
+                durationMs: elapsedMs(since: start),
+                note: reason
+            )
+            return false
+        case .allow:
+            break
+        }
+        do {
+            switch event.kind {
+            case .move:
+                if let point { try await driver.move(to: point) }
+            case .click:
+                if let point { try await driver.click(at: point, button: .left, clicks: 1) }
+            case .rightClick:
+                if let point { try await driver.click(at: point, button: .right, clicks: 1) }
+            case .doubleClick:
+                if let point { try await driver.click(at: point, button: .left, clicks: 2) }
+            case .scroll:
+                try await driver.scroll(at: point, deltaX: event.deltaX ?? 0, deltaY: event.deltaY ?? 0)
+            case .type:
+                if let text = event.text, !text.isEmpty {
+                    try await driver.typeText(text, submit: false)
+                }
+            case .key:
+                if let key = event.key, !key.isEmpty {
+                    let parts = Self.keyParts(key)
+                    if !parts.isEmpty { try await driver.hotkey(parts) }
+                }
+            case .down, .up:
+                break
+            }
+            await record(
+                event,
+                action: decision.action,
+                risk: decision.risk,
+                verdict: "executed",
+                durationMs: elapsedMs(since: start),
+                note: ""
+            )
+            return true
+        } catch {
+            await record(
+                event,
+                action: decision.action,
+                risk: decision.risk,
+                verdict: "failed",
+                durationMs: elapsedMs(since: start),
+                note: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    public static func evaluateSafety(
+        event: RemoteInputEvent,
+        point: CGPoint?,
+        context: WindowContextSnapshot,
+        interactionMode: InteractionMode,
+        reviewMode: ReviewMode,
+        allowDestructiveInNeverMode: Bool
+    ) -> RemoteInputSafetyDecision {
+        let action = desktopAction(for: event, point: point)
+        let riskAction: DesktopAction
+        if event.kind == .key, context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+            riskAction = .typeText(text: event.key ?? "", submit: false)
+        } else {
+            riskAction = action
+        }
+        let risk = SafetyGate.classifyRisk(action: riskAction, context: context, resolvedTargetLabel: nil)
+        // Pointer motion is never worth a confirmation prompt in `.always` mode,
+        // but Guide and dry-run still gate it.
+        let effectiveReview: ReviewMode = event.kind == .move ? .safe : reviewMode
+        let verdict = SafetyGate.evaluate(
+            action: riskAction,
+            context: context,
+            interactionMode: interactionMode,
+            reviewMode: effectiveReview,
+            resolvedTargetLabel: nil,
+            sessionApprovedElevated: false,
+            allowDestructiveInNeverMode: allowDestructiveInNeverMode
+        )
+        let shouldExecute: Bool
+        switch verdict {
+        case .allow:
+            shouldExecute = true
+        case .confirm, .block, .dryRunPreview:
+            shouldExecute = false
+        }
+        return RemoteInputSafetyDecision(action: action, risk: risk, verdict: verdict, shouldExecute: shouldExecute)
+    }
+
+    public static func desktopAction(for event: RemoteInputEvent, point: CGPoint?) -> DesktopAction {
+        let target = ActionTarget.point(PointSpec(x: Double(point?.x ?? 0), y: Double(point?.y ?? 0), unit: .pixels))
+        switch event.kind {
+        case .move:
+            return .move(target: target)
+        case .click:
+            return .click(target: target, button: .left, clicks: 1)
+        case .rightClick:
+            return .click(target: target, button: .right, clicks: 1)
+        case .doubleClick:
+            return .doubleClick(target: target)
+        case .scroll:
+            return .scroll(target: point == nil ? nil : target, deltaX: event.deltaX ?? 0, deltaY: event.deltaY ?? 0)
+        case .type:
+            return .typeText(text: event.text ?? "", submit: false)
+        case .key:
+            return .hotkey(keys: keyParts(event.key ?? ""))
+        case .down:
+            return .holdMouse(button: .left)
+        case .up:
+            return .releaseMouse(button: .left)
+        }
+    }
+
+    private static func logicalPoint(for event: RemoteInputEvent, geometry: DisplayGeometry) -> CGPoint? {
+        guard let x = event.x, let y = event.y else { return nil }
+        return CGPoint(
+            x: geometry.logicalOriginX + x * max(1, geometry.logicalWidth),
+            y: geometry.logicalOriginY + y * max(1, geometry.logicalHeight)
+        )
+    }
+
+    private static func keyParts(_ keyString: String) -> [String] {
+        keyString
+            .split(separator: "+")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+
+    private func record(
+        _ event: RemoteInputEvent,
+        action: DesktopAction,
+        risk: RiskLevel,
+        verdict: String,
+        durationMs: Int,
+        note: String
+    ) async {
+        guard event.kind != .move else { return }
+        await auditLogger.append(
+            sessionID: sessionID,
+            step: 0,
+            action: action.summary,
+            risk: risk,
+            verdict: verdict,
+            durationMs: durationMs,
+            note: note
+        )
+    }
+
+    private func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let d = start.duration(to: .now)
+        return max(1, Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000))
+    }
+}
+
+/// Owns the remote-desktop server, screen capture pump and input driver.
+public final class RemoteDesktopSession: @unchecked Sendable {
+    public let configuration: RemoteDesktopConfiguration
+    public let pairingCode: RemotePairingCode
+
+    private let capturer: ScreenCapturing
+    private let inputDriver: RemoteDesktopInputDriver
+    private let server: RemoteDesktopServer
+    private let blackoutBundleIDs: [String]
+    private let lock = NSLock()
+    private var streamTask: Task<Void, Never>?
+    private var forceKeyFrame = false
+    private let log = Logger(subsystem: "com.danslab.zeus", category: "remote-desktop")
+
+    public init(
+        configuration: RemoteDesktopConfiguration,
+        capturer: ScreenCapturing,
+        inputDriver: RemoteDesktopInputDriver = RemoteDesktopInputDriver(),
+        pairingCode: RemotePairingCode = .generate(),
+        sessionName: String = "Zeus on this Mac",
+        blackoutBundleIDs: [String] = []
+    ) {
+        let effective = configuration.effective
+        self.configuration = effective
+        self.pairingCode = pairingCode
+        self.capturer = capturer
+        self.inputDriver = inputDriver
+        self.blackoutBundleIDs = blackoutBundleIDs
+        self.server = RemoteDesktopServer(configuration: effective, pairingCode: pairingCode, sessionName: sessionName)
+        self.server.onInput = { event in
+            await inputDriver.handle(event)
+        }
+        self.server.onKeyframeRequest = { [weak self] in
+            self?.lock.withLock { self?.forceKeyFrame = true }
+        }
+    }
+
+    public var isRunning: Bool {
+        server.status().isRunning
+    }
+
+    public func status() -> RemoteDesktopServer.Status {
+        server.status()
+    }
+
+    /// Fired when the server rotates the pairing code (TTL expiry or lockout).
+    public var onPairingCodeChanged: (@Sendable (String) -> Void)? {
+        didSet { server.onPairingCodeChanged = onPairingCodeChanged }
+    }
+
+    public func start() async throws -> RemoteDesktopConnectionInfo {
+        let endpoint = try await server.start()
+        let status = server.status()
+        let port = status.port != 0 ? status.port : endpoint.port
+        let info = RemoteDesktopConnectionInfo(
+            port: port,
+            pairingCode: status.pairingCode,
+            playerURLString: "http://127.0.0.1:\(port)/",
+            streamURLString: "ws://127.0.0.1:\(port)/stream",
+            codec: configuration.codec,
+            remoteScale: configuration.remoteScale,
+            fps: configuration.fps,
+            allowLAN: configuration.allowLAN
+        )
+        _ = endpoint
+        lock.withLock {
+            streamTask?.cancel()
+            streamTask = Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.runStreamLoop()
+            }
+        }
+        return info
+    }
+
+    public func stop() {
+        lock.withLock {
+            streamTask?.cancel()
+            streamTask = nil
+        }
+        server.stop()
+    }
+
+    /// Captures one frame and broadcasts it. Exposed for deterministic tests.
+    public func broadcastSingleFrame(maxDimension: Int? = nil) async {
+        let scale = maxDimension ?? configuration.remoteScale
+        guard let frame = try? await capturer.capture(
+            maxDimension: scale,
+            blackoutBundleIDs: blackoutBundleIDs
+        ) else { return }
+        await encodeAndBroadcast(frame: frame)
+    }
+
+    private func runStreamLoop() async {
+        let intervalMs = Int(max(16, (1000.0 / Double(max(1, configuration.fps))).rounded()))
+        var encoder: RemoteVideoEncoder?
+        var encoderWidth = 0
+        var encoderHeight = 0
+        var announcedCodec: RemoteVideoCodec?
+        var frameIndex: UInt64 = 0
+
+        while !Task.isCancelled {
+            let paired = server.status().pairedClients
+            if paired == 0 {
+                try? await Task.sleep(for: .milliseconds(120))
+                continue
+            }
+            guard let frame = try? await capturer.capture(
+                maxDimension: configuration.remoteScale,
+                blackoutBundleIDs: blackoutBundleIDs
+            ) else {
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                continue
+            }
+            let sourceW = frame.cgImage?.width ?? frame.geometry.imageWidth
+            let sourceH = frame.cgImage?.height ?? frame.geometry.imageHeight
+            let size = RemoteDesktopConfiguration.outputSize(
+                sourceWidth: sourceW,
+                sourceHeight: sourceH,
+                remoteScale: configuration.remoteScale
+            )
+
+            var encodedFrame: RemoteEncodedVideoFrame?
+            if configuration.codec != .jpeg, let cgImage = frame.cgImage {
+                if encoder == nil || encoderWidth != size.width || encoderHeight != size.height {
+                    encoder = RemoteVideoEncoder(
+                        codec: configuration.codec,
+                        width: size.width,
+                        height: size.height,
+                        fps: configuration.fps
+                    )
+                    encoderWidth = size.width
+                    encoderHeight = size.height
+                    announcedCodec = nil
+                }
+                let force = lock.withLock { () -> Bool in
+                    let value = forceKeyFrame
+                    forceKeyFrame = false
+                    return value
+                }
+                let timestamp = UInt32(truncatingIfNeeded: Int((Date().timeIntervalSince1970 * 1000).rounded()))
+                if let encoder {
+                    encodedFrame = await encoder.encode(
+                        image: cgImage,
+                        timestampMs: timestamp,
+                        forceKeyframe: force || frameIndex % UInt64(max(1, configuration.fps * 2)) == 0
+                    )
+                }
+            }
+
+            if let encodedFrame {
+                if let description = encodedFrame.parameterSetDescription, announcedCodec != encodedFrame.codec {
+                    let config = Self.videoConfigMessage(
+                        codec: encodedFrame.codec,
+                        width: encodedFrame.width,
+                        height: encodedFrame.height,
+                        description: description
+                    )
+                    server.updateVideoConfig(config)
+                    announcedCodec = encodedFrame.codec
+                }
+                let packet = RemoteVideoFramePacket(
+                    codec: encodedFrame.codec,
+                    width: encodedFrame.width,
+                    height: encodedFrame.height,
+                    timestampMs: encodedFrame.timestampMs,
+                    isKeyframe: encodedFrame.isKeyframe,
+                    payload: encodedFrame.payload
+                )
+                server.broadcast(frame: packet)
+            } else if let cgImage = frame.cgImage {
+                let target = RemoteFrameImageEncoder.resized(cgImage, width: size.width, height: size.height) ?? cgImage
+                if let jpeg = RemoteFrameImageEncoder.jpegData(from: target, quality: 0.7) {
+                    if announcedCodec != .jpeg {
+                        let config = Self.videoConfigMessage(
+                            codec: .jpeg,
+                            width: size.width,
+                            height: size.height,
+                            description: nil
+                        )
+                        server.updateVideoConfig(config)
+                        announcedCodec = .jpeg
+                    }
+                    let timestamp = UInt32(truncatingIfNeeded: Int((Date().timeIntervalSince1970 * 1000).rounded()))
+                    let packet = RemoteVideoFramePacket(
+                        codec: .jpeg,
+                        width: size.width,
+                        height: size.height,
+                        timestampMs: timestamp,
+                        isKeyframe: true,
+                        payload: jpeg
+                    )
+                    server.broadcast(frame: packet)
+                }
+            }
+            frameIndex &+= 1
+            try? await Task.sleep(for: .milliseconds(intervalMs))
+        }
+    }
+
+    private func encodeAndBroadcast(frame: CapturedFrame) async {
+        guard let cgImage = frame.cgImage else { return }
+        let size = RemoteDesktopConfiguration.outputSize(
+            sourceWidth: cgImage.width,
+            sourceHeight: cgImage.height,
+            remoteScale: configuration.remoteScale
+        )
+        let config = Self.videoConfigMessage(codec: .jpeg, width: size.width, height: size.height, description: nil)
+        server.updateVideoConfig(config)
+        let target = RemoteFrameImageEncoder.resized(cgImage, width: size.width, height: size.height) ?? cgImage
+        guard let jpeg = RemoteFrameImageEncoder.jpegData(from: target, quality: 0.7) else { return }
+        let timestamp = UInt32(truncatingIfNeeded: Int((Date().timeIntervalSince1970 * 1000).rounded()))
+        server.broadcast(frame: RemoteVideoFramePacket(
+            codec: .jpeg,
+            width: size.width,
+            height: size.height,
+            timestampMs: timestamp,
+            isKeyframe: true,
+            payload: jpeg
+        ))
+    }
+
+    private static func videoConfigMessage(
+        codec: RemoteVideoCodec,
+        width: Int,
+        height: Int,
+        description: Data?
+    ) -> RemoteServerMessage {
+        var codecString: String?
+        if let description {
+            switch codec {
+            case .h264:
+                if description.count >= 4 {
+                    let profile = String(format: "%02x", description[1])
+                    let compat = String(format: "%02x", description[2])
+                    let level = String(format: "%02x", description[3])
+                    codecString = "avc1.\(profile)\(compat)\(level)"
+                }
+            case .hevc:
+                if description.count >= 13 {
+                    let tier = (description[1] & 0x20) != 0 ? "H" : "L"
+                    codecString = "hev1.1.6.\(tier)\(description[12]).B0"
+                }
+            case .jpeg:
+                break
+            }
+        }
+        return RemoteServerMessage(
+            kind: .videoConfig,
+            codec: codec,
+            width: width,
+            height: height,
+            descriptionBase64: description?.base64EncodedString(),
+            codecString: codecString
+        )
+    }
+}

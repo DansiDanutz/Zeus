@@ -193,6 +193,81 @@ public enum ZeusBuddyState: String, Sendable, Equatable {
     case error
 }
 
+/// Damped spring used when the companion/artwork lands in the Dock
+/// (Skydive dock pull-flight + spring landing parity).
+public struct ZeusDockSpring: Sendable, Equatable {
+    public let startTime: CFTimeInterval
+    public let stiffness: Double
+    public let damping: Double
+
+    public init(
+        startTime: CFTimeInterval = CACurrentMediaTime(),
+        stiffness: Double = 180.0,
+        damping: Double = 14.0
+    ) {
+        self.startTime = startTime
+        self.stiffness = max(1.0, stiffness)
+        self.damping = max(0.0, damping)
+    }
+
+    /// Step response of a damped harmonic oscillator; overshoots > 1.0 on underdamped landings.
+    public func value(at now: CFTimeInterval) -> Double {
+        let t = max(0.0, now - startTime)
+        let omega = sqrt(stiffness)
+        let zeta = damping / (2.0 * sqrt(stiffness))
+        if zeta >= 1.0 {
+            // Critically/over-damped: clean exponential approach, no bounce.
+            let decay = exp(-omega * t)
+            return 1.0 - decay * (1.0 + omega * t * (zeta - 1.0))
+        }
+        let omegaD = omega * sqrt(1.0 - zeta * zeta)
+        let decay = exp(-zeta * omega * t)
+        return 1.0 - decay * (cos(omegaD * t) + (zeta * omega / omegaD) * sin(omegaD * t))
+    }
+
+    public func sample(at now: CFTimeInterval) -> (progress: Double, offsetY: CGFloat, scale: CGFloat, isSettled: Bool) {
+        let t = max(0.0, now - startTime)
+        let progress = value(at: now)
+        let offsetY = CGFloat((1.0 - progress) * 26.0)
+        let scale = CGFloat(0.72 + 0.28 * progress)
+        let velocitySample = abs(value(at: now + 0.01) - progress) / 0.01
+        let isSettled = t > 0.45 && abs(1.0 - progress) < 0.01 && velocitySample < 0.05
+        return (progress, offsetY, scale, isSettled)
+    }
+}
+
+/// Animated Dock artwork states layered on top of the spring landing.
+public enum DockArtworkState: String, Sendable, Equatable, CaseIterable {
+    case idle
+    case pulling
+    case flying
+    case landed
+    case bouncing
+    case complete
+
+    public var symbolName: String {
+        switch self {
+        case .idle: "sparkles"
+        case .pulling: "hand.draw.fill"
+        case .flying: "bolt.fill"
+        case .landed: "bolt.circle.fill"
+        case .bouncing: "bolt.circle"
+        case .complete: "checkmark.circle.fill"
+        }
+    }
+
+    public var artworkScale: CGFloat {
+        switch self {
+        case .idle: 1.0
+        case .pulling: 1.12
+        case .flying: 1.24
+        case .landed: 0.94
+        case .bouncing: 1.08
+        case .complete: 1.0
+        }
+    }
+}
+
 /// 60fps companion flight & aura state model.
 /// Runs its `Timer` ONLY while flying, listening, thinking, acting, waiting, or rippling (0% idle CPU).
 @MainActor
