@@ -71,9 +71,9 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
                 let idx = await self.nextTurnIndex()
                 if idx == 0 {
                     do {
-                        try await Task.sleep(for: .milliseconds(2_000))
+                        try await Task.sleep(for: .seconds(30))
                         cont.yield(.action(.done(summary: "Unsteered slow stream")))
-                        cont.yield(.completed(modelUsed: "slow-stream-p8", latencyMs: 2000, ttftMs: 2000, usage: nil, rawAssistantText: nil))
+                        cont.yield(.completed(modelUsed: "slow-stream-p8", latencyMs: 30_000, ttftMs: 30_000, usage: nil, rawAssistantText: nil))
                         cont.finish()
                     } catch {
                         cont.finish(throwing: error)
@@ -126,12 +126,12 @@ private actor SlowSteerableNonStreamPlannerP8: VisionPlannerClient {
             turn1Started = true
             turn1Waiter?.resume()
             turn1Waiter = nil
-            try await Task.sleep(for: .milliseconds(2_000))
+            try await Task.sleep(for: .seconds(30))
             return PlannerResponse(
                 toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Slow\"}")],
                 assistantText: nil,
                 modelUsed: "slow-nonstream-p8",
-                latencyMs: 2000
+                latencyMs: 30_000
             )
         }
         return PlannerResponse(
@@ -204,7 +204,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = streamRes {
             Issue.record("Streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(streamElapsed < 4_000.0)
+        #expect(streamElapsed < 5_000.0)
         #expect(await streamPlanner.callCount == 2)
         #expect(await streamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
 
@@ -236,7 +236,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = nonStreamRes {
             Issue.record("Non-streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(nonStreamElapsed < 4_000.0)
+        #expect(nonStreamElapsed < 5_000.0)
         #expect(await nonStreamPlanner.callCount == 2)
         #expect(await nonStreamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
     }
@@ -448,6 +448,8 @@ struct SkydivePhase8Tests {
                 "safety_guards_end_to_end",
             ])
             #expect(report.cases.allSatisfy { $0.passed })
+            let steeringMetric = report.cases.first(where: { $0.name == "steering_cancel_latency" })?.metrics["cancel_to_reobserve_ms"]
+            #expect(steeringMetric != nil)
         } else {
             Issue.record("Failed to decode JSON EvalReport: \(evalResult.output)")
         }

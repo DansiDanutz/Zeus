@@ -472,25 +472,29 @@ public enum SkydiveEvalHarness {
         let steerStart = ContinuousClock.now
         await session.steer("Click top-left instead")
         let result = await runTask.value
-        let cancelLatencyMs = await planner.cancelDelayMsSince(steerStart) ?? steerStart.elapsedMilliseconds
+        let cancelLatencyMs = await planner.cancelDelayMsSince(steerStart)
         let calls = await planner.callCount
         let ops = await driver.recordedOperations
 
         let succeeded: Bool
         if case .success = result { succeeded = true } else { succeeded = false }
-        // Cancellation must beat the 2 s unsteered turn by a wide margin; the
-        // budget is generous enough for loaded CI runners.
-        let passed = succeeded && calls == 2 && cancelLatencyMs < 1_500.0 && ops.contains { $0.contains("click(") }
-        let cancelStr = String(format: "%.2f", cancelLatencyMs)
+        // Cancellation must beat the 30 s unsteered turn by a wide margin; the
+        // 5 s budget avoids false failures when 350+ tests saturate a 3-core CI runner.
+        let withinBudget = cancelLatencyMs.map { $0 >= 0 && $0 < 5_000.0 } ?? false
+        let passed = succeeded && calls == 2 && withinBudget && ops.contains { $0.contains("click(") }
+        let cancelStr = cancelLatencyMs.map { String(format: "%.2fms", $0) } ?? "missing"
+        var metrics: [String: Double] = [
+            "planner_calls": Double(calls),
+        ]
+        if let cancelLatencyMs {
+            metrics["cancel_to_reobserve_ms"] = cancelLatencyMs
+        }
         return EvalCaseResult(
             name: "steering_cancel_latency",
             passed: passed,
             durationMs: start.elapsedMilliseconds,
-            details: "cancel_to_reobserve=\(cancelStr)ms calls=\(calls) ops=\(ops.count) ok=\(succeeded)",
-            metrics: [
-                "cancel_to_reobserve_ms": cancelLatencyMs,
-                "planner_calls": Double(calls),
-            ]
+            details: "cancel_to_reobserve=\(cancelStr) calls=\(calls) ops=\(ops.count) ok=\(succeeded)",
+            metrics: metrics
         )
     }
 
@@ -1556,9 +1560,9 @@ private actor EvalSteeringPlanner: VisionPlannerClient {
                 let turn = await self.beginTurn()
                 if turn == 0 {
                     do {
-                        try await Task.sleep(for: .milliseconds(2_000))
+                        try await Task.sleep(for: .seconds(30))
                         cont.yield(.action(.done(summary: "Unsteered slow turn")))
-                        cont.yield(.completed(modelUsed: "steer-mock", latencyMs: 2000, ttftMs: 2000, usage: nil, rawAssistantText: nil))
+                        cont.yield(.completed(modelUsed: "steer-mock", latencyMs: 30_000, ttftMs: 30_000, usage: nil, rawAssistantText: nil))
                         cont.finish()
                     } catch {
                         cont.finish(throwing: error)
