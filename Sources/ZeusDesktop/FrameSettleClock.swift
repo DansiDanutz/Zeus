@@ -66,11 +66,13 @@ public enum FrameLumaFingerprint {
 
     /// Detects whether all significant pixel deltas between two 160x100 luma frames form a single
     /// narrow vertical contiguous cursor/caret stroke (e.g., blinking text-box I-beam), while still
-    /// treating a small square dot edit (4x4) or disconnected glyph (e.g., dot + stem of 'i') as real progress.
+    /// treating a small square dot edit (4x4), disconnected glyph (e.g., dot + stem of 'i'), or
+    /// broad low-contrast transition outside the caret box as real progress.
     public static func isCaretBlinkOnly(
         _ a: [UInt8],
         _ b: [UInt8],
-        pixelDeltaThreshold: Int = 18
+        pixelDeltaThreshold: Int = 18,
+        maxOutsideNormalizedMAD: Double = 0.002
     ) -> Bool {
         guard a.count == byteCount, b.count == byteCount else { return false }
         var minX = width
@@ -78,13 +80,16 @@ public enum FrameLumaFingerprint {
         var minY = height
         var maxY = -1
         var changedCount = 0
+        var totalAbsDelta = 0
         var rowHasChange = [Bool](repeating: false, count: height)
 
         for y in 0..<height {
             let rowOffset = y * width
             for x in 0..<width {
                 let idx = rowOffset + x
-                if abs(Int(a[idx]) - Int(b[idx])) >= pixelDeltaThreshold {
+                let delta = abs(Int(a[idx]) - Int(b[idx]))
+                totalAbsDelta += delta
+                if delta >= pixelDeltaThreshold {
                     changedCount += 1
                     rowHasChange[y] = true
                     if x < minX { minX = x }
@@ -103,7 +108,20 @@ public enum FrameLumaFingerprint {
         for y in minY...maxY where !rowHasChange[y] {
             return false
         }
-        return true
+        var boxAbsDelta = 0
+        for y in minY...maxY {
+            let rowOffset = y * width
+            for x in minX...maxX {
+                let idx = rowOffset + x
+                boxAbsDelta += abs(Int(a[idx]) - Int(b[idx]))
+            }
+        }
+        let outsideAbsDelta = max(0, totalAbsDelta - boxAbsDelta)
+        let outsidePixels = byteCount - (boxW * boxH)
+        let outsideMAD = outsidePixels > 0
+            ? Double(outsideAbsDelta) / (Double(outsidePixels) * 255.0)
+            : 0.0
+        return outsideMAD <= maxOutsideNormalizedMAD
     }
 
     /// Returns `0.0` when the only change between two frames is a blinking text caret; otherwise

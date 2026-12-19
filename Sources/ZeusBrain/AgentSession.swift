@@ -535,7 +535,8 @@ public actor AgentSession {
             }
         }
 
-        for step in 1...max(1, config.maxSteps) {
+        let totalSteps = max(1, config.maxSteps)
+        for step in 1...totalSteps {
             await waitIfPaused()
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
@@ -543,7 +544,7 @@ public actor AgentSession {
             if Task.isCancelled {
                 return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
             }
-            if screenLockChecker() {
+            if config.reviewMode != .dryRun && screenLockChecker() {
                 let err = AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
                 eventContinuation.yield(.failed(error: err.localizedDescription))
                 return .failure(err)
@@ -1060,7 +1061,7 @@ public actor AgentSession {
                     completedExplicitly = true
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
-                } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && emptyPlanRelookCount < 1 && !planInvalidated {
+                } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && step < totalSteps && emptyPlanRelookCount < 1 && !planInvalidated {
                     emptyPlanRelookCount += 1
                     pendingOverrideHint = "Your previous response returned no action while the page or app may still be transitioning. Re-observe the updated screen and emit the next concrete action or call done(summary) if the goal is complete."
                     try? await Task.sleep(for: .milliseconds(250))
@@ -2457,7 +2458,7 @@ public actor AgentSession {
 
     @discardableResult
     private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws -> ScreenAnnotation? {
-        if action.isMutating, screenLockChecker() {
+        if config.reviewMode != .dryRun, action.isMutating, screenLockChecker() {
             throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
         }
         switch action {

@@ -90,6 +90,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         self.screenLockChecker = screenLockChecker
     }
 
+    var heldPointerButtonForTesting: MouseButton? {
+        stateLock.withLock { heldButton }
+    }
+
+    func setHeldPointerButtonForTesting(_ button: MouseButton?) {
+        stateLock.withLock { heldButton = button }
+    }
+
     public static func isCalculatorOrShortInput(_ text: String) -> Bool {
         guard !text.isEmpty, !text.contains("\n") else { return false }
         if text.count <= 32 {
@@ -287,7 +295,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     public func releaseMouse(button: MouseButton) async throws {
-        try ensureTrusted()
+        do {
+            try ensureTrusted()
+        } catch InputExecutionError.screenLocked {
+            writePointerState(held: .some(nil))
+            throw InputExecutionError.screenLocked
+        }
         let state = readPointerState()
         let releaseBtn = state.held ?? button
         guard let source = CGEventSource(stateID: .hidSystemState) else {
@@ -310,7 +323,11 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     public func releaseAllHeld() async {
         guard let held = readPointerState().held else { return }
-        try? await releaseMouse(button: held)
+        do {
+            try await releaseMouse(button: held)
+        } catch {
+            writePointerState(held: .some(nil))
+        }
     }
 
     public func drag(from start: CGPoint, to end: CGPoint) async throws {

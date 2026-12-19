@@ -154,6 +154,7 @@ public final class AppController: ObservableObject {
     private var confirmationAppearedAt: ContinuousClock.Instant?
     private var confirmationArmTask: Task<Void, Never>?
     private var preConfirmationFrontmostPID: pid_t?
+    private var lastExternalFrontmostPID: pid_t?
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -1546,6 +1547,14 @@ public final class AppController: ObservableObject {
         return elapsedMs >= Double(max(0, guardMs))
     }
 
+    public func recordExternalFrontmostAppIfNeeded() {
+        guard let frontPID = frontmostAppPIDProvider(),
+              frontPID != ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        lastExternalFrontmostPID = frontPID
+    }
+
     public func presentConfirmation(
         step: Int,
         action: DesktopAction,
@@ -1554,9 +1563,10 @@ public final class AppController: ObservableObject {
     ) {
         if let frontPID = frontmostAppPIDProvider(),
            frontPID != ProcessInfo.processInfo.processIdentifier {
+            lastExternalFrontmostPID = frontPID
             preConfirmationFrontmostPID = frontPID
         } else {
-            preConfirmationFrontmostPID = nil
+            preConfirmationFrontmostPID = lastExternalFrontmostPID
         }
         confirmationArmTask?.cancel()
         confirmationAppearedAt = .now
@@ -1727,13 +1737,13 @@ public final class AppController: ObservableObject {
     public func eraseExternalAnnotation(id: String) -> Int {
         let trimmed = ScreenAnnotation.normalizeID(id)
         let idsToCancel = annotations
-            .filter { $0.id == trimmed || $0.annotationID == trimmed }
+            .filter { $0.id == trimmed || ScreenAnnotation.normalizeOptionalID($0.annotationID) == trimmed }
             .map(\.id)
         for taskID in idsToCancel {
             annotationExpirationTasks[taskID]?.cancel()
             annotationExpirationTasks.removeValue(forKey: taskID)
         }
-        annotations.removeAll { $0.id == trimmed || $0.annotationID == trimmed }
+        annotations.removeAll { $0.id == trimmed || ScreenAnnotation.normalizeOptionalID($0.annotationID) == trimmed }
         refreshLastAnswerCardText()
         if annotations.isEmpty && !isRunning && !isLiveVoiceMode {
             companionClearTask?.cancel()
@@ -2457,13 +2467,15 @@ public final class AppController: ObservableObject {
     private func addAnnotation(_ annotation: ScreenAnnotation) {
         annotationExpirationTasks[annotation.id]?.cancel()
         annotations.removeAll { $0.id == annotation.id }
-        if let named = annotation.annotationID {
-            let replaced = annotations.filter { $0.annotationID == named }.map(\.id)
+        if let named = ScreenAnnotation.normalizeOptionalID(annotation.annotationID) {
+            let replaced = annotations
+                .filter { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
+                .map(\.id)
             for oldID in replaced {
                 annotationExpirationTasks[oldID]?.cancel()
                 annotationExpirationTasks.removeValue(forKey: oldID)
             }
-            annotations.removeAll { $0.annotationID == named }
+            annotations.removeAll { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
         }
         annotations.append(annotation)
         if annotations.count > 12 {

@@ -211,7 +211,17 @@ public enum HUDDodgePolicy {
                 height: height
             )
         }
-        // 4) Final fallback: clamp cleanly to the bottom edge inside the visible area.
+        // 4) Otherwise try positioning directly above the target.
+        let aboveY = round(appKitPt.y + padding)
+        if aboveY <= maxY {
+            return CGRect(
+                x: min(max(hudFrameAppKit.origin.x, minX), maxX),
+                y: max(aboveY, minY),
+                width: width,
+                height: height
+            )
+        }
+        // 5) Final fallback: clamp cleanly to the bottom edge inside the visible area.
         return CGRect(
             x: min(max(hudFrameAppKit.origin.x, minX), maxX),
             y: minY,
@@ -245,8 +255,19 @@ public final class OverlayWindowController {
     private var isProgrammaticResize: Bool = false
     private var isHUDGhosted: Bool = false
     private var isHUDDodged: Bool = false
-    private var anchoredCenterX: CGFloat = 0
-    private var anchoredTopY: CGFloat = 0
+    private var anchoredCenterX: CGFloat?
+    private var anchoredTopY: CGFloat?
+
+    static func resolvedAnchor(
+        anchoredCenterX: CGFloat?,
+        anchoredTopY: CGFloat?,
+        fallbackFrame: CGRect
+    ) -> (centerX: CGFloat, topY: CGFloat) {
+        (
+            centerX: anchoredCenterX ?? fallbackFrame.midX,
+            topY: anchoredTopY ?? fallbackFrame.maxY
+        )
+    }
 
     public init(controller: AppController) {
         self.controller = controller
@@ -429,8 +450,11 @@ public final class OverlayWindowController {
 
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
 
-        let centerX = anchoredCenterX > 0 ? anchoredCenterX : panel.frame.midX
-        let topY = anchoredTopY > 0 ? anchoredTopY : panel.frame.maxY
+        let (centerX, topY) = Self.resolvedAnchor(
+            anchoredCenterX: anchoredCenterX,
+            anchoredTopY: anchoredTopY,
+            fallbackFrame: panel.frame
+        )
 
         // Smoothly anchor horizontal center AND top edge so expanding never jumps.
         var newX = round(centerX - desiredWidth / 2.0)
@@ -553,8 +577,11 @@ public final class OverlayWindowController {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 900.0
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
         let size = panel.frame.size
-        let centerX = anchoredCenterX > 0 ? anchoredCenterX : panel.frame.midX
-        let topY = anchoredTopY > 0 ? anchoredTopY : panel.frame.maxY
+        let (centerX, topY) = Self.resolvedAnchor(
+            anchoredCenterX: anchoredCenterX,
+            anchoredTopY: anchoredTopY,
+            fallbackFrame: panel.frame
+        )
         let minX = visible.minX + 8.0
         let maxX = max(minX, visible.maxX - size.width - 8.0)
         let minY = visible.minY + 12.0
@@ -601,6 +628,7 @@ public final class OverlayWindowController {
     }
 
     public func showCommandBar() {
+        controller.recordExternalFrontmostAppIfNeeded()
         ensureOverlaysCreated()
         guard let hudPanel else { return }
         setHUDGhostPassthrough(false)

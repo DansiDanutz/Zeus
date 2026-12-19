@@ -3,10 +3,10 @@ import Foundation
 import Testing
 import ZeusBrain
 import ZeusCore
-import ZeusDesktop
+@testable import ZeusDesktop
 import ZeusMCP
-import ZeusUI
-import ZeusVoice
+@testable import ZeusUI
+@testable import ZeusVoice
 
 @Suite("SkydiveUXv203")
 struct SkydiveUXv203Tests {
@@ -283,7 +283,8 @@ struct SkydiveUXv203Tests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit1.jsonl")),
             sessionsDirectory: tempDir.appendingPathComponent("s1"),
-            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("m1.json"))
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("m1.json")),
+            screenLockChecker: { false }
         )
         let failRes = await step1Session.run(autoDenyConfirmations: true)
         guard case .failure = failRes else {
@@ -301,7 +302,8 @@ struct SkydiveUXv203Tests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit2.jsonl")),
             sessionsDirectory: tempDir.appendingPathComponent("s2"),
-            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("m2.json"))
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("m2.json")),
+            screenLockChecker: { false }
         )
         let okRes = await midTaskSession.run(autoDenyConfirmations: true)
         guard case let .success(summary) = okRes else {
@@ -390,5 +392,291 @@ struct SkydiveUXv203Tests {
         }
         #expect(controller.updateStatus == installedState)
         #expect(controller.lastUpdateErrorMessage?.contains("Could not relaunch Zeus") == true)
+    }
+
+    @Test("Low-contrast full-frame transition plus blinking caret is not suppressed as caret-only")
+    func lowContrastTransitionWithCaretNotSuppressed() {
+        let base = [UInt8](repeating: 0, count: FrameLumaFingerprint.byteCount)
+        var changed = [UInt8](repeating: 17, count: FrameLumaFingerprint.byteCount)
+        for y in 40..<54 {
+            let row = y * FrameLumaFingerprint.width
+            for x in 50..<52 {
+                changed[row + x] = 255
+            }
+        }
+        #expect(FrameLumaFingerprint.isCaretBlinkOnly(base, changed) == false)
+        #expect(FrameLumaFingerprint.effectiveMeanAbsoluteDifference(base, changed) > 0.06)
+    }
+
+    @Test("Dry-run AgentSession succeeds even when screenLockChecker reports locked")
+    func dryRunExemptFromScreenLockStop() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-dryrun-lock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var config = ZeusConfig()
+        config.provider = .deepseek
+        config.interactionMode = .act
+        config.reviewMode = .dryRun
+        config.includeAccessibilityContext = false
+        config.selfLearningEnabled = false
+        config.speedProfile = .fastest
+        config.useStreamingCommands = false
+
+        let planner = ScriptedPlanner(replies: [
+            PlannerResponse(toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Dry run complete"}"#)], assistantText: nil, modelUsed: "mock", latencyMs: 1),
+        ])
+        let session = AgentSession(
+            goal: "Inspect screen",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            screenLockChecker: { true }
+        )
+        let result = await session.run(autoDenyConfirmations: true)
+        guard case let .success(summary) = result else {
+            Issue.record("Expected dry-run session to succeed on locked screen, got \(result)")
+            return
+        }
+        #expect(summary == "Dry run complete")
+        #expect(await planner.callCount == 1)
+    }
+
+    @Test("Empty plan on final step of budget fails closed instead of reporting max steps reached")
+    func finalStepEmptyPlanFailsClosed() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-final-empty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var config = ZeusConfig()
+        config.provider = .deepseek
+        config.interactionMode = .act
+        config.reviewMode = .safe
+        config.includeAccessibilityContext = false
+        config.selfLearningEnabled = false
+        config.speedProfile = .fastest
+        config.useStreamingCommands = false
+        config.maxSteps = 2
+
+        let clickReply = PlannerResponse(toolCalls: [ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":500,"y":500}}"#)], assistantText: nil, modelUsed: "mock", latencyMs: 1)
+        let emptyReply = PlannerResponse(toolCalls: [], assistantText: nil, modelUsed: "mock", latencyMs: 1)
+
+        let planner = ScriptedPlanner(replies: [clickReply, emptyReply, emptyReply, emptyReply])
+        let session = AgentSession(
+            goal: "Click then stall",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
+            screenLockChecker: { false }
+        )
+        let result = await session.run(autoDenyConfirmations: true)
+        guard case .failure = result else {
+            Issue.record("Expected final-step empty plan to fail closed, got \(result)")
+            return
+        }
+    }
+
+    @Test("Legacy ScreenAnnotation JSON normalizes annotationID on decode and erases via @step")
+    @MainActor
+    func legacyAnnotationIDNormalizedOnDecodeAndErase() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-legacy-ann-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let json = #"{"id":"ann-1","style":"circle","logicalX":100,"logicalY":120,"label":"Step 1","annotationID":"@step","keep":true}"#
+        let decoded = try JSONDecoder().decode(ScreenAnnotation.self, from: Data(json.utf8))
+        #expect(decoded.annotationID == "step")
+
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        controller.config.showCompanionPointer = false
+        #expect(controller.applyExternalAnnotation(decoded) == 1)
+        #expect(controller.eraseExternalAnnotation(id: "@step") == 0)
+    }
+
+    @Test("CoreGraphicsInputDriver clears held pointer state when screen lock blocks releaseAllHeld")
+    func releaseAllHeldClearsStateWhenLocked() async {
+        let driver = CoreGraphicsInputDriver(mouseSpeed: .instant, screenLockChecker: { true })
+        driver.setHeldPointerButtonForTesting(.left)
+        #expect(driver.heldPointerButtonForTesting == .left)
+        await driver.releaseAllHeld()
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
+    @Test("AppController retains recorded external frontmost PID when confirmation opens while Zeus is frontmost")
+    @MainActor
+    func confirmationRestoresRecordedExternalFrontmostPID() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-frontmost-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        var currentPID: pid_t = 55555
+        var activatedPIDs: [pid_t] = []
+        controller.frontmostAppPIDProvider = { currentPID }
+        controller.activateAppHandler = { pid in
+            activatedPIDs.append(pid)
+            return true
+        }
+
+        // Capture external app PID before HUD activates Zeus.
+        controller.recordExternalFrontmostAppIfNeeded()
+        // Zeus is now frontmost when confirmation appears.
+        currentPID = ProcessInfo.processInfo.processIdentifier
+        controller.presentConfirmation(
+            step: 1,
+            action: .click(target: .point(.init(x: 400, y: 400)), button: .left, clicks: 1),
+            reason: "Restore external focus",
+            armDelayMs: 0
+        )
+        controller.denyConfirmation()
+        #expect(activatedPIDs == [55555])
+
+        // Allow also restores the previously captured external PID.
+        controller.presentConfirmation(
+            step: 2,
+            action: .click(target: .point(.init(x: 400, y: 400)), button: .left, clicks: 1),
+            reason: "Restore on allow",
+            armDelayMs: 0
+        )
+        controller.approveConfirmation(sessionWide: false, fromUserClick: true)
+        #expect(activatedPIDs == [55555, 55555])
+    }
+
+    @Test("HUDDodgePolicy tries above-target placement before clamping to the bottom edge")
+    func hudDodgePrefersAboveTargetBeforeBottomFallback() {
+        let visible = CGRect(x: 0, y: 0, width: 768, height: 1000)
+        let hud = CGRect(x: 192, y: 16, width: 384, height: 52)
+        // AppKit target y=40 -> logical CG y = 1000 - 40 = 960
+        let dodged = HUDDodgePolicy.dodgedFrame(
+            forTargetLogicalPoint: CGPoint(x: 384, y: 960),
+            hudFrameAppKit: hud,
+            visibleFrameAppKit: visible,
+            primaryScreenHeight: 1000
+        )
+        #expect(dodged != nil)
+        if let dodged {
+            #expect(dodged.origin.y == 58)
+            #expect(!dodged.contains(CGPoint(x: 384, y: 40)))
+            #expect(visible.contains(dodged))
+        }
+    }
+
+    @Test("OverlayWindowController.resolvedAnchor preserves zero and negative multi-display coordinates")
+    @MainActor
+    func resolvedAnchorPreservesNegativeAndZeroCoordinates() {
+        let fallback = CGRect(x: 100, y: 200, width: 300, height: 52)
+        let negative = OverlayWindowController.resolvedAnchor(
+            anchoredCenterX: -400,
+            anchoredTopY: -8,
+            fallbackFrame: fallback
+        )
+        #expect(negative.centerX == -400)
+        #expect(negative.topY == -8)
+
+        let zero = OverlayWindowController.resolvedAnchor(
+            anchoredCenterX: 0,
+            anchoredTopY: 0,
+            fallbackFrame: fallback
+        )
+        #expect(zero.centerX == 0)
+        #expect(zero.topY == 0)
+
+        let unset = OverlayWindowController.resolvedAnchor(
+            anchoredCenterX: nil,
+            anchoredTopY: nil,
+            fallbackFrame: fallback
+        )
+        #expect(unset.centerX == fallback.midX)
+        #expect(unset.topY == fallback.maxY)
+    }
+
+    @Test("VADOnsetBuffer retains first speech frame across nine 21ms bursts separated by eight 42ms gaps")
+    func vadOnsetBufferRetainsFirstSpeechFrameAcrossGaps() {
+        var machine = VADStateMachine(config: VADConfig.forSpeedProfile(.careful))
+        var onsetBuffer = VADOnsetBuffer<Int>(leadCapacityMs: 300, maxPendingMs: 2500)
+        var clock = 0
+        var frameID = 0
+        var triggeredOn: Int?
+
+        // Push a lead-in silence frame first.
+        frameID += 1
+        clock += 21
+        #expect(machine.processFrame(rms: 0.005, durationMs: 21, totalElapsedMs: clock) == .none)
+        onsetBuffer.recordIdle(frameID, durationMs: 21)
+
+        var firstSpeechFrameID: Int?
+        for burst in 0..<9 {
+            frameID += 1
+            if firstSpeechFrameID == nil { firstSpeechFrameID = frameID }
+            clock += 21
+            let speechAction = machine.processFrame(rms: 0.1, durationMs: 21, totalElapsedMs: clock)
+            if case .speechStarted = speechAction {
+                triggeredOn = frameID
+                break
+            }
+            #expect(machine.phase == .pendingSpeech)
+            onsetBuffer.recordPending(frameID, durationMs: 21)
+
+            if burst < 8 {
+                for _ in 0..<2 {
+                    frameID += 1
+                    clock += 21
+                    #expect(machine.processFrame(rms: 0.01, durationMs: 21, totalElapsedMs: clock) == .none)
+                    #expect(machine.phase == .pendingSpeech)
+                    onsetBuffer.recordPending(frameID, durationMs: 21)
+                }
+            }
+        }
+
+        #expect(triggeredOn != nil)
+        let drained = onsetBuffer.drainOnSpeechStarted()
+        #expect(firstSpeechFrameID != nil)
+        if let firstSpeechFrameID {
+            #expect(drained.contains(firstSpeechFrameID))
+        }
+    }
+
+    @Test("AudioRecorder.runCancellableStartWithFallback aborts raw-mic fallback when stopped concurrently")
+    func cancellableStartWithFallbackAbortsAfterStop() throws {
+        var isCurrent = true
+        var cleanupPrimaryCalled = false
+        var fallbackCalled = false
+        var cleanupAllCalled = false
+
+        let started = try AudioRecorder.runCancellableStartWithFallback(
+            isCurrentGeneration: { isCurrent },
+            startPrimary: {
+                // Simulate stopContinuousVAD() firing while VoiceProcessingIO fails to start.
+                isCurrent = false
+                throw AudioRecorderError.engineStartFailed("VPIO failed")
+            },
+            shouldFallback: { _ in true },
+            cleanupPrimary: { cleanupPrimaryCalled = true },
+            startFallback: { fallbackCalled = true },
+            cleanupAll: { cleanupAllCalled = true }
+        )
+
+        #expect(started == false)
+        #expect(cleanupPrimaryCalled == true)
+        #expect(fallbackCalled == false)
+        #expect(cleanupAllCalled == true)
     }
 }

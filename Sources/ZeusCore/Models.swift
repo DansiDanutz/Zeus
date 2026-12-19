@@ -670,6 +670,12 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         return raw.trimmingCharacters(in: trimSet)
     }
 
+    public static func normalizeOptionalID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let normalized = normalizeID(raw)
+        return normalized.isEmpty ? nil : normalized
+    }
+
     public let id: String
     public let style: AnnotationStyle
     public let logicalX: Double
@@ -722,7 +728,7 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         self.label = label
         self.colorHex = colorHex
         self.ttlSeconds = ttlSeconds
-        self.annotationID = annotationID
+        self.annotationID = Self.normalizeOptionalID(annotationID)
         self.keep = keep
         self.iconName = iconName
         self.lineWidth = lineWidth
@@ -744,7 +750,7 @@ public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#F5B82E"
         ttlSeconds = try c.decodeIfPresent(Double.self, forKey: .ttlSeconds) ?? 20.0
-        annotationID = try c.decodeIfPresent(String.self, forKey: .annotationID)
+        annotationID = Self.normalizeOptionalID(try c.decodeIfPresent(String.self, forKey: .annotationID))
         keep = try c.decodeIfPresent(Bool.self, forKey: .keep) ?? false
         iconName = try c.decodeIfPresent(String.self, forKey: .iconName)
         lineWidth = try c.decodeIfPresent(Double.self, forKey: .lineWidth)

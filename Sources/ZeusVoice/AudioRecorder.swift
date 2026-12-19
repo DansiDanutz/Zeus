@@ -187,6 +187,55 @@ struct PreRollBuffer<Element> {
     }
 }
 
+/// Retains lead-in pre-roll audio separately from pending-onset audio so tolerated plosive/syllable
+/// gaps never evict the first speech frame before onset is confirmed.
+struct VADOnsetBuffer<Element> {
+    private var preRoll: PreRollBuffer<Element>
+    private var pendingOnset: [(element: Element, durationMs: Int)] = []
+    private var pendingTotalMs = 0
+    let maxPendingMs: Int
+
+    init(leadCapacityMs: Int, maxPendingMs: Int = 2500) {
+        self.preRoll = PreRollBuffer(capacityMs: leadCapacityMs)
+        self.maxPendingMs = max(0, maxPendingMs)
+    }
+
+    mutating func recordIdle(_ element: Element, durationMs: Int) {
+        if !pendingOnset.isEmpty {
+            for item in pendingOnset {
+                preRoll.append(item.element, durationMs: item.durationMs)
+            }
+            pendingOnset = []
+            pendingTotalMs = 0
+        }
+        preRoll.append(element, durationMs: durationMs)
+    }
+
+    mutating func recordPending(_ element: Element, durationMs: Int) {
+        pendingOnset.append((element, durationMs))
+        pendingTotalMs += durationMs
+        while pendingTotalMs > maxPendingMs, !pendingOnset.isEmpty {
+            let overflow = pendingOnset.removeFirst()
+            pendingTotalMs -= overflow.durationMs
+            preRoll.append(overflow.element, durationMs: overflow.durationMs)
+        }
+    }
+
+    mutating func drainOnSpeechStarted() -> [Element] {
+        let lead = preRoll.drain()
+        let pending = pendingOnset.map(\.element)
+        pendingOnset = []
+        pendingTotalMs = 0
+        return lead + pending
+    }
+
+    mutating func clear() {
+        _ = preRoll.drain()
+        pendingOnset = []
+        pendingTotalMs = 0
+    }
+}
+
 /// Converts tap buffers to mono Int16 PCM at a fixed sample rate. Confined to one tap thread.
 final class PCMResampler {
     let outputFormat: AVAudioFormat
@@ -247,7 +296,7 @@ private final class VADSession: @unchecked Sendable {
     private let lock = NSLock()
     private let format: AVAudioFormat
     private var machine: VADStateMachine
-    private var preRoll: PreRollBuffer<AVAudioPCMBuffer>
+    private var onsetBuffer: VADOnsetBuffer<AVAudioPCMBuffer>
     private var file: AVAudioFile?
     private var fileURL: URL?
     private var elapsedMs = 0
@@ -256,8 +305,7 @@ private final class VADSession: @unchecked Sendable {
     init(config: VADConfig, format: AVAudioFormat) {
         self.format = format
         self.machine = VADStateMachine(config: config)
-        // The detector needs `speechMinDurationMs` to trigger, so keep that on top of the lead-in.
-        self.preRoll = PreRollBuffer(capacityMs: Self.preRollLeadMs + config.speechMinDurationMs)
+        self.onsetBuffer = VADOnsetBuffer(leadCapacityMs: Self.preRollLeadMs, maxPendingMs: 2500)
     }
 
     func setSpeakerActive(_ active: Bool) {
@@ -272,19 +320,22 @@ private final class VADSession: @unchecked Sendable {
             switch machine.processFrame(rms: rms, durationMs: durationMs, totalElapsedMs: elapsedMs) {
             case let .speechStarted(bargeIn):
                 guard openFile() else { return Event() }
-                for earlier in preRoll.drain() {
+                for earlier in onsetBuffer.drainOnSpeechStarted() {
                     write(earlier)
                 }
                 write(buffer)
                 return Event(startedBargeIn: bargeIn)
             case .utteranceEnded:
                 write(buffer)
+                onsetBuffer.clear()
                 return Event(finishedURL: closeFile())
             case .none:
                 if file != nil {
                     write(buffer)
+                } else if machine.phase == .pendingSpeech {
+                    onsetBuffer.recordPending(buffer, durationMs: durationMs)
                 } else {
-                    preRoll.append(buffer, durationMs: durationMs)
+                    onsetBuffer.recordIdle(buffer, durationMs: durationMs)
                 }
                 return Event()
             }
@@ -339,15 +390,57 @@ public final class AudioRecorder: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let vadEngine = AVAudioEngine()
     private let pcmEngine = AVAudioEngine()
+    private let vadEngineLock = NSLock()
+    private let pcmEngineLock = NSLock()
     private var outputFile: AVAudioFile?
     private var outputURL: URL?
     private var levelCallback: (@Sendable (Float) -> Void)?
     private var vadSession: VADSession?
+    private var vadGeneration: UInt64 = 0
     private var pcmStreamActive = false
+    private var pcmGeneration: UInt64 = 0
     private var isSpeakerActive = false
     private let lock = NSLock()
 
     public init() {}
+
+    /// Runs a synchronous primary -> optional fallback audio-engine start while checking a
+    /// generation predicate before primary start, before fallback start, and after either start
+    /// succeeds so a concurrent stop can never leave capture running.
+    static func runCancellableStartWithFallback(
+        isCurrentGeneration: () -> Bool,
+        startPrimary: () throws -> Void,
+        shouldFallback: (Error) -> Bool,
+        cleanupPrimary: () -> Void,
+        startFallback: () throws -> Void,
+        cleanupAll: () -> Void
+    ) throws -> Bool {
+        guard isCurrentGeneration() else { return false }
+        do {
+            try startPrimary()
+        } catch {
+            cleanupPrimary()
+            guard shouldFallback(error) else {
+                cleanupAll()
+                throw error
+            }
+            guard isCurrentGeneration() else {
+                cleanupAll()
+                return false
+            }
+            do {
+                try startFallback()
+            } catch {
+                cleanupAll()
+                throw error
+            }
+        }
+        guard isCurrentGeneration() else {
+            cleanupAll()
+            return false
+        }
+        return true
+    }
 
     public func startRecording(
         inputDeviceUID: String? = nil,
@@ -431,91 +524,142 @@ public final class AudioRecorder: @unchecked Sendable {
         onSpeechStart: (@Sendable (Bool) -> Void)? = nil,
         onUtteranceReady: @escaping @Sendable (URL) -> Void
     ) async throws {
+        let myGen: UInt64 = lock.withLock {
+            vadGeneration &+= 1
+            return vadGeneration
+        }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw AudioRecorderError.permissionDenied
         }
-        stopContinuousVAD()
 
-        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: vadEngine)
-        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
-        let inputNode = vadEngine.inputNode
-        var inputFormat = inputNode.outputFormat(forBus: 0)
-        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
-            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: vadEngine)
-            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
-            inputFormat = inputNode.outputFormat(forBus: 0)
-        }
-        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
-        let session = VADSession(config: config, format: resampler.outputFormat)
-        let speakerActive = lock.withLock {
-            vadSession = session
-            return isSpeakerActive
-        }
-        session.setSpeakerActive(speakerActive)
-
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { buffer, _ in
-            let rms = Self.computeRMS(buffer: buffer)
-            onLevel?(rms)
-
-            guard let converted = resampler.convert(buffer) else { return }
-            let durationMs = Int((Double(buffer.frameLength) * 1000 / inputFormat.sampleRate).rounded())
-            let event = session.ingest(converted, rms: rms, durationMs: durationMs)
-            if let bargeIn = event.startedBargeIn {
-                onSpeechStart?(bargeIn)
+        // Strict lock order: vadEngineLock -> lock (never reversed).
+        try vadEngineLock.withLock {
+            let isCurrent: () -> Bool = { [self] in
+                self.lock.withLock { self.vadGeneration == myGen }
             }
-            if let url = event.finishedURL {
-                onUtteranceReady(url)
-            }
-        }
+            guard isCurrent() else { return }
+            tearDownVADLocked()
 
-        vadEngine.prepare()
-        do {
-            try vadEngine.start()
-        } catch where enableHardwareAEC {
-            // AirPods, Bluetooth headsets, and aggregate devices can reject VoiceProcessingIO on start().
-            // Auto-fallback once to raw mic capture instead of failing the voice session.
-            recorderLog.warning("VoiceProcessingIO failed to start (\(error.localizedDescription)); retrying raw mic.")
-            vadEngine.inputNode.removeTap(onBus: 0)
-            vadEngine.stop()
-            session.stop()
-            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: vadEngine)
-            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
-            let fallbackFormat = inputNode.outputFormat(forBus: 0)
-            let fallbackResampler = try PCMResampler(inputFormat: fallbackFormat, sampleRate: 16_000)
-            let fallbackSession = VADSession(config: config, format: fallbackResampler.outputFormat)
-            let activeNow = lock.withLock {
-                vadSession = fallbackSession
-                return isSpeakerActive
-            }
-            fallbackSession.setSpeakerActive(activeNow)
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: fallbackFormat) { buffer, _ in
-                let rms = Self.computeRMS(buffer: buffer)
-                onLevel?(rms)
-
-                guard let converted = fallbackResampler.convert(buffer) else { return }
-                let durationMs = Int((Double(buffer.frameLength) * 1000 / fallbackFormat.sampleRate).rounded())
-                let event = fallbackSession.ingest(converted, rms: rms, durationMs: durationMs)
-                if let bargeIn = event.startedBargeIn {
-                    onSpeechStart?(bargeIn)
+            let inputNode = vadEngine.inputNode
+            var activeSession: VADSession?
+            let cleanupAll: () -> Void = { [self] in
+                let session = self.lock.withLock { () -> VADSession? in
+                    let cur = self.vadSession
+                    self.vadSession = nil
+                    return cur
                 }
-                if let url = event.finishedURL {
-                    onUtteranceReady(url)
-                }
+                self.vadEngine.inputNode.removeTap(onBus: 0)
+                self.vadEngine.stop()
+                session?.stop()
+                activeSession?.stop()
+                activeSession = nil
             }
-            vadEngine.prepare()
+
             do {
-                try vadEngine.start()
+                _ = try Self.runCancellableStartWithFallback(
+                    isCurrentGeneration: isCurrent,
+                    startPrimary: {
+                        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: vadEngine)
+                        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
+                        var inputFormat = inputNode.outputFormat(forBus: 0)
+                        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
+                            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: vadEngine)
+                            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
+                            inputFormat = inputNode.outputFormat(forBus: 0)
+                        }
+                        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: 16_000)
+                        let session = VADSession(config: config, format: resampler.outputFormat)
+                        let speakerActive = lock.withLock {
+                            guard vadGeneration == myGen else { return Optional<Bool>.none }
+                            vadSession = session
+                            return isSpeakerActive
+                        }
+                        guard let speakerActive else {
+                            session.stop()
+                            return
+                        }
+                        activeSession = session
+                        session.setSpeakerActive(speakerActive)
+
+                        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { buffer, _ in
+                            let rms = Self.computeRMS(buffer: buffer)
+                            onLevel?(rms)
+
+                            guard let converted = resampler.convert(buffer) else { return }
+                            let durationMs = Int((Double(buffer.frameLength) * 1000 / inputFormat.sampleRate).rounded())
+                            let event = session.ingest(converted, rms: rms, durationMs: durationMs)
+                            if let bargeIn = event.startedBargeIn {
+                                onSpeechStart?(bargeIn)
+                            }
+                            if let url = event.finishedURL {
+                                onUtteranceReady(url)
+                            }
+                        }
+
+                        guard isCurrent() else { return }
+                        vadEngine.prepare()
+                        try vadEngine.start()
+                    },
+                    shouldFallback: { _ in enableHardwareAEC },
+                    cleanupPrimary: {
+                        recorderLog.warning("VoiceProcessingIO failed to start; cleaning up before optional raw mic fallback.")
+                        cleanupAll()
+                    },
+                    startFallback: {
+                        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: vadEngine)
+                        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: vadEngine)
+                        let fallbackFormat = inputNode.outputFormat(forBus: 0)
+                        let fallbackResampler = try PCMResampler(inputFormat: fallbackFormat, sampleRate: 16_000)
+                        let fallbackSession = VADSession(config: config, format: fallbackResampler.outputFormat)
+                        let activeNow = lock.withLock {
+                            guard vadGeneration == myGen else { return Optional<Bool>.none }
+                            vadSession = fallbackSession
+                            return isSpeakerActive
+                        }
+                        guard let activeNow else {
+                            fallbackSession.stop()
+                            return
+                        }
+                        activeSession = fallbackSession
+                        fallbackSession.setSpeakerActive(activeNow)
+
+                        inputNode.installTap(onBus: 0, bufferSize: 2048, format: fallbackFormat) { buffer, _ in
+                            let rms = Self.computeRMS(buffer: buffer)
+                            onLevel?(rms)
+
+                            guard let converted = fallbackResampler.convert(buffer) else { return }
+                            let durationMs = Int((Double(buffer.frameLength) * 1000 / fallbackFormat.sampleRate).rounded())
+                            let event = fallbackSession.ingest(converted, rms: rms, durationMs: durationMs)
+                            if let bargeIn = event.startedBargeIn {
+                                onSpeechStart?(bargeIn)
+                            }
+                            if let url = event.finishedURL {
+                                onUtteranceReady(url)
+                            }
+                        }
+
+                        guard isCurrent() else { return }
+                        vadEngine.prepare()
+                        try vadEngine.start()
+                    },
+                    cleanupAll: cleanupAll
+                )
+            } catch let error as AudioRecorderError {
+                throw error
             } catch {
-                stopContinuousVAD()
                 throw AudioRecorderError.engineStartFailed(error.localizedDescription)
             }
-        } catch {
-            stopContinuousVAD()
-            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
         }
     }
 
     public func stopContinuousVAD() {
+        lock.withLock { vadGeneration &+= 1 }
+        vadEngineLock.withLock {
+            tearDownVADLocked()
+        }
+    }
+
+    private func tearDownVADLocked() {
         let session = lock.withLock {
             let current = vadSession
             vadSession = nil
@@ -534,78 +678,122 @@ public final class AudioRecorder: @unchecked Sendable {
         onLevel: (@Sendable (Float) -> Void)? = nil,
         onPCMChunk: @escaping @Sendable (Data) -> Void
     ) async throws {
+        let myGen: UInt64 = lock.withLock {
+            pcmGeneration &+= 1
+            return pcmGeneration
+        }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw AudioRecorderError.permissionDenied
         }
-        stopPCMStream()
 
-        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: pcmEngine)
-        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
-        let inputNode = pcmEngine.inputNode
-        var inputFormat = inputNode.outputFormat(forBus: 0)
-        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
-            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: pcmEngine)
-            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
-            inputFormat = inputNode.outputFormat(forBus: 0)
-        }
-        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: Double(sampleRate))
-
-        lock.withLock { pcmStreamActive = true }
-
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
-            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
-            let rms = Self.computeRMS(buffer: buffer)
-            onLevel?(rms)
-
-            guard let converted = resampler.convert(buffer),
-                  let samples = converted.int16ChannelData?[0],
-                  converted.frameLength > 0 else {
-                return
+        // Strict lock order: pcmEngineLock -> lock (never reversed).
+        try pcmEngineLock.withLock {
+            let isCurrent: () -> Bool = { [self] in
+                self.lock.withLock { self.pcmGeneration == myGen }
             }
-            let byteCount = Int(converted.frameLength) * MemoryLayout<Int16>.size
-            let pcmData = Data(bytes: samples, count: byteCount)
-            onPCMChunk(pcmData)
-        }
+            guard isCurrent() else { return }
+            tearDownPCMStreamLocked()
 
-        pcmEngine.prepare()
-        do {
-            try pcmEngine.start()
-        } catch where enableHardwareAEC {
-            recorderLog.warning("VoiceProcessingIO PCM stream failed to start (\(error.localizedDescription)); retrying raw mic.")
-            pcmEngine.inputNode.removeTap(onBus: 0)
-            pcmEngine.stop()
-            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: pcmEngine)
-            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
-            let fallbackFormat = inputNode.outputFormat(forBus: 0)
-            let fallbackResampler = try PCMResampler(inputFormat: fallbackFormat, sampleRate: Double(sampleRate))
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: fallbackFormat) { [weak self] buffer, _ in
-                guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
-                let rms = Self.computeRMS(buffer: buffer)
-                onLevel?(rms)
-
-                guard let converted = fallbackResampler.convert(buffer),
-                      let samples = converted.int16ChannelData?[0],
-                      converted.frameLength > 0 else {
-                    return
-                }
-                let byteCount = Int(converted.frameLength) * MemoryLayout<Int16>.size
-                let pcmData = Data(bytes: samples, count: byteCount)
-                onPCMChunk(pcmData)
+            let inputNode = pcmEngine.inputNode
+            let cleanupAll: () -> Void = { [self] in
+                self.lock.withLock { self.pcmStreamActive = false }
+                self.pcmEngine.inputNode.removeTap(onBus: 0)
+                self.pcmEngine.stop()
             }
-            pcmEngine.prepare()
+
             do {
-                try pcmEngine.start()
+                _ = try Self.runCancellableStartWithFallback(
+                    isCurrentGeneration: isCurrent,
+                    startPrimary: {
+                        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: pcmEngine)
+                        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
+                        var inputFormat = inputNode.outputFormat(forBus: 0)
+                        if enableHardwareAEC && (inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
+                            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: pcmEngine)
+                            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
+                            inputFormat = inputNode.outputFormat(forBus: 0)
+                        }
+                        let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: Double(sampleRate))
+                        let armed = lock.withLock { () -> Bool in
+                            guard pcmGeneration == myGen else { return false }
+                            pcmStreamActive = true
+                            return true
+                        }
+                        guard armed else { return }
+
+                        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
+                            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
+                            let rms = Self.computeRMS(buffer: buffer)
+                            onLevel?(rms)
+
+                            guard let converted = resampler.convert(buffer),
+                                  let samples = converted.int16ChannelData?[0],
+                                  converted.frameLength > 0 else {
+                                return
+                            }
+                            let byteCount = Int(converted.frameLength) * MemoryLayout<Int16>.size
+                            let pcmData = Data(bytes: samples, count: byteCount)
+                            onPCMChunk(pcmData)
+                        }
+
+                        guard isCurrent() else { return }
+                        pcmEngine.prepare()
+                        try pcmEngine.start()
+                    },
+                    shouldFallback: { _ in enableHardwareAEC },
+                    cleanupPrimary: {
+                        recorderLog.warning("VoiceProcessingIO PCM stream failed to start; cleaning up before optional raw mic fallback.")
+                        cleanupAll()
+                    },
+                    startFallback: {
+                        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: pcmEngine)
+                        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: pcmEngine)
+                        let fallbackFormat = inputNode.outputFormat(forBus: 0)
+                        let fallbackResampler = try PCMResampler(inputFormat: fallbackFormat, sampleRate: Double(sampleRate))
+                        let armed = lock.withLock { () -> Bool in
+                            guard pcmGeneration == myGen else { return false }
+                            pcmStreamActive = true
+                            return true
+                        }
+                        guard armed else { return }
+
+                        inputNode.installTap(onBus: 0, bufferSize: 2048, format: fallbackFormat) { [weak self] buffer, _ in
+                            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
+                            let rms = Self.computeRMS(buffer: buffer)
+                            onLevel?(rms)
+
+                            guard let converted = fallbackResampler.convert(buffer),
+                                  let samples = converted.int16ChannelData?[0],
+                                  converted.frameLength > 0 else {
+                                return
+                            }
+                            let byteCount = Int(converted.frameLength) * MemoryLayout<Int16>.size
+                            let pcmData = Data(bytes: samples, count: byteCount)
+                            onPCMChunk(pcmData)
+                        }
+
+                        guard isCurrent() else { return }
+                        pcmEngine.prepare()
+                        try pcmEngine.start()
+                    },
+                    cleanupAll: cleanupAll
+                )
+            } catch let error as AudioRecorderError {
+                throw error
             } catch {
-                stopPCMStream()
                 throw AudioRecorderError.engineStartFailed(error.localizedDescription)
             }
-        } catch {
-            stopPCMStream()
-            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
         }
     }
 
     public func stopPCMStream() {
+        lock.withLock { pcmGeneration &+= 1 }
+        pcmEngineLock.withLock {
+            tearDownPCMStreamLocked()
+        }
+    }
+
+    private func tearDownPCMStreamLocked() {
         let wasActive = lock.withLock {
             let cur = pcmStreamActive
             pcmStreamActive = false
