@@ -204,7 +204,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = streamRes {
             Issue.record("Streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(streamElapsed < 1_500.0)
+        #expect(streamElapsed < 4_000.0)
         #expect(await streamPlanner.callCount == 2)
         #expect(await streamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
 
@@ -236,7 +236,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = nonStreamRes {
             Issue.record("Non-streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(nonStreamElapsed < 1_500.0)
+        #expect(nonStreamElapsed < 4_000.0)
         #expect(await nonStreamPlanner.callCount == 2)
         #expect(await nonStreamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
     }

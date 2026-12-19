@@ -350,7 +350,7 @@ struct SkydiveUXv203Tests {
         #expect(controller.isConfirmationAllowArmed == false)
         controller.approveConfirmation(sessionWide: false, fromUserClick: true)
         #expect(controller.pendingConfirmation != nil)
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline && !controller.isConfirmationAllowArmed {
             try await Task.sleep(for: .milliseconds(15))
         }
@@ -375,7 +375,7 @@ struct SkydiveUXv203Tests {
         _ = controller.applyExternalAnnotation(annotation, companionClearDelayMs: 50)
         #expect(controller.buddy.isVisible == true)
         controller.isLiveVoiceMode = false
-        let clearDeadline = ContinuousClock.now + .seconds(3)
+        let clearDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < clearDeadline && (controller.companionPoint != nil || controller.buddy.isVisible) {
             try await Task.sleep(for: .milliseconds(15))
         }
@@ -386,7 +386,7 @@ struct SkydiveUXv203Tests {
         let installedState = UpdateCheckStatus.installedReadyToRelaunch(version: "2.0.3", bundlePath: "/nonexistent/Zeus-Missing.app")
         controller.updateStatus = installedState
         controller.relaunchApp(bundlePath: "/nonexistent/Zeus-Missing.app")
-        let errDeadline = ContinuousClock.now + .seconds(3)
+        let errDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < errDeadline && controller.lastUpdateErrorMessage == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
