@@ -95,6 +95,10 @@ public enum SpeechDecisionModel {
         if let first = words.first, commandVerbs.contains(first) {
             score += cueMatched ? 0.30 : 0.46
             reasons.append("imperative:\(first)")
+            if words.count > 6 && words.count <= 12 {
+                score += 0.10
+                reasons.append("imperative-medium")
+            }
         } else if cueMatched, words.contains(where: { commandVerbs.contains($0) }) {
             score += 0.30
             reasons.append("cue+verb")
@@ -203,15 +207,26 @@ public enum SpeechDecisionModel {
             .joined(separator: " ")
     }
 
+    private static func containsPhrase(_ normalized: String, phrase: String) -> Bool {
+        normalized == phrase
+            || normalized.hasPrefix(phrase + " ")
+            || normalized.hasSuffix(" " + phrase)
+            || normalized.contains(" " + phrase + " ")
+    }
+
     private static func cuePhrasesContains(_ normalized: String) -> Bool {
-        cuePhrases.contains { normalized == $0 || normalized.hasPrefix($0 + " ") || normalized.contains(" " + $0 + " ") }
+        cuePhrases.contains { containsPhrase(normalized, phrase: $0) }
     }
 
     private static func donePhrasesContains(_ normalized: String) -> Bool {
         let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
         if donePhrases.contains(trimmed) { return true }
+        let conditionalLeads = ["when", "once", "after", "if"]
         return donePhrases.contains { phrase in
-            phrase.contains(" ") && trimmed.hasSuffix(" " + phrase)
+            guard phrase.contains(" "), containsPhrase(trimmed, phrase: phrase) else { return false }
+            return !conditionalLeads.contains { lead in
+                containsPhrase(trimmed, phrase: "\(lead) \(phrase)")
+            }
         }
     }
 
@@ -252,6 +267,11 @@ public enum SpeechDecisionModel {
         "you can stop now", "stop now", "we are finished", "we re finished",
         "thats enough", "that s enough", "thats all thank you", "that s all thank you",
         "thats all thanks", "that s all thanks", "perfect thanks", "great thanks thats all",
+        "stop there", "stop right there", "okay stop", "ok stop", "please stop",
+        "stop please", "stop doing that", "good enough", "that is good enough",
+        "thats good enough", "that s good enough", "never mind", "nevermind",
+        "leave it", "leave it there", "hold it there", "you are done", "you re done",
+        "youre done", "done for now", "all good now", "all good thanks",
     ]
 
     public static let riskyTerms: [String] = [

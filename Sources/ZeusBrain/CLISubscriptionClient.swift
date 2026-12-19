@@ -7,6 +7,9 @@ import ZeusDesktop
 /// (`codex` for ChatGPT Pro/Plus plans, `claude` for Claude Code plans) in read-only, no-tool mode
 /// without touching API keys or user repositories.
 public enum CLISubscriptionHelpers {
+    public static let defaultTurnTimeoutSeconds: TimeInterval = 45.0
+    public static let defaultProbeTimeoutSeconds: TimeInterval = 10.0
+
     private static let strippedEnvPrefixes = [
         "OPENAI_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "DEEPSEEK_",
         "GEMINI_", "GOOGLE_API_KEY", "MOONSHOT_", "OPENROUTER_", "FREELMAPI_", "FISH_",
@@ -185,6 +188,19 @@ public enum CLISubscriptionHelpers {
         public let textDelta: String?
         public let completedText: String?
         public let errorMessage: String?
+        public let isTerminalResult: Bool
+
+        public init(
+            textDelta: String?,
+            completedText: String?,
+            errorMessage: String?,
+            isTerminalResult: Bool = false
+        ) {
+            self.textDelta = textDelta
+            self.completedText = completedText
+            self.errorMessage = errorMessage
+            self.isTerminalResult = isTerminalResult
+        }
     }
 
     public static func parseClaudeJSONLine(_ rawLine: String) -> ClaudeLineParse {
@@ -215,11 +231,27 @@ public enum CLISubscriptionHelpers {
             let isErr = (obj["is_error"] as? Bool) ?? false
             let result = (obj["result"] as? String) ?? ""
             if isErr {
-                return ClaudeLineParse(textDelta: nil, completedText: nil, errorMessage: result.isEmpty ? "Claude CLI error." : result)
+                return ClaudeLineParse(
+                    textDelta: nil,
+                    completedText: nil,
+                    errorMessage: result.isEmpty ? "Claude CLI error." : result,
+                    isTerminalResult: true
+                )
             }
             if !result.isEmpty {
-                return ClaudeLineParse(textDelta: nil, completedText: result, errorMessage: nil)
+                return ClaudeLineParse(
+                    textDelta: nil,
+                    completedText: result,
+                    errorMessage: nil,
+                    isTerminalResult: true
+                )
             }
+            return ClaudeLineParse(
+                textDelta: nil,
+                completedText: nil,
+                errorMessage: nil,
+                isTerminalResult: true
+            )
         }
         return ClaudeLineParse(textDelta: nil, completedText: nil, errorMessage: nil)
     }
@@ -231,25 +263,357 @@ public enum CLISubscriptionHelpers {
         return dir
     }
 
-    fileprivate static func runQuickProbe(executable: String, arguments: [String]) async -> (status: Int32, output: String) {
-        await Task.detached { () -> (Int32, String) in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: executable)
-            proc.arguments = arguments
-            proc.environment = sanitizedEnvironment()
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-            do {
-                try proc.run()
-            } catch {
-                return (1, error.localizedDescription)
+    fileprivate static func runQuickProbe(
+        executable: String,
+        arguments: [String],
+        timeoutSeconds: TimeInterval = defaultProbeTimeoutSeconds
+    ) async -> (status: Int32, output: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.environment = sanitizedEnvironment()
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        let exitBox = ProcessExitBox()
+        let guardController = CLISubprocessGuard(maxStderrBytes: 65_536)
+        let stdoutCollector = CappedPipeCollector(maxBytes: 65_536)
+
+        proc.terminationHandler = { p in
+            guardController.markExited()
+            exitBox.complete(status: p.terminationStatus)
+        }
+
+        stdoutCollector.attach(to: outPipe)
+        do {
+            let started = try guardController.attachAndStart(proc, stderrPipe: errPipe)
+            guard started else {
+                _ = stdoutCollector.drain(from: outPipe)
+                _ = guardController.drainRemainingStderr(errPipe)
+                return (1, "Probe cancelled before launch.")
             }
-            proc.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return (proc.terminationStatus, out)
-        }.value
+        } catch {
+            _ = stdoutCollector.drain(from: outPipe)
+            _ = guardController.drainRemainingStderr(errPipe)
+            return (1, error.localizedDescription)
+        }
+
+        let watchdog = Task.detached(priority: .utility) {
+            let delayNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
+            if !Task.isCancelled {
+                guardController.terminate(markTimedOut: true)
+            }
+        }
+        let status = await exitBox.wait()
+        watchdog.cancel()
+
+        let outText = stdoutCollector.drain(from: outPipe)
+        let errText = guardController.drainRemainingStderr(errPipe)
+        if guardController.didTimeOut {
+            return (124, "Timed out after \(Int(timeoutSeconds.rounded()))s.")
+        }
+        let combined = [outText, errText].filter { !$0.isEmpty }.joined(separator: "\n")
+        return (status, combined)
+    }
+}
+
+private final class ProcessExitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var exitStatus: Int32?
+    private var waiters: [CheckedContinuation<Int32, Never>] = []
+
+    func complete(status: Int32) {
+        let pending: [CheckedContinuation<Int32, Never>] = lock.withLock {
+            guard exitStatus == nil else { return [] }
+            exitStatus = status
+            let copy = waiters
+            waiters.removeAll()
+            return copy
+        }
+        for waiter in pending {
+            waiter.resume(returning: status)
+        }
+    }
+
+    func wait() async -> Int32 {
+        await withCheckedContinuation { continuation in
+            let immediate: Int32? = lock.withLock {
+                if let status = exitStatus {
+                    return status
+                }
+                waiters.append(continuation)
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
+        }
+    }
+}
+
+private final class CappedPipeCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxBytes: Int
+    private var buffer = Data()
+
+    init(maxBytes: Int = 32_768) {
+        self.maxBytes = maxBytes
+    }
+
+    func attach(to pipe: Pipe) {
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            self?.append(chunk)
+        }
+    }
+
+    func drain(from pipe: Pipe) -> String {
+        let handle = pipe.fileHandleForReading
+        handle.readabilityHandler = nil
+        drainNonBlocking(fd: handle.fileDescriptor)
+        let data = lock.withLock { buffer }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private func drainNonBlocking(fd: Int32) {
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        var temp = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = temp.withUnsafeMutableBytes { raw in
+                Darwin.read(fd, raw.baseAddress, raw.count)
+            }
+            if n > 0 {
+                append(Data(temp[0..<n]))
+            } else {
+                break
+            }
+        }
+    }
+
+    private func append(_ chunk: Data) {
+        lock.withLock {
+            let remaining = maxBytes - buffer.count
+            guard remaining > 0 else { return }
+            if chunk.count <= remaining {
+                buffer.append(chunk)
+            } else {
+                buffer.append(chunk.prefix(remaining))
+            }
+        }
+    }
+}
+
+private final class StdoutLineBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var residual = Data()
+    private var finished = false
+    private var continuation: AsyncThrowingStream<String, Error>.Continuation?
+    private weak var readHandle: FileHandle?
+
+    let stream: AsyncThrowingStream<String, Error>
+
+    init() {
+        var captured: AsyncThrowingStream<String, Error>.Continuation?
+        self.stream = AsyncThrowingStream { cont in
+            captured = cont
+        }
+        self.continuation = captured
+    }
+
+    func attach(to pipe: Pipe) {
+        let handle = pipe.fileHandleForReading
+        lock.withLock {
+            readHandle = handle
+        }
+        handle.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            if chunk.isEmpty {
+                h.readabilityHandler = nil
+                self?.finishEOF()
+                return
+            }
+            self?.ingest(chunk)
+        }
+    }
+
+    func drainAndClose(from pipe: Pipe) {
+        guard lock.withLock({ !finished }) else { return }
+        let handle = pipe.fileHandleForReading
+        handle.readabilityHandler = nil
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        var temp = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = temp.withUnsafeMutableBytes { raw in
+                Darwin.read(fd, raw.baseAddress, raw.count)
+            }
+            if n > 0 {
+                ingest(Data(temp[0..<n]))
+            } else {
+                break
+            }
+        }
+        finishEOF()
+    }
+
+    func close() {
+        let (handle, cont) = lock.withLock { () -> (FileHandle?, AsyncThrowingStream<String, Error>.Continuation?) in
+            guard !finished else { return (nil, nil) }
+            finished = true
+            let h = readHandle
+            readHandle = nil
+            let c = continuation
+            continuation = nil
+            residual.removeAll()
+            return (h, c)
+        }
+        handle?.readabilityHandler = nil
+        cont?.finish()
+    }
+
+    private func ingest(_ chunk: Data) {
+        let (lines, cont) = lock.withLock { () -> ([String], AsyncThrowingStream<String, Error>.Continuation?) in
+            guard !finished else { return ([], nil) }
+            residual.append(chunk)
+            var out: [String] = []
+            while let nlIndex = residual.firstIndex(of: 0x0A) {
+                let lineData = residual[residual.startIndex..<nlIndex]
+                residual.removeSubrange(residual.startIndex...nlIndex)
+                if let str = String(data: lineData, encoding: .utf8) {
+                    out.append(str)
+                }
+            }
+            return (out, continuation)
+        }
+        for line in lines {
+            cont?.yield(line)
+        }
+    }
+
+    private func finishEOF() {
+        let (tail, cont) = lock.withLock { () -> (String?, AsyncThrowingStream<String, Error>.Continuation?) in
+            guard !finished else { return (nil, nil) }
+            finished = true
+            readHandle = nil
+            let c = continuation
+            continuation = nil
+            let leftover: String?
+            if !residual.isEmpty {
+                leftover = String(data: residual, encoding: .utf8)
+                residual.removeAll()
+            } else {
+                leftover = nil
+            }
+            return (leftover, c)
+        }
+        if let tail, !tail.isEmpty {
+            cont?.yield(tail)
+        }
+        cont?.finish()
+    }
+}
+
+private final class CLISubprocessGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private let stderrCollector: CappedPipeCollector
+    private var stdoutBridge: StdoutLineBridge?
+    private var process: Process?
+    private var terminated = false
+    private var exited = false
+    private var timedOut = false
+    private var didSendSignal = false
+
+    init(maxStderrBytes: Int = 32_768) {
+        self.stderrCollector = CappedPipeCollector(maxBytes: maxStderrBytes)
+    }
+
+    var didTimeOut: Bool {
+        lock.withLock { timedOut }
+    }
+
+    func markExited() {
+        lock.withLock {
+            exited = true
+        }
+    }
+
+    func attachStdoutBridge(_ bridge: StdoutLineBridge) {
+        lock.withLock {
+            stdoutBridge = bridge
+        }
+    }
+
+    func attachAndStart(_ proc: Process, stderrPipe: Pipe) throws -> Bool {
+        let shouldStart = lock.withLock { !terminated }
+        guard shouldStart else { return false }
+
+        stderrCollector.attach(to: stderrPipe)
+        do {
+            try proc.run()
+        } catch {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            throw error
+        }
+
+        let shouldTerminateNow = lock.withLock { () -> Bool in
+            process = proc
+            return terminated && !exited
+        }
+        if shouldTerminateNow {
+            signalProcess(proc)
+        }
+        return true
+    }
+
+    func terminate(markTimedOut: Bool) {
+        let (procToStop, bridgeToClose) = lock.withLock { () -> (Process?, StdoutLineBridge?) in
+            if markTimedOut && !exited {
+                timedOut = true
+            }
+            terminated = true
+            let bridge = stdoutBridge
+            guard !exited, !didSendSignal else { return (nil, bridge) }
+            return (process, bridge)
+        }
+        bridgeToClose?.close()
+        if let procToStop {
+            signalProcess(procToStop)
+        }
+    }
+
+    func drainRemainingStderr(_ stderrPipe: Pipe) -> String {
+        stderrCollector.drain(from: stderrPipe)
+    }
+
+    private func signalProcess(_ proc: Process) {
+        let shouldSend = lock.withLock { () -> Bool in
+            guard !exited, !didSendSignal else { return false }
+            didSendSignal = true
+            return true
+        }
+        guard shouldSend, proc.isRunning else { return }
+        let pid = proc.processIdentifier
+        proc.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            let stillAlive = self?.lock.withLock { !(self?.exited ?? true) } ?? false
+            if stillAlive && proc.isRunning {
+                Darwin.kill(pid, SIGKILL)
+            }
+        }
     }
 }
 
@@ -257,9 +621,17 @@ public enum CLISubscriptionHelpers {
 /// (`codex exec -i ...`) with zero stored API keys and read-only sandboxing.
 public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendable {
     public let model: String
+    public let turnTimeoutSeconds: TimeInterval
+    private let executablePathOverride: String?
 
-    public init(model: String = "gpt-6-luna") {
+    public init(
+        model: String = "gpt-6-luna",
+        turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
+        executablePathOverride: String? = nil
+    ) {
         self.model = model
+        self.turnTimeoutSeconds = turnTimeoutSeconds
+        self.executablePathOverride = executablePathOverride
     }
 
     public static func locateBinary() -> String? {
@@ -274,9 +646,16 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
         )
     }
 
+    private func resolveBinary() -> String? {
+        if let override = executablePathOverride {
+            return CLISubscriptionHelpers.isSafeExecutable(override) ? override : nil
+        }
+        return Self.locateBinary()
+    }
+
     public func ping() async throws -> PingResult {
         let start = ContinuousClock.now
-        guard let bin = Self.locateBinary() else {
+        guard let bin = resolveBinary() else {
             throw ProviderClientError.httpError(statusCode: 404, message: "Codex CLI not found in PATH or ~/.local/bin/codex.")
         }
         let probe = await CLISubscriptionHelpers.runQuickProbe(executable: bin, arguments: ["login", "status"])
@@ -298,9 +677,12 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
 
     public nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
         let resolvedModel = model
+        let timeoutSeconds = turnTimeoutSeconds
+        let binPath = resolveBinary()
         return AsyncThrowingStream { continuation in
+            let guardController = CLISubprocessGuard()
             let task = Task {
-                guard let bin = Self.locateBinary() else {
+                guard let bin = binPath else {
                     continuation.finish(throwing: ProviderClientError.httpError(
                         statusCode: 404,
                         message: "Codex CLI (`codex`) was not found. Install Codex CLI and run `codex login`."
@@ -343,18 +725,47 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 proc.standardOutput = stdoutPipe
                 proc.standardError = stderrPipe
 
+                let exitBox = ProcessExitBox()
+                let stdoutBridge = StdoutLineBridge()
+                guardController.attachStdoutBridge(stdoutBridge)
+                stdoutBridge.attach(to: stdoutPipe)
+                proc.terminationHandler = { p in
+                    guardController.markExited()
+                    exitBox.complete(status: p.terminationStatus)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                        stdoutBridge.drainAndClose(from: stdoutPipe)
+                    }
+                }
+
                 do {
-                    try proc.run()
+                    let started = try guardController.attachAndStart(proc, stderrPipe: stderrPipe)
+                    guard started else {
+                        stdoutBridge.close()
+                        continuation.finish(throwing: CancellationError())
+                        return
+                    }
                 } catch {
+                    stdoutBridge.close()
                     continuation.finish(throwing: error)
                     return
                 }
+
+                let watchdog = Task.detached(priority: .utility) {
+                    let delayNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    if !Task.isCancelled {
+                        guardController.terminate(markTimedOut: true)
+                    }
+                }
                 defer {
-                    if proc.isRunning { proc.terminate() }
+                    watchdog.cancel()
+                    stdoutBridge.close()
+                    guardController.terminate(markTimedOut: false)
                 }
 
                 let stdinData = Data(combinedPrompt.utf8)
                 let writeHandle = stdinPipe.fileHandleForWriting
+                _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
                 Task.detached {
                     try? writeHandle.write(contentsOf: stdinData)
                     try? writeHandle.close()
@@ -369,7 +780,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 var errorMessage: String?
 
                 do {
-                    for try await line in stdoutPipe.fileHandleForReading.bytes.lines {
+                    for try await line in stdoutBridge.stream {
                         if Task.isCancelled { break }
                         let parsed = CLISubscriptionHelpers.parseCodexJSONLine(line)
                         if let err = parsed.errorMessage {
@@ -397,13 +808,25 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                         }
                     }
                 } catch {
-                    if !Task.isCancelled {
+                    if !Task.isCancelled && !guardController.didTimeOut {
+                        guardController.terminate(markTimedOut: false)
+                        _ = await exitBox.wait()
                         continuation.finish(throwing: error)
                         return
                     }
                 }
 
-                proc.waitUntilExit()
+                let terminationStatus = await exitBox.wait()
+                watchdog.cancel()
+                let errBody = guardController.drainRemainingStderr(stderrPipe)
+
+                if guardController.didTimeOut {
+                    continuation.finish(throwing: ProviderClientError.httpError(
+                        statusCode: 504,
+                        message: "Codex CLI timed out after \(Int(timeoutSeconds.rounded()))s."
+                    ))
+                    return
+                }
                 if Task.isCancelled {
                     continuation.finish(throwing: CancellationError())
                     return
@@ -412,10 +835,9 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     continuation.finish(throwing: ProviderClientError.httpError(statusCode: 500, message: errorMessage))
                     return
                 }
-                if proc.terminationStatus != 0 && streamedText.isEmpty && lastCompletedText.isEmpty {
-                    let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    let errBody = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Codex CLI exited with \(proc.terminationStatus)."
-                    continuation.finish(throwing: ProviderClientError.httpError(statusCode: Int(proc.terminationStatus), message: errBody))
+                if terminationStatus != 0 && streamedText.isEmpty && lastCompletedText.isEmpty {
+                    let msg = errBody.isEmpty ? "Codex CLI exited with \(terminationStatus)." : errBody
+                    continuation.finish(throwing: ProviderClientError.httpError(statusCode: Int(terminationStatus), message: msg))
                     return
                 }
 
@@ -435,6 +857,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 continuation.finish()
             }
             continuation.onTermination = { _ in
+                guardController.terminate(markTimedOut: false)
                 task.cancel()
             }
         }
@@ -446,9 +869,17 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
 /// without touching API keys or workspace files.
 public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable {
     public let model: String
+    public let turnTimeoutSeconds: TimeInterval
+    private let executablePathOverride: String?
 
-    public init(model: String = "sonnet") {
+    public init(
+        model: String = "sonnet",
+        turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
+        executablePathOverride: String? = nil
+    ) {
         self.model = model
+        self.turnTimeoutSeconds = turnTimeoutSeconds
+        self.executablePathOverride = executablePathOverride
     }
 
     public static func locateBinary() -> String? {
@@ -463,9 +894,16 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
         )
     }
 
+    private func resolveBinary() -> String? {
+        if let override = executablePathOverride {
+            return CLISubscriptionHelpers.isSafeExecutable(override) ? override : nil
+        }
+        return Self.locateBinary()
+    }
+
     public func ping() async throws -> PingResult {
         let start = ContinuousClock.now
-        guard let bin = Self.locateBinary() else {
+        guard let bin = resolveBinary() else {
             throw ProviderClientError.httpError(statusCode: 404, message: "Claude Code CLI (`claude`) not found.")
         }
         let probe = await CLISubscriptionHelpers.runQuickProbe(executable: bin, arguments: ["--version"])
@@ -487,9 +925,12 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
 
     public nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
         let resolvedModel = model
+        let timeoutSeconds = turnTimeoutSeconds
+        let binPath = resolveBinary()
         return AsyncThrowingStream { continuation in
+            let guardController = CLISubprocessGuard()
             let task = Task {
-                guard let bin = Self.locateBinary() else {
+                guard let bin = binPath else {
                     continuation.finish(throwing: ProviderClientError.httpError(
                         statusCode: 404,
                         message: "Claude Code CLI (`claude`) not found in PATH or ~/.local/bin/claude."
@@ -545,20 +986,49 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 proc.standardOutput = stdoutPipe
                 proc.standardError = stderrPipe
 
+                let exitBox = ProcessExitBox()
+                let stdoutBridge = StdoutLineBridge()
+                guardController.attachStdoutBridge(stdoutBridge)
+                stdoutBridge.attach(to: stdoutPipe)
+                proc.terminationHandler = { p in
+                    guardController.markExited()
+                    exitBox.complete(status: p.terminationStatus)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                        stdoutBridge.drainAndClose(from: stdoutPipe)
+                    }
+                }
+
                 do {
-                    try proc.run()
+                    let started = try guardController.attachAndStart(proc, stderrPipe: stderrPipe)
+                    guard started else {
+                        stdoutBridge.close()
+                        continuation.finish(throwing: CancellationError())
+                        return
+                    }
                 } catch {
+                    stdoutBridge.close()
                     continuation.finish(throwing: error)
                     return
                 }
+
+                let watchdog = Task.detached(priority: .utility) {
+                    let delayNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    if !Task.isCancelled {
+                        guardController.terminate(markTimedOut: true)
+                    }
+                }
                 defer {
-                    if proc.isRunning { proc.terminate() }
+                    watchdog.cancel()
+                    stdoutBridge.close()
+                    guardController.terminate(markTimedOut: false)
                 }
 
                 var wireLine = jsonInputData
                 wireLine.append(Data("\n".utf8))
                 let writeData = wireLine
                 let writeHandle = stdinPipe.fileHandleForWriting
+                _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
                 Task.detached {
                     try? writeHandle.write(contentsOf: writeData)
                     try? writeHandle.close()
@@ -571,9 +1041,10 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 var receivedDelta = false
                 var fallbackFullText = ""
                 var errorMessage: String?
+                var postResultGrace: Task<Void, Never>?
 
                 do {
-                    for try await line in stdoutPipe.fileHandleForReading.bytes.lines {
+                    for try await line in stdoutBridge.stream {
                         if Task.isCancelled { break }
                         let parsed = CLISubscriptionHelpers.parseClaudeJSONLine(line)
                         if let err = parsed.errorMessage {
@@ -599,15 +1070,37 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                                 }
                             }
                         }
+                        if parsed.isTerminalResult {
+                            postResultGrace = Task.detached(priority: .utility) {
+                                try? await Task.sleep(for: .milliseconds(250))
+                                if !Task.isCancelled {
+                                    guardController.terminate(markTimedOut: false)
+                                }
+                            }
+                            break
+                        }
                     }
                 } catch {
-                    if !Task.isCancelled {
+                    if !Task.isCancelled && !guardController.didTimeOut {
+                        guardController.terminate(markTimedOut: false)
+                        _ = await exitBox.wait()
                         continuation.finish(throwing: error)
                         return
                     }
                 }
 
-                proc.waitUntilExit()
+                let terminationStatus = await exitBox.wait()
+                postResultGrace?.cancel()
+                watchdog.cancel()
+                let errBody = guardController.drainRemainingStderr(stderrPipe)
+
+                if guardController.didTimeOut {
+                    continuation.finish(throwing: ProviderClientError.httpError(
+                        statusCode: 504,
+                        message: "Claude CLI timed out after \(Int(timeoutSeconds.rounded()))s."
+                    ))
+                    return
+                }
                 if Task.isCancelled {
                     continuation.finish(throwing: CancellationError())
                     return
@@ -616,10 +1109,9 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     continuation.finish(throwing: ProviderClientError.httpError(statusCode: 500, message: errorMessage))
                     return
                 }
-                if proc.terminationStatus != 0 && streamedText.isEmpty && fallbackFullText.isEmpty {
-                    let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    let errBody = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Claude CLI exited with \(proc.terminationStatus)."
-                    continuation.finish(throwing: ProviderClientError.httpError(statusCode: Int(proc.terminationStatus), message: errBody))
+                if terminationStatus != 0 && streamedText.isEmpty && fallbackFullText.isEmpty {
+                    let msg = errBody.isEmpty ? "Claude CLI exited with \(terminationStatus)." : errBody
+                    continuation.finish(throwing: ProviderClientError.httpError(statusCode: Int(terminationStatus), message: msg))
                     return
                 }
 
@@ -639,6 +1131,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 continuation.finish()
             }
             continuation.onTermination = { _ in
+                guardController.terminate(markTimedOut: false)
                 task.cancel()
             }
         }

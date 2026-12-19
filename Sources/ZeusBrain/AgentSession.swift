@@ -1215,6 +1215,7 @@ public actor AgentSession {
             var strokesInTurn = 0
             var movesInCurrentStroke = 0
             var isMouseHeldInTurn = false
+            var previewedMutatingInTurn = false
             turnLoop: while true {
                 let action: DesktopAction
                 if actionIndex + 1 < queuedActions.count {
@@ -1360,37 +1361,56 @@ public actor AgentSession {
                     history.append("Step \(step): Screen layout mutated mid-batch (\(changedTiles)/16 tiles changed) — stopped remaining queued action(s) to re-observe safely.")
                     break turnLoop
                 }
+                if reviewMode == .dryRun && previewedMutatingInTurn {
+                    switch action {
+                    case .wait, .inspect:
+                        continue
+                    default:
+                        break
+                    }
+                }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
                 eventContinuation.yield(.planned(step: step, action: action, thought: turnThought))
 
                 if case let .done(summary) = action {
                     completedExplicitly = true
+                    let effectiveSummary: String
+                    if reviewMode == .dryRun && !dryRunPreviewedSummaries.isEmpty {
+                        let lower = summary.lowercased()
+                        if lower.contains("dry run") || lower.contains("dry-run") || lower.contains("preview") {
+                            effectiveSummary = summary
+                        } else {
+                            effectiveSummary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
+                        }
+                    } else {
+                        effectiveSummary = summary
+                    }
                     let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID,
                         step: step,
-                        action: action.summary,
+                        action: effectiveSummary,
                         risk: .low,
                         verdict: "done",
                         durationMs: duration
                     )
                     transcript.append(TranscriptStep(
                         step: step,
-                        actionSummary: action.summary,
+                        actionSummary: effectiveSummary,
                         risk: RiskLevel.low.rawValue,
                         verdict: "done",
                         frameChanged: frameChangedSincePreviousCapture,
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.completed(summary: summary))
+                    eventContinuation.yield(.completed(summary: effectiveSummary))
                     if var stream = commandStream, !streamMeta.completed {
                         await drainStreamMeta(&stream, meta: &streamMeta)
                         commandStream = nil
                     }
                     recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
-                    return .success(summary)
+                    return .success(effectiveSummary)
                 }
 
                 if case let .askUser(question) = action {
@@ -1545,6 +1565,7 @@ public actor AgentSession {
                         refusedOrBlockedActionsInStep += 1
                     } else if reviewMode == .dryRun {
                         executedEffectiveActionInStep = true
+                        previewedMutatingInTurn = true
                     }
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(

@@ -116,7 +116,7 @@ public enum PlannerPrompt {
     }
 
     public static func dryRunFinishHint(previewedActionSummary: String, previewCount: Int) -> String {
-        "DRY RUN PREVIEW MODE: You just previewed \"\(previewedActionSummary)\" on screen (\(previewCount) preview(s) recorded). Because Dry Run is enabled, actions are simulated only and the desktop intentionally did NOT change. Do NOT repeat the same action—either preview the next distinct step if needed, or call done(summary: ...) now."
+        "DRY RUN PREVIEW MODE: You just previewed \"\(previewedActionSummary)\" on screen (\(previewCount) preview(s) recorded). Because Dry Run is enabled, actions are simulated only and the desktop intentionally did NOT change. Do NOT repeat the same action and do NOT claim any action executed or downstream steps completed—either preview the next distinct step if needed, or call done(summary: \"Dry-run previewed ...\") now."
     }
 
     public static func zoomBlockedHint(reason: String) -> String {
@@ -188,7 +188,7 @@ public enum PlannerPrompt {
         }
         lines.append("privacy_shield_excluded_apps: \(excludedBlackoutApps)")
         if reviewMode == .dryRun {
-            lines.append("review_mode: dry-run (PREVIEW ONLY — actions are simulated as visual overlays and will NOT execute or change the screen; preview planned actions once and call done(summary: ...) without repeating unchanged steps)")
+            lines.append("review_mode: dry-run (PREVIEW ONLY — actions are simulated as visual overlays and will NOT execute or change the screen; preview only the concrete next action(s) on the current screen, do NOT batch wait/inspect/done after a simulated mutating action in the same turn, and never claim an app was opened or downstream steps completed)")
         }
         lines.append("coordinate_system: Use 0..1000 normalized grid (0,0 = top-left, 1000,1000 = bottom-right), element_id, or query.")
 
