@@ -1304,6 +1304,7 @@ public final class MCPServer: @unchecked Sendable {
                 transcript: transcript,
                 outputURL: outputURL,
                 audioURL: audioURL,
+                sessionsDirectory: historyStore.directory,
                 secondsPerStep: seconds
             ))
             return textResult(encodePrettyJSON([
@@ -1311,6 +1312,7 @@ public final class MCPServer: @unchecked Sendable {
                 "output": result.outputURL.path,
                 "durationSeconds": result.durationSeconds,
                 "frames": result.videoFrameCount,
+                "liveFrames": result.liveFrameCount,
                 "width": result.width,
                 "height": result.height,
                 "hasAudio": result.hasAudioTrack,

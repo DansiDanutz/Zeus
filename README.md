@@ -31,8 +31,8 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **Offline Local Vision (Ollama) & ROI Grounding** | No | Yes | Yes | Yes | Yes | **Yes (`qwen3-vl` ROI Grounder + Cold-Start Guard & Warmup)** |
 | **Conditional Visual Action Verification (`os_then_vlm`)** | N/A | No | No | No | DeskDive | **Yes (0 ms OS + Luma Tier-1, Local Vision Tier-2)** |
 | **OpenAI Stateful `/v1/responses` Adapter** | Native | No | No | No | Yes | **Yes (`OpenAIResponsesClient` + Epoch/Steer Reset)** |
-| **Remote Desktop (pair phone / browser → Mac)** | RemoteScreen v2 (pairing, H.264/265, remote input) | No | No | No | No | **Yes (loopback by default, opt-in `--lan` with forced pairing, H.264/H.265/JPEG WebSocket player, code TTL + lockout, SafetyGate-gated input, scale ≥64 px)** |
-| **Session Movie Export** | Movie writer with audio + instructions | No | No | No | No | **Yes (replay-card `.mov`, optional AAC narration, embedded instructions metadata)** |
+| **Remote Desktop (pair phone / browser → Mac)** | RemoteScreen v2 (pairing, H.264/265, remote input) | No | No | No | No | **Yes (loopback by default, opt-in `--lan` with forced pairing, H.264/H.265/JPEG WebSocket player, code TTL + lockout, SafetyGate-gated input, scale ≥64 px, Tailscale HTTPS hints)** |
+| **Session Movie Export** | Movie writer with audio + instructions | No | No | No | No | **Yes (real captured step screenshots when recorded, replay-card fallback, optional AAC narration, embedded instructions metadata)** |
 | **Voice Decision Model (“is this for me? done? risky?”)** | Audio-token decision model | No | Partial | No | No | **Yes (deterministic rules + optional Ollama first-token logprobs)** |
 | **Queryable History** | SQLite history DB | Session logs | Session logs | Task history | Task history | **Yes (JSONL + optional SQLite backend, reindex, transcript replay Console)** |
 | **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **22-Tool MCP + Developer ID `.app`** |

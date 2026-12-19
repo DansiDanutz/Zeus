@@ -1556,6 +1556,7 @@ struct ZeusCLI {
                         "remoteScale": info.remoteScale,
                         "fps": info.fps,
                         "allowLAN": info.allowLAN,
+                        "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: info.port),
                     ]
                     print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
                     fflush(stdout)
@@ -1564,6 +1565,10 @@ struct ZeusCLI {
                     print("  Open:   \(info.playerURLString)")
                     print("  Code:   \(info.pairingCode)")
                     print("  Stream: \(info.streamURLString) (\(info.codec.displayName), \(info.remoteScale) px @ \(info.fps) fps)")
+                    if info.allowLAN {
+                        print("  LAN:    http://<this-mac-lan-ip>:\(info.port)/ (plain HTTP — use Tailscale/VPN on untrusted Wi-Fi)")
+                    }
+                    print("  \(RemoteDesktopHints.tailscaleHTTPSNote(port: info.port))")
                     print("Press Ctrl+C to stop.")
                     fflush(stdout)
                 }
@@ -1586,12 +1591,14 @@ struct ZeusCLI {
                 "allowRemoteInput": remote.allowRemoteInput,
                 "allowLAN": remote.allowLAN,
                 "playerURL": "http://127.0.0.1:\(remote.port)/",
+                "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: remote.port),
             ]
             if jsonOutput {
                 print(String(data: (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? "{}")
             } else {
                 let scope = remote.allowLAN ? "LAN (all interfaces, pairing required)" : "loopback 127.0.0.1 only"
                 print("Remote Desktop: \(remote.enabled ? "enabled" : "disabled") · \(remote.codec.displayName) · \(remote.remoteScale) px @ \(remote.fps) fps · port \(remote.port) · \(scope)")
+                print("  \(RemoteDesktopHints.tailscaleHTTPSNote(port: remote.port))")
                 print("Run `zeus remote serve` or enable it in Settings → Remote & Export to receive a pairing code.")
             }
         }
@@ -1630,7 +1637,8 @@ struct ZeusCLI {
             var request = MovieExportRequest(
                 transcript: transcript,
                 outputURL: URL(fileURLWithPath: outputPath),
-                audioURL: audioURL
+                audioURL: audioURL,
+                sessionsDirectory: store.directory
             )
             if let seconds = flagValue("--seconds-per-step", in: args).flatMap(Double.init) {
                 request.secondsPerStep = max(0.4, seconds)
@@ -1642,6 +1650,7 @@ struct ZeusCLI {
                     "output": result.outputURL.path,
                     "durationSeconds": result.durationSeconds,
                     "frames": result.videoFrameCount,
+                    "liveFrames": result.liveFrameCount,
                     "width": result.width,
                     "height": result.height,
                     "hasAudio": result.hasAudioTrack,

@@ -12,6 +12,9 @@ public struct MovieExportRequest: Sendable {
     public var audioURL: URL?
     /// Optional real screenshots (one per step). When nil, clean replay cards are rendered.
     public var frames: [CGImage]?
+    /// Directory holding the session JSON and `<sessionID>-frames` screenshots;
+    /// when set, recorded step screenshots are used automatically.
+    public var sessionsDirectory: URL?
     public var secondsPerStep: Double
     public var titleDurationSeconds: Double
     public var fps: Int
@@ -23,6 +26,7 @@ public struct MovieExportRequest: Sendable {
         outputURL: URL,
         audioURL: URL? = nil,
         frames: [CGImage]? = nil,
+        sessionsDirectory: URL? = nil,
         secondsPerStep: Double = 2.4,
         titleDurationSeconds: Double = 2.6,
         fps: Int = 24,
@@ -33,6 +37,7 @@ public struct MovieExportRequest: Sendable {
         self.outputURL = outputURL
         self.audioURL = audioURL
         self.frames = frames
+        self.sessionsDirectory = sessionsDirectory
         self.secondsPerStep = max(0.4, secondsPerStep)
         self.titleDurationSeconds = max(0.4, titleDurationSeconds)
         self.fps = min(max(fps, 1), 60)
@@ -45,6 +50,8 @@ public struct MovieExportResult: Sendable, Equatable {
     public let outputURL: URL
     public let durationSeconds: Double
     public let videoFrameCount: Int
+    /// Number of steps that used a real recorded session screenshot.
+    public let liveFrameCount: Int
     public let width: Int
     public let height: Int
     public let hasAudioTrack: Bool
@@ -114,10 +121,18 @@ public enum SessionMovieExporter {
         if let titleImage {
             timeline.append(TimelineFrame(image: titleImage, duration: request.titleDurationSeconds))
         }
-        for (index, _) in transcript.steps.enumerated() {
+        var liveFrameCount = 0
+        for (index, step) in transcript.steps.enumerated() {
             let image: CGImage?
             if let provided = request.frames, index < provided.count {
                 image = provided[index]
+            } else if let captured = loadSessionFrame(
+                for: step,
+                sessionID: transcript.sessionID,
+                sessionsDirectory: request.sessionsDirectory
+            ) {
+                image = captured
+                liveFrameCount += 1
             } else {
                 image = renderFrame(
                     transcript: transcript,
@@ -276,6 +291,7 @@ public enum SessionMovieExporter {
             outputURL: request.outputURL,
             durationSeconds: cursorSeconds,
             videoFrameCount: appendCount,
+            liveFrameCount: liveFrameCount,
             width: width,
             height: height,
             hasAudioTrack: hasAudio,
@@ -459,8 +475,47 @@ public enum SessionMovieExporter {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: bitmapInfo
         ) else { return nil }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let targetSize = CGSize(width: width, height: height)
+        let imageAspect = CGFloat(image.width) / CGFloat(max(1, image.height))
+        let targetAspect = targetSize.width / targetSize.height
+        var drawRect = CGRect(origin: .zero, size: targetSize)
+        if imageAspect > targetAspect {
+            let fittedHeight = targetSize.width / imageAspect
+            drawRect = CGRect(x: 0, y: (targetSize.height - fittedHeight) * 0.5, width: targetSize.width, height: fittedHeight)
+        } else if imageAspect < targetAspect {
+            let fittedWidth = targetSize.height * imageAspect
+            drawRect = CGRect(x: (targetSize.width - fittedWidth) * 0.5, y: 0, width: fittedWidth, height: targetSize.height)
+        }
+        ctx.draw(image, in: drawRect)
         return buffer
+    }
+
+    private static func loadSessionFrame(
+        for step: TranscriptStep,
+        sessionID: String,
+        sessionsDirectory: URL?
+    ) -> CGImage? {
+        guard let directory = sessionsDirectory,
+              let rawName = step.frameFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawName.isEmpty,
+              !rawName.contains("/"),
+              !rawName.contains("\\"),
+              rawName != ".", rawName != ".." else { return nil }
+        let framesDirectory = SessionTranscript.framesDirectory(for: sessionID, in: directory).standardizedFileURL
+        let candidate = framesDirectory.appendingPathComponent(rawName, isDirectory: false).standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == framesDirectory.path else { return nil }
+        let fm = FileManager.default
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: candidate.path), !dest.isEmpty { return nil }
+        guard let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let size = attrs[.size] as? NSNumber,
+              size.intValue > 0, size.intValue <= 8_000_000,
+              let source = CGImageSourceCreateWithURL(candidate as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(
+            source,
+            0,
+            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        )
     }
 
     private static func attributed(_ text: String, font: String, size: CGFloat, color: CGColor) -> CFAttributedString {

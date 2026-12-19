@@ -375,6 +375,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 "paired": status.pairedClients,
                 "codec": configuration.codec.rawValue,
                 "remoteScale": configuration.remoteScale,
+                "allowLAN": configuration.allowLAN,
+                "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: status.port),
             ]
             let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
             sendHTTP(status: "200 OK", contentType: "application/json", body: body, to: client)

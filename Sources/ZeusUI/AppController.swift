@@ -651,9 +651,14 @@ public final class AppController: ObservableObject {
             try? FileManager.default.createDirectory(at: moviesDirectory, withIntermediateDirectories: true)
             let outputURL = moviesDirectory.appendingPathComponent("zeus-\(latest.id).mov")
             let result = try await SessionMovieExporter.export(
-                MovieExportRequest(transcript: transcript, outputURL: outputURL)
+                MovieExportRequest(
+                    transcript: transcript,
+                    outputURL: outputURL,
+                    sessionsDirectory: history.directory
+                )
             )
-            movieExportMessage = "Exported \(result.videoFrameCount) frames (\(String(format: "%.1f", result.durationSeconds))s) → \(result.outputURL.path)"
+            let liveNote = result.liveFrameCount > 0 ? ", \(result.liveFrameCount) live captures" : ""
+            movieExportMessage = "Exported \(result.videoFrameCount) frames (\(String(format: "%.1f", result.durationSeconds))s\(liveNote)) → \(result.outputURL.path)"
             appendLog("Movie exported: \(result.outputURL.path)")
         } catch {
             movieExportMessage = "Movie export failed: \(error.localizedDescription)"

@@ -12,6 +12,9 @@ public struct TranscriptStep: Codable, Sendable, Equatable {
     public let frameChanged: Bool
     public let latencyMs: Int
     public let steeringDirectives: [String]
+    /// Relative filename (inside `<sessionID>-frames/`) of the real screenshot
+    /// captured for this step, when one was recorded.
+    public var frameFile: String?
 
     public init(
         step: Int,
@@ -23,7 +26,8 @@ public struct TranscriptStep: Codable, Sendable, Equatable {
         logicalY: Double? = nil,
         frameChanged: Bool = false,
         latencyMs: Int = 0,
-        steeringDirectives: [String] = []
+        steeringDirectives: [String] = [],
+        frameFile: String? = nil
     ) {
         self.step = step
         self.timestamp = timestamp
@@ -35,6 +39,7 @@ public struct TranscriptStep: Codable, Sendable, Equatable {
         self.frameChanged = frameChanged
         self.latencyMs = max(0, latencyMs)
         self.steeringDirectives = steeringDirectives.map { SessionTranscript.sanitize($0) }
+        self.frameFile = frameFile
     }
 }
 
@@ -226,12 +231,58 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         let fm = FileManager.default
         for oldURL in sorted.dropFirst(limit) {
             try fm.removeItem(at: oldURL)
+            let base = oldURL.deletingPathExtension().lastPathComponent
+            let framesDir = directory.appendingPathComponent("\(base)-frames", isDirectory: true)
+            try? fm.removeItem(at: framesDir)
         }
     }
 
     public static func fileURL(for sessionID: String, in directory: URL = SessionTranscript.defaultDirectory) -> URL {
         let safeID = sanitizedIdentifier(sessionID)
         return directory.appendingPathComponent("\(safeID).json", isDirectory: false)
+    }
+
+    public static func framesDirectory(
+        for sessionID: String,
+        in directory: URL = SessionTranscript.defaultDirectory
+    ) -> URL {
+        directory.appendingPathComponent("\(sanitizedIdentifier(sessionID))-frames", isDirectory: true)
+    }
+
+    /// Persists one JPEG screenshot per recorded step (owner-only permissions)
+    /// and records its filename on the step so movie export can replay real
+    /// captures instead of synthetic cards.
+    @discardableResult
+    public mutating func attachFrames(
+        _ framesByStep: [Int: Data],
+        in directory: URL = SessionTranscript.defaultDirectory
+    ) throws -> Int {
+        let fm = FileManager.default
+        let dir = Self.framesDirectory(for: sessionID, in: directory)
+        if !fm.fileExists(atPath: dir.path) {
+            try fm.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        var attached = 0
+        for index in steps.indices {
+            let number = steps[index].step
+            guard let data = framesByStep[number], !data.isEmpty, data.count <= 4_000_000 else { continue }
+            let name = "step-\(number).jpg"
+            let url = dir.appendingPathComponent(name, isDirectory: false)
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               (attrs[.type] as? FileAttributeType) != .typeRegular {
+                try? fm.removeItem(at: url)
+            }
+            try data.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            steps[index].frameFile = name
+            attached += 1
+        }
+        return attached
     }
 
     public static func sanitizedIdentifier(_ raw: String) -> String {

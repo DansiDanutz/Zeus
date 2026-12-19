@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import ZeusBrain
 import ZeusCore
 @testable import ZeusDesktop
@@ -42,6 +45,32 @@ private final class AuditStringBox: @unchecked Sendable {
     var values: [String] {
         lock.withLock { storage }
     }
+}
+
+private func auditSolidJPEG(
+    width: Int = 160,
+    height: Int = 90,
+    red: CGFloat = 0.1,
+    green: CGFloat = 0.8,
+    blue: CGFloat = 0.2
+) -> Data {
+    let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    ctx.setFillColor(CGColor(red: red, green: green, blue: blue, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let image = ctx.makeImage()!
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    CGImageDestinationFinalize(destination)
+    return data as Data
 }
 
 private func auditJSON(_ message: URLSessionWebSocketTask.Message) -> [String: Any]? {
@@ -360,6 +389,18 @@ struct RemoteDesktopAuditHardeningTests {
         #expect(acks == 2)
         #expect(order.values == ["click", "type"])
     }
+
+    @Test("Remote Desktop hints expose Tailscale HTTPS guidance")
+    func remoteHints() {
+        #expect(RemoteDesktopHints.tailscaleServeCommand(port: 8790) == "tailscale serve --bg http://127.0.0.1:8790")
+        let lanHints = RemoteDesktopHints.hintLines(port: 8790, allowsLAN: true)
+        #expect(lanHints.contains { $0.contains("plain HTTP") })
+        #expect(lanHints.contains { $0.contains("tailscale serve --bg http://127.0.0.1:8790") })
+        #expect(lanHints.contains { $0.contains("http://127.0.0.1:8790/") })
+        let loopbackHints = RemoteDesktopHints.hintLines(port: 8790, allowsLAN: false)
+        #expect(!loopbackHints.contains { $0.contains("plain HTTP") })
+        #expect(loopbackHints.contains { $0.contains("--lan") })
+    }
 }
 
 // MARK: - Remote Input Safety Gate + Audit
@@ -658,6 +699,101 @@ struct MCPAndMovieHardeningTests {
         }
         #expect(FileManager.default.fileExists(atPath: target.path))
         #expect((try? String(contentsOf: target, encoding: .utf8)) == "keep")
+    }
+
+    @Test("Recorded step screenshots persist with owner-only permissions and replay in movie export")
+    func sessionFramesReplayInMovie() async throws {
+        let root = try auditTempDirectory("session-frame-movie")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var transcript = SessionTranscript(
+            sessionID: "frame-session",
+            goal: "Frame replay",
+            provider: .demo,
+            model: "demo",
+            interactionMode: .act,
+            reviewMode: .never,
+            outcome: "completed",
+            steps: [
+                TranscriptStep(step: 1, actionSummary: "click 500 300", risk: "low", verdict: "executed"),
+                TranscriptStep(step: 2, actionSummary: "done", risk: "low", verdict: "executed"),
+            ]
+        )
+        let attached = try transcript.attachFrames([1: auditSolidJPEG()], in: root)
+        #expect(attached == 1)
+        #expect(transcript.steps[0].frameFile == "step-1.jpg")
+        #expect(transcript.steps[1].frameFile == nil)
+        try transcript.save(to: root)
+
+        let loaded = try SessionTranscript.load(sessionID: "frame-session", from: root)
+        #expect(loaded.steps[0].frameFile == "step-1.jpg")
+        let framesDir = SessionTranscript.framesDirectory(for: "frame-session", in: root)
+        let frameURL = framesDir.appendingPathComponent("step-1.jpg")
+        let fileMode = ((try FileManager.default.attributesOfItem(atPath: frameURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        let dirMode = ((try FileManager.default.attributesOfItem(atPath: framesDir.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        #expect(fileMode == 0o600)
+        #expect(dirMode == 0o700)
+
+        let output = root.appendingPathComponent("frames.mov")
+        let result = try await SessionMovieExporter.export(MovieExportRequest(
+            transcript: loaded,
+            outputURL: output,
+            sessionsDirectory: root,
+            secondsPerStep: 0.4,
+            titleDurationSeconds: 0.4,
+            fps: 10,
+            width: 160,
+            height: 90
+        ))
+        #expect(result.liveFrameCount == 1)
+        #expect(FileManager.default.fileExists(atPath: output.path))
+    }
+
+    @Test("Session frame paths reject traversal and prune with their transcript")
+    func sessionFramesTraversalAndPrune() async throws {
+        let root = try auditTempDirectory("session-frame-prune")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let framesDir = SessionTranscript.framesDirectory(for: "prune-session", in: root)
+        try FileManager.default.createDirectory(at: framesDir, withIntermediateDirectories: true)
+        try auditSolidJPEG().write(to: root.appendingPathComponent("escape.jpg"))
+        try auditSolidJPEG().write(to: framesDir.appendingPathComponent("step-1.jpg"))
+
+        let transcript = SessionTranscript(
+            sessionID: "prune-session",
+            goal: "Traversal",
+            provider: .demo,
+            model: "demo",
+            interactionMode: .act,
+            reviewMode: .never,
+            steps: [TranscriptStep(step: 1, actionSummary: "click", risk: "low", verdict: "executed", frameFile: "../escape.jpg")]
+        )
+        try transcript.save(to: root)
+        let output = root.appendingPathComponent("traversal.mov")
+        let result = try await SessionMovieExporter.export(MovieExportRequest(
+            transcript: transcript,
+            outputURL: output,
+            sessionsDirectory: root,
+            secondsPerStep: 0.4,
+            titleDurationSeconds: 0.4,
+            fps: 10,
+            width: 160,
+            height: 90
+        ))
+        #expect(result.liveFrameCount == 0)
+        #expect(FileManager.default.fileExists(atPath: framesDir.appendingPathComponent("step-1.jpg").path))
+
+        let transcriptURL = SessionTranscript.fileURL(for: transcript.sessionID, in: root)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: transcriptURL.path)
+        let newer = SessionTranscript(
+            sessionID: "prune-newer",
+            goal: "Newer",
+            provider: .demo,
+            model: "demo",
+            interactionMode: .act,
+            reviewMode: .never
+        )
+        try newer.save(to: root, maxRetainedFiles: 1)
+        #expect(!FileManager.default.fileExists(atPath: transcriptURL.path))
+        #expect(!FileManager.default.fileExists(atPath: framesDir.path))
     }
 }
 

@@ -1,5 +1,29 @@
 import Foundation
 
+/// Guidance for reaching ZEUS Remote Desktop beyond loopback: plain HTTP is
+/// fine on trusted LANs, while Tailscale Serve adds HTTPS for phones/remote use.
+public enum RemoteDesktopHints {
+    public static func tailscaleServeCommand(port: UInt16) -> String {
+        "tailscale serve --bg http://127.0.0.1:\(port)"
+    }
+
+    public static func tailscaleHTTPSNote(port: UInt16) -> String {
+        "Phone / remote with HTTPS: install Tailscale, run `\(tailscaleServeCommand(port: port))`, then open the Tailscale HTTPS URL it prints."
+    }
+
+    public static func hintLines(port: UInt16, allowsLAN: Bool) -> [String] {
+        var lines: [String] = []
+        lines.append("Local player: http://127.0.0.1:\(port)/")
+        if allowsLAN {
+            lines.append("LAN player: http://<this-mac-lan-ip>:\(port)/ (plain HTTP — use Tailscale/VPN on untrusted Wi-Fi)")
+        } else {
+            lines.append("LAN access is off; enable --lan or Settings → Remote & Export to listen on all interfaces (pairing stays required).")
+        }
+        lines.append(tailscaleHTTPSNote(port: port))
+        return lines
+    }
+}
+
 /// Wire codecs supported by ZEUS Remote Desktop (Skydive RemoteScreen parity).
 public enum RemoteVideoCodec: String, Codable, Sendable, CaseIterable {
     case jpeg

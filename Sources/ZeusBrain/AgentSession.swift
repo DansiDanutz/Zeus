@@ -113,6 +113,7 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var history: [String] = []
+    private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
     /// response produced under an older epoch must be observed again, not run.
     private var interruptionEpoch: UInt64 = 0
@@ -320,6 +321,7 @@ public actor AgentSession {
         lastTranscript = nil
         sessionTokenUsage = .zero
         frameEpochCounter = 0
+        stepFrameData = [:]
 
         var transcript = SessionTranscript(
             sessionID: sessionID,
@@ -337,6 +339,10 @@ public actor AgentSession {
         await inputDriver.releaseAllHeld()
         transcript.finalize(with: result)
         lastTranscript = transcript
+        if !stepFrameData.isEmpty {
+            _ = try? transcript.attachFrames(stepFrameData, in: sessionsDirectory)
+            stepFrameData.removeAll()
+        }
         _ = try? transcript.save(to: sessionsDirectory)
         if config.historyBackend == .sqlite {
             try? SQLiteHistoryStore().upsert(transcript)
@@ -593,6 +599,9 @@ public actor AgentSession {
                     return .failure(error)
                 }
                 captureMs = captureStart.elapsedMilliseconds
+            }
+            if !frame.imageData.isEmpty {
+                stepFrameData[step] = frame.imageData
             }
             let frameEpoch: UInt64
             if frame.epoch > 0 {

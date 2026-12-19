@@ -1778,6 +1778,9 @@ public struct SettingsView: View {
                     .onChange(of: controller.config.remoteDesktop.requirePairing) { _, _ in controller.saveConfig() }
                 Toggle("Allow LAN access (all interfaces; pairing always required)", isOn: $controller.config.remoteDesktop.allowLAN)
                     .onChange(of: controller.config.remoteDesktop.allowLAN) { _, _ in controller.saveConfig() }
+                Text("LAN/phone access is plain HTTP. For HTTPS, run `\(RemoteDesktopHints.tailscaleServeCommand(port: controller.config.remoteDesktop.port))` with Tailscale and open the Tailscale HTTPS URL.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ZeusTheme.textSecondary)
                 Toggle("Allow remote pointer & keyboard input", isOn: $controller.config.remoteDesktop.allowRemoteInput)
                     .onChange(of: controller.config.remoteDesktop.allowRemoteInput) { _, _ in controller.saveConfig() }
 

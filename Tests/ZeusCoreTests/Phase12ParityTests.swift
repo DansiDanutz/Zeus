@@ -280,6 +280,7 @@ struct RemoteDesktopServerTests {
         let (statusData, _) = try await URLSession.shared.data(from: statusURL)
         let statusJSON = try #require(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
         #expect(statusJSON["running"] as? Bool == true)
+        #expect(statusJSON["tailscaleHint"] as? String == RemoteDesktopHints.tailscaleServeCommand(port: endpoint.port))
 
         let session = URLSession(configuration: .ephemeral)
         let ws = session.webSocketTask(with: URL(string: endpoint.streamURLString)!)
