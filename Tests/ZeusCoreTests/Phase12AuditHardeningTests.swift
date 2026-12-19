@@ -256,7 +256,8 @@ struct RemoteDesktopAuditHardeningTests {
         try await ws2.send(.string("{\"type\":\"auth\",\"code\":\"\(rotated)\"}"))
         let locked = auditJSON(try await auditReceive(ws2))
         #expect(locked?["type"] as? String == "auth_failed")
-        #expect(((locked?["error"] as? String) ?? "").contains("Too many attempts"))
+        let lockedError = (locked?["error"] as? String) ?? ""
+        #expect(lockedError.contains("Too many attempts"))
 
         clock.advance(by: 6)
         try await ws2.send(.string("{\"type\":\"auth\",\"code\":\"\(rotated)\"}"))

@@ -196,7 +196,8 @@ struct BlossomMetalTests {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let blossomLibrary = try BlossomMetalLibrary.makeLibrary(device: device, named: "BlossomSurface")
         let cachedLibrary = try BlossomMetalLibrary.makeLibrary(device: device, named: "BlossomSurface")
-        #expect((cachedLibrary as AnyObject) === (blossomLibrary as AnyObject))
+        let cacheReturnedSameLibrary = (cachedLibrary as AnyObject) === (blossomLibrary as AnyObject)
+        #expect(cacheReturnedSameLibrary)
         #expect(blossomLibrary.makeFunction(name: "blossomVertex") != nil)
         #expect(blossomLibrary.makeFunction(name: "blossomFragment") != nil)
         let dockLibrary = try BlossomMetalLibrary.makeLibrary(device: device, named: "DockMotionBlur")
