@@ -85,6 +85,8 @@ public final class AppController: ObservableObject {
     @Published public var dexterStatusMessage: String?
     @Published public var isTestingDexter: Bool = false
     @Published public var updateStatus: UpdateCheckStatus = .idle
+    @Published public var lastUpdateErrorMessage: String?
+    @Published public var isConfirmationAllowArmed: Bool = false
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -99,6 +101,16 @@ public final class AppController: ObservableObject {
     public var startExternalLiveSpeechHandler: (() async throws -> Void)?
     public var stopExternalLiveSpeechHandler: (() -> Void)?
     public var playCueHandler: ((String) -> Void)?
+    public var frontmostAppPIDProvider: () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+    public var activateAppHandler: (pid_t) -> Bool = { pid in
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
+            return false
+        }
+        return app.activate(options: [])
+    }
+    public var openApplicationForRelaunchHandler: ((URL, @escaping @Sendable (Error?) -> Void) -> Void)?
 
     public let configStore: ConfigStore
     public let keychainStore: KeychainStore
@@ -139,6 +151,10 @@ public final class AppController: ObservableObject {
     private var updateOperationEpoch: UInt64 = 0
     private var isInstallingUpdate: Bool = false
     private var companionOwnershipToken: UInt64 = 0
+    private var confirmationAppearedAt: ContinuousClock.Instant?
+    private var confirmationArmTask: Task<Void, Never>?
+    private var preConfirmationFrontmostPID: pid_t?
+    private var lastExternalFrontmostPID: pid_t?
 
     public init(
         configStore: ConfigStore = ConfigStore(),
@@ -807,7 +823,7 @@ public final class AppController: ObservableObject {
 
         activeTask?.cancel()
         companionClearTask?.cancel()
-        pendingConfirmation = nil
+        clearPendingConfirmationState()
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
@@ -886,7 +902,7 @@ public final class AppController: ObservableObject {
             await MainActor.run {
                 self.isRunning = false
                 self.isPaused = false
-                self.pendingConfirmation = nil
+                self.clearPendingConfirmationState()
                 self.activeSession = nil
                 self.liveActionVerb = ""
                 self.scheduleCompanionClear()
@@ -1416,12 +1432,12 @@ public final class AppController: ObservableObject {
 
         case .approveOnce:
             resetTurnAssembly()
-            approveConfirmation(sessionWide: false)
+            approveConfirmation(sessionWide: false, fromUserClick: false)
             speakUpdate("Allowed.")
 
         case .approveSession:
             resetTurnAssembly()
-            approveConfirmation(sessionWide: true)
+            approveConfirmation(sessionWide: true, fromUserClick: false)
             speakUpdate("Allowed for session.")
 
         case .denyConfirmation:
@@ -1519,19 +1535,91 @@ public final class AppController: ObservableObject {
 
     // MARK: - Controls
 
-    public func approveConfirmation(sessionWide: Bool) {
+    public static func isConfirmationApprovalArmed(
+        appearedAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant = .now,
+        guardMs: Int = 400
+    ) -> Bool {
+        guard let appearedAt else { return false }
+        let elapsed = appearedAt.duration(to: now)
+        let elapsedMs = Double(elapsed.components.seconds) * 1000.0
+            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+        return elapsedMs >= Double(max(0, guardMs))
+    }
+
+    public func recordExternalFrontmostAppIfNeeded() {
+        guard let frontPID = frontmostAppPIDProvider(),
+              frontPID != ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        lastExternalFrontmostPID = frontPID
+    }
+
+    public func presentConfirmation(
+        step: Int,
+        action: DesktopAction,
+        reason: String,
+        armDelayMs: Int = 400
+    ) {
+        if let frontPID = frontmostAppPIDProvider(),
+           frontPID != ProcessInfo.processInfo.processIdentifier {
+            lastExternalFrontmostPID = frontPID
+            preConfirmationFrontmostPID = frontPID
+        } else {
+            preConfirmationFrontmostPID = lastExternalFrontmostPID
+        }
+        confirmationArmTask?.cancel()
+        confirmationAppearedAt = .now
+        isConfirmationAllowArmed = armDelayMs <= 0
+        pendingConfirmation = (step, action, reason)
+        guard armDelayMs > 0 else { return }
+        confirmationArmTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(armDelayMs))
+            guard !Task.isCancelled, let self, self.pendingConfirmation != nil else { return }
+            self.isConfirmationAllowArmed = true
+        }
+    }
+
+    private func clearPendingConfirmationState() {
+        confirmationArmTask?.cancel()
+        confirmationArmTask = nil
+        confirmationAppearedAt = nil
+        isConfirmationAllowArmed = false
         pendingConfirmation = nil
+        preConfirmationFrontmostPID = nil
+    }
+
+    private func restoreFocusAfterConfirmation() -> Bool {
+        onResignHUDFocus?()
+        guard let pid = preConfirmationFrontmostPID else { return false }
+        preConfirmationFrontmostPID = nil
+        return activateAppHandler(pid)
+    }
+
+    public func approveConfirmation(sessionWide: Bool, fromUserClick: Bool = true) {
+        guard pendingConfirmation != nil else { return }
+        if fromUserClick {
+            guard isConfirmationAllowArmed || Self.isConfirmationApprovalArmed(appearedAt: confirmationAppearedAt) else {
+                return
+            }
+        }
+        let restored = restoreFocusAfterConfirmation()
+        clearPendingConfirmationState()
         if config.showCompanionPointer {
             buddy.setThinking(verb: "Continuing…")
         }
         guard let session = activeSession else { return }
         Task {
+            if restored {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
             await session.resolveConfirmation(sessionWide ? .allowSession : .allowOnce)
         }
     }
 
     public func denyConfirmation() {
-        pendingConfirmation = nil
+        _ = restoreFocusAfterConfirmation()
+        clearPendingConfirmationState()
         guard let session = activeSession else { return }
         Task {
             await session.resolveConfirmation(.deny)
@@ -1554,7 +1642,7 @@ public final class AppController: ObservableObject {
     }
 
     public func emergencyStop() {
-        pendingConfirmation = nil
+        clearPendingConfirmationState()
         cancelSpeculativePreplan()
         parkedPrefetchedFrame = nil
         activeTask?.cancel()
@@ -1640,7 +1728,7 @@ public final class AppController: ObservableObject {
             let pt = CGPoint(x: annotation.logicalX, y: annotation.logicalY)
             companionPoint = pt
             buddy.fly(to: pt, verb: annotation.style.rawValue.capitalized)
-            scheduleCompanionClear(hideBuddyOnClear: !isRunning && !isLiveVoiceMode, delayMs: companionClearDelayMs)
+            scheduleCompanionClear(fromExternalAnnotation: true, delayMs: companionClearDelayMs)
         }
         return annotations.count
     }
@@ -1649,13 +1737,13 @@ public final class AppController: ObservableObject {
     public func eraseExternalAnnotation(id: String) -> Int {
         let trimmed = ScreenAnnotation.normalizeID(id)
         let idsToCancel = annotations
-            .filter { $0.id == trimmed || $0.annotationID == trimmed }
+            .filter { $0.id == trimmed || ScreenAnnotation.normalizeOptionalID($0.annotationID) == trimmed }
             .map(\.id)
         for taskID in idsToCancel {
             annotationExpirationTasks[taskID]?.cancel()
             annotationExpirationTasks.removeValue(forKey: taskID)
         }
-        annotations.removeAll { $0.id == trimmed || $0.annotationID == trimmed }
+        annotations.removeAll { $0.id == trimmed || ScreenAnnotation.normalizeOptionalID($0.annotationID) == trimmed }
         refreshLastAnswerCardText()
         if annotations.isEmpty && !isRunning && !isLiveVoiceMode {
             companionClearTask?.cancel()
@@ -1724,6 +1812,7 @@ public final class AppController: ObservableObject {
         guard !isInstallingUpdate, !updateStatus.blocksUpdateCheck else { return }
         updateOperationEpoch &+= 1
         let epoch = updateOperationEpoch
+        lastUpdateErrorMessage = nil
         updateStatus = .checking
         do {
             let result = try await updater.checkForUpdate(currentVersion: zeusVersion)
@@ -1752,6 +1841,7 @@ public final class AppController: ObservableObject {
         isInstallingUpdate = true
         updateOperationEpoch &+= 1
         let epoch = updateOperationEpoch
+        lastUpdateErrorMessage = nil
         updateStatus = .downloading(version: info.version)
         defer { isInstallingUpdate = false }
 
@@ -1774,18 +1864,28 @@ public final class AppController: ObservableObject {
     }
 
     public func relaunchApp(bundlePath: String) {
+        lastUpdateErrorMessage = nil
         let url = URL(fileURLWithPath: bundlePath)
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        config.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, error in
+        let completion: @Sendable (Error?) -> Void = { [weak self] error in
             Task { @MainActor [weak self] in
                 if let error {
-                    self?.updateStatus = .failed("Could not relaunch Zeus: \(error.localizedDescription)")
+                    let message = "Could not relaunch Zeus: \(error.localizedDescription)"
+                    self?.lastUpdateErrorMessage = message
+                    self?.appendLog(message)
                 } else {
                     NSApplication.shared.terminate(nil)
                 }
             }
+        }
+        if let customHandler = openApplicationForRelaunchHandler {
+            customHandler(url, completion)
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+            completion(error)
         }
     }
 
@@ -2085,7 +2185,7 @@ public final class AppController: ObservableObject {
             onSpatialTargetUpdated?(nil)
             liveActionVerb = "Approve \(action.toolName)?"
             statusLabel = "Approval Needed"
-            pendingConfirmation = (step, action, reason)
+            presentConfirmation(step: step, action: action, reason: reason)
             playCueKind("confirm")
             if let lx, let ly {
                 let targetPoint = CGPoint(x: lx, y: ly)
@@ -2342,7 +2442,7 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func scheduleCompanionClear(hideBuddyOnClear: Bool = false, delayMs: Int = 2200) {
+    private func scheduleCompanionClear(fromExternalAnnotation: Bool = false, delayMs: Int = 2200) {
         companionClearTask?.cancel()
         companionOwnershipToken &+= 1
         let token = companionOwnershipToken
@@ -2352,7 +2452,7 @@ public final class AppController: ObservableObject {
             try? await Task.sleep(for: .milliseconds(sleepMs))
             guard !Task.isCancelled, let self, self.companionOwnershipToken == token else { return }
             self.companionPoint = nil
-            if hideBuddyOnClear && !self.isRunning && !self.isLiveVoiceMode {
+            if fromExternalAnnotation && !self.isRunning && !self.isLiveVoiceMode {
                 self.buddy.hide()
             }
         }
@@ -2367,13 +2467,15 @@ public final class AppController: ObservableObject {
     private func addAnnotation(_ annotation: ScreenAnnotation) {
         annotationExpirationTasks[annotation.id]?.cancel()
         annotations.removeAll { $0.id == annotation.id }
-        if let named = annotation.annotationID {
-            let replaced = annotations.filter { $0.annotationID == named }.map(\.id)
+        if let named = ScreenAnnotation.normalizeOptionalID(annotation.annotationID) {
+            let replaced = annotations
+                .filter { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
+                .map(\.id)
             for oldID in replaced {
                 annotationExpirationTasks[oldID]?.cancel()
                 annotationExpirationTasks.removeValue(forKey: oldID)
             }
-            annotations.removeAll { $0.annotationID == named }
+            annotations.removeAll { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
         }
         annotations.append(annotation)
         if annotations.count > 12 {

@@ -160,6 +160,77 @@ public final class DragHandleNSView: NSView {
     }
 }
 
+public enum HUDDodgePolicy {
+    /// Returns a non-overlapping AppKit frame inside `visibleFrameAppKit` when the logical CG target
+    /// point lands inside `hudFrameAppKit` expanded by `padding`, or `nil` if no dodge is needed.
+    public static func dodgedFrame(
+        forTargetLogicalPoint point: CGPoint,
+        hudFrameAppKit: CGRect,
+        visibleFrameAppKit: CGRect,
+        primaryScreenHeight: CGFloat,
+        padding: CGFloat = 18.0
+    ) -> CGRect? {
+        let appKitPt = CGPoint(x: point.x, y: primaryScreenHeight - point.y)
+        guard hudFrameAppKit.insetBy(dx: -padding, dy: -padding).contains(appKitPt) else {
+            return nil
+        }
+        let width = hudFrameAppKit.width
+        let height = hudFrameAppKit.height
+        let minX = visibleFrameAppKit.minX + 8.0
+        let maxX = max(minX, visibleFrameAppKit.maxX - width - 8.0)
+        let minY = visibleFrameAppKit.minY + 12.0
+        let maxY = max(minY, visibleFrameAppKit.maxY - height - 4.0)
+
+        // 1) Prefer dropping directly below the target.
+        let belowY = round(appKitPt.y - padding - height)
+        if belowY >= minY {
+            return CGRect(
+                x: min(max(hudFrameAppKit.origin.x, minX), maxX),
+                y: min(belowY, maxY),
+                width: width,
+                height: height
+            )
+        }
+        // 2) Otherwise dodge right of the target.
+        let rightX = round(appKitPt.x + padding)
+        if rightX <= maxX {
+            return CGRect(
+                x: max(rightX, minX),
+                y: min(max(hudFrameAppKit.origin.y, minY), maxY),
+                width: width,
+                height: height
+            )
+        }
+        // 3) Otherwise dodge left of the target.
+        let leftX = round(appKitPt.x - padding - width)
+        if leftX >= minX {
+            return CGRect(
+                x: min(leftX, maxX),
+                y: min(max(hudFrameAppKit.origin.y, minY), maxY),
+                width: width,
+                height: height
+            )
+        }
+        // 4) Otherwise try positioning directly above the target.
+        let aboveY = round(appKitPt.y + padding)
+        if aboveY <= maxY {
+            return CGRect(
+                x: min(max(hudFrameAppKit.origin.x, minX), maxX),
+                y: max(aboveY, minY),
+                width: width,
+                height: height
+            )
+        }
+        // 5) Final fallback: clamp cleanly to the bottom edge inside the visible area.
+        return CGRect(
+            x: min(max(hudFrameAppKit.origin.x, minX), maxX),
+            y: minY,
+            width: width,
+            height: height
+        )
+    }
+}
+
 @MainActor
 public final class OverlayWindowController {
     nonisolated private static let centerXKey = "zeus.hud.v2.centerX"
@@ -183,8 +254,20 @@ public final class OverlayWindowController {
     private var layoutCancellable: AnyCancellable?
     private var isProgrammaticResize: Bool = false
     private var isHUDGhosted: Bool = false
-    private var anchoredCenterX: CGFloat = 0
-    private var anchoredTopY: CGFloat = 0
+    private var isHUDDodged: Bool = false
+    private var anchoredCenterX: CGFloat?
+    private var anchoredTopY: CGFloat?
+
+    static func resolvedAnchor(
+        anchoredCenterX: CGFloat?,
+        anchoredTopY: CGFloat?,
+        fallbackFrame: CGRect
+    ) -> (centerX: CGFloat, topY: CGFloat) {
+        (
+            centerX: anchoredCenterX ?? fallbackFrame.midX,
+            topY: anchoredTopY ?? fallbackFrame.maxY
+        )
+    }
 
     public init(controller: AppController) {
         self.controller = controller
@@ -347,7 +430,8 @@ public final class OverlayWindowController {
     }
 
     private func resizeHUDToFit(animated: Bool) {
-        guard let panel = hudPanel,
+        guard !isHUDDodged,
+              let panel = hudPanel,
               let hosting = hudHostingView,
               let effectView = hudEffectView else { return }
 
@@ -366,8 +450,11 @@ public final class OverlayWindowController {
 
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
 
-        let centerX = anchoredCenterX > 0 ? anchoredCenterX : panel.frame.midX
-        let topY = anchoredTopY > 0 ? anchoredTopY : panel.frame.maxY
+        let (centerX, topY) = Self.resolvedAnchor(
+            anchoredCenterX: anchoredCenterX,
+            anchoredTopY: anchoredTopY,
+            fallbackFrame: panel.frame
+        )
 
         // Smoothly anchor horizontal center AND top edge so expanding never jumps.
         var newX = round(centerX - desiredWidth / 2.0)
@@ -481,15 +568,47 @@ public final class OverlayWindowController {
     public func updateHUDGhosting(forTargetLogicalPoint point: CGPoint?) {
         guard let point, let panel = hudPanel else {
             setHUDGhostPassthrough(false)
+            if isHUDDodged {
+                isHUDDodged = false
+                resizeHUDToFit(animated: true)
+            }
             return
         }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 900.0
-        let shouldGhost = Self.shouldGhostHUD(
-            forLogicalPoint: point,
-            hudFrameAppKit: panel.frame,
-            primaryScreenHeight: primaryHeight
+        let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
+        let size = panel.frame.size
+        let (centerX, topY) = Self.resolvedAnchor(
+            anchoredCenterX: anchoredCenterX,
+            anchoredTopY: anchoredTopY,
+            fallbackFrame: panel.frame
         )
-        setHUDGhostPassthrough(shouldGhost)
+        let minX = visible.minX + 8.0
+        let maxX = max(minX, visible.maxX - size.width - 8.0)
+        let minY = visible.minY + 12.0
+        let maxY = max(minY, visible.maxY - size.height - 4.0)
+        let anchoredFrame = NSRect(
+            x: min(max(round(centerX - size.width / 2.0), minX), maxX),
+            y: min(max(round(topY - size.height), minY), maxY),
+            width: size.width,
+            height: size.height
+        )
+
+        if let dodged = HUDDodgePolicy.dodgedFrame(
+            forTargetLogicalPoint: point,
+            hudFrameAppKit: anchoredFrame,
+            visibleFrameAppKit: visible,
+            primaryScreenHeight: primaryHeight
+        ) {
+            isHUDDodged = true
+            setHUDGhostPassthrough(true)
+            applyHUDFrame(dodged, animated: !ZeusTheme.shouldReduceMotion)
+        } else {
+            setHUDGhostPassthrough(false)
+            if isHUDDodged {
+                isHUDDodged = false
+                resizeHUDToFit(animated: true)
+            }
+        }
     }
 
     public func setHUDGhostPassthrough(_ ghost: Bool) {
@@ -509,6 +628,7 @@ public final class OverlayWindowController {
     }
 
     public func showCommandBar() {
+        controller.recordExternalFrontmostAppIfNeeded()
         ensureOverlaysCreated()
         guard let hudPanel else { return }
         setHUDGhostPassthrough(false)

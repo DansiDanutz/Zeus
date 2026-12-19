@@ -91,6 +91,7 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let screenLockChecker: @Sendable () -> Bool
     private let localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)?
     private let visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)?
     private let conversationContext: [ConversationTurn]
@@ -131,6 +132,7 @@ public actor AgentSession {
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         closeButtonInspector: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) },
+        screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
         visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
         conversationContext: [ConversationTurn] = [],
@@ -155,6 +157,7 @@ public actor AgentSession {
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
         self.closeButtonInspector = closeButtonInspector
+        self.screenLockChecker = screenLockChecker
         self.localGrounderProvider = localGrounderProvider
         self.visualVerifierEscalator = visualVerifierEscalator
         self.conversationContext = conversationContext
@@ -390,6 +393,7 @@ public actor AgentSession {
         var totalZoomCount = 0
         var consecutiveBlockedZoomSteps = 0
         var consecutiveAllRefusedTurns = 0
+        var emptyPlanRelookCount = 0
         var pendingOverrideHint: String?
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
@@ -531,13 +535,19 @@ public actor AgentSession {
             }
         }
 
-        for step in 1...max(1, config.maxSteps) {
+        let totalSteps = max(1, config.maxSteps)
+        for step in 1...totalSteps {
             await waitIfPaused()
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
             }
             if Task.isCancelled {
                 return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+            }
+            if config.reviewMode != .dryRun && screenLockChecker() {
+                let err = AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
+                eventContinuation.yield(.failed(error: err.localizedDescription))
+                return .failure(err)
             }
 
             let stepUseGrid = config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal)
@@ -1051,6 +1061,12 @@ public actor AgentSession {
                     completedExplicitly = true
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
+                } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && step < totalSteps && emptyPlanRelookCount < 1 && !planInvalidated {
+                    emptyPlanRelookCount += 1
+                    pendingOverrideHint = "Your previous response returned no action while the page or app may still be transitioning. Re-observe the updated screen and emit the next concrete action or call done(summary) if the goal is complete."
+                    try? await Task.sleep(for: .milliseconds(250))
+                    planInvalidated = true
+                    break
                 } catch let parseErr as ActionParseError where attempt < 2 {
                     correctionFeedback = Self.correctionFeedback(for: parseErr)
                 } catch is CancellationError {
@@ -1113,6 +1129,12 @@ public actor AgentSession {
 
             if queuedActions.isEmpty {
                 guard let turn = parsedTurn, !turn.actions.isEmpty else {
+                    if step > 1 && emptyPlanRelookCount < 1 && !planInvalidated {
+                        emptyPlanRelookCount += 1
+                        pendingOverrideHint = "Your previous response returned no action while the page or app may still be transitioning. Re-observe the updated screen and emit the next concrete action or call done(summary) if the goal is complete."
+                        try? await Task.sleep(for: .milliseconds(250))
+                        continue
+                    }
                     let err = AgentSessionError.noValidAction
                     transcript.append(TranscriptStep(
                         step: step,
@@ -1876,8 +1898,9 @@ public actor AgentSession {
                let afterCG = settled.cgImage {
                 let beforeLuma = FrameLumaFingerprint.compute(from: beforeCG)
                 let afterLuma = FrameLumaFingerprint.compute(from: afterCG)
-                let lumaDelta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(beforeLuma, afterLuma)
-                let tileFrac = FrameLumaFingerprint.tileChangeFraction(beforeLuma, afterLuma)
+                let caretOnly = FrameLumaFingerprint.isCaretBlinkOnly(beforeLuma, afterLuma)
+                let lumaDelta = caretOnly ? 0.0 : FrameLumaFingerprint.normalizedMeanAbsoluteDifference(beforeLuma, afterLuma)
+                let tileFrac = caretOnly ? 0.0 : FrameLumaFingerprint.tileChangeFraction(beforeLuma, afterLuma)
                 let verifyCtx = ActionVerificationContext(
                     actionSummary: lastExecutedMutatingAction?.action.summary ?? "mutating action",
                     beforeWindow: axSnapshot.windowContext,
@@ -2435,6 +2458,9 @@ public actor AgentSession {
 
     @discardableResult
     private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets) async throws -> ScreenAnnotation? {
+        if config.reviewMode != .dryRun, action.isMutating, screenLockChecker() {
+            throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
+        }
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return nil }

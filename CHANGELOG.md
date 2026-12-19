@@ -2,6 +2,26 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.0.3] — Skydive Clone UX Parity & Voice/Safety Polish
+- **Smart HUD Dodge (`Sources/ZeusUI/OverlayWindowController.swift`)**:
+  - Added `HUDDodgePolicy.dodgedFrame` so the floating command pill smoothly moves clear (below → right → left → clamped bottom) and turns click-through when an action targets underneath its anchored position, returning cleanly once the action clears.
+- **Confirmation Safety & Focus Return (`Sources/ZeusUI/AppController.swift`, `Sources/ZeusUI/CommandBarView.swift`)**:
+  - Added a 400ms accidental-click guard on **Allow Once** / **Allow Session** (`isConfirmationAllowArmed`) while keeping **Deny** and voice confirmations instant; remembers and restores keyboard focus to the previous macOS app after **Allow** / **Deny** so subsequent keystrokes never land in the HUD.
+- **macOS Screen-Lock Guard (`Sources/ZeusDesktop/InputExecutor.swift`, `Sources/ZeusBrain/AgentSession.swift`, `Sources/ZeusMCP/MCPServer.swift`)**:
+  - Added `ScreenLockInspector` checking `CGSSessionScreenIsLocked` (safe on headless CI) to block live desktop input across `CoreGraphicsInputDriver`, `AgentSession`, and `MCPServer` while the Mac screen is locked.
+- **Calculator & Grapheme-Safe Short Typing (`Sources/ZeusDesktop/InputExecutor.swift`)**:
+  - Short strings and Calculator-style math input emit one Swift `Character` grapheme cluster per event (`typingUTF16Chunks`) so apps reading only the first character per event receive every digit/operator; longer prose keeps 16-unit UTF-16 chunks without splitting emojis or accents.
+- **Caret-Blink Flicker Suppression (`Sources/ZeusDesktop/FrameSettleClock.swift`, `Sources/ZeusBrain/AgentSession.swift`)**:
+  - Added `FrameLumaFingerprint.isCaretBlinkOnly` and `effectiveMeanAbsoluteDifference` so narrow vertical contiguous cursor blinks never fake visual progress or delay frame settling, while dot edits and disconnected glyph changes still register immediately.
+- **Short-Word VAD Onset & VPIO Raw-Mic Fallback (`Sources/ZeusVoice/AudioRecorder.swift`)**:
+  - Tuned `VADConfig.forSpeedProfile` with faster short-word onset (`100–180ms`) and inter-syllable gap tolerance (`60–100ms`), and added automatic single-shot fallback from `VoiceProcessingIO` to raw mic capture if `AVAudioEngine.start()` fails (e.g., Bluetooth/AirPods/aggregate audio devices).
+- **Mid-Task Empty-Plan Re-Look (`Sources/ZeusBrain/AgentSession.swift`)**:
+  - Gives an empty planner response after step 1 one bounded re-look (`250ms` + hint) for slow-loading UI transitions while keeping step-1 empty/prose replies fail-closed.
+- **v2.0.2 Minor Review Follow-Ups (`Sources/ZeusCore/Models.swift`, `Sources/ZeusUI/AppController.swift`, `Sources/ZeusUI/SettingsView.swift`)**:
+  - Made `ScreenAnnotation.normalizeID` idempotent on mixed whitespace/`@` inputs (`"@ @step@ @"` → `"step"`).
+  - Re-evaluated `isRunning` / `isLiveVoiceMode` at cleanup time in `scheduleCompanionClear(fromExternalAnnotation:)` so muting live voice mid-delay still hides a standalone MCP buddy.
+  - Preserved `.installedReadyToRelaunch` and its bundle path on relaunch errors via `lastUpdateErrorMessage`.
+
 ## [2.0.2] — Live MCP Overlay IPC, Verified Auto-Updater & Polish
 - **Live MCP Overlay IPC (`Sources/ZeusCore/OverlayIPCBridge.swift`)**:
   - `zeus_annotate` and `zeus_clear_annotations` in `zeus mcp` now deliver Skydive visual annotations (all 14 styles, A→B arrows, multi-point paths, bounding boxes, and selective `@id` erasure) directly to the running `Zeus.app` transparent overlay over a private `0700`/`0600` mailbox + `DispatchSource` / `DistributedNotificationCenter` wakeup with delivery acknowledgements (`deliveredToOverlay`, `activeAnnotations`).

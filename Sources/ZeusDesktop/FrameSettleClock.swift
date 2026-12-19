@@ -64,6 +64,116 @@ public enum FrameLumaFingerprint {
         return Double(totalAbs) / (Double(count) * 255.0)
     }
 
+    /// Detects whether all significant pixel deltas between two 160x100 luma frames form a single
+    /// narrow vertical contiguous cursor/caret stroke (e.g., blinking text-box I-beam), while still
+    /// treating a small square dot edit (4x4), disconnected glyph (e.g., dot + stem of 'i'), or
+    /// broad low-contrast transition outside the caret box as real progress.
+    public static func isCaretBlinkOnly(
+        _ a: [UInt8],
+        _ b: [UInt8],
+        pixelDeltaThreshold: Int = 18,
+        maxOutsideNormalizedMAD: Double = 0.002
+    ) -> Bool {
+        guard a.count == byteCount, b.count == byteCount else { return false }
+        var minX = width
+        var maxX = -1
+        var minY = height
+        var maxY = -1
+        var changedCount = 0
+        var totalAbsDelta = 0
+        var rowHasChange = [Bool](repeating: false, count: height)
+
+        for y in 0..<height {
+            let rowOffset = y * width
+            for x in 0..<width {
+                let idx = rowOffset + x
+                let delta = abs(Int(a[idx]) - Int(b[idx]))
+                totalAbsDelta += delta
+                if delta >= pixelDeltaThreshold {
+                    changedCount += 1
+                    rowHasChange[y] = true
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard changedCount > 0 else { return false }
+        let boxW = maxX - minX + 1
+        let boxH = maxY - minY + 1
+        guard boxW <= 4 && boxH >= 4 && boxH <= 24 && boxH >= boxW * 2 else {
+            return false
+        }
+        for y in minY...maxY where !rowHasChange[y] {
+            return false
+        }
+        var boxAbsDelta = 0
+        var changedMask = [Bool](repeating: false, count: boxW * boxH)
+        var firstChangedIndex: Int?
+        for y in minY...maxY {
+            let rowOffset = y * width
+            let localRow = (y - minY) * boxW
+            for x in minX...maxX {
+                let idx = rowOffset + x
+                let delta = abs(Int(a[idx]) - Int(b[idx]))
+                boxAbsDelta += delta
+                if delta >= pixelDeltaThreshold {
+                    let localIdx = localRow + (x - minX)
+                    changedMask[localIdx] = true
+                    if firstChangedIndex == nil {
+                        firstChangedIndex = localIdx
+                    }
+                }
+            }
+        }
+        let outsideAbsDelta = max(0, totalAbsDelta - boxAbsDelta)
+        let outsidePixels = byteCount - (boxW * boxH)
+        let outsideMAD = outsidePixels > 0
+            ? Double(outsideAbsDelta) / (Double(outsidePixels) * 255.0)
+            : 0.0
+        guard outsideMAD <= maxOutsideNormalizedMAD, let startIdx = firstChangedIndex else {
+            return false
+        }
+
+        // Require all changed pixels within the caret bounding box to form a single 8-connected
+        // component so two disconnected vertical strokes (e.g., x=50 and x=53) are not suppressed.
+        var visited = [Bool](repeating: false, count: boxW * boxH)
+        var queue: [Int] = [startIdx]
+        visited[startIdx] = true
+        var head = 0
+        while head < queue.count {
+            let cur = queue[head]
+            head += 1
+            let cx = cur % boxW
+            let cy = cur / boxW
+            for dy in -1...1 {
+                let ny = cy + dy
+                guard ny >= 0, ny < boxH else { continue }
+                for dx in -1...1 {
+                    if dx == 0 && dy == 0 { continue }
+                    let nx = cx + dx
+                    guard nx >= 0, nx < boxW else { continue }
+                    let nIdx = ny * boxW + nx
+                    if changedMask[nIdx] && !visited[nIdx] {
+                        visited[nIdx] = true
+                        queue.append(nIdx)
+                    }
+                }
+            }
+        }
+        return queue.count == changedCount
+    }
+
+    /// Returns `0.0` when the only change between two frames is a blinking text caret; otherwise
+    /// returns `normalizedMeanAbsoluteDifference(_:_:)`.
+    public static func effectiveMeanAbsoluteDifference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        if isCaretBlinkOnly(a, b) {
+            return 0.0
+        }
+        return normalizedMeanAbsoluteDifference(a, b)
+    }
+
     /// Computes the fraction of tiles in a 4x4 grid (16 tiles of 40x25 pixels) whose normalized
     /// mean absolute luma difference meets or exceeds `tileThreshold`.
     public static func tileChangeFraction(
@@ -188,7 +298,7 @@ public struct FrameSettleEvaluator: Sendable {
         let referenceLuma = latestAfterEpoch?.luma ?? baselineLuma
         let stepDelta: Double
         if let referenceLuma {
-            stepDelta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(sample.luma, referenceLuma)
+            stepDelta = FrameLumaFingerprint.effectiveMeanAbsoluteDifference(sample.luma, referenceLuma)
         } else {
             stepDelta = sample.deltaFromPrevious
         }

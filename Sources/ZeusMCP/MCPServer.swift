@@ -13,6 +13,7 @@ public final class MCPServer: @unchecked Sendable {
     private let auditLogger: AuditLogger
     private let learningStore: SelfLearningStore
     private let overlayIPC: OverlayIPCClient
+    private let screenLockChecker: @Sendable () -> Bool
     private let dryRunByDefault: Bool
 
     public init(
@@ -23,6 +24,7 @@ public final class MCPServer: @unchecked Sendable {
         auditLogger: AuditLogger = AuditLogger(),
         learningStore: SelfLearningStore = SelfLearningStore(),
         overlayIPC: OverlayIPCClient = OverlayIPCClient(),
+        screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         dryRunByDefault: Bool = false
     ) {
         self.configStore = configStore
@@ -32,6 +34,7 @@ public final class MCPServer: @unchecked Sendable {
         self.auditLogger = auditLogger
         self.learningStore = learningStore
         self.overlayIPC = overlayIPC
+        self.screenLockChecker = screenLockChecker
         self.dryRunByDefault = dryRunByDefault
     }
 
@@ -582,6 +585,9 @@ public final class MCPServer: @unchecked Sendable {
     private func performMCPDesktopAction(action: DesktopAction, args: [String: Any]) async throws -> [String: Any] {
         let config = configStore.load()
         let isDryRun = dryRunByDefault || ((args["dry_run"] as? Bool) ?? false) || (config.reviewMode == .dryRun)
+        if !isDryRun && screenLockChecker() {
+            return errorResult("Desktop action blocked: macOS screen is locked.")
+        }
         let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
         let rawAxSnap = AccessibilityInspector.captureSnapshot(geometry: geom)
         let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
