@@ -217,8 +217,22 @@ public enum ActionParser {
             let duration = doubleValue(args["duration_seconds"] ?? args["duration"])
             let colorHex = parseAnnotationColor(args["color"] as? String)
             let stepNum = intValue(args["step"] ?? args["step_number"])
+            let rawIDArg = args["id"] ?? args["annotation_id"]
+            let normalizedAnnotationID: String?
+            if let rawIDArg {
+                guard let idString = rawIDArg as? String else {
+                    throw ActionParseError.invalidJSON("Annotation id must be a non-empty identifier.")
+                }
+                let normalized = ScreenAnnotation.normalizeID(idString)
+                guard !normalized.isEmpty else {
+                    throw ActionParseError.invalidJSON("Annotation id must be a non-empty identifier.")
+                }
+                normalizedAnnotationID = normalized
+            } else {
+                normalizedAnnotationID = nil
+            }
             let options = AnnotationOptions(
-                annotationID: (args["id"] as? String) ?? (args["annotation_id"] as? String),
+                annotationID: normalizedAnnotationID,
                 keep: (args["keep"] as? Bool) ?? false,
                 iconName: args["icon"] as? String,
                 lineWidth: doubleValue(args["width"] ?? args["line_width"]).map { min(24.0, max(1.0, $0)) },
@@ -237,11 +251,14 @@ public enum ActionParser {
             )
 
         case "erase_annotation", "erase":
-            guard let id = (args["id"] as? String) ?? (args["annotation_id"] as? String),
-                  !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let id = (args["id"] as? String) ?? (args["annotation_id"] as? String) else {
                 throw ActionParseError.missingRequiredArgument("id")
             }
-            return .eraseAnnotation(id: id.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@")))
+            let normalized = ScreenAnnotation.normalizeID(id)
+            guard !normalized.isEmpty else {
+                throw ActionParseError.missingRequiredArgument("id")
+            }
+            return .eraseAnnotation(id: normalized)
 
         case "clear_annotations":
             return .clearAnnotations

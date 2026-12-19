@@ -167,6 +167,24 @@ private struct ZeusMenuBarContentView: View {
         Button("Setup & Onboarding…") {
             onShowOnboarding()
         }
+        if case let .updateAvailable(info) = controller.updateStatus {
+            Button("Install Zeus v\(info.version)…") {
+                onShowSettings()
+                Task { await controller.installAvailableUpdate() }
+            }
+        } else if case let .installedReadyToRelaunch(version, bundlePath) = controller.updateStatus {
+            Button("Relaunch to Activate v\(version)") {
+                controller.relaunchApp(bundlePath: bundlePath)
+            }
+        } else if controller.updateStatus.blocksUpdateCheck {
+            Button(controller.updateStatus.summaryText) {}
+                .disabled(true)
+        } else {
+            Button("Check for Updates…") {
+                onShowSettings()
+                Task { await controller.checkForUpdates(userInitiated: true) }
+            }
+        }
         Button("Control Center Settings…") {
             onShowSettings()
         }
@@ -207,11 +225,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.takeoverGuard.setAgentActive(active)
         }
         takeoverGuard.start()
+        controller.startOverlayIPC()
 
         installGlobalHotkeys()
 
         Task {
             await controller.refreshReadiness()
+            if controller.config.autoCheckUpdates {
+                await controller.checkForUpdates(userInitiated: false)
+            }
         }
 
         let args = Set(CommandLine.arguments.dropFirst())
@@ -223,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        controller.stopOverlayIPC()
         controller.shutdownVoice()
         VoiceTranscriber.shutdownServerSync()
         takeoverGuard.stop()

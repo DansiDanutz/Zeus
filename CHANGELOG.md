@@ -2,6 +2,16 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.0.2] — Live MCP Overlay IPC, Verified Auto-Updater & Polish
+- **Live MCP Overlay IPC (`Sources/ZeusCore/OverlayIPCBridge.swift`)**:
+  - `zeus_annotate` and `zeus_clear_annotations` in `zeus mcp` now deliver Skydive visual annotations (all 14 styles, A→B arrows, multi-point paths, bounding boxes, and selective `@id` erasure) directly to the running `Zeus.app` transparent overlay over a private `0700`/`0600` mailbox + `DispatchSource` / `DistributedNotificationCenter` wakeup with delivery acknowledgements (`deliveredToOverlay`, `activeAnnotations`).
+- **Signed, SHA-256 & Apple-Notarized Auto-Updater (`Sources/ZeusCore/ZeusUpdater.swift`)**:
+  - Checks GitHub Releases via strict HTTPS host allowlist (including pre-redirect `willPerformHTTPRedirection` validation across `api.github.com`, `github.com`, `*.githubusercontent.com`), downloads the arm64 zip + `.sha256` manifest, verifies exact SHA-256 digest, `codesign --verify --deep --strict`, pinned Developer ID `TeamIdentifier=3RUJZ24Y76`, `spctl -a -t exec` notarization, and extracted `CFBundleShortVersionString` parity + downgrade protection under an exclusive install lock, then atomically replaces `Zeus.app` via `FileManager.replaceItemAt`.
+  - Integrated into the macOS Menu Bar, Control Center **Settings → General & Speed → Software Updates**, launch-time optional background check (`autoCheckUpdates`), and `zeus update [--check] [--install] [--json]`.
+- **Audit Polish**:
+  - Added activation-epoch tracking in `TakeoverGuard` across both `CGEventTap` and fallback global monitors so pre-transition events never pause a newly activated session while double-`Esc` kill switch remains unconditional.
+  - Preferred stable `$HOME/Applications/Zeus.app/Contents/Helpers/zeus` path in `zeus setup-mcp` / `zeus mcp --print-config` when symlinked to the active bundle.
+
 ## [2.0.1] — Audit Hardening, CI & Gatekeeper Release
 - **Critical Reliability Fixes**:
   - Eliminated `TakeoverGuard` use-after-free risk by moving `CGEventTap` callback state into an `NSLock`-guarded retain box with main-thread-safe teardown in both `stop()` and `deinit`.

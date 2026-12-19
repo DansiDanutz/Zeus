@@ -19,9 +19,11 @@ public final class TakeoverGuard {
         weak var target: TakeoverGuard?
         var tap: CFMachPort?
         var isInvalidated: Bool = false
+        var activationEpoch: UInt64 = 0
 
-        init(target: TakeoverGuard) {
+        init(target: TakeoverGuard, activationEpoch: UInt64 = 0) {
             self.target = target
+            self.activationEpoch = activationEpoch
         }
     }
 
@@ -33,6 +35,7 @@ public final class TakeoverGuard {
         var tapBoxOpaque: UnsafeMutableRawPointer?
         var globalKeyMonitor: Any?
         var globalMouseMonitor: Any?
+        var activationEpoch: UInt64 = 0
     }
 
     public var onEmergencyStop: (() -> Void)?
@@ -41,6 +44,7 @@ public final class TakeoverGuard {
 
     public private(set) var isAgentActive: Bool = false
     public private(set) var monitoringMode: MonitoringMode = .stopped
+    public private(set) var currentActivationEpoch: UInt64 = 0
 
     private let resources = LifetimeResources()
     private var lastEscTimestamp: Date?
@@ -53,6 +57,17 @@ public final class TakeoverGuard {
     }
 
     public func setAgentActive(_ active: Bool) {
+        currentActivationEpoch &+= 1
+        let nextEpoch = currentActivationEpoch
+        let activeTapBox = resources.lock.withLock { () -> TapBox? in
+            resources.activationEpoch = nextEpoch
+            return resources.tapBox
+        }
+        if let activeTapBox {
+            activeTapBox.lock.withLock {
+                activeTapBox.activationEpoch = nextEpoch
+            }
+        }
         isAgentActive = active
         lastPhysicalMoveOrigin = nil
     }
@@ -68,7 +83,7 @@ public final class TakeoverGuard {
             (1 << CGEventType.mouseMoved.rawValue) |
             (1 << CGEventType.leftMouseDragged.rawValue)
 
-        let box = TapBox(target: self)
+        let box = TapBox(target: self, activationEpoch: currentActivationEpoch)
         let unmanagedBox = Unmanaged.passRetained(box).toOpaque()
         if let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -93,8 +108,8 @@ public final class TakeoverGuard {
                     return Unmanaged.passUnretained(event)
                 }
 
-                let weakTarget: TakeoverGuard? = boxRef.lock.withLock {
-                    boxRef.isInvalidated ? nil : boxRef.target
+                let (weakTarget, eventEpoch): (TakeoverGuard?, UInt64) = boxRef.lock.withLock {
+                    (boxRef.isInvalidated ? nil : boxRef.target, boxRef.activationEpoch)
                 }
                 guard let target = weakTarget else {
                     return Unmanaged.passUnretained(event)
@@ -104,7 +119,7 @@ public final class TakeoverGuard {
                 let location = event.location
                 let flags = type == .keyDown ? event.flags : []
                 Task { @MainActor [weak target] in
-                    target?.handlePhysicalEvent(type: type, keyCode: keyCode, location: location, flags: flags)
+                    target?.handlePhysicalEvent(type: type, keyCode: keyCode, location: location, flags: flags, expectedEpoch: eventEpoch)
                 }
                 return Unmanaged.passUnretained(event)
             },
@@ -132,6 +147,7 @@ public final class TakeoverGuard {
         Unmanaged<TapBox>.fromOpaque(unmanagedBox).release()
 
         // Fallback if Accessibility / Input Monitoring tap cannot be created yet.
+        let sharedResources = resources
         let keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if let cgEvent = event.cgEvent,
                cgEvent.getIntegerValueField(.eventSourceUserData) == zeusEventMagic {
@@ -143,8 +159,9 @@ public final class TakeoverGuard {
             if event.modifierFlags.contains(.command) { flags.insert(.maskCommand) }
             if event.modifierFlags.contains(.shift) { flags.insert(.maskShift) }
             let code = Int64(event.keyCode)
+            let eventEpoch = sharedResources.lock.withLock { sharedResources.activationEpoch }
             Task { @MainActor [weak self] in
-                self?.handlePhysicalEvent(type: .keyDown, keyCode: code, location: .zero, flags: flags)
+                self?.handlePhysicalEvent(type: .keyDown, keyCode: code, location: .zero, flags: flags, expectedEpoch: eventEpoch)
             }
         }
         let mouseMonitor = NSEvent.addGlobalMonitorForEvents(
@@ -162,8 +179,9 @@ public final class TakeoverGuard {
             default: cgType = .leftMouseDown
             }
             let loc = NSEvent.mouseLocation
+            let eventEpoch = sharedResources.lock.withLock { sharedResources.activationEpoch }
             Task { @MainActor [weak self] in
-                self?.handlePhysicalEvent(type: cgType, keyCode: -1, location: loc, flags: [])
+                self?.handlePhysicalEvent(type: cgType, keyCode: -1, location: loc, flags: [], expectedEpoch: eventEpoch)
             }
         }
         resources.lock.withLock {
@@ -263,7 +281,13 @@ public final class TakeoverGuard {
             || relevant == CGEventFlags.maskAlternate.rawValue
     }
 
-    private func handlePhysicalEvent(type: CGEventType, keyCode: Int64, location: CGPoint, flags: CGEventFlags) {
+    public func handlePhysicalEvent(
+        type: CGEventType,
+        keyCode: Int64,
+        location: CGPoint,
+        flags: CGEventFlags,
+        expectedEpoch: UInt64? = nil
+    ) {
         if type == .keyDown, Self.isReservedShortcut(keyCode: keyCode, flags: flags) {
             return
         }
@@ -278,6 +302,9 @@ public final class TakeoverGuard {
             return
         }
 
+        if let expectedEpoch, expectedEpoch != currentActivationEpoch {
+            return
+        }
         guard isAgentActive else { return }
 
         switch type {

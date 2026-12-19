@@ -22,6 +22,7 @@ struct MCPProtocolTests {
     }
 
     @Test("Handles initialize, 15 tools, displays, clear_annotations, memory, dry-run click, and destructive blocking")
+    @MainActor
     func handlesJSONRPCWorkflow() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mcp-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -29,6 +30,23 @@ struct MCPProtocolTests {
         let store = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
         let audit = AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl"))
         let memory = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        let ipcDir = tempDir.appendingPathComponent("overlay-ipc", isDirectory: true)
+        let ipcNotification = Notification.Name("dev.danslab.zeus.mcp-test.\(UUID().uuidString)")
+
+        var activeAnnotations = 0
+        let receiver = OverlayIPCReceiver(directory: ipcDir, notificationName: ipcNotification) { command in
+            switch command.kind {
+            case .annotate:
+                activeAnnotations += 1
+            case .eraseAnnotation:
+                activeAnnotations = max(0, activeAnnotations - 1)
+            case .clearAnnotations:
+                activeAnnotations = 0
+            }
+            return activeAnnotations
+        }
+        receiver.start()
+        defer { receiver.stop() }
 
         let server = MCPServer(
             configStore: store,
@@ -36,6 +54,11 @@ struct MCPProtocolTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: audit,
             learningStore: memory,
+            overlayIPC: OverlayIPCClient(
+                directory: ipcDir,
+                notificationName: ipcNotification,
+                defaultWaitForAckMs: 3000
+            ),
             dryRunByDefault: true
         )
 
