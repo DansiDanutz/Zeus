@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.0.2"
+public let zeusVersion = "2.0.3"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -666,9 +666,8 @@ public struct AnnotationOptions: Codable, Sendable, Equatable {
 
 public struct ScreenAnnotation: Codable, Sendable, Equatable, Identifiable {
     public static func normalizeID(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "@"))
+        return raw.trimmingCharacters(in: trimSet)
     }
 
     public let id: String

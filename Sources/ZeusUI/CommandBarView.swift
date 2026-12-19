@@ -631,6 +631,7 @@ public struct CommandBarView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(ZeusTheme.electricGold)
                 .controlSize(.small)
+                .disabled(!controller.isConfirmationAllowArmed)
 
                 Button("Allow Session") {
                     controller.approveConfirmation(sessionWide: true)
@@ -638,6 +639,7 @@ public struct CommandBarView: View {
                 .buttonStyle(.bordered)
                 .tint(ZeusTheme.actCyan)
                 .controlSize(.small)
+                .disabled(!controller.isConfirmationAllowArmed)
 
                 Spacer()
 

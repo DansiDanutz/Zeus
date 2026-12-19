@@ -5,6 +5,7 @@ import ZeusCore
 
 public enum InputExecutionError: Error, LocalizedError, Sendable {
     case accessibilityDenied
+    case screenLocked
     case eventCreationFailed(String)
     case invalidHotkey(String)
     case appNotFound(String)
@@ -13,6 +14,8 @@ public enum InputExecutionError: Error, LocalizedError, Sendable {
         switch self {
         case .accessibilityDenied:
             "Accessibility control permission is required to send clicks and keystrokes."
+        case .screenLocked:
+            "Desktop input is blocked while the macOS screen is locked."
         case let .eventCreationFailed(desc):
             "Failed to create synthetic input event: \(desc)"
         case let .invalidHotkey(key):
@@ -20,6 +23,26 @@ public enum InputExecutionError: Error, LocalizedError, Sendable {
         case let .appNotFound(name):
             "Could not find application named \"\(name)\"."
         }
+    }
+}
+
+public enum ScreenLockInspector {
+    /// Checks only `CGSSessionScreenIsLocked` so headless CI runners without a console seat
+    /// never false-positive as locked.
+    public static func evaluateSessionDictionary(_ dict: [String: Any]?) -> Bool {
+        guard let dict else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool {
+            return locked
+        }
+        if let lockedNum = dict["CGSSessionScreenIsLocked"] as? NSNumber {
+            return lockedNum.boolValue
+        }
+        return false
+    }
+
+    public static func isScreenLocked() -> Bool {
+        guard let cfDict = CGSessionCopyCurrentDictionary() else { return false }
+        return evaluateSessionDictionary(cfDict as? [String: Any])
     }
 }
 
@@ -54,12 +77,51 @@ public extension DesktopInputDriver {
 
 public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Sendable {
     public let mouseSpeed: MouseSpeed
+    private let screenLockChecker: @Sendable () -> Bool
     private let stateLock = NSLock()
     private var heldButton: MouseButton?
     private var lastPointerLocation: CGPoint?
 
-    public init(mouseSpeed: MouseSpeed = .instant) {
+    public init(
+        mouseSpeed: MouseSpeed = .instant,
+        screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() }
+    ) {
         self.mouseSpeed = mouseSpeed
+        self.screenLockChecker = screenLockChecker
+    }
+
+    public static func isCalculatorOrShortInput(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains("\n") else { return false }
+        if text.count <= 32 {
+            return true
+        }
+        let calculatorChars = CharacterSet(charactersIn: "0123456789+-*/=(),.% ")
+        return text.unicodeScalars.allSatisfy { calculatorChars.contains($0) }
+    }
+
+    /// Splits a line into UTF-16 event chunks without ever breaking surrogate pairs or grapheme
+    /// clusters. When `preferPerCharacter` is true (short strings / Calculator expressions), each
+    /// Swift `Character` is sent as its own event so apps that inspect only the first character
+    /// receive the full input.
+    public static func typingUTF16Chunks(for line: String, preferPerCharacter: Bool) -> [[UInt16]] {
+        guard !line.isEmpty else { return [] }
+        if preferPerCharacter {
+            return line.map { Array(String($0).utf16) }
+        }
+        var chunks: [[UInt16]] = []
+        var current: [UInt16] = []
+        for ch in line {
+            let units = Array(String(ch).utf16)
+            if !current.isEmpty && current.count + units.count > 16 {
+                chunks.append(current)
+                current = []
+            }
+            current.append(contentsOf: units)
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
     }
 
     /// Generates cubic ease-out cursor approach waypoints and per-step sleep cadence.
@@ -407,15 +469,15 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             throw InputExecutionError.eventCreationFailed("typeText source")
         }
 
-        // Send lines separated by explicit Return key events; chunk each line in 16 UTF-16 code units
-        // to stay reliable inside browsers and Electron apps without per-char focus checks.
+        // Send lines separated by explicit Return key events. Short strings and Calculator-style
+        // numeric/operator input emit one grapheme cluster per event so non-textbox apps receive
+        // every character; longer prose groups up to 16 UTF-16 units without splitting graphemes.
+        let perChar = Self.isCalculatorOrShortInput(text)
+        let delayMs = perChar ? 6 : 12
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         for (lineIdx, line) in lines.enumerated() {
-            let utf16 = Array(String(line).utf16)
-            var index = 0
-            while index < utf16.count {
-                let end = min(index + 16, utf16.count)
-                var chunk = Array(utf16[index..<end])
+            let chunks = Self.typingUTF16Chunks(for: String(line), preferPerCharacter: perChar)
+            for var chunk in chunks {
                 guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                     throw InputExecutionError.eventCreationFailed("unicode key")
@@ -426,8 +488,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 tagAndPost(down)
                 tagAndPost(up)
-                index = end
-                try await Task.sleep(for: .milliseconds(12))
+                try await Task.sleep(for: .milliseconds(delayMs))
             }
             if lineIdx < lines.count - 1 {
                 try await pressVirtualKey(36, flags: [], source: source)
@@ -532,6 +593,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     // MARK: - Helpers
 
     private func ensureTrusted() throws {
+        if screenLockChecker() {
+            throw InputExecutionError.screenLocked
+        }
         guard AXIsProcessTrusted() else {
             throw InputExecutionError.accessibilityDenied
         }

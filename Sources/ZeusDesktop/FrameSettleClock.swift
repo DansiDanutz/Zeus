@@ -64,6 +64,57 @@ public enum FrameLumaFingerprint {
         return Double(totalAbs) / (Double(count) * 255.0)
     }
 
+    /// Detects whether all significant pixel deltas between two 160x100 luma frames form a single
+    /// narrow vertical contiguous cursor/caret stroke (e.g., blinking text-box I-beam), while still
+    /// treating a small square dot edit (4x4) or disconnected glyph (e.g., dot + stem of 'i') as real progress.
+    public static func isCaretBlinkOnly(
+        _ a: [UInt8],
+        _ b: [UInt8],
+        pixelDeltaThreshold: Int = 18
+    ) -> Bool {
+        guard a.count == byteCount, b.count == byteCount else { return false }
+        var minX = width
+        var maxX = -1
+        var minY = height
+        var maxY = -1
+        var changedCount = 0
+        var rowHasChange = [Bool](repeating: false, count: height)
+
+        for y in 0..<height {
+            let rowOffset = y * width
+            for x in 0..<width {
+                let idx = rowOffset + x
+                if abs(Int(a[idx]) - Int(b[idx])) >= pixelDeltaThreshold {
+                    changedCount += 1
+                    rowHasChange[y] = true
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard changedCount > 0 else { return false }
+        let boxW = maxX - minX + 1
+        let boxH = maxY - minY + 1
+        guard boxW <= 4 && boxH >= 4 && boxH <= 24 && boxH >= boxW * 2 else {
+            return false
+        }
+        for y in minY...maxY where !rowHasChange[y] {
+            return false
+        }
+        return true
+    }
+
+    /// Returns `0.0` when the only change between two frames is a blinking text caret; otherwise
+    /// returns `normalizedMeanAbsoluteDifference(_:_:)`.
+    public static func effectiveMeanAbsoluteDifference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        if isCaretBlinkOnly(a, b) {
+            return 0.0
+        }
+        return normalizedMeanAbsoluteDifference(a, b)
+    }
+
     /// Computes the fraction of tiles in a 4x4 grid (16 tiles of 40x25 pixels) whose normalized
     /// mean absolute luma difference meets or exceeds `tileThreshold`.
     public static func tileChangeFraction(
@@ -188,7 +239,7 @@ public struct FrameSettleEvaluator: Sendable {
         let referenceLuma = latestAfterEpoch?.luma ?? baselineLuma
         let stepDelta: Double
         if let referenceLuma {
-            stepDelta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(sample.luma, referenceLuma)
+            stepDelta = FrameLumaFingerprint.effectiveMeanAbsoluteDifference(sample.luma, referenceLuma)
         } else {
             stepDelta = sample.deltaFromPrevious
         }

@@ -480,6 +480,13 @@ public struct SettingsView: View {
                         .controlSize(.small)
                     }
                 }
+
+                if let updateError = controller.lastUpdateErrorMessage {
+                    Text(updateError)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ZeusTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
