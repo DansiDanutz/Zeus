@@ -1373,7 +1373,7 @@ public final class AppController: ObservableObject {
     @Published var showingParallelPrompt = false
 
     var canStartParallelTask: Bool {
-        config.allowConcurrentLanes && config.provider != .demo && isRunning
+        config.allowConcurrentLanes && config.provider != .demo && isRunning && pendingQuestion == nil
             && (1..<3).contains(activeLaneCount)
     }
 
@@ -1389,13 +1389,19 @@ public final class AppController: ObservableObject {
     public func submitOrSteer(text overrideText: String? = nil) {
         let prompt = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
+        // The asking lane ends when it emits the question. Its reply starts a
+        // new session with the conversation context, never a steer of a sibling.
+        if pendingQuestion != nil && isRunning && (!config.allowConcurrentLanes || activeLanes.count >= 3) {
+            inputText = prompt
+            return
+        }
         if overrideText == nil {
             inputText = ""
         }
         isInputFocused = false
         onResignHUDFocus?()
 
-        if let session = activeSession, isRunning {
+        if pendingQuestion == nil, let session = activeSession, isRunning {
             Task {
                 await session.steer(prompt)
             }
@@ -3477,7 +3483,9 @@ public final class AppController: ObservableObject {
                     return
                 }
                 reviewOwner = session
-            case .stopped, .completed, .failed, .askedUser:
+            case .askedUser:
+                discardPrompts(for: session)
+            case .stopped, .completed, .failed:
                 discardPrompts(for: session)
                 if activeLanes.count > 1 {
                     appendLog("Lane finished: \(event)")
@@ -3718,19 +3726,22 @@ public final class AppController: ObservableObject {
             speakUpdate(utterance)
 
         case let .askedUser(question):
-            isRunning = false
-            isPaused = false
-            liveActionVerb = ""
+            let hasOtherLanes = activeLanes.count > 1
+            if !hasOtherLanes {
+                isRunning = false
+                isPaused = false
+                liveActionVerb = ""
+                statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
+            }
             pendingQuestion = question
-            statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
             appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
             appendLog("? \(question)")
             playCueKind("confirm")
-            if config.showCompanionPointer {
+            if !hasOtherLanes && config.showCompanionPointer {
                 buddy.setWaiting(verb: "Waiting for reply")
             }
             speakUpdate(question)
-            scheduleCompanionClear()
+            if !hasOtherLanes { scheduleCompanionClear() }
 
         case .hangupRequested:
             appendLog("Hang up requested by model")

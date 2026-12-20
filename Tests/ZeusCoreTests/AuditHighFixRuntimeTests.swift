@@ -557,6 +557,32 @@ struct AuditHighFixEmergencyStopTests {
         #expect(controller.parallelPrompt == "keep my draft")
     }
 
+    @Test func parallelQuestionSurvivesAndReplyDoesNotSteerAnotherTask() {
+        let (controller, dir) = makeController()
+        defer { controller.emergencyStop(); try? FileManager.default.removeItem(at: dir) }
+        controller.config.provider = .ollama
+        controller.config.showCompanionPointer = false
+        controller.config.voiceSpeakBackEnabled = false
+        controller.config.fastCommandRoutingEnabled = true
+        controller.config.allowConcurrentLanes = true
+        controller.config.reviewMode = .dryRun
+        controller.config.interactionMode = .act
+        controller.startSession(goal: "scroll down")
+        controller.startSession(goal: "scroll up")
+        let asking = AgentSession(goal: "clarify", config: controller.config, planner: DemoScriptedClient(),
+                                  capturer: FailingCapture(), inputDriver: DryRunInputDriver(), sessionsDirectory: dir)
+        let question = "Which direction?"
+        controller.handle(event: .askedUser(question: question), from: asking)
+        #expect(controller.isRunning)
+        #expect(controller.pendingQuestion == question)
+        #expect(controller.conversationTurns.last?.isQuestion == true)
+        #expect(controller.conversationTurns.last?.text == question)
+        controller.submitOrSteer(text: "scroll down")
+        #expect(controller.pendingQuestion == nil)
+        #expect(controller.activeLaneCount == 3)
+        #expect(controller.conversationTurns.last?.role == .user)
+    }
+
     @Test func overlappingRequestsKeepTheirOriginalOwner() async throws {
         let (controller, dir) = makeController()
         defer { try? FileManager.default.removeItem(at: dir) }
