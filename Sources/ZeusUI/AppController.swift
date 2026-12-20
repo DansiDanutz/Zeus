@@ -379,6 +379,22 @@ public final class AppController: ObservableObject {
         playCueHandler?(kind)
     }
 
+    public static func shouldSpeculativelyLaunchApp(_ appName: String, config: ZeusConfig) -> Bool {
+        guard !appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if case .allow = SafetyGate.evaluate(
+            action: .openApp(name: appName),
+            context: WindowContextSnapshot(),
+            interactionMode: config.interactionMode,
+            reviewMode: config.reviewMode,
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+        ) {
+            return true
+        }
+        return false
+    }
+
     public func handleLivePartialTranscript(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         livePartialTranscript = trimmed
@@ -414,7 +430,8 @@ public final class AppController: ObservableObject {
                 launchSpeculativePreplan(for: stableClause)
             }
             if !isRunning && !isPaused && config.fastCommandRoutingEnabled && earlyLaunchedAppInUtterance == nil,
-               let earlyApp = FastCommandRouter.extractEarlyAppLaunch(fromPartialTranscript: trimmed) {
+               let earlyApp = FastCommandRouter.extractEarlyAppLaunch(fromPartialTranscript: trimmed),
+               Self.shouldSpeculativelyLaunchApp(earlyApp, config: config) {
                 earlyLaunchedAppInUtterance = earlyApp
                 Task.detached(priority: .userInitiated) {
                     try? await CoreGraphicsInputDriver().openApp(earlyApp)
@@ -1655,6 +1672,9 @@ public final class AppController: ObservableObject {
         }
         audioRecorder.stopContinuousVAD()
         audioRecorder.stopPCMStream()
+        if let abortedRecordingURL = audioRecorder.stopRecording() {
+            try? FileManager.default.removeItem(at: abortedRecordingURL)
+        }
         let coord = liveCoordinator
         liveCoordinator = nil
         if let coord {

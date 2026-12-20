@@ -373,4 +373,284 @@ struct ZeroGapV24Tests {
         #expect(active.count == 1)
         #expect(active.first?.symbolID == 64)
     }
+
+    // MARK: - 8. PR #12 Codex Review Regression Tests
+
+    @MainActor
+    @Test("AppController.shouldSpeculativelyLaunchApp enforces Guide, Dry Run, and Always Confirm policies")
+    func earlyLaunchSafetyPolicy() {
+        var cfg = ZeusConfig()
+        cfg.interactionMode = .act
+        cfg.reviewMode = .safe
+        #expect(AppController.shouldSpeculativelyLaunchApp("Safari", config: cfg) == true)
+
+        cfg.reviewMode = .never
+        #expect(AppController.shouldSpeculativelyLaunchApp("Safari", config: cfg) == true)
+
+        cfg.reviewMode = .dryRun
+        #expect(AppController.shouldSpeculativelyLaunchApp("Safari", config: cfg) == false)
+
+        cfg.reviewMode = .always
+        #expect(AppController.shouldSpeculativelyLaunchApp("Safari", config: cfg) == false)
+
+        cfg.reviewMode = .safe
+        cfg.interactionMode = .guide
+        #expect(AppController.shouldSpeculativelyLaunchApp("Safari", config: cfg) == false)
+
+        cfg.interactionMode = .act
+        #expect(AppController.shouldSpeculativelyLaunchApp("   ", config: cfg) == false)
+    }
+
+    @Test("WarmCodexAppServerPool serializes concurrent runTurn calls on a single warm subprocess")
+    func warmCodexConcurrentTurnsSerialized() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-mock-codex-par-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let scriptURL = dir.appendingPathComponent("mock-codex")
+        let script = """
+        #!/usr/bin/env python3
+        import json, sys, time
+        args = sys.argv[1:]
+        if args == ["features", "list"]:
+            print("shell_tool stable true")
+            sys.exit(0)
+        if args == ["--version"]:
+            print("codex-cli 0.178.0")
+            sys.exit(0)
+        if "features" in args and "list" in args:
+            print("shell_tool stable false")
+            sys.exit(0)
+        if "mcp" in args and "list" in args:
+            print("[]")
+            sys.exit(0)
+        if args and args[0] == "app-server":
+            seq = 0
+            for raw in sys.stdin:
+                msg = json.loads(raw)
+                method = msg.get("method")
+                mid = msg.get("id")
+                if method == "initialize":
+                    print(json.dumps({"id": mid, "result": {}}), flush=True)
+                elif method == "account/read":
+                    print(json.dumps({"id": mid, "result": {"account": {"type": "chatgpt"}}}), flush=True)
+                elif method == "thread/start":
+                    seq += 1
+                    tid = f"thr-{seq}"
+                    print(json.dumps({"id": mid, "result": {"thread": {"id": tid}, "approvalPolicy": "never", "sandbox": {"type": "readOnly"}}}), flush=True)
+                elif method == "turn/start":
+                    tid = msg["params"]["threadId"]
+                    label = msg["params"]["input"][-1]["text"]
+                    time.sleep(0.05)
+                    print(json.dumps({"id": mid, "result": {"turn": {"id": f"turn-{tid}"}}}), flush=True)
+                    print(json.dumps({"method": "item/started", "params": {"threadId": tid, "item": {"type": "agentMessage"}}}), flush=True)
+                    print(json.dumps({"method": "item/agentMessage/delta", "params": {"threadId": tid, "delta": f"reply:{label}"}}), flush=True)
+                    print(json.dumps({"method": "turn/completed", "params": {"threadId": tid, "turn": {"status": "completed"}}}), flush=True)
+            sys.exit(0)
+        sys.exit(1)
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let pool = WarmCodexAppServerPool()
+        async let r1 = pool.runTurn(
+            binaryPath: scriptURL.path,
+            model: "gpt-6-luna",
+            systemPrompt: "sys",
+            userText: "first",
+            imageDataURL: nil,
+            timeoutSeconds: 10,
+            onDelta: { _ in }
+        )
+        async let r2 = pool.runTurn(
+            binaryPath: scriptURL.path,
+            model: "gpt-6-luna",
+            systemPrompt: "sys",
+            userText: "second",
+            imageDataURL: nil,
+            timeoutSeconds: 10,
+            onDelta: { _ in }
+        )
+        let (first, second) = await (r1, r2)
+        #expect(first?.text == "reply:first")
+        #expect(second?.text == "reply:second")
+        await pool.shutdownAll()
+    }
+
+    @Test("OpenAIResponsesClient omits input_image when includeImage is false or preEncodedFrameData is empty")
+    func openAIResponsesHonorsIncludeImage() {
+        let geo = DisplayManager.primaryDisplay()
+        let emptyFrame = CapturedFrame(geometry: geo, imageData: Data(), mimeType: "image/jpeg", cgImage: nil, thumbnail16x16: [])
+
+        let reqOmit = PlannerRequest(
+            goal: "click Save",
+            step: 1,
+            maxSteps: 5,
+            interactionMode: .act,
+            frame: emptyFrame,
+            windowContext: WindowContextSnapshot(),
+            elements: [],
+            history: [],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            reviewMode: .safe,
+            preEncodedFrameData: Data(),
+            preEncodedFrameMimeType: "image/jpeg",
+            includeImage: false
+        )
+        let payloadOmit = OpenAIResponsesClient.buildResponsesPayload(
+            request: reqOmit,
+            model: "gpt-6-luna",
+            previousResponseID: nil,
+            streaming: true
+        )
+        let inputOmit = (payloadOmit["input"] as? [[String: Any]])?.first?["content"] as? [[String: Any]] ?? []
+        #expect(inputOmit.contains(where: { $0["type"] as? String == "input_image" }) == false)
+
+        // Even if includeImage is true, empty frameData must never emit a broken data:image/jpeg;base64, entry.
+        let reqEmpty = PlannerRequest(
+            goal: "click Save",
+            step: 1,
+            maxSteps: 5,
+            interactionMode: .act,
+            frame: emptyFrame,
+            windowContext: WindowContextSnapshot(),
+            elements: [],
+            history: [],
+            steeringDirectives: [],
+            correctionFeedback: nil,
+            reviewMode: .safe,
+            preEncodedFrameData: Data(),
+            preEncodedFrameMimeType: "image/jpeg",
+            includeImage: true
+        )
+        let payloadEmpty = OpenAIResponsesClient.buildResponsesPayload(
+            request: reqEmpty,
+            model: "gpt-6-luna",
+            previousResponseID: nil,
+            streaming: true
+        )
+        let inputEmpty = (payloadEmpty["input"] as? [[String: Any]])?.first?["content"] as? [[String: Any]] ?? []
+        #expect(inputEmpty.contains(where: { $0["type"] as? String == "input_image" }) == false)
+    }
+
+    @Test("AgentSession keeps Notification Center context consistent during preflight checks")
+    func notificationCenterPreflightConsistency() async {
+        final class ScriptedNCPlanner: VisionPlannerClient, @unchecked Sendable {
+            private let lock = NSLock()
+            private var step = 0
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                let current = lock.withLock { () -> Int in
+                    step += 1
+                    return step
+                }
+                switch current {
+                case 1:
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "open_notification_center", argumentsJSON: "{}")],
+                        assistantText: "opening notifications",
+                        modelUsed: "mock",
+                        latencyMs: 1
+                    )
+                case 2:
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["escape"]}"#)],
+                        assistantText: "closing notifications",
+                        modelUsed: "mock",
+                        latencyMs: 1
+                    )
+                default:
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"closed"}"#)],
+                        assistantText: "closed",
+                        modelUsed: "mock",
+                        latencyMs: 1
+                    )
+                }
+            }
+            func ping() async throws -> PingResult {
+                PingResult(ok: true, provider: .demo, model: "mock", latencyMs: 1, message: "ok")
+            }
+        }
+
+        final class RecordingDriver: DesktopInputDriver, @unchecked Sendable {
+            let lock = NSLock()
+            var hotkeys: [[String]] = []
+            func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {}
+            func move(to point: CGPoint) async throws {}
+            func drag(from start: CGPoint, to end: CGPoint) async throws {}
+            func drawPath(_ points: [CGPoint]) async throws {}
+            func typeText(_ text: String, submit: Bool) async throws {}
+            func hotkey(_ keys: [String]) async throws {
+                lock.withLock { hotkeys.append(keys) }
+            }
+            func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws {}
+            func openApp(_ name: String) async throws {}
+            func openURL(_ urlString: String) async throws {}
+            func spotlight(_ query: String) async throws {}
+            func pasteText(_ text: String) async throws {}
+            func holdMouse(button: MouseButton) async throws {}
+            func releaseMouse(button: MouseButton) async throws {}
+            func releaseAllHeld() async {}
+        }
+
+        let safariCtx: @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { _ in
+            AccessibilitySnapshot(
+                windowContext: WindowContextSnapshot(
+                    frontmostAppName: "Safari",
+                    frontmostBundleID: "com.apple.Safari",
+                    windowTitle: "Home"
+                ),
+                elements: []
+            )
+        }
+        let ncCtx: @Sendable (DisplayGeometry) -> AccessibilitySnapshot? = { _ in
+            AccessibilitySnapshot(
+                windowContext: WindowContextSnapshot(
+                    frontmostAppName: "Notification Center",
+                    frontmostBundleID: "com.apple.notificationcenterui",
+                    windowTitle: "Notification Center"
+                ),
+                elements: []
+            )
+        }
+
+        var cfg = ZeusConfig()
+        cfg.provider = .demo
+        cfg.reviewMode = .safe
+        cfg.fastCommandRoutingEnabled = false
+        cfg.useStreamingCommands = false
+        cfg.includeAccessibilityContext = true
+        cfg.maxSteps = 4
+
+        let driver = RecordingDriver()
+        let session = AgentSession(
+            goal: "open notification center then close it",
+            config: cfg,
+            planner: ScriptedNCPlanner(),
+            capturer: CaptureCounter(),
+            inputDriver: driver,
+            contextProvider: safariCtx,
+            screenLockChecker: { false },
+            notificationCenterSnapshotProvider: ncCtx,
+            openNotificationCenterProvider: { true }
+        )
+
+        var sawPaused = false
+        let eventsTask = Task {
+            for await event in session.events {
+                if case .paused = event {
+                    sawPaused = true
+                }
+            }
+            return sawPaused
+        }
+        let outcome = await session.run(autoDenyConfirmations: true)
+        let paused = await eventsTask.value
+        if case .failure(let err) = outcome {
+            Issue.record("Expected Notification Center flow to succeed, got \(err)")
+        }
+        #expect(paused == false)
+        #expect(driver.lock.withLock { driver.hotkeys } == [["escape"]])
+    }
 }

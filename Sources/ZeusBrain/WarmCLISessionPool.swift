@@ -67,8 +67,27 @@ public actor WarmClaudeSessionPool {
     }
 
     private var active: WarmProcess?
+    private var turnInProgress = false
+    private var turnWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init() {}
+
+    private func acquireTurnLease() async {
+        while turnInProgress {
+            await withCheckedContinuation { continuation in
+                turnWaiters.append(continuation)
+            }
+        }
+        turnInProgress = true
+    }
+
+    private func releaseTurnLease() {
+        turnInProgress = false
+        if !turnWaiters.isEmpty {
+            let next = turnWaiters.removeFirst()
+            next.resume()
+        }
+    }
 
     public func isWarm(for key: SessionKey) -> Bool {
         guard let active, active.key == key else { return false }
@@ -84,6 +103,9 @@ public actor WarmClaudeSessionPool {
         timeoutSeconds: TimeInterval,
         onDelta: @Sendable (String) -> Void
     ) async -> (text: String, ttftMs: Double)? {
+        await acquireTurnLease()
+        defer { releaseTurnLease() }
+        if Task.isCancelled { return nil }
         let session = acquireOrSpawn(key: key, systemPrompt: systemPrompt)
         guard let session else { return nil }
 
@@ -427,8 +449,27 @@ public actor WarmCodexAppServerPool {
     }
 
     private var active: WarmServer?
+    private var turnInProgress = false
+    private var turnWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init() {}
+
+    private func acquireTurnLease() async {
+        while turnInProgress {
+            await withCheckedContinuation { continuation in
+                turnWaiters.append(continuation)
+            }
+        }
+        turnInProgress = true
+    }
+
+    private func releaseTurnLease() {
+        turnInProgress = false
+        if !turnWaiters.isEmpty {
+            let next = turnWaiters.removeFirst()
+            next.resume()
+        }
+    }
 
     public func isWarm(for binaryPath: String) -> Bool {
         guard let active, active.binaryPath == binaryPath else { return false }
@@ -445,6 +486,9 @@ public actor WarmCodexAppServerPool {
         timeoutSeconds: TimeInterval,
         onDelta: @Sendable (String) -> Void
     ) async -> (text: String, ttftMs: Double)? {
+        await acquireTurnLease()
+        defer { releaseTurnLease() }
+        if Task.isCancelled { return nil }
         guard let server = await acquireOrSpawn(binaryPath: binaryPath) else {
             return nil
         }

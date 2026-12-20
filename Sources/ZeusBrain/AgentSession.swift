@@ -105,6 +105,8 @@ public actor AgentSession {
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
+    private let notificationCenterSnapshotProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot?
+    private let openNotificationCenterProvider: @Sendable () -> Bool
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
     private let initialPrefetchedPlan: SpeculativePreplan?
@@ -160,6 +162,8 @@ public actor AgentSession {
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         laneID: String? = nil,
+        notificationCenterSnapshotProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot? = { AccessibilityInspector.captureNotificationCenterSnapshot(geometry: $0) },
+        openNotificationCenterProvider: @escaping @Sendable () -> Bool = { AccessibilityInspector.openNotificationCenter() },
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
         prefetchedPlan: SpeculativePreplan? = nil
@@ -175,6 +179,8 @@ public actor AgentSession {
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
+        self.notificationCenterSnapshotProvider = notificationCenterSnapshotProvider
+        self.openNotificationCenterProvider = openNotificationCenterProvider
         self.needsVisionImage = !config.preferAXFirstOnDemandVision
         self.capturer = capturer
         self.inputDriver = inputDriver
@@ -701,15 +707,7 @@ public actor AgentSession {
             if let precomputedAXSnapshot {
                 axSnapshot = precomputedAXSnapshot
             } else {
-                let rawAXSnapshot: AccessibilitySnapshot
-                if targetingNotificationCenter,
-                   let ncSnap = AccessibilityInspector.captureNotificationCenterSnapshot(geometry: frame.geometry) {
-                    rawAXSnapshot = ncSnap
-                } else if config.includeAccessibilityContext {
-                    rawAXSnapshot = contextProvider(frame.geometry)
-                } else {
-                    rawAXSnapshot = AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
-                }
+                let rawAXSnapshot = observeAXSnapshot(geometry: frame.geometry)
                 axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
                     rawAXSnapshot,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs,
@@ -1885,7 +1883,7 @@ public actor AgentSession {
 
                 // Hover-safe pre-flight stability check BEFORE moving pointer.
                 if action.isMutating {
-                    let liveSnapshot = contextProvider(frame.geometry)
+                    let liveSnapshot = observeAXSnapshot(geometry: frame.geometry)
                     if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
                         expected: axSnapshot.windowContext,
                         current: liveSnapshot.windowContext
@@ -2764,6 +2762,17 @@ public actor AgentSession {
         return nil
     }
 
+    private func observeAXSnapshot(geometry: DisplayGeometry) -> AccessibilitySnapshot {
+        if targetingNotificationCenter,
+           let ncSnap = notificationCenterSnapshotProvider(geometry) {
+            return ncSnap
+        }
+        if config.includeAccessibilityContext {
+            return contextProvider(geometry)
+        }
+        return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+    }
+
     private func runLockedInput(_ operation: @Sendable () async throws -> Void) async throws {
         if let taskArbiter, let laneID {
             try await taskArbiter.withInputLock(laneID: laneID, operation: operation)
@@ -2890,7 +2899,7 @@ public actor AgentSession {
             eventContinuation.yield(.glideScrollRequested(direction: direction, speed: speed))
         case .openNotificationCenter:
             if config.reviewMode != .dryRun {
-                if AccessibilityInspector.openNotificationCenter() {
+                if openNotificationCenterProvider() {
                     targetingNotificationCenter = true
                 }
             }
