@@ -190,11 +190,14 @@ struct ZeusCLI {
 
         let readyFallback: String?
         if config.provider.requiresAPIKey && !cred.isPresent {
+            async let claudeReady = ClaudeCodeCLIClient.isAuthenticatedReady()
+            async let codexReady = ChatGPTCodexCLIClient.isAuthenticatedReady()
+            let (isClaudeReady, isCodexReady) = await (claudeReady, codexReady)
             if freeLLM.reachable && !freeLLM.models.isEmpty {
                 readyFallback = "FreeLLMAPI"
-            } else if ClaudeCodeCLIClient.locateBinary() != nil {
+            } else if isClaudeReady {
                 readyFallback = "Claude Code CLI"
-            } else if ChatGPTCodexCLIClient.locateBinary() != nil {
+            } else if isCodexReady {
                 readyFallback = "Codex CLI"
             } else if ollama.reachable, let visionModel = ollama.models.first(where: \.supportsVision) {
                 readyFallback = "Ollama (\(visionModel.name))"

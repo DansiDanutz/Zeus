@@ -148,8 +148,12 @@ struct SkydiveV22Tests {
             config: cfg
         )
         try await coordinator.start()
-        try await Task.sleep(for: .milliseconds(1_250))
-        let stats = await coordinator.videoPumpStats()
+        var stats = await coordinator.videoPumpStats()
+        for _ in 0..<120 {
+            if stats.skipped >= 1 { break }
+            try await Task.sleep(for: .milliseconds(50))
+            stats = await coordinator.videoPumpStats()
+        }
         await coordinator.stop()
 
         #expect(stats.sent == 1)
@@ -201,7 +205,7 @@ struct SkydiveV22Tests {
 
         let freeLLM = AppController.selectZeroKeyBackend(
             freeLLMReachable: true, freeLLMModels: ["auto:free-first", "auto:coding"],
-            claudeCLIInstalled: true, codexCLIInstalled: true,
+            claudeCLIReady: true, codexCLIReady: true,
             ollamaReachable: true, ollamaModels: [ollamaVL]
         )
         #expect(freeLLM?.provider == .freellmapi)
@@ -209,21 +213,21 @@ struct SkydiveV22Tests {
 
         let claude = AppController.selectZeroKeyBackend(
             freeLLMReachable: false, freeLLMModels: [],
-            claudeCLIInstalled: true, codexCLIInstalled: true,
+            claudeCLIReady: true, codexCLIReady: true,
             ollamaReachable: true, ollamaModels: [ollamaVL]
         )
         #expect(claude?.provider == .claudeCodeCLI)
 
         let codex = AppController.selectZeroKeyBackend(
             freeLLMReachable: false, freeLLMModels: [],
-            claudeCLIInstalled: false, codexCLIInstalled: true,
+            claudeCLIReady: false, codexCLIReady: true,
             ollamaReachable: true, ollamaModels: [ollamaVL]
         )
         #expect(codex?.provider == .chatgptCLI)
 
         let ollama = AppController.selectZeroKeyBackend(
             freeLLMReachable: false, freeLLMModels: [],
-            claudeCLIInstalled: false, codexCLIInstalled: false,
+            claudeCLIReady: false, codexCLIReady: false,
             ollamaReachable: true, ollamaModels: [ollamaText, ollamaVL]
         )
         #expect(ollama?.provider == .ollama)
@@ -231,7 +235,7 @@ struct SkydiveV22Tests {
 
         let none = AppController.selectZeroKeyBackend(
             freeLLMReachable: false, freeLLMModels: [],
-            claudeCLIInstalled: false, codexCLIInstalled: false,
+            claudeCLIReady: false, codexCLIReady: false,
             ollamaReachable: true, ollamaModels: [ollamaText]
         )
         #expect(none == nil)
@@ -245,6 +249,7 @@ struct SkydiveV22Tests {
             configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
             learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
         )
+        controller.config.customBaseURL = "https://stale.example.com/v1"
         controller.readyFallbackSuggestion = ollama
         let snap = controller.smokeSummarySnapshot()
         #expect(snap["readyFallbackBackend"] as? String == "Ollama (qwen3-vl:8b-instruct)")
@@ -252,5 +257,6 @@ struct SkydiveV22Tests {
         controller.switchToReadyFallbackBackend()
         #expect(controller.config.provider == .ollama)
         #expect(controller.config.model == "qwen3-vl:8b-instruct")
+        #expect(controller.config.customBaseURL.isEmpty)
     }
 }

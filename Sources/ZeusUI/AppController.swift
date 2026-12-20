@@ -513,11 +513,14 @@ public final class AppController: ObservableObject {
         }
 
         if config.provider.requiresAPIKey && !cred.isPresent {
+            async let claudeReady = ClaudeCodeCLIClient.isAuthenticatedReady()
+            async let codexReady = ChatGPTCodexCLIClient.isAuthenticatedReady()
+            let (isClaudeReady, isCodexReady) = await (claudeReady, codexReady)
             readyFallbackSuggestion = Self.selectZeroKeyBackend(
                 freeLLMReachable: freeLLM.reachable,
                 freeLLMModels: freeLLM.models,
-                claudeCLIInstalled: ClaudeCodeCLIClient.locateBinary() != nil,
-                codexCLIInstalled: ChatGPTCodexCLIClient.locateBinary() != nil,
+                claudeCLIReady: isClaudeReady,
+                codexCLIReady: isCodexReady,
                 ollamaReachable: ollama.reachable,
                 ollamaModels: ollama.models
             )
@@ -554,8 +557,8 @@ public final class AppController: ObservableObject {
     public static func selectZeroKeyBackend(
         freeLLMReachable: Bool,
         freeLLMModels: [String],
-        claudeCLIInstalled: Bool,
-        codexCLIInstalled: Bool,
+        claudeCLIReady: Bool,
+        codexCLIReady: Bool,
         ollamaReachable: Bool,
         ollamaModels: [OllamaModelInfo]
     ) -> ZeroKeyBackendSuggestion? {
@@ -563,14 +566,14 @@ public final class AppController: ObservableObject {
             let preferred = freeLLMModels.contains("auto:free-first") ? "auto:free-first" : freeLLMModels[0]
             return ZeroKeyBackendSuggestion(provider: .freellmapi, model: preferred, displayLabel: "FreeLLMAPI")
         }
-        if claudeCLIInstalled {
+        if claudeCLIReady {
             return ZeroKeyBackendSuggestion(
                 provider: .claudeCodeCLI,
                 model: ProviderKind.claudeCodeCLI.defaultModel,
                 displayLabel: "Claude Code CLI"
             )
         }
-        if codexCLIInstalled {
+        if codexCLIReady {
             return ZeroKeyBackendSuggestion(
                 provider: .chatgptCLI,
                 model: ProviderKind.chatgptCLI.defaultModel,
@@ -591,6 +594,7 @@ public final class AppController: ObservableObject {
         guard let suggestion = readyFallbackSuggestion else { return }
         config.provider = suggestion.provider
         config.model = suggestion.model
+        config.customBaseURL = ""
         saveConfig()
         appendLog("Switched to ready zero-key backend: \(suggestion.displayLabel) (\(suggestion.model))")
         Task { [weak self] in
