@@ -1423,7 +1423,7 @@ public enum ProviderFactory {
         for entry in config.fallbackChain where entry.enabled && (entry.provider != config.provider || entry.model != config.model) {
             let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
                 ? nil
-                : keychain.resolveCredential(for: entry.provider)
+                : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
             if entry.provider.requiresAPIKey && credential?.isPresent != true { continue }
             let client = buildSingleClient(
                 provider: entry.provider,
@@ -1458,7 +1458,7 @@ public enum ProviderFactory {
         for entry in config.fallbackChain where entry.enabled && (entry.provider != provider || entry.model != config.model) {
             let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
                 ? nil
-                : keychain.resolveCredential(for: entry.provider)
+                : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
             guard !entry.provider.requiresAPIKey || credential?.isPresent == true else { continue }
             let url = entry.provider == provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL
             let client = buildSingleClient(

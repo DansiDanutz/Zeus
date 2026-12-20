@@ -61,6 +61,26 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         lock.withLock { memory?.fit }
     }
 
+    public var calibrationSummary: String {
+        guard let fit = currentFit else {
+            return "Not calibrated"
+        }
+        let pct = Int((fit.medianMissFraction * 100.0).rounded())
+        return "Calibrated (±\(pct)% width)"
+    }
+
+    public func captureCurrentFeatureVector(maxAge: TimeInterval = 0.5) -> [Double]? {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock {
+            looks.last(where: { now - $0.timestamp <= maxAge })?.features
+        }
+    }
+
+    public func resetCalibration() {
+        lock.withLock { memory = nil }
+        UserDefaults.standard.removeObject(forKey: Self.memoryDefaultsKey)
+    }
+
     public func start() async -> Bool {
         guard !isRunning else { return true }
         let authorized = await AVCaptureDevice.requestAccess(for: .video)

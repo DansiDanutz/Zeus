@@ -35,6 +35,8 @@ public actor ParakeetTranscriber {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let fm = FileManager.default
         let pythonCandidates = [
+            "/Volumes/XS1000/Models/zeus-voice/.venv-parakeet/bin/python",
+            "\(home)/.local/share/zeus-voice/.venv-parakeet/bin/python",
             "\(home)/.local/share/zeus-voice/.venv/bin/python",
             "/Volumes/XS1000/Models/zeus-voice/.venv/bin/python",
         ]

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 VOICE_DIR="/Volumes/XS1000/Models/zeus-voice"
-VENV_DIR="${VOICE_DIR}/.venv"
+VENV_DIR="${VOICE_DIR}/.venv-parakeet"
 REPO_ID="mlx-community/parakeet-tdt-0.6b-v2"
 
 if [[ "$(uname -m)" != "arm64" ]]; then

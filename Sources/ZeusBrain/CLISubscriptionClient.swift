@@ -76,7 +76,7 @@ public enum CLISubscriptionHelpers {
         return true
     }
 
-    public static func codexArguments(framePath: String, model: String) -> [String] {
+    public static func codexArguments(framePath: String?, model: String) -> [String] {
         var args = [
             "exec",
             "--ephemeral",
@@ -92,8 +92,10 @@ public enum CLISubscriptionHelpers {
             "--disable", "unified_exec",
             "-c", "model_reasoning_effort=\"low\"",
             "--json",
-            "-i", framePath,
         ]
+        if let framePath, !framePath.isEmpty {
+            args += ["-i", framePath]
+        }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             args += ["-m", trimmed]
@@ -725,6 +727,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
         let resolvedModel = model
         let timeoutSeconds = turnTimeoutSeconds
         let binPath = resolveBinary()
+        let tryWarm = useWarmSession && executablePathOverride == nil
         return AsyncThrowingStream { continuation in
             let guardController = CLISubprocessGuard()
             let task = Task {
@@ -735,32 +738,102 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     ))
                     return
                 }
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                let userText = request.formattedUserText()
+                let jpegData: Data? = request.includeImage
+                    ? (request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid))
+                    : nil
+                let mime = request.preEncodedFrameMimeType ?? "image/jpeg"
+
+                if tryWarm {
+                    final class WarmDeltaBox: @unchecked Sendable {
+                        let lock = NSLock()
+                        var decoder = StreamCommandDecoder()
+                        var emittedAction = false
+                    }
+                    let box = WarmDeltaBox()
+                    let imageDataURL = jpegData.map { "data:\(mime);base64,\($0.base64EncodedString())" }
+                    let warmStart = ContinuousClock.now
+                    if let warm = await WarmCodexAppServerPool.shared.runTurn(
+                        binaryPath: bin,
+                        model: resolvedModel,
+                        systemPrompt: systemPrompt,
+                        userText: userText,
+                        imageDataURL: imageDataURL,
+                        effort: "low",
+                        timeoutSeconds: timeoutSeconds,
+                        onDelta: { delta in
+                            guard request.useStreamingCommands else { return }
+                            let actions = box.lock.withLock {
+                                let out = box.decoder.ingest(delta)
+                                if !out.isEmpty { box.emittedAction = true }
+                                return out
+                            }
+                            for action in actions {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                    ), !warm.text.isEmpty {
+                        if request.useStreamingCommands {
+                            let tail = box.lock.withLock {
+                                let out = box.decoder.finish()
+                                if !out.isEmpty { box.emittedAction = true }
+                                return out
+                            }
+                            for action in tail {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                        continuation.yield(.completed(
+                            modelUsed: resolvedModel,
+                            latencyMs: Int(warmStart.elapsedMilliseconds.rounded()),
+                            ttftMs: warm.ttftMs,
+                            usage: nil,
+                            rawAssistantText: warm.text
+                        ))
+                        continuation.finish()
+                        return
+                    }
+                    // Only fall back to ephemeral `codex exec` if zero actions were emitted yet.
+                    let emittedWarmAction = box.lock.withLock { box.emittedAction }
+                    if emittedWarmAction {
+                        continuation.finish(throwing: ProviderClientError.httpError(
+                            statusCode: 502,
+                            message: "Warm codex app-server interrupted after emitting an action."
+                        ))
+                        return
+                    }
+                }
+
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-codex") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
                 }
                 defer { try? FileManager.default.removeItem(at: tempDir) }
 
-                let frameURL = tempDir.appendingPathComponent("frame.jpg")
-                let jpegData = request.preEncodedFrameData
-                    ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-                do {
-                    try jpegData.write(to: frameURL, options: .atomic)
-                } catch {
-                    continuation.finish(throwing: error)
-                    return
+                let framePath: String?
+                if let jpegData {
+                    let frameURL = tempDir.appendingPathComponent("frame.jpg")
+                    do {
+                        try jpegData.write(to: frameURL, options: .atomic)
+                        framePath = frameURL.path
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                } else {
+                    framePath = nil
                 }
 
-                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let combinedPrompt = """
                 \(systemPrompt)
 
-                \(request.formattedUserText())
+                \(userText)
                 """
 
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: frameURL.path, model: resolvedModel)
+                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: framePath, model: resolvedModel)
                 proc.currentDirectoryURL = tempDir
                 proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
 

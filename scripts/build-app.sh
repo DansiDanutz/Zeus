@@ -112,6 +112,10 @@ if [[ -f "$ROOT_DIR/scripts/zeus_tts_worker.py" ]]; then
   cp "$ROOT_DIR/scripts/zeus_tts_worker.py" "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
   chmod 755 "$APP_BUNDLE/Contents/Resources/zeus_tts_worker.py"
 fi
+if [[ -f "$ROOT_DIR/scripts/zeus_parakeet_worker.py" ]]; then
+  cp "$ROOT_DIR/scripts/zeus_parakeet_worker.py" "$APP_BUNDLE/Contents/Resources/zeus_parakeet_worker.py"
+  chmod 755 "$APP_BUNDLE/Contents/Resources/zeus_parakeet_worker.py"
+fi
 chmod 755 "$APP_BUNDLE/Contents/MacOS/Zeus" "$APP_BUNDLE/Contents/Helpers/zeus" "$HELPER_APP/Contents/MacOS/ZeusHelper"
 
 cat > "$HELPER_APP/Contents/Info.plist" <<EOF
@@ -136,7 +140,7 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>28</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -171,7 +175,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>28</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>

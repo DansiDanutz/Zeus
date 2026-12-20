@@ -176,9 +176,9 @@ public struct SettingsView: View {
         .frame(minWidth: 740, idealWidth: 780, minHeight: 540, idealHeight: 580)
         .task {
             await controller.refreshReadiness()
-            uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
-            uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio") ?? ""
-            uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini) ?? ""
+            uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider, allowInteractiveUI: false) ?? ""
+            uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio", allowInteractiveUI: false) ?? ""
+            uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini, allowInteractiveUI: false) ?? ""
             await uiState.refreshAuditLog()
             uiState.refreshLearningMemory(using: controller.learningStore)
             controller.refreshWorkflowSuggestions()
@@ -519,6 +519,24 @@ public struct SettingsView: View {
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
                 }
+
+                HStack(spacing: 8) {
+                    Text(controller.gazeCalibrationSummary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                    Spacer()
+                    Button("Calibrate (9-Dot)") {
+                        controller.openGazeCalibration()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .controlSize(.small)
+                    Button("Reset") {
+                        controller.resetGazeCalibration()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
 
             settingsCard(
@@ -593,21 +611,24 @@ public struct SettingsView: View {
                     .disabled(!controller.config.borrowSystemShortcuts && controller.helperAgentStatus.borrowedShortcuts.isEmpty)
                 }
 
+                let borrowedIDs = Set(controller.helperAgentStatus.borrowedShortcuts.map(\.symbolID))
+                let activeConflicts = controller.helperAgentStatus.conflicts.filter { !borrowedIDs.contains($0.symbolID) }
+
                 if !controller.helperAgentStatus.borrowedShortcuts.isEmpty {
-                    Text("Borrowed: " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (\($0.shortcut))" }.joined(separator: ", "))
+                    Text("Borrowed cleanly (zero conflict): " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (#\($0.symbolID), \($0.shortcut))" }.joined(separator: ", "))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(ZeusTheme.textMuted)
+                        .foregroundStyle(ZeusTheme.doneEmerald)
                         .lineLimit(2)
                 }
 
-                ForEach(Array(controller.helperAgentStatus.conflicts.enumerated()), id: \.offset) { _, conflict in
+                ForEach(Array(activeConflicts.enumerated()), id: \.offset) { _, conflict in
                     Text(conflict.message)
                         .font(.system(size: 10.5))
                         .foregroundStyle(ZeusTheme.dryRun)
                         .lineLimit(2)
                 }
 
-                if !controller.helperAgentStatus.conflicts.isEmpty && !controller.config.borrowSystemShortcuts {
+                if !activeConflicts.isEmpty && !controller.config.borrowSystemShortcuts {
                     HStack {
                         Button("Borrow Conflicting Shortcuts") {
                             controller.config.borrowSystemShortcuts = true
@@ -1068,7 +1089,7 @@ public struct SettingsView: View {
                     get: { controller.config.provider },
                     set: { prov in
                         controller.selectProvider(prov)
-                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov) ?? ""
+                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov, allowInteractiveUI: false) ?? ""
                         uiState.keyStatusMessage = nil
                     }
                 )) {

@@ -229,6 +229,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         takeoverGuard.onPermissionDegraded = { [weak self] reason in
             self?.controller.handleTakeoverGuardDegraded(reason)
         }
+        takeoverGuard.onUserClick = { [weak self] screenPoint in
+            guard let self,
+                  self.controller.config.gazeTrackingEnabled,
+                  GazeTracker.shared.isRunning else { return }
+            let geo = DisplayManager.displayContaining(point: screenPoint) ?? DisplayManager.primaryDisplay()
+            let nx = (screenPoint.x - geo.logicalOriginX) / max(1.0, geo.logicalWidth)
+            let ny = (screenPoint.y - geo.logicalOriginY) / max(1.0, geo.logicalHeight)
+            GazeTracker.shared.recordUserClick(normalizedPoint: CGPoint(x: nx, y: ny))
+        }
         controller.onAgentActiveChanged = { [weak self] active in
             self?.takeoverGuard.setAgentActive(active)
         }

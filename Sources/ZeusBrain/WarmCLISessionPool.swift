@@ -225,12 +225,16 @@ public actor WarmClaudeSessionPool {
     }
 }
 
-/// Manages locked-down `codex app-server` protocol definitions and lifecycle guards.
-/// Inspired by OsmoDive `CodexSession.swift` (MIT): disables all shell/apps/MCP/web tools
-/// and strictly allows only text-producing item types. Falls back seamlessly to `codex exec`
-/// when `app-server` is unavailable or returns an unexpected item type.
+/// Maintains a locked-down persistent `codex app-server` JSON-RPC 2.0 subprocess.
+/// Inspired by OsmoDive `CodexSession.swift` (MIT): disables all discovered feature flags
+/// (failing closed if `shell_tool` or any other known tool flag stays enabled), disables
+/// all configured MCP servers, verifies `chatgpt` account sign-in, enforces `read-only` /
+/// `approvalPolicy: "never"`, and strictly allows only text-producing item types.
+/// Falls back transparently to ephemeral `codex exec` when `runTurn` returns `nil`.
 public actor WarmCodexAppServerPool {
     public static let shared = WarmCodexAppServerPool()
+    public static let maxTurnsPerProcess = 12
+    public static let maxIdleSeconds: TimeInterval = 300
 
     /// Only these Codex item types are permitted; any tool item fails closed immediately.
     public static let allowedTextOnlyItemTypes: Set<String> = [
@@ -245,12 +249,30 @@ public actor WarmCodexAppServerPool {
         "web_search_request", "web_search_cached", "standalone_web_search",
     ]
 
-    public static func appServerArguments() -> [String] {
+    public enum ServerMessage: Equatable, Sendable {
+        case response(id: Int, resultJSON: String?, errorMessage: String?)
+        case serverRequest(id: Int, method: String)
+        case itemStarted(threadID: String, itemType: String, allowed: Bool)
+        case textDelta(threadID: String, delta: String)
+        case error(threadID: String, message: String, willRetry: Bool)
+        case turnCompleted(threadID: String, status: String, errorMessage: String?)
+        case ignored
+    }
+
+    public static func appServerArguments(
+        extraDisabledFlags: [String] = [],
+        disabledMCPServers: [String] = []
+    ) -> [String] {
+        var flagSet = Set(disabledFeatureFlags)
+        flagSet.formUnion(extraDisabledFlags)
         var args = ["app-server"]
-        for flag in disabledFeatureFlags {
+        for flag in flagSet.sorted() {
             args.append(contentsOf: ["--disable", flag])
         }
         args.append(contentsOf: ["-c", "web_search=\"disabled\"", "-c", "model_provider=\"openai\""])
+        for server in disabledMCPServers.sorted() {
+            args.append(contentsOf: ["-c", "mcp_servers.\(server).enabled=false"])
+        }
         return args
     }
 
@@ -258,14 +280,513 @@ public actor WarmCodexAppServerPool {
         allowedTextOnlyItemTypes.contains(itemType)
     }
 
-    private var activeProcess: Process?
+    public static func buildInitializePayload(id: Int) -> [String: Any] {
+        [
+            "id": id,
+            "method": "initialize",
+            "params": [
+                "clientInfo": ["name": "zeus", "title": "Zeus", "version": zeusVersion],
+                "capabilities": ["experimentalApi": true],
+            ],
+        ]
+    }
+
+    public static func buildThreadStartPayload(
+        id: Int,
+        model: String,
+        cwd: String,
+        systemPrompt: String
+    ) -> [String: Any] {
+        var params: [String: Any] = [
+            "modelProvider": "openai",
+            "ephemeral": true,
+            "cwd": cwd,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "environments": [] as [String],
+            "baseInstructions": systemPrompt,
+            "config": ["web_search": "disabled"],
+        ]
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            params["model"] = trimmed
+        }
+        return [
+            "id": id,
+            "method": "thread/start",
+            "params": params,
+        ]
+    }
+
+    public static func buildTurnStartPayload(
+        id: Int,
+        threadId: String,
+        text: String,
+        imageDataURL: String?,
+        effort: String = "low"
+    ) -> [String: Any] {
+        var input: [[String: Any]] = []
+        if let imageDataURL, !imageDataURL.isEmpty {
+            input.append(["type": "image", "url": imageDataURL])
+        }
+        input.append(["type": "text", "text": text, "text_elements": [] as [Any]])
+        return [
+            "id": id,
+            "method": "turn/start",
+            "params": [
+                "threadId": threadId,
+                "input": input,
+                "effort": effort,
+            ],
+        ]
+    }
+
+    public static func parseServerMessage(_ rawLine: String) -> ServerMessage {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{",
+              let data = trimmed.data(using: .utf8),
+              let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .ignored
+        }
+        guard let method = msg["method"] as? String else {
+            guard let id = msg["id"] as? Int else { return .ignored }
+            if let err = msg["error"] as? [String: Any] {
+                let errText = String(((err["message"] as? String) ?? "request failed").prefix(160))
+                return .response(id: id, resultJSON: nil, errorMessage: errText)
+            }
+            let resultObj = msg["result"] ?? [:]
+            let resultData = try? JSONSerialization.data(withJSONObject: resultObj)
+            let resultJSON = resultData.flatMap { String(data: $0, encoding: .utf8) }
+            return .response(id: id, resultJSON: resultJSON, errorMessage: nil)
+        }
+        if let id = msg["id"] as? Int {
+            return .serverRequest(id: id, method: method)
+        }
+        let params = msg["params"] as? [String: Any] ?? [:]
+        let threadID = (params["threadId"] as? String) ?? ""
+        switch method {
+        case "item/started":
+            let kind = ((params["item"] as? [String: Any])?["type"] as? String) ?? ""
+            return .itemStarted(threadID: threadID, itemType: kind, allowed: isAllowedItemType(kind))
+        case "item/agentMessage/delta":
+            let delta = (params["delta"] as? String) ?? ""
+            return .textDelta(threadID: threadID, delta: delta)
+        case "error":
+            let errText = String((((params["error"] as? [String: Any])?["message"] as? String) ?? "request failed").prefix(160))
+            let willRetry = (params["willRetry"] as? Bool) ?? false
+            return .error(threadID: threadID, message: errText, willRetry: willRetry)
+        case "turn/completed":
+            let turn = params["turn"] as? [String: Any]
+            let status = (turn?["status"] as? String) ?? "failed"
+            let errText = (status == "completed")
+                ? nil
+                : String((((turn?["error"] as? [String: Any])?["message"] as? String) ?? "request stopped").prefix(160))
+            return .turnCompleted(threadID: threadID, status: status, errorMessage: errText)
+        default:
+            return .ignored
+        }
+    }
+
+    private final class WarmServer {
+        let binaryPath: String
+        let process: Process
+        let stdinHandle: FileHandle
+        let stdoutHandle: FileHandle
+        let tempDir: URL
+        var turnsUsed: Int = 0
+        var lastUsedAt: Date = Date()
+        var nextID: Int = 0
+        var residual = Data()
+
+        init(binaryPath: String, process: Process, stdinHandle: FileHandle, stdoutHandle: FileHandle, tempDir: URL) {
+            self.binaryPath = binaryPath
+            self.process = process
+            self.stdinHandle = stdinHandle
+            self.stdoutHandle = stdoutHandle
+            self.tempDir = tempDir
+        }
+
+        func isReusable(now: Date = Date()) -> Bool {
+            process.isRunning
+                && turnsUsed < WarmCodexAppServerPool.maxTurnsPerProcess
+                && now.timeIntervalSince(lastUsedAt) < WarmCodexAppServerPool.maxIdleSeconds
+        }
+
+        func allocateID() -> Int {
+            nextID += 1
+            return nextID
+        }
+
+        func terminateAndClean() {
+            try? stdinHandle.close()
+            if process.isRunning {
+                process.terminate()
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+    }
+
+    private var active: WarmServer?
 
     public init() {}
 
-    public func shutdownAll() {
-        if let proc = activeProcess, proc.isRunning {
-            proc.terminate()
+    public func isWarm(for binaryPath: String) -> Bool {
+        guard let active, active.binaryPath == binaryPath else { return false }
+        return active.isReusable()
+    }
+
+    public func runTurn(
+        binaryPath: String,
+        model: String,
+        systemPrompt: String,
+        userText: String,
+        imageDataURL: String?,
+        effort: String = "low",
+        timeoutSeconds: TimeInterval,
+        onDelta: @Sendable (String) -> Void
+    ) async -> (text: String, ttftMs: Double)? {
+        guard let server = await acquireOrSpawn(binaryPath: binaryPath) else {
+            return nil
         }
-        activeProcess = nil
+
+        let start = ContinuousClock.now
+        let deadline = Date().addingTimeInterval(max(1.0, timeoutSeconds))
+
+        let threadReqID = server.allocateID()
+        let threadPayload = Self.buildThreadStartPayload(
+            id: threadReqID,
+            model: model,
+            cwd: server.tempDir.path,
+            systemPrompt: systemPrompt
+        )
+        guard writeJSON(threadPayload, to: server.stdinHandle),
+              let threadResp = await awaitResponse(id: threadReqID, on: server, deadline: deadline),
+              threadResp.errorMessage == nil,
+              let threadResultJSON = threadResp.resultJSON,
+              let threadResult = Self.decodeObject(threadResultJSON),
+              let threadID = (threadResult["thread"] as? [String: Any])?["id"] as? String else {
+            invalidateCurrent()
+            return nil
+        }
+
+        let approvalPolicy = (threadResult["approvalPolicy"] as? String) ?? "never"
+        let sandboxType = ((threadResult["sandbox"] as? [String: Any])?["type"] as? String) ?? "readOnly"
+        guard approvalPolicy == "never", sandboxType == "readOnly" else {
+            invalidateCurrent()
+            return nil
+        }
+
+        if Task.isCancelled {
+            invalidateCurrent()
+            return nil
+        }
+
+        let turnReqID = server.allocateID()
+        let turnPayload = Self.buildTurnStartPayload(
+            id: turnReqID,
+            threadId: threadID,
+            text: userText,
+            imageDataURL: imageDataURL,
+            effort: effort
+        )
+        guard writeJSON(turnPayload, to: server.stdinHandle),
+              let turnResp = await awaitResponse(id: turnReqID, on: server, deadline: deadline),
+              turnResp.errorMessage == nil,
+              let turnResultJSON = turnResp.resultJSON,
+              let turnResult = Self.decodeObject(turnResultJSON),
+              let turnID = (turnResult["turn"] as? [String: Any])?["id"] as? String else {
+            invalidateCurrent()
+            return nil
+        }
+
+        var streamed = ""
+        var ttftMs: Double?
+        var completedOK = false
+        var sawTurnCompleted = false
+
+        while Date() < deadline && !Task.isCancelled {
+            if let line = readNextLine(from: server) {
+                switch Self.parseServerMessage(line) {
+                case let .serverRequest(reqID, _):
+                    _ = writeJSON(
+                        ["id": reqID, "error": ["code": -32601, "message": "Not supported"]],
+                        to: server.stdinHandle
+                    )
+                    _ = writeJSON(
+                        ["id": server.allocateID(), "method": "turn/interrupt", "params": ["threadId": threadID, "turnId": turnID]],
+                        to: server.stdinHandle
+                    )
+                    invalidateCurrent()
+                    return nil
+                case let .itemStarted(tid, itemType, allowed) where tid == threadID:
+                    if !allowed {
+                        _ = writeJSON(
+                            ["id": server.allocateID(), "method": "turn/interrupt", "params": ["threadId": threadID, "turnId": turnID]],
+                            to: server.stdinHandle
+                        )
+                        invalidateCurrent()
+                        return nil
+                    }
+                    if itemType == "agentMessage" && !streamed.isEmpty && !streamed.hasSuffix("\n") {
+                        streamed += "\n"
+                        onDelta("\n")
+                    }
+                case let .textDelta(tid, delta) where tid == threadID && !delta.isEmpty:
+                    if ttftMs == nil { ttftMs = start.elapsedMilliseconds }
+                    streamed += delta
+                    onDelta(delta)
+                case let .error(tid, _, willRetry) where tid == threadID:
+                    if willRetry && streamed.isEmpty { continue }
+                    invalidateCurrent()
+                    return nil
+                case let .turnCompleted(tid, status, _) where tid == threadID:
+                    sawTurnCompleted = true
+                    completedOK = (status == "completed")
+                default:
+                    continue
+                }
+                if sawTurnCompleted {
+                    break
+                }
+            } else if !server.process.isRunning {
+                break
+            } else {
+                try? await Task.sleep(for: .milliseconds(6))
+            }
+        }
+
+        if Task.isCancelled || !completedOK {
+            invalidateCurrent()
+            return nil
+        }
+
+        server.turnsUsed += 1
+        server.lastUsedAt = Date()
+        if !server.isReusable() {
+            invalidateCurrent()
+        }
+        return (streamed, ttftMs ?? start.elapsedMilliseconds)
+    }
+
+    public func invalidateCurrent() {
+        active?.terminateAndClean()
+        active = nil
+    }
+
+    public func shutdownAll() {
+        invalidateCurrent()
+    }
+
+    private func acquireOrSpawn(binaryPath: String) async -> WarmServer? {
+        if let existing = active, existing.binaryPath == binaryPath, existing.isReusable() {
+            return existing
+        }
+        invalidateCurrent()
+
+        guard CLISubscriptionHelpers.isSafeExecutable(binaryPath) else { return nil }
+        guard let lockdownArgs = Self.computeLockdownArgs(binaryPath: binaryPath) else {
+            return nil
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-codex-warm-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(
+            at: tempDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )) != nil else {
+            return nil
+        }
+
+        let proc = Process()
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.arguments = lockdownArgs
+        proc.currentDirectoryURL = tempDir
+        proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = stdoutPipe
+        proc.standardError = FileHandle.nullDevice
+
+        _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
+        let flags = fcntl(outFD, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(outFD, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            try? FileManager.default.removeItem(at: tempDir)
+            return nil
+        }
+
+        let server = WarmServer(
+            binaryPath: binaryPath,
+            process: proc,
+            stdinHandle: stdinPipe.fileHandleForWriting,
+            stdoutHandle: stdoutPipe.fileHandleForReading,
+            tempDir: tempDir
+        )
+
+        let deadline = Date().addingTimeInterval(10.0)
+        let initID = server.allocateID()
+        guard writeJSON(Self.buildInitializePayload(id: initID), to: server.stdinHandle),
+              let initResp = await awaitResponse(id: initID, on: server, deadline: deadline),
+              initResp.errorMessage == nil,
+              writeJSON(["method": "initialized", "params": [String: Any]()], to: server.stdinHandle) else {
+            server.terminateAndClean()
+            return nil
+        }
+
+        let accountID = server.allocateID()
+        guard writeJSON(["id": accountID, "method": "account/read", "params": ["refreshToken": false]], to: server.stdinHandle),
+              let accountResp = await awaitResponse(id: accountID, on: server, deadline: deadline),
+              accountResp.errorMessage == nil,
+              let accountJSON = accountResp.resultJSON,
+              let accountObj = Self.decodeObject(accountJSON),
+              (accountObj["account"] as? [String: Any])?["type"] as? String == "chatgpt" else {
+            server.terminateAndClean()
+            return nil
+        }
+
+        active = server
+        return server
+    }
+
+    private func awaitResponse(
+        id targetID: Int,
+        on server: WarmServer,
+        deadline: Date
+    ) async -> (resultJSON: String?, errorMessage: String?)? {
+        while Date() < deadline && !Task.isCancelled {
+            if let line = readNextLine(from: server) {
+                switch Self.parseServerMessage(line) {
+                case let .response(id, resultJSON, errorMessage) where id == targetID:
+                    return (resultJSON, errorMessage)
+                case let .serverRequest(reqID, _):
+                    _ = writeJSON(
+                        ["id": reqID, "error": ["code": -32601, "message": "Not supported"]],
+                        to: server.stdinHandle
+                    )
+                default:
+                    continue
+                }
+            } else if !server.process.isRunning {
+                return nil
+            } else {
+                try? await Task.sleep(for: .milliseconds(6))
+            }
+        }
+        return nil
+    }
+
+    private func writeJSON(_ obj: [String: Any], to handle: FileHandle) -> Bool {
+        guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+        data.append(0x0A)
+        do {
+            try handle.write(contentsOf: data)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func readNextLine(from server: WarmServer) -> String? {
+        if let nl = server.residual.firstIndex(of: 0x0A) {
+            let lineData = server.residual[..<nl]
+            server.residual.removeSubrange(...nl)
+            return String(decoding: lineData, as: UTF8.self)
+        }
+        let fd = server.stdoutHandle.fileDescriptor
+        var buf = [UInt8](repeating: 0, count: 8192)
+        let n = buf.withUnsafeMutableBytes { raw in
+            Darwin.read(fd, raw.baseAddress, raw.count)
+        }
+        if n > 0 {
+            server.residual.append(contentsOf: buf[0..<n])
+            if let nl = server.residual.firstIndex(of: 0x0A) {
+                let lineData = server.residual[..<nl]
+                server.residual.removeSubrange(...nl)
+                return String(decoding: lineData, as: UTF8.self)
+            }
+        }
+        return nil
+    }
+
+    private static func decodeObject(_ json: String) -> [String: Any]? {
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private static func computeLockdownArgs(binaryPath: String) -> [String]? {
+        guard let rawFeatures = runSync(binaryPath, ["features", "list"]) else { return nil }
+        let listed = parseFeatures(rawFeatures)
+        guard listed["shell_tool"] != nil else { return nil }
+
+        let disableFlags = listed.keys.sorted().flatMap { ["--disable", $0] }
+        guard let rawAfter = runSync(binaryPath, disableFlags + ["features", "list"]) else { return nil }
+        let after = parseFeatures(rawAfter)
+        let version = (runSync(binaryPath, ["--version"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowUnifiedExecQuirk = version.hasPrefix("codex-cli 0.178.") || version.hasPrefix("codex-cli 0.179.")
+
+        let stillOn = after.filter { name, isOn in
+            isOn && disabledFeatureFlags.contains(name) && !(allowUnifiedExecQuirk && name == "unified_exec")
+        }
+        guard after["shell_tool"] == false, stillOn.isEmpty else {
+            return nil
+        }
+
+        var mcpNames: [String] = []
+        if let mcpListRaw = runSync(binaryPath, disableFlags + ["mcp", "list", "--json"]),
+           let servers = try? JSONSerialization.jsonObject(with: Data(mcpListRaw.utf8)) as? [[String: Any]] {
+            let safeChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+            for server in servers {
+                guard let name = server["name"] as? String,
+                      !name.isEmpty,
+                      name.unicodeScalars.allSatisfy(safeChars.contains) else {
+                    return nil
+                }
+                mcpNames.append(name)
+            }
+        } else {
+            return nil
+        }
+
+        return appServerArguments(
+            extraDisabledFlags: Array(listed.keys),
+            disabledMCPServers: mcpNames
+        )
+    }
+
+    private static func parseFeatures(_ output: String) -> [String: Bool] {
+        var found: [String: Bool] = [:]
+        for line in output.split(separator: "\n") {
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard let name = parts.first,
+                  !name.hasPrefix("-"),
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else {
+                continue
+            }
+            found[String(name)] = (parts.last != "false")
+        }
+        return found
+    }
+
+    private static func runSync(_ binaryPath: String, _ arguments: [String]) -> String? {
+        let proc = Process()
+        let out = Pipe()
+        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.arguments = arguments
+        proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 }

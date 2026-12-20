@@ -41,6 +41,7 @@ public final class TakeoverGuard {
     public var onEmergencyStop: (() -> Void)?
     public var onHumanTakeover: (() -> Void)?
     public var onPermissionDegraded: ((String) -> Void)?
+    public var onUserClick: ((CGPoint) -> Void)?
 
     public private(set) var isAgentActive: Bool = false
     public private(set) var monitoringMode: MonitoringMode = .stopped
@@ -304,6 +305,9 @@ public final class TakeoverGuard {
 
         if let expectedEpoch, expectedEpoch != currentActivationEpoch {
             return
+        }
+        if type == .leftMouseDown {
+            onUserClick?(location)
         }
         guard isAgentActive else { return }
 

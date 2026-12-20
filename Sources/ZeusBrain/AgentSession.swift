@@ -103,6 +103,8 @@ public actor AgentSession {
     private let decision2Judge: (any Decision2Judging)?
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
+    private let taskArbiter: ConcurrentTaskArbiter?
+    private let laneID: String?
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
     private let initialPrefetchedPlan: SpeculativePreplan?
@@ -156,6 +158,8 @@ public actor AgentSession {
         decision2Judge: (any Decision2Judging)? = nil,
         escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = nil,
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
+        taskArbiter: ConcurrentTaskArbiter? = nil,
+        laneID: String? = nil,
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
         prefetchedPlan: SpeculativePreplan? = nil
@@ -169,6 +173,8 @@ public actor AgentSession {
         self.activePlanner = planner
         self.escalationPlannerProvider = escalationPlannerProvider
         self.gazeHintProvider = gazeHintProvider
+        self.taskArbiter = taskArbiter
+        self.laneID = laneID
         self.needsVisionImage = !config.preferAXFirstOnDemandVision
         self.capturer = capturer
         self.inputDriver = inputDriver
@@ -603,7 +609,55 @@ public actor AgentSession {
             let captureStart = ContinuousClock.now
             let frame: CapturedFrame
             let captureMs: Double
-            if let prefetched = prefetchedNextFrame {
+            var precomputedAXSnapshot: AccessibilitySnapshot?
+            let canAttemptAXZeroCapture = config.preferAXFirstOnDemandVision
+                && !needsVisionImage
+                && !stepUseGrid
+                && step == 1
+                && prefetchedNextFrame == nil
+                && config.includeAccessibilityContext
+                && !targetingNotificationCenter
+
+            if canAttemptAXZeroCapture {
+                let lightGeo = DisplayManager.primaryDisplay()
+                let candidateRaw = contextProvider(lightGeo)
+                let candidateFiltered = AccessibilityInspector.privacyFilteredSnapshot(
+                    candidateRaw,
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
+                )
+                if candidateFiltered.elements.count >= 2 {
+                    frame = CapturedFrame(
+                        geometry: lightGeo,
+                        imageData: Data(),
+                        mimeType: "image/jpeg",
+                        cgImage: nil,
+                        thumbnail16x16: []
+                    )
+                    captureMs = 0
+                    precomputedAXSnapshot = candidateFiltered
+                } else {
+                    do {
+                        frame = try await capturer.capture(
+                            maxDimension: captureDim,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        )
+                    } catch {
+                        transcript.append(TranscriptStep(
+                            step: step,
+                            actionSummary: "capture failed: \(error.localizedDescription)",
+                            risk: RiskLevel.low.rawValue,
+                            verdict: "failed",
+                            frameChanged: false,
+                            latencyMs: elapsedMs(since: stepStart)
+                        ))
+                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        return .failure(error)
+                    }
+                    captureMs = captureStart.elapsedMilliseconds
+                }
+            } else if let prefetched = prefetchedNextFrame {
                 prefetchedNextFrame = nil
                 frame = prefetched
                 captureMs = 0
@@ -643,20 +697,25 @@ public actor AgentSession {
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
             let axStart = ContinuousClock.now
-            let rawAXSnapshot: AccessibilitySnapshot
-            if targetingNotificationCenter,
-               let ncSnap = AccessibilityInspector.captureNotificationCenterSnapshot(geometry: frame.geometry) {
-                rawAXSnapshot = ncSnap
-            } else if config.includeAccessibilityContext {
-                rawAXSnapshot = contextProvider(frame.geometry)
+            let axSnapshot: AccessibilitySnapshot
+            if let precomputedAXSnapshot {
+                axSnapshot = precomputedAXSnapshot
             } else {
-                rawAXSnapshot = AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+                let rawAXSnapshot: AccessibilitySnapshot
+                if targetingNotificationCenter,
+                   let ncSnap = AccessibilityInspector.captureNotificationCenterSnapshot(geometry: frame.geometry) {
+                    rawAXSnapshot = ncSnap
+                } else if config.includeAccessibilityContext {
+                    rawAXSnapshot = contextProvider(frame.geometry)
+                } else {
+                    rawAXSnapshot = AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+                }
+                axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
+                    rawAXSnapshot,
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
+                )
             }
-            let axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
-                rawAXSnapshot,
-                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
-                incognitoShieldEnabled: config.incognitoShieldEnabled
-            )
             let windowGeometryText: String? = WindowGeometryContext.shouldInjectWindowList(forGoal: goal)
                 ? WindowGeometryContext.formatPromptLines(
                     WindowGeometryContext.enumerateVisibleWindows(
@@ -2705,11 +2764,20 @@ public actor AgentSession {
         return nil
     }
 
+    private func runLockedInput(_ operation: @Sendable () async throws -> Void) async throws {
+        if let taskArbiter, let laneID {
+            try await taskArbiter.withInputLock(laneID: laneID, operation: operation)
+        } else {
+            try await operation()
+        }
+    }
+
     @discardableResult
     private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets, step: Int) async throws -> ScreenAnnotation? {
         if config.reviewMode != .dryRun, action.isMutating, screenLockChecker() {
             throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
         }
+        let driver = inputDriver
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return nil }
@@ -2718,26 +2786,40 @@ public actor AgentSession {
                     return nil
                 }
             }
-            try await inputDriver.click(at: pt, button: button, clicks: clicks)
+            try await runLockedInput {
+                try await driver.click(at: pt, button: button, clicks: clicks)
+            }
         case .doubleClick:
             guard let pt = resolution.primaryPoint else { return nil }
-            try await inputDriver.click(at: pt, button: .left, clicks: 2)
+            try await runLockedInput {
+                try await driver.click(at: pt, button: .left, clicks: 2)
+            }
         case .tripleClick:
             guard let pt = resolution.primaryPoint else { return nil }
-            try await inputDriver.click(at: pt, button: .left, clicks: 3)
+            try await runLockedInput {
+                try await driver.click(at: pt, button: .left, clicks: 3)
+            }
         case .rightClick:
             guard let pt = resolution.primaryPoint else { return nil }
-            try await inputDriver.click(at: pt, button: .right, clicks: 1)
+            try await runLockedInput {
+                try await driver.click(at: pt, button: .right, clicks: 1)
+            }
         case .move:
             guard let pt = resolution.primaryPoint else { return nil }
-            try await inputDriver.move(to: pt)
+            try await runLockedInput {
+                try await driver.move(to: pt)
+            }
         case .drag:
             guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return nil }
-            try await inputDriver.drag(from: fromPt, to: toPt)
+            try await runLockedInput {
+                try await driver.drag(from: fromPt, to: toPt)
+            }
         case .drawPath, .drawArc:
             guard let pts = resolution.points, pts.count >= 2 else { return nil }
             let cgPoints = pts.map { CGPoint(x: $0[0], y: $0[1]) }
-            try await inputDriver.drawPath(cgPoints)
+            try await runLockedInput {
+                try await driver.drawPath(cgPoints)
+            }
         case let .typeText(text, submit):
             if targetingNotificationCenter {
                 throw AgentSessionError.stopped("Close Notification Center first with Escape before typing.")
@@ -2747,7 +2829,9 @@ public actor AgentSession {
                     return nil
                 }
             }
-            try await inputDriver.typeText(text, submit: submit)
+            try await runLockedInput {
+                try await driver.typeText(text, submit: submit)
+            }
         case let .hotkey(keys):
             if targetingNotificationCenter {
                 let lowered = keys.map { $0.lowercased() }
@@ -2757,19 +2841,37 @@ public actor AgentSession {
                     throw AgentSessionError.stopped("Close Notification Center first with Escape before sending shortcuts.")
                 }
             }
-            try await inputDriver.hotkey(keys)
+            try await runLockedInput {
+                try await driver.hotkey(keys)
+            }
         case let .scroll(_, dx, dy):
-            try await inputDriver.scroll(at: resolution.primaryPoint, deltaX: dx, deltaY: dy)
+            let pt = resolution.primaryPoint
+            try await runLockedInput {
+                try await driver.scroll(at: pt, deltaX: dx, deltaY: dy)
+            }
         case let .openApp(name):
-            try await inputDriver.openApp(name)
+            if let taskArbiter, let laneID {
+                await taskArbiter.waitForAppAvailability(laneID: laneID, targetApp: name)
+            }
+            try await runLockedInput {
+                try await driver.openApp(name)
+            }
         case let .openURL(url):
-            try await inputDriver.openURL(url)
+            try await runLockedInput {
+                try await driver.openURL(url)
+            }
         case let .spotlight(query):
-            try await inputDriver.spotlight(query)
+            try await runLockedInput {
+                try await driver.spotlight(query)
+            }
         case let .paste(text):
-            try await inputDriver.pasteText(text)
+            try await runLockedInput {
+                try await driver.pasteText(text)
+            }
         case .releaseAll:
-            await inputDriver.releaseAllHeld()
+            try await runLockedInput {
+                await driver.releaseAllHeld()
+            }
         case let .confirmPause(_, milliseconds):
             let pt = resolution.primaryPoint
             eventContinuation.yield(.confirmReview(
@@ -2798,9 +2900,13 @@ public actor AgentSession {
                 try await Task.sleep(for: .milliseconds(milliseconds))
             }
         case let .holdMouse(button):
-            try await inputDriver.holdMouse(button: button)
+            try await runLockedInput {
+                try await driver.holdMouse(button: button)
+            }
         case let .releaseMouse(button):
-            try await inputDriver.releaseMouse(button: button)
+            try await runLockedInput {
+                try await driver.releaseMouse(button: button)
+            }
         case let .wait(seconds):
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
         case .inspect:
