@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.1.2"
+public let zeusVersion = "2.2.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -1393,6 +1393,7 @@ public struct ReadinessReport: Codable, Sendable, Equatable {
     public let whisper: WhisperStatus
     public let problems: [String]
     public let ready: Bool
+    public let readyFallbackBackend: String?
 
     public init(
         version: String = zeusVersion,
@@ -1409,7 +1410,8 @@ public struct ReadinessReport: Codable, Sendable, Equatable {
         ollamaModels: [OllamaModelInfo],
         whisper: WhisperStatus,
         problems: [String],
-        ready: Bool
+        ready: Bool,
+        readyFallbackBackend: String? = nil
     ) {
         self.version = version
         self.generatedAtISO8601 = generatedAtISO8601
@@ -1426,6 +1428,7 @@ public struct ReadinessReport: Codable, Sendable, Equatable {
         self.whisper = whisper
         self.problems = problems
         self.ready = ready
+        self.readyFallbackBackend = readyFallbackBackend
     }
 }
 

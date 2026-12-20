@@ -2,6 +2,18 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.2.0] — Motion-Gated Live Video, Zero-Key Smart Readiness, 1-Click Shortcut Borrow & Audit Pruning
+- **Motion-gated live multimodal video (`Sources/ZeusBrain/LiveMultimodalSession.swift`)**:
+  - Added `VideoMotionGate` skipping static frames (sending only motion deltas `>= 0.015` MAD plus a 10s heartbeat) with `videoPumpStats()` reporting `sent`, `skipped`, and `savingsPercent`.
+  - Forwarded `incognitoShieldEnabled` through both `videoPumpTask` and `executeLiveToolCall` captures.
+- **Zero-key smart readiness & 1-click shortcut borrow (`Sources/ZeusUI/AppController.swift`, `Sources/ZeusUI/SettingsView.swift`, `Sources/ZeusCore/Models.swift`, `Sources/ZeusCLI/main.swift`)**:
+  - Added `ZeroKeyBackendSuggestion`, `selectZeroKeyBackend(...)` (`FreeLLMAPI` → `Claude Code CLI` → `Codex CLI` → `Ollama VL`), `switchToReadyFallbackBackend()`, and `ReadinessReport.readyFallbackBackend`.
+  - Surfaced 1-click **"Use \<backend\>"** in the Control Center header and Models pane when the primary key is missing, plus 1-click **"Borrow Conflicting Shortcuts"** in **General & Speed**.
+- **Bounded `audit.jsonl` rotation & pruning (`Sources/ZeusCore/ConfigStore.swift`, `Sources/ZeusCLI/main.swift`)**:
+  - Tightened `AuditLogger` rotation threshold from `5 MB` to `1 MB` and added `prune(keepLast:)` (`0600` atomic write).
+  - Added `zeus audit --prune [--keep N] [--json]`.
+- **Tests**: Added `Tests/ZeusCoreTests/SkydiveV22Tests.swift`.
+
 ## [2.1.2] — Fix Mixed-Filter Blackout Leak, Honest Fish Agent Label, Live Voice Decision 2 & MCP Parity (#9)
 - **Privacy fix — mixed capture filter blackout-app window leak (`Sources/ZeusDesktop/ScreenCapture.swift`, closes #9)**:
   - Added `ScreenCaptureUtilities.shouldExcludeWindow(...)` and `currentExcludedWindowIDs(blackoutBundleIDs:incognitoShieldEnabled:ownPID:)` scanning Zeus's own windows, all `privacyBlackoutBundleIDs` app windows, vault windows, and (when enabled) private browser windows.

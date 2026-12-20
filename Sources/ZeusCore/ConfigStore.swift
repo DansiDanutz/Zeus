@@ -107,7 +107,7 @@ public struct AuditEntry: Codable, Sendable {
 
 public actor AuditLogger {
     private let logURL: URL
-    private let maxBytes: Int = 5 * 1024 * 1024
+    private let maxBytes: Int = 1 * 1024 * 1024
 
     public init(logURL: URL = ZeusPaths.auditLogURL) {
         self.logURL = logURL
@@ -164,6 +164,21 @@ public actor AuditLogger {
         } catch {
             // Audit logging must never crash desktop execution.
         }
+    }
+
+    /// Retains only the most recent `keepLast` non-empty JSONL audit lines with `0600` permissions.
+    public func prune(keepLast: Int = 500) throws -> (before: Int, after: Int) {
+        guard FileManager.default.fileExists(atPath: logURL.path) else {
+            return (0, 0)
+        }
+        let raw = try String(contentsOf: logURL, encoding: .utf8)
+        let lines = raw.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let limit = max(0, keepLast)
+        let kept = limit == 0 ? [] : Array(lines.suffix(limit))
+        let body = kept.isEmpty ? "" : (kept.joined(separator: "\n") + "\n")
+        try Data(body.utf8).write(to: logURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
+        return (lines.count, kept.count)
     }
 
     public static func redactSecrets(_ text: String) -> String {

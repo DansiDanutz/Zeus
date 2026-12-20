@@ -775,6 +775,66 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
     }
 }
 
+// MARK: - Motion-Gated Video Frame Pacer
+
+/// Skips duplicate live-video frames when the screen has barely changed,
+/// sending only motion deltas plus a periodic heartbeat to save video tokens.
+public struct VideoMotionGate: Sendable, Equatable {
+    public let motionThreshold: Double
+    public let heartbeatIntervalSeconds: Double
+    public private(set) var framesSent: Int = 0
+    public private(set) var framesSkipped: Int = 0
+    private var lastSentThumbnail: [UInt8]?
+    private var lastSentAt: ContinuousClock.Instant?
+
+    public init(motionThreshold: Double = 0.015, heartbeatIntervalSeconds: Double = 10.0) {
+        self.motionThreshold = max(0, motionThreshold)
+        self.heartbeatIntervalSeconds = max(1.0, heartbeatIntervalSeconds)
+    }
+
+    public var savingsFraction: Double {
+        let total = framesSent + framesSkipped
+        guard total > 0 else { return 0 }
+        return Double(framesSkipped) / Double(total)
+    }
+
+    public mutating func shouldSend(
+        thumbnail16x16: [UInt8],
+        now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard let prev = lastSentThumbnail,
+              let lastAt = lastSentAt,
+              prev.count == thumbnail16x16.count,
+              !prev.isEmpty else {
+            lastSentThumbnail = thumbnail16x16
+            lastSentAt = now
+            framesSent += 1
+            return true
+        }
+        let elapsedSec = Double(lastAt.duration(to: now).components.seconds)
+            + Double(lastAt.duration(to: now).components.attoseconds) / 1e18
+        if elapsedSec >= heartbeatIntervalSeconds {
+            lastSentThumbnail = thumbnail16x16
+            lastSentAt = now
+            framesSent += 1
+            return true
+        }
+        var sumDiff = 0
+        for i in 0..<prev.count {
+            sumDiff += abs(Int(thumbnail16x16[i]) - Int(prev[i]))
+        }
+        let mad = Double(sumDiff) / (Double(prev.count) * 255.0)
+        if mad >= motionThreshold {
+            lastSentThumbnail = thumbnail16x16
+            lastSentAt = now
+            framesSent += 1
+            return true
+        }
+        framesSkipped += 1
+        return false
+    }
+}
+
 // MARK: - Full-Duplex Multimodal Session Coordinator
 
 public actor LiveMultimodalCoordinator {
@@ -795,6 +855,7 @@ public actor LiveMultimodalCoordinator {
     private var videoPumpTask: Task<Void, Never>?
     private var refCounter = 0
     private var resolvedRefs: [String: ResolvedSemanticTarget] = [:]
+    private var motionGate = VideoMotionGate()
     private var isStopped = false
 
     public init(
@@ -827,6 +888,7 @@ public actor LiveMultimodalCoordinator {
 
     public func start() async throws {
         isStopped = false
+        motionGate = VideoMotionGate()
         try await backend.connect(
             interactionMode: config.interactionMode,
             speakAudio: config.voiceSpeakBackEnabled
@@ -844,10 +906,13 @@ public actor LiveMultimodalCoordinator {
                 let started = ContinuousClock.now
                 if let frame = try? await capturer.capture(
                     maxDimension: 960,
-                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
                 ) {
-                    let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
-                    await backend.sendVideoFrame(jpeg)
+                    if self.shouldSendVideoFrame(thumbnail16x16: frame.thumbnail16x16) {
+                        let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
+                        await backend.sendVideoFrame(jpeg)
+                    }
                 }
                 let elapsedMs = started.elapsedMilliseconds
                 if pacer.record(elapsedMs: elapsedMs) {
@@ -867,6 +932,14 @@ public actor LiveMultimodalCoordinator {
         eventLoopTask = nil
         resolvedRefs.removeAll()
         await backend.disconnect()
+    }
+
+    public func videoPumpStats() -> (sent: Int, skipped: Int, savingsPercent: Double) {
+        (motionGate.framesSent, motionGate.framesSkipped, motionGate.savingsFraction * 100.0)
+    }
+
+    private func shouldSendVideoFrame(thumbnail16x16: [UInt8]) -> Bool {
+        motionGate.shouldSend(thumbnail16x16: thumbnail16x16)
     }
 
     public func pushAudioPCM16(_ pcmData: Data, sampleRate: Int) async {
@@ -907,7 +980,11 @@ public actor LiveMultimodalCoordinator {
     }
 
     private func executeLiveToolCall(_ call: LiveToolCallPayload) async {
-        let frame = try? await capturer.capture(maxDimension: 960, blackoutBundleIDs: config.privacyBlackoutBundleIDs)
+        let frame = try? await capturer.capture(
+            maxDimension: 960,
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
+        )
         let geom = frame?.geometry ?? ScreenCaptureKitDriver.currentPrimaryGeometry()
         let ax = AccessibilityInspector.captureSnapshot(geometry: geom)
 
