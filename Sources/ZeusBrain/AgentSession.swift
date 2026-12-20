@@ -2655,7 +2655,7 @@ public actor AgentSession {
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return nil }
-            if config.preferBackgroundAXClicks && button == .left && clicks == 1 {
+            if config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1 {
                 if backgroundPressProvider(pt, resolution.resolvedLabel) {
                     return nil
                 }
@@ -2681,7 +2681,7 @@ public actor AgentSession {
             let cgPoints = pts.map { CGPoint(x: $0[0], y: $0[1]) }
             try await inputDriver.drawPath(cgPoints)
         case let .typeText(text, submit):
-            if config.preferBackgroundAXClicks && !submit {
+            if config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit {
                 if backgroundTypeProvider(text, submit) {
                     return nil
                 }

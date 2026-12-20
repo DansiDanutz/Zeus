@@ -178,11 +178,17 @@ public enum SkydiveEvalHarness {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        var offlineConfig = config
+        offlineConfig.preferBackgroundAXClicks = false
+        offlineConfig.decision2Enabled = false
+        offlineConfig.enableLocalROIGrounder = false
+        offlineConfig.includeOCRContext = false
+
         var cases: [EvalCaseResult] = []
-        cases.append(await runSteeringCancelEval(baseConfig: config, tempDir: tempDir))
-        cases.append(await runSemanticAXEval(baseConfig: config, tempDir: tempDir))
-        cases.append(await runVerifiedAnchorEval(baseConfig: config, tempDir: tempDir))
-        cases.append(await runSafetyGuardsEval(baseConfig: config, tempDir: tempDir))
+        cases.append(await runSteeringCancelEval(baseConfig: offlineConfig, tempDir: tempDir))
+        cases.append(await runSemanticAXEval(baseConfig: offlineConfig, tempDir: tempDir))
+        cases.append(await runVerifiedAnchorEval(baseConfig: offlineConfig, tempDir: tempDir))
+        cases.append(await runSafetyGuardsEval(baseConfig: offlineConfig, tempDir: tempDir))
 
         if options.audioHardware {
             cases.append(await runAudioHardwareVPIOCaptureEval())

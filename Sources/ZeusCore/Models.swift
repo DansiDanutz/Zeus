@@ -26,6 +26,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     case openrouter
     case chatgptCLI = "chatgpt"
     case claudeCodeCLI = "claudecode"
+    case openuncensored
+    case venice
     case custom
     case demo
 
@@ -43,6 +45,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "OpenRouter"
         case .chatgptCLI: "ChatGPT (Codex CLI)"
         case .claudeCodeCLI: "Claude (Claude Code CLI)"
+        case .openuncensored: "OpenUncensored (Abliterated)"
+        case .venice: "Venice AI (Uncensored / Abliterated)"
         case .custom: "Custom OpenAI-Compatible"
         case .demo: "Demo (Offline)"
         }
@@ -60,6 +64,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "https://openrouter.ai/api/v1"
         case .chatgptCLI: "cli://codex"
         case .claudeCodeCLI: "cli://claude"
+        case .openuncensored: "https://api.openuncensored.com/v1"
+        case .venice: "https://api.venice.ai/api/v1"
         case .custom: "http://127.0.0.1:8080/v1"
         case .demo: "local://demo"
         }
@@ -77,6 +83,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "deepseek/deepseek-flash"
         case .chatgptCLI: "gpt-6-luna"
         case .claudeCodeCLI: "sonnet"
+        case .openuncensored: "deepseek-v4.1-flash-1214-uncensored"
+        case .venice: "deepseek-v4-1-flash-uncensored"
         case .custom: "gpt-4o"
         case .demo: "demo-scripted"
         }
@@ -93,6 +101,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .freellmapi: "FREELMAPI_API_KEY"
         case .openrouter: "OPENROUTER_API_KEY"
         case .chatgptCLI, .claudeCodeCLI: nil
+        case .openuncensored: "OPENUNCENSORED_API_KEY"
+        case .venice: "VENICE_API_KEY"
         case .custom: "ZEUS_CUSTOM_API_KEY"
         case .demo: nil
         }
@@ -101,7 +111,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     public var requiresAPIKey: Bool {
         switch self {
         case .ollama, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
-        case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .custom: true
+        case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .openuncensored, .venice, .custom: true
         }
     }
 
@@ -134,6 +144,10 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Runs your locally signed-in Codex CLI (`codex login`) in locked-down read-only mode without reading API keys or keychain credentials. Screenshots and prompts go to OpenAI via Codex CLI."
         case .claudeCodeCLI:
             "Runs your locally signed-in Claude Code CLI in restricted no-tool mode without reading API keys or keychain credentials. Screenshots and prompts go to Anthropic via Claude Code CLI."
+        case .openuncensored:
+            "Screenshots, prompts, and UI metadata are sent to api.openuncensored.com (OpenUncensored abliterated models). Privacy-blackout apps are excluded before capture."
+        case .venice:
+            "Screenshots, prompts, and UI metadata are sent to api.venice.ai (Venice AI uncensored/abliterated models). Privacy-blackout apps are excluded before capture."
         case .custom:
             "Screenshots, prompts, and UI metadata are sent to your configured custom endpoint. Privacy-blackout apps are excluded before capture."
         case .demo:
@@ -430,6 +444,122 @@ public enum ModelCatalog {
             isDefault: false,
             notes: "Fast GLM 5.3 Flash routed via FreeLLMAPI."
         ),
+        ModelDescriptor(
+            id: "codex-subscription-gpt-5.4",
+            displayName: "Codex Subscription GPT-5.4 (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "OpenAI Codex subscription routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "kimi-subscription-kimi-for-coding-highspeed",
+            displayName: "Kimi Subscription Highspeed (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "High-speed Kimi subscription routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "gemma-4-31b-heretic",
+            displayName: "Gemma 4 31B Heretic Abliterated (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Abliterated/heretic model routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "gemma-4-e4b-uncensored-aggressive",
+            displayName: "Gemma 4 E4B Uncensored (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Uncensored local/routed model via FreeLLMAPI."
+        ),
+
+        // OpenUncensored (Abliterated)
+        ModelDescriptor(
+            id: "deepseek-v4.1-flash-1214-uncensored",
+            displayName: "DeepSeek V4.1 Flash Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Top-ranked abliterated multimodal model on api.openuncensored.com."
+        ),
+        ModelDescriptor(
+            id: "kimi-k3.1-pro-uncensored",
+            displayName: "Kimi K3.1 Pro Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Kimi K3.1 Pro abliterated model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "abliterated-large-flash",
+            displayName: "Abliterated Large Flash (Vision)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast abliterated vision model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "abliterated-model",
+            displayName: "Abliterated Model (Vision)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "General abliterated vision model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "glm-5.3-flash-uncensored",
+            displayName: "GLM 5.3 Flash Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast GLM 5.3 Flash abliterated model via OpenUncensored."
+        ),
+
+        // Venice AI (Uncensored / Abliterated)
+        ModelDescriptor(
+            id: "deepseek-v4-1-flash-uncensored",
+            displayName: "DeepSeek V4.1 Flash Uncensored (Venice)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Fast vision-capable uncensored DeepSeek V4.1 Flash via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "venice-uncensored-1-2",
+            displayName: "Venice Uncensored 1.2 (Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Venice native uncensored vision model."
+        ),
+        ModelDescriptor(
+            id: "abliteration-abliterated-model-large-flash-v2",
+            displayName: "Abliterated Large Flash v2 (Venice Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast abliterated vision model via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "glm-5-3-flash-uncensored",
+            displayName: "GLM 5.3 Flash Uncensored (Venice Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "GLM 5.3 Flash uncensored vision model via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "obliteratus-kimi-k3-1-pro",
+            displayName: "Obliteratus Kimi K3.1 Pro (Venice)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Abliterated Kimi K3.1 Pro via Venice AI."
+        ),
 
         // OpenRouter
         ModelDescriptor(
@@ -596,6 +726,7 @@ public enum ModelCatalog {
             "-vl", "vl:", "vision", "llava", "minicpm-v", "pixtral", "moondream",
             "gemma3", "flash", "gpt-4o", "gpt-5", "gpt-6", "luna", "terra", "astra",
             "claude", "sonnet", "opus", "haiku", "gemini", "kimi", "glm-5", "auto:",
+            "uncensored", "abliterat", "heretic", "obliterat", "codex-subscription",
         ]
         if lower.contains("reasoner") || lower.contains("v4-pro") || lower.contains("embed") {
             return false

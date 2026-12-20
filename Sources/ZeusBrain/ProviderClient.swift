@@ -654,6 +654,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 20
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue("Zeus/\(zeusVersion)", forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
@@ -768,6 +769,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue("Zeus/\(zeusVersion)", forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
@@ -1389,7 +1391,9 @@ public enum ProviderFactory {
               !config.fallbackChain.isEmpty else { return primary }
         var clients: [(provider: ProviderKind, model: String, client: VisionPlannerClient)] = []
         for entry in config.fallbackChain where entry.enabled && (entry.provider != provider || entry.model != config.model) {
-            let credential = entry.provider.requiresAPIKey ? keychain.resolveCredential(for: entry.provider) : nil
+            let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
+                ? nil
+                : keychain.resolveCredential(for: entry.provider)
             guard !entry.provider.requiresAPIKey || credential?.isPresent == true else { continue }
             let url = entry.provider == provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL
             let client = buildSingleClient(

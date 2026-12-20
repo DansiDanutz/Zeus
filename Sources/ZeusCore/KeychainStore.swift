@@ -114,6 +114,21 @@ public final class KeychainStore: @unchecked Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         allowKeychain: Bool = true
     ) -> ResolvedCredential {
+        if provider == .freellmapi {
+            if allowKeychain, let keychainVal = loadKey(for: .freellmapi) {
+                return ResolvedCredential(apiKey: keychainVal, source: "keychain")
+            }
+            for envName in ["FREELMAPI_API_KEY", "FREELLMAPI_API_KEY"] {
+                if let envVal = environment[envName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !envVal.isEmpty {
+                    return ResolvedCredential(apiKey: envVal, source: "env:\(envName)")
+                }
+            }
+            if let localKey = Self.loadOpenCodeProviderKey(providerName: "freellm", environment: environment) {
+                return ResolvedCredential(apiKey: localKey, source: "opencode-config")
+            }
+            return ResolvedCredential(apiKey: nil, source: "local-freellmapi")
+        }
         if !provider.requiresAPIKey {
             let source: String
             switch provider {
@@ -136,25 +151,78 @@ public final class KeychainStore: @unchecked Sendable {
            !googleVal.isEmpty {
             return ResolvedCredential(apiKey: googleVal, source: "env:GOOGLE_API_KEY")
         }
-        if provider == .freellmapi, let localKey = Self.loadOpenCodeFreeLLMKey() {
+        let openCodeProviderName: String?
+        switch provider {
+        case .venice: openCodeProviderName = "venice"
+        case .openrouter: openCodeProviderName = "openrouter"
+        default: openCodeProviderName = nil
+        }
+        if let name = openCodeProviderName,
+           let localKey = Self.loadOpenCodeProviderKey(providerName: name, environment: environment) {
             return ResolvedCredential(apiKey: localKey, source: "opencode-config")
         }
         return ResolvedCredential(apiKey: nil, source: "missing")
     }
 
-    private static func loadOpenCodeFreeLLMKey() -> String? {
+    public static func resolveOpenCodeSecretValue(
+        _ raw: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{file:") && trimmed.hasSuffix("}") {
+            let start = trimmed.index(trimmed.startIndex, offsetBy: 6)
+            let end = trimmed.index(before: trimmed.endIndex)
+            let rawPath = String(trimmed[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawPath.isEmpty else { return nil }
+            let expandedPath: String
+            if rawPath.hasPrefix("~/") {
+                expandedPath = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent(String(rawPath.dropFirst(2))).path
+            } else {
+                expandedPath = rawPath
+            }
+            let resolvedURL = URL(fileURLWithPath: expandedPath).resolvingSymlinksInPath()
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolvedURL.path),
+                  let fileSize = attrs[.size] as? Int,
+                  fileSize <= 8192,
+                  let data = try? Data(contentsOf: resolvedURL),
+                  let text = String(data: data, encoding: .utf8)?
+                      .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else {
+                return nil
+            }
+            return text
+        }
+        if trimmed.hasPrefix("{env:") && trimmed.hasSuffix("}") {
+            let start = trimmed.index(trimmed.startIndex, offsetBy: 5)
+            let end = trimmed.index(before: trimmed.endIndex)
+            let envName = String(trimmed[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !envName.isEmpty,
+                  let envVal = environment[envName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !envVal.isEmpty else {
+                return nil
+            }
+            return envVal
+        }
+        return trimmed
+    }
+
+    private static func loadOpenCodeProviderKey(
+        providerName: String,
+        environment: [String: String]
+    ) -> String? {
         let path = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/opencode/opencode.json")
         guard let data = try? Data(contentsOf: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let providers = json["provider"] as? [String: Any],
-              let freellm = providers["freellm"] as? [String: Any],
-              let options = freellm["options"] as? [String: Any],
+              let entry = providers[providerName] as? [String: Any],
+              let options = entry["options"] as? [String: Any],
               let key = options["apiKey"] as? String else {
             return nil
         }
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return resolveOpenCodeSecretValue(key, environment: environment)
     }
 
     public func saveSecret(_ secret: String, account: String) throws {

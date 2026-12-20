@@ -259,4 +259,135 @@ struct SkydiveV22Tests {
         #expect(controller.config.model == "qwen3-vl:8b-instruct")
         #expect(controller.config.customBaseURL.isEmpty)
     }
+
+    @Test("KeychainStore resolves OpenCode {file:} and {env:} secrets and FreeLLMAPI env key")
+    func openCodeSecretAndFreeLLMResolution() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-secret-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let secretFile = tempDir.appendingPathComponent("api-key.txt")
+        try "  fl-file-secret-123  \n".write(to: secretFile, atomically: true, encoding: .utf8)
+
+        #expect(KeychainStore.resolveOpenCodeSecretValue("{file:\(secretFile.path)}") == "fl-file-secret-123")
+        #expect(KeychainStore.resolveOpenCodeSecretValue("{file:\(tempDir.appendingPathComponent("missing").path)}") == nil)
+        #expect(KeychainStore.resolveOpenCodeSecretValue("{env:ZEUS_TEST_SECRET}", environment: ["ZEUS_TEST_SECRET": "  env-secret-456 "]) == "env-secret-456")
+        #expect(KeychainStore.resolveOpenCodeSecretValue("{env:ZEUS_TEST_MISSING}", environment: [:]) == nil)
+        #expect(KeychainStore.resolveOpenCodeSecretValue("  inline-key  ") == "inline-key")
+
+        let isolated = KeychainStore(service: "dev.danslab.zeus.test.\(UUID().uuidString)")
+        let freeCred = isolated.resolveCredential(
+            for: .freellmapi,
+            environment: ["FREELLMAPI_API_KEY": "test-fl-key"],
+            allowKeychain: false
+        )
+        #expect(freeCred.apiKey == "test-fl-key")
+        #expect(freeCred.source == "env:FREELLMAPI_API_KEY")
+    }
+
+    @Test("OpenUncensored and Venice providers expose vision models, rates, and fallback factory routing")
+    func openUncensoredAndVeniceProviders() {
+        #expect(ProviderKind.openuncensored.defaultBaseURL == "https://api.openuncensored.com/v1")
+        #expect(ProviderKind.openuncensored.requiresAPIKey == true)
+        #expect(ProviderKind.venice.defaultBaseURL == "https://api.venice.ai/api/v1")
+        #expect(ProviderKind.venice.requiresAPIKey == true)
+
+        let ouModels = ModelCatalog.models(for: .openuncensored, includeNonVision: false)
+        #expect(ouModels.contains { $0.id == "deepseek-v4.1-flash-1214-uncensored" })
+        #expect(ouModels.contains { $0.id == "kimi-k3.1-pro-uncensored" })
+
+        let veniceModels = ModelCatalog.models(for: .venice, includeNonVision: false)
+        #expect(veniceModels.contains { $0.id == "deepseek-v4-1-flash-uncensored" })
+        #expect(veniceModels.contains { $0.id == "venice-uncensored-1-2" })
+
+        let freeModels = ModelCatalog.models(for: .freellmapi, includeNonVision: false)
+        #expect(freeModels.contains { $0.id == "codex-subscription-gpt-5.4" })
+        #expect(freeModels.contains { $0.id == "gemma-4-31b-heretic" })
+
+        #expect(SessionBudget.rates(for: .openuncensored) == (0.60, 2.00))
+        #expect(SessionBudget.rates(for: .venice) == (0.60, 2.00))
+        #expect(ModelCatalog.isLikelyVisionModel(name: "gemma-4-31b-heretic") == true)
+        #expect(ModelCatalog.isLikelyVisionModel(name: "deepseek-v4-1-flash-uncensored") == true)
+
+        let cfg = ZeusConfig(
+            provider: .deepseek,
+            model: "deepseek-flash",
+            autoFallbackEnabled: true,
+            fallbackChain: [
+                ModelFallbackTarget(id: "fb-free", provider: .freellmapi, model: "kimi-subscription-k3-256k", enabled: true),
+                ModelFallbackTarget(id: "fb-venice", provider: .venice, model: "deepseek-v4-1-flash-uncensored", enabled: true),
+            ]
+        )
+        let client = ProviderFactory.makeClient(config: cfg, keychain: KeychainStore(service: "dev.danslab.zeus.test.\(UUID().uuidString)"))
+        #expect(client is FallbackVisionPlannerClient || client is OpenAICompatibleClient)
+    }
+
+    @Test("Dry-run mode never invokes backgroundPressProvider when preferBackgroundAXClicks is enabled")
+    func dryRunSkipsBackgroundAXPress() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+        final class OneClickPlanner: VisionPlannerClient, @unchecked Sendable {
+            private let lock = NSLock()
+            private var step = 0
+            func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+                let n = lock.withLock { defer { step += 1 }; return step }
+                if n == 0 {
+                    return PlannerResponse(
+                        toolCalls: [ToolCallPayload(name: "click", argumentsJSON: #"{"x":500,"y":500,"unit":"grid1000"}"#)],
+                        assistantText: nil,
+                        modelUsed: "mock",
+                        latencyMs: 1
+                    )
+                }
+                return PlannerResponse(
+                    toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"ok"}"#)],
+                    assistantText: nil,
+                    modelUsed: "mock",
+                    latencyMs: 1
+                )
+            }
+            func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+            func ping() async throws -> PingResult {
+                PingResult(ok: true, provider: .demo, model: "mock", latencyMs: 1, message: "ok")
+            }
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-dryrun-ax-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let pressCounter = Counter()
+        let driver = DryRunInputDriver()
+        let cfg = ZeusConfig(
+            provider: .demo,
+            interactionMode: .act,
+            reviewMode: .dryRun,
+            maxSteps: 2,
+            selfLearningEnabled: false,
+            fastCommandRoutingEnabled: false,
+            preferBackgroundAXClicks: true
+        )
+        let session = AgentSession(
+            goal: "Dry run click test",
+            config: cfg,
+            planner: OneClickPlanner(),
+            capturer: StaticShieldCapturerV22(),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            sessionsDirectory: tempDir.appendingPathComponent("sessions"),
+            backgroundPressProvider: { _, _ in pressCounter.inc(); return true },
+            closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }
+        )
+        _ = await session.run(autoDenyConfirmations: true)
+        #expect(pressCounter.count == 0)
+    }
 }
