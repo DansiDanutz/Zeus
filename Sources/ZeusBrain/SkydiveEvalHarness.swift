@@ -258,6 +258,7 @@ public enum SkydiveEvalHarness {
 
         if options.liveDuplex {
             cases.append(await runLiveDuplexSocketEval(config: config))
+            cases.append(await runLiveDuplexAudioEval(config: config, tempDir: tempDir))
         }
 
         let allPassed = cases.allSatisfy(\.passed)
@@ -1708,15 +1709,9 @@ public enum SkydiveEvalHarness {
         ctx.restoreGState()
     }
 
-    static func runLiveDuplexSocketEval(config: ZeusConfig) async -> EvalCaseResult {
-        let start = ContinuousClock.now
+    private static func buildLiveDuplexBackend(config: ZeusConfig) -> (backend: (any LiveMultimodalBackend)?, error: String?) {
         if config.provider.isLocalOnly || config.provider == .demo {
-            return EvalCaseResult(
-                name: "live_duplex_socket",
-                passed: false,
-                durationMs: start.elapsedMilliseconds,
-                details: "Local-only provider (\(config.provider.rawValue)) blocks cloud live duplex sockets; pass --provider gemini or --provider openai explicitly."
-            )
+            return (nil, "Local-only provider (\(config.provider.rawValue)) blocks cloud live duplex sockets; pass --provider gemini or --provider openai explicitly.")
         }
         let store = KeychainStore()
         let geminiKey = store.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
@@ -1748,20 +1743,24 @@ public enum SkydiveEvalHarness {
                 }
             }
         } catch {
-            return EvalCaseResult(
-                name: "live_duplex_socket",
-                passed: false,
-                durationMs: start.elapsedMilliseconds,
-                details: "Failed to construct live duplex client: \(error.localizedDescription)"
-            )
+            return (nil, "Failed to construct live duplex client: \(error.localizedDescription)")
         }
 
         guard let backend else {
+            return (nil, "No Gemini or OpenAI API key configured for live duplex socket eval")
+        }
+        return (backend, nil)
+    }
+
+    static func runLiveDuplexSocketEval(config: ZeusConfig) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let resolved = buildLiveDuplexBackend(config: config)
+        guard let backend = resolved.backend else {
             return EvalCaseResult(
                 name: "live_duplex_socket",
                 passed: false,
                 durationMs: start.elapsedMilliseconds,
-                details: "No Gemini or OpenAI API key configured for live duplex socket eval"
+                details: resolved.error ?? "No live duplex backend available"
             )
         }
 
@@ -1776,6 +1775,204 @@ public enum SkydiveEvalHarness {
             promptText: promptText,
             timeoutSeconds: 15.0
         )
+    }
+
+    static func runLiveDuplexAudioEval(config: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let resolved = buildLiveDuplexBackend(config: config)
+        guard let backend = resolved.backend else {
+            return EvalCaseResult(
+                name: "live_duplex_audio",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: resolved.error ?? "No live duplex backend available"
+            )
+        }
+
+        let aiffURL = tempDir.appendingPathComponent("duplex_probe.aiff")
+        let wavURL = tempDir.appendingPathComponent("duplex_probe.wav")
+        let sayProc = Process()
+        sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        sayProc.arguments = ["-o", aiffURL.path, "What is two plus two?"]
+        try? sayProc.run()
+        sayProc.waitUntilExit()
+
+        let afProc = Process()
+        afProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+        afProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
+        try? afProc.run()
+        afProc.waitUntilExit()
+
+        guard let wavData = try? Data(contentsOf: wavURL),
+              let pcmBase = extractWAVPCMData(wavData) else {
+            return EvalCaseResult(
+                name: "live_duplex_audio",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Failed to synthesize 16kHz PCM16 test audio via say/afconvert"
+            )
+        }
+        // Append 800 ms of trailing silence so automaticActivityDetection (300 ms) ends the turn.
+        let silenceBytes = Data(repeating: 0, count: 16_000 * 2 * 8 / 10)
+        let pcm16 = pcmBase + silenceBytes
+
+        actor AudioProbeState {
+            var connected = false
+            var sentAudio = false
+            var timedOut = false
+            var events = 0
+            var toolCalls = 0
+            var inputText = ""
+            var outputText = ""
+            var lastError: String?
+            var firstReplyMs: Double?
+
+            func markConnected() { connected = true }
+            func tryClaimAudioSend() -> Bool {
+                guard !sentAudio else { return false }
+                sentAudio = true
+                return true
+            }
+            func markTimedOut() { timedOut = true }
+            func markEvent() { events += 1 }
+            func appendInput(_ s: String) {
+                if !s.isEmpty { inputText += s }
+            }
+            func appendOutput(_ s: String, elapsed: Double) {
+                if !s.isEmpty {
+                    outputText += s
+                    if firstReplyMs == nil { firstReplyMs = elapsed }
+                }
+            }
+            func recordToolCall(elapsed: Double) {
+                toolCalls += 1
+                if firstReplyMs == nil { firstReplyMs = elapsed }
+            }
+            func setError(_ e: String) { lastError = e }
+            func snapshot() -> (connected: Bool, timedOut: Bool, events: Int, toolCalls: Int, inputText: String, outputText: String, error: String?, firstReplyMs: Double?) {
+                (connected, timedOut, events, toolCalls, inputText, outputText, lastError, firstReplyMs)
+            }
+        }
+
+        let state = AudioProbeState()
+        let eventStream = backend.events
+        let probeTask = Task {
+            do {
+                try await backend.connect(interactionMode: .guide, speakAudio: false)
+            } catch {
+                await state.setError("connect failed: \(error.localizedDescription)")
+                return
+            }
+            let sendChunks: @Sendable () async -> Void = {
+                guard await state.tryClaimAudioSend() else { return }
+                let chunkSize = 3_200 // 100 ms of 16 kHz Int16 mono
+                var offset = 0
+                while offset < pcm16.count && !Task.isCancelled {
+                    let end = min(pcm16.count, offset + chunkSize)
+                    await backend.sendAudioPCM16(pcm16.subdata(in: offset..<end), sampleRate: 16_000)
+                    offset = end
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+
+            for await event in eventStream {
+                if Task.isCancelled { break }
+                await state.markEvent()
+                switch event {
+                case .connected:
+                    await state.markConnected()
+                    Task { await sendChunks() }
+                case let .inputTranscript(t):
+                    await state.appendInput(t)
+                case let .outputText(t):
+                    await state.appendOutput(t, elapsed: start.elapsedMilliseconds)
+                case let .toolCall(call):
+                    await state.recordToolCall(elapsed: start.elapsedMilliseconds)
+                    if let txt = call.text, !txt.isEmpty {
+                        await state.appendOutput(txt, elapsed: start.elapsedMilliseconds)
+                    }
+                    await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
+                    return
+                case .turnComplete:
+                    let snap = await state.snapshot()
+                    if !snap.outputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || snap.toolCalls > 0 {
+                        return
+                    }
+                case let .disconnected(reason):
+                    let snap = await state.snapshot()
+                    if snap.outputText.isEmpty && snap.toolCalls == 0 {
+                        await state.setError(reason.isEmpty ? "disconnected before audio reply" : reason)
+                    }
+                    return
+                case let .reconnecting(reason):
+                    let lower = reason.lowercased()
+                    if !lower.contains("goaway") && !lower.contains("rotating") {
+                        await state.setError("server error: \(reason)")
+                        return
+                    }
+                case .toolCancelled, .audioChunk:
+                    break
+                }
+            }
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(15.0))
+            guard !Task.isCancelled else { return }
+            await state.markTimedOut()
+            probeTask.cancel()
+            await backend.disconnect()
+        }
+
+        await probeTask.value
+        timeoutTask.cancel()
+        await backend.disconnect()
+
+        let snap = await state.snapshot()
+        let outClean = snap.outputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inClean = snap.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var effectiveError = snap.error
+        if snap.timedOut && effectiveError == nil && outClean.isEmpty && snap.toolCalls == 0 {
+            effectiveError = "timed out after 15.0s"
+        }
+        let passed = snap.connected && !snap.timedOut && effectiveError == nil && (!outClean.isEmpty || snap.toolCalls > 0)
+        var metrics: [String: Double] = [
+            "events_received": Double(snap.events),
+            "tool_calls_received": Double(snap.toolCalls),
+            "pcm_bytes_sent": Double(pcm16.count),
+        ]
+        if let firstReplyMs = snap.firstReplyMs {
+            metrics["first_reply_ms"] = firstReplyMs
+        }
+        let errNote = effectiveError.map { " error=\($0)" } ?? ""
+        return EvalCaseResult(
+            name: "live_duplex_audio",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "backend=\(backend.backendName) connected=\(snap.connected) heard=\"\(inClean.prefix(60))\" reply=\"\(outClean.prefix(80))\" tool_calls=\(snap.toolCalls)\(errNote)",
+            metrics: metrics
+        )
+    }
+
+    private static func extractWAVPCMData(_ wav: Data) -> Data? {
+        guard wav.count > 44,
+              String(data: wav.subdata(in: 0..<4), encoding: .ascii) == "RIFF",
+              String(data: wav.subdata(in: 8..<12), encoding: .ascii) == "WAVE" else {
+            return nil
+        }
+        var offset = 12
+        while offset + 8 <= wav.count {
+            let id = String(data: wav.subdata(in: offset..<(offset + 4)), encoding: .ascii)
+            let size = wav.subdata(in: (offset + 4)..<(offset + 8)).withUnsafeBytes {
+                Int($0.loadUnaligned(as: UInt32.self).littleEndian)
+            }
+            let payloadStart = offset + 8
+            if id == "data", payloadStart + size <= wav.count {
+                return wav.subdata(in: payloadStart..<(payloadStart + size))
+            }
+            offset = payloadStart + size + (size % 2)
+        }
+        return nil
     }
 
     static func runLiveDuplexProbe(
@@ -1875,7 +2072,7 @@ public enum SkydiveEvalHarness {
                         await state.setError("server error: \(reason)")
                         return
                     }
-                case .inputTranscript, .toolCancelled, .audioChunk:
+                case .inputTranscript, .turnComplete, .toolCancelled, .audioChunk:
                     break
                 }
             }

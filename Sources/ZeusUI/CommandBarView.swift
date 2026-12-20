@@ -363,7 +363,7 @@ public struct CommandBarView: View {
             if !controller.bufferedVoicePreview.isEmpty {
                 return controller.bufferedVoicePreview
             }
-            return "Listening…"
+            return controller.statusLabel.hasPrefix("Live ") ? "Listening · Live…" : "Listening…"
         }()
         let hasWords = !controller.livePartialTranscript.isEmpty || !controller.bufferedVoicePreview.isEmpty
 
@@ -586,6 +586,10 @@ public struct CommandBarView: View {
                 confirmationCard(confirmation)
             }
 
+            if !controller.liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                liveReplyCard(controller.liveReplyText)
+            }
+
             if controller.isHistoryDrawerOpen {
                 historyDrawerSection
             }
@@ -703,6 +707,58 @@ public struct CommandBarView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(ZeusTheme.dryRun.opacity(0.48), lineWidth: 1)
+                )
+        )
+    }
+
+    private func liveReplyCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(ZeusTheme.auraCyan)
+                Text("Zeus")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(ZeusTheme.auraCyan)
+                Spacer(minLength: 4)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Copy reply")
+                Button {
+                    controller.dismissLiveReply()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ZeusTheme.textMuted)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss reply")
+            }
+
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(ZeusTheme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxHeight: 150)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ZeusTheme.auraCyan.opacity(0.09))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(ZeusTheme.auraCyan.opacity(0.36), lineWidth: 1)
                 )
         )
     }

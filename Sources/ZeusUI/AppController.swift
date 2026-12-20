@@ -70,6 +70,9 @@ public final class AppController: ObservableObject {
     @Published public var isLiveVoiceMode: Bool = false
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
+    @Published public var liveReplyText: String = ""
+    private var liveReplyTurnSealed: Bool = true
+    private var liveInputTurnSealed: Bool = true
     @Published public var micLevel: Float = 0.0
     @Published public var micLevelSamples: [Float] = Array(repeating: 0.0, count: 28)
     @Published public var livePartialTranscript: String = ""
@@ -186,6 +189,7 @@ public final class AppController: ObservableObject {
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
     private var liveCoordinator: LiveMultimodalCoordinator?
+    private var liveSocketGeneration: UInt64 = 0
     private var livePCMContinuation: AsyncStream<Data>.Continuation?
     private var liveSocketTask: Task<Void, Never>?
     private var remoteDesktopSession: RemoteDesktopSession?
@@ -327,7 +331,75 @@ public final class AppController: ObservableObject {
     // MARK: - Skydive Pill Layout & Interaction State
 
     public var hasExpandedSheet: Bool {
-        pendingQuestion != nil || pendingConfirmation != nil || isHistoryDrawerOpen
+        pendingQuestion != nil
+            || pendingConfirmation != nil
+            || !liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || isHistoryDrawerOpen
+    }
+
+    /// Accumulates streaming speech/caption fragments across a single turn without duplicating
+    /// complete `say(text)` banners or losing spacing between word chunks.
+    public static func mergeStreamingText(current: String, incoming: String, turnSealed: Bool) -> String {
+        guard !incoming.isEmpty else { return current }
+        let trimmedIncoming = incoming.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIncoming.isEmpty else { return current }
+        if turnSealed || current.isEmpty {
+            return String(trimmedIncoming.prefix(1_200))
+        }
+        if current == trimmedIncoming || current.hasSuffix(trimmedIncoming) {
+            return current
+        }
+        let needsSpace: Bool = {
+            guard let last = current.last, let first = incoming.first else { return false }
+            if last.isWhitespace || first.isWhitespace { return false }
+            if ",.!?;:’'\")]}".contains(first) { return false }
+            return true
+        }()
+        let combined = needsSpace ? (current + " " + trimmedIncoming) : (current + incoming)
+        return String(combined.prefix(1_200))
+    }
+
+    public func receiveLiveInputTranscript(_ chunk: String) {
+        let merged = Self.mergeStreamingText(
+            current: livePartialTranscript,
+            incoming: chunk,
+            turnSealed: liveInputTurnSealed
+        )
+        guard !merged.isEmpty else { return }
+        liveInputTurnSealed = false
+        liveReplyTurnSealed = true
+        livePartialTranscript = merged
+        lastHeardTranscript = merged
+    }
+
+    public func receiveLiveCaptionChunk(_ chunk: String) {
+        let merged = Self.mergeStreamingText(
+            current: liveReplyText,
+            incoming: chunk,
+            turnSealed: liveReplyTurnSealed
+        )
+        guard !merged.isEmpty else { return }
+        liveReplyTurnSealed = false
+        liveInputTurnSealed = true
+        liveReplyText = merged
+        lastSpokenText = merged
+    }
+
+    public func finishLiveReplyTurn() {
+        let sealedText = liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        liveReplyTurnSealed = true
+        liveInputTurnSealed = true
+        guard !sealedText.isEmpty else { return }
+        appendLog("🗣 \"\(sealedText)\"")
+        if !lastHeardTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            appendConversationTurn(ConversationTurn(role: .user, text: lastHeardTranscript))
+        }
+        appendConversationTurn(ConversationTurn(role: .assistant, text: sealedText))
+    }
+
+    public func dismissLiveReply() {
+        liveReplyText = ""
+        liveReplyTurnSealed = true
     }
 
     public var isPillExpandedIdle: Bool {
@@ -1157,6 +1229,9 @@ public final class AppController: ObservableObject {
         livePartialTranscript = ""
         pendingQuestion = nil
         lastSpokenText = ""
+        liveReplyText = ""
+        liveReplyTurnSealed = true
+        liveInputTurnSealed = true
         lastHeardTranscript = ""
         activeFallbackNotice = nil
         conversationTurns.removeAll()
@@ -1782,6 +1857,8 @@ public final class AppController: ObservableObject {
     }
 
     private func startLiveMultimodalSocket(backend: any LiveMultimodalBackend) {
+        liveSocketGeneration &+= 1
+        let socketGen = liveSocketGeneration
         let driver: DesktopInputDriver = (config.reviewMode == .dryRun || config.interactionMode == .guide)
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
@@ -1793,16 +1870,12 @@ public final class AppController: ObservableObject {
             config: config,
             onTranscript: { [weak self] text in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.livePartialTranscript = text
-                    self.lastHeardTranscript = text
+                    self?.receiveLiveInputTranscript(text)
                 }
             },
             onCaption: { [weak self] text in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.lastSpokenText = text
-                    self.appendLog("🗣 \"\(text)\"")
+                    self?.receiveLiveCaptionChunk(text)
                 }
             },
             onAnnotate: { [weak self] annotation in
@@ -1849,6 +1922,35 @@ public final class AppController: ObservableObject {
                 let speedLabel: String = magnitude >= 120 ? "fast" : (magnitude >= 60 ? "medium" : (magnitude > 0 ? "slow" : "stop"))
                 Task { @MainActor [weak self] in
                     self?.startGlideScroll(direction: direction, speed: speedLabel)
+                }
+            },
+            onTurnComplete: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.finishLiveReplyTurn()
+                }
+            },
+            onDisconnect: { [weak self] reason in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isLiveVoiceMode, self.liveSocketGeneration == socketGen else { return }
+                    self.audioRecorder.stopPCMStream()
+                    self.livePCMContinuation?.finish()
+                    self.livePCMContinuation = nil
+                    self.liveSocketTask?.cancel()
+                    self.liveSocketTask = nil
+                    let staleCoord = self.liveCoordinator
+                    self.liveCoordinator = nil
+                    if let staleCoord {
+                        Task {
+                            await staleCoord.stop()
+                            if self.activeLanes.isEmpty && self.liveCoordinator == nil {
+                                await self.liveScreenStream.stop()
+                            }
+                        }
+                    } else if self.activeLanes.isEmpty {
+                        Task { await self.liveScreenStream.stop() }
+                    }
+                    self.appendLog("Live multimodal socket disconnected (\(reason)) — falling back to local VAD.")
+                    self.startLocalContinuousVAD()
                 }
             }
         )
@@ -2492,6 +2594,10 @@ public final class AppController: ObservableObject {
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
         if !sanitized.isEmpty {
             lastSpokenText = sanitized
+            if !config.voiceSpeakBackEnabled {
+                liveReplyText = sanitized
+                liveReplyTurnSealed = true
+            }
         }
         guard config.voiceSpeakBackEnabled else { return }
 
