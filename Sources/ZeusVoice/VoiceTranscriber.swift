@@ -52,18 +52,40 @@ public enum VoiceTranscriber {
         )
     }
 
+    /// Which STT engine produced a transcript.
+    public enum TranscriptionEngine: String, Sendable, Equatable {
+        case parakeet
+        case whisperServer = "whisper-server"
+        case whisperCLI = "whisper-cli"
+        case appleSpeech = "apple-speech"
+    }
+
+    public struct TranscriptionOutcome: Sendable, Equatable {
+        public let text: String
+        public let engine: TranscriptionEngine
+    }
+
     public static func transcribe(audioFileURL: URL, preferParakeet: Bool = false) async throws -> String {
+        try await transcribeWithOutcome(audioFileURL: audioFileURL, preferParakeet: preferParakeet).text
+    }
+
+    /// Same chain as `transcribe`, but reports which engine answered.
+    /// Parakeet returning `nil` (not ready, hung past its request timeout, or empty) falls through to Whisper.
+    public static func transcribeWithOutcome(
+        audioFileURL: URL,
+        preferParakeet: Bool = false
+    ) async throws -> TranscriptionOutcome {
         if preferParakeet,
            let parakeetText = await ParakeetTranscriber.shared.transcribe(audioFileURL: audioFileURL) {
             let cleaned = normalizeRecognizedTranscript(parakeetText)
             if !cleaned.isEmpty {
-                return cleaned
+                return TranscriptionOutcome(text: cleaned, engine: .parakeet)
             }
         }
         if let warmText = await WhisperServerPool.shared.transcribe(audioFileURL: audioFileURL) {
             let cleaned = normalizeRecognizedTranscript(warmText)
             if !cleaned.isEmpty {
-                return cleaned
+                return TranscriptionOutcome(text: cleaned, engine: .whisperServer)
             }
         }
         if let cliPath = locateWhisperCLI(), let modelPath = locateWhisperModels().first {
@@ -74,12 +96,12 @@ public enum VoiceTranscriber {
             ) {
                 let cleaned = normalizeRecognizedTranscript(text)
                 if !cleaned.isEmpty {
-                    return cleaned
+                    return TranscriptionOutcome(text: cleaned, engine: .whisperCLI)
                 }
             }
         }
         let appleText = try await transcribeWithAppleSpeech(audioFileURL: audioFileURL)
-        return normalizeRecognizedTranscript(appleText)
+        return TranscriptionOutcome(text: normalizeRecognizedTranscript(appleText), engine: .appleSpeech)
     }
 
     public static func warmupServer() async {

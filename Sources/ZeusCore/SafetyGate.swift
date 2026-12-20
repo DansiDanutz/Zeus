@@ -38,7 +38,71 @@ public enum SafetyGate {
         "place order", "send money", "transfer", "confirm payment", "format",
         "factory reset", "reset all", "uninstall", "authorize", "grant access",
         "submit order", "wire ", "checkout",
+        // Spanish
+        "eliminar", "borrar", "vaciar papelera", "vaciar la papelera", "comprar", "pagar",
+        "realizar pedido", "enviar dinero", "confirmar pago", "confirmar el pago",
+        // French
+        "supprimer", "effacer", "vider la corbeille", "acheter", "payer",
+        "passer la commande", "envoyer de l'argent", "confirmer le paiement",
+        // German
+        "löschen", "entfernen", "papierkorb leeren", "kaufen", "bezahlen",
+        "bestellung aufgeben", "geld senden", "zahlung bestätigen", "zahlungspflichtig bestellen",
+        // Romanian
+        "șterge", "elimină", "golește coșul", "cumpără", "plătește",
+        "plasează comanda", "trimite bani", "confirmă plata",
     ]
+
+    /// Diacritic-folded copy so "ș"/"s", "ö"/"o" and "î"/"i" variants all match.
+    private static let foldedDestructiveUILabels: [String] = destructiveUILabels.map(foldForMatching)
+
+    private static func foldForMatching(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+    }
+
+    private static func containsDestructiveUILabel(_ candidate: String) -> Bool {
+        let folded = foldForMatching(candidate)
+        return foldedDestructiveUILabels.contains { folded.contains($0) }
+    }
+
+    /// Read-only Spotify deep links the router emits: `spotify:home` and `spotify:search:<unreserved/%XX>`.
+    static func isSafeSpotifyURI(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        if lower == "spotify:home" { return true }
+        let prefix = "spotify:search:"
+        guard lower.hasPrefix(prefix) else { return false }
+        let query = Array(raw.dropFirst(prefix.count).utf8)
+        guard !query.isEmpty, query.count <= 1024 else { return false }
+        var index = 0
+        while index < query.count {
+            let byte = query[index]
+            if byte == UInt8(ascii: "%") {
+                guard index + 2 < query.count,
+                      let high = hexValue(query[index + 1]),
+                      let low = hexValue(query[index + 2]) else { return false }
+                let decoded = high << 4 | low
+                guard decoded >= 0x20, decoded != 0x7F else { return false }
+                index += 3
+                continue
+            }
+            let isUnreserved = (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+                || byte == UInt8(ascii: "-") || byte == UInt8(ascii: ".")
+                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~")
+            guard isUnreserved else { return false }
+            index += 1
+        }
+        return true
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: byte - 0x30
+        case 0x41...0x46: byte - 0x41 + 10
+        case 0x61...0x66: byte - 0x61 + 10
+        default: nil
+        }
+    }
 
     public static func classifyRisk(
         action: DesktopAction,
@@ -54,6 +118,9 @@ public enum SafetyGate {
 
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSafeSpotifyURI(trimmed) {
+                return .elevated
+            }
             guard let parsed = URL(string: trimmed),
                   let scheme = parsed.scheme?.lowercased(),
                   scheme == "http" || scheme == "https",
@@ -96,7 +163,7 @@ public enum SafetyGate {
              let .tripleClick(target),
              let .rightClick(target):
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
-            if !candidate.isEmpty && (destructiveUILabels.contains(where: { candidate.contains($0) }) || isWindowCloseLabel(candidate)) {
+            if !candidate.isEmpty && (containsDestructiveUILabel(candidate) || isWindowCloseLabel(candidate)) {
                 return .destructive
             }
             return .low

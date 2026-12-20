@@ -80,7 +80,7 @@ public enum DirectSiteRouter {
 
     public static func buildURL(site: String, query: String) -> URL? {
         guard let resolved = resolveSiteName(site) else { return nil }
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedQuery = sanitizedQuery(query)
         guard let entry = table[resolved] else {
             guard trimmedQuery.isEmpty else { return nil }
             return URL(string: "https://\(resolved)/")
@@ -88,11 +88,25 @@ public enum DirectSiteRouter {
         if trimmedQuery.isEmpty {
             return URL(string: entry.home)
         }
-        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        guard let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: safe) else {
+        guard let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: unreservedASCII) else {
             return nil
         }
         return URL(string: entry.search + encoded)
+    }
+
+    /// RFC 3986 unreserved set (ASCII only; `CharacterSet.alphanumerics` would let Unicode letters through raw).
+    private static let unreservedASCII = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    /// Collapses control characters / newlines to spaces and trims, so they never reach a URI as %0A etc.
+    private static func sanitizedQuery(_ query: String) -> String {
+        let scalars = query.unicodeScalars.map { scalar -> Character in
+            CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar)
+                ? " "
+                : Character(scalar)
+        }
+        return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Matches direct zero-AI voice/text phrases such as:
