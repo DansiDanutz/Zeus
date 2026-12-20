@@ -218,7 +218,102 @@ struct LiveHardeningV25Tests {
         #expect(captions.withLock { $0 } == ["Hello live"])
         #expect(clears.withLock { $0 } == 1)
     }
+
+    // Audit 2026-12-20 H7: a click by coordinates or element number is checked against the
+    // label of the element under it, exactly like a click by text.
+    @Test(arguments: ["click 500 500", "click #1", "double 500 500", "right 500 500", "click 500 500 x3"])
+    func destructiveLabelUnderPointerNeedsConfirmation(_ line: String) async throws {
+        let live = Fixture()
+        live.elements.withLock { $0 = [deleteButton] }
+        let coordinator = live.coordinator(approve: false)
+        try await coordinator.start()
+        let reply = try await live.run([line])
+        await coordinator.stop()
+        #expect(reply["ok"] as? Bool == false)
+        #expect(reply["blocked"] as? Bool == true)
+        #expect(reply["executed"] as? Int == 0)
+        #expect(live.log.withLock { $0 }.first == "confirm")
+        #expect(await live.driver.clicks == 0)
+    }
+
+    @Test func harmlessLabelUnderPointerStillClicksWithoutPrompt() async throws {
+        let live = Fixture()
+        live.elements.withLock { $0 = [deleteButton] }
+        let coordinator = live.coordinator(approve: false)
+        try await coordinator.start()
+        // (20, 30) on the 0...1000 grid is outside the Delete button.
+        let reply = try await live.run(["click 20 30"])
+        await coordinator.stop()
+        #expect(reply["ok"] as? Bool == true)
+        #expect(reply["executed"] as? Int == 1)
+        #expect(!live.log.withLock { $0 }.contains("confirm"))
+        #expect(await live.driver.clicks == 1)
+    }
+
+    // Audit 2026-12-20 H8: a step that cannot be read or located ends the batch, so later
+    // steps are never typed into whatever happens to have focus.
+    @Test(arguments: [
+        ["clikc 20 30", #"type "hello""#],
+        ["click 20 30", "click 5000 5000", #"type "hello""#],
+        [#"click "No Such Button""#, #"type "hello""#],
+        ["click #42", #"type "hello""#],
+    ])
+    func unreadableOrUnresolvedStepStopsBatch(_ lines: [String]) async throws {
+        let live = Fixture()
+        let coordinator = live.coordinator()
+        try await coordinator.start()
+        let reply = try await live.run(lines)
+        await coordinator.stop()
+        let failedStep = lines.count - 1
+        #expect(reply["ok"] as? Bool == false)
+        #expect(reply["executed"] as? Int == failedStep - 1)
+        #expect((reply["error"] as? String)?.contains("step \(failedStep)") == true)
+        #expect(await live.driver.textInputs == 0)
+    }
+
+    // A target named by harmless words can still resolve onto a destructive control.
+    @Test func harmlessWordsThatLandOnADestructiveControlNeedConfirmation() async throws {
+        let live = Fixture()
+        live.elements.withLock { $0 = [deleteButton] }
+        let coordinator = live.coordinator(approve: false)
+        try await coordinator.start()
+        let reply = try await live.run([#"click "All""#])
+        await coordinator.stop()
+        #expect(reply["ok"] as? Bool == false)
+        #expect(reply["blocked"] as? Bool == true)
+        #expect(live.log.withLock { $0 }.first == "confirm")
+        #expect(await live.driver.clicks == 0)
+    }
+
+    // `requestStop()` is what the emergency stop calls before the actor gets to run `stop()`.
+    @Test func requestStopRefusesWorkWithoutWaitingForTheActor() async throws {
+        let live = Fixture()
+        let coordinator = live.coordinator()
+        try await coordinator.start()
+        coordinator.requestStop()
+        live.emit(["click 20 30"])
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await live.driver.clicks == 0)
+        await coordinator.stop()
+        #expect(await live.driver.clicks == 0)
+    }
+
+    @Test func blankLinesInABatchAreIgnored() async throws {
+        let live = Fixture()
+        let coordinator = live.coordinator()
+        try await coordinator.start()
+        let reply = try await live.run(["", "click 20 30", "   "])
+        await coordinator.stop()
+        #expect(reply["ok"] as? Bool == true)
+        #expect(reply["executed"] as? Int == 1)
+    }
 }
+
+/// A 40x20 pt button centred on the 160x100 pt test frame, i.e. at (500, 500) on the grid.
+private let deleteButton = UIElementSummary(
+    elementID: 1, role: "AXButton", title: "Delete All", frameX: 60, frameY: 40,
+    frameWidth: 40, frameHeight: 20, normalizedCenterX: 500, normalizedCenterY: 500
+)
 
 private func waitUntil(_ predicate: () async -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
@@ -288,6 +383,7 @@ private final class Fixture: LiveMultimodalBackend {
     let driver = LiveDriver()
     let capture = LiveCapture()
     let context = OSAllocatedUnfairLock(initialState: WindowContextSnapshot())
+    let elements = OSAllocatedUnfairLock(initialState: [UIElementSummary]())
     let log = OSAllocatedUnfairLock(initialState: [String]())
     let disconnected = OSAllocatedUnfairLock(initialState: false)
     let reply = OSAllocatedUnfairLock<String?>(initialState: nil)
@@ -303,7 +399,9 @@ private final class Fixture: LiveMultimodalBackend {
         }
         return LiveMultimodalCoordinator(
             backend: self, capturer: capture, inputDriver: driver, config: config,
-            snapshotProvider: { [context] _ in AccessibilitySnapshot(windowContext: context.withLock { $0 }, elements: []) },
+            snapshotProvider: { [context, elements] _ in
+                AccessibilitySnapshot(windowContext: context.withLock { $0 }, elements: elements.withLock { $0 })
+            },
             closeButtonInspector: { _ in close }, taskArbiter: ConcurrentTaskArbiter(),
             auditLogger: auditLogger, onConfirmationRequest: confirm,
             onHangup: { [log] in log.withLock { $0.append("hangup") } },

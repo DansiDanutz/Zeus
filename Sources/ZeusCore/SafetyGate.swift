@@ -8,11 +8,19 @@ public enum PreFlightStability: Sendable, Equatable {
 /// Evaluates action risk, enforces ReviewMode & GuideMode policies, and performs hover-safe
 /// pre-flight window stability checks BEFORE moving the cursor (preventing Opensky #291).
 public enum SafetyGate {
-    private static let destructiveTextPatterns: [String] = [
-        "rm -rf", "rm -fr", "sudo ", "mkfs", "dd if=", "git push --force", "git push -f",
-        "drop table", "drop database", "delete from", "truncate table", "shutdown", "reboot",
-        "diskutil erase", "csrutil ", "format ",
+    /// Terminal emulators, where every line break in typed text runs a command. Editors with a
+    /// built-in terminal are left out on purpose: several lines typed into an editor are code.
+    private static let terminalBundleIDs: Set<String> = [
+        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm", "org.alacritty", "io.alacritty", "com.mitchellh.ghostty",
+        "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby",
     ]
+
+    private static func isTerminalApp(_ bundleID: String) -> Bool {
+        let id = bundleID.lowercased()
+        // Warp ships one bundle ID per release channel.
+        return terminalBundleIDs.contains(id) || id.hasPrefix("dev.warp.")
+    }
 
     private static let destructiveHotkeyChords: Set<String> = [
         "cmd+q",
@@ -181,13 +189,20 @@ public enum SafetyGate {
         if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
             return .destructive
         }
-        let lower = text.lowercased()
-        if destructiveTextPatterns.contains(where: { lower.contains($0) }) ||
-            (lower.contains("curl ") && lower.contains("| sh")) ||
-            (lower.contains("curl ") && lower.contains("| bash")) {
+        if DestructiveShellText.isDestructive(text) {
+            return .destructive
+        }
+        if isTerminalApp(context.frontmostBundleID), commandLineCount(text) > 1 {
+            // Typing presses Return at each line break, so this runs a script, not one command.
             return .destructive
         }
         return .low
+    }
+
+    private static func commandLineCount(_ text: String) -> Int {
+        text.split(whereSeparator: \.isNewline)
+            .filter { !$0.allSatisfy(\.isWhitespace) }
+            .count
     }
 
     public static func evaluate(

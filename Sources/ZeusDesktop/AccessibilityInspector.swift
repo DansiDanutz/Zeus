@@ -162,7 +162,7 @@ public enum AccessibilityInspector {
         let focused = unsafeDowncast(focusedRaw, to: AXUIElement.self)
         let role = copyString(focused, attribute: kAXRoleAttribute as String) ?? ""
         let subrole = copyString(focused, attribute: kAXSubroleAttribute as String) ?? ""
-        guard subrole != "AXSecureTextField",
+        guard secureAwareRole(role: role, subrole: subrole) != secureTextFieldRole,
               role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField" || role == "AXComboBox" else {
             return false
         }
@@ -189,6 +189,45 @@ public enum AccessibilityInspector {
             return false
         }
         return names.contains(kAXPressAction as String)
+    }
+
+    static let secureTextFieldRole = "AXSecureTextField"
+
+    /// macOS reports a password field as role `AXTextField` with *subrole* `AXSecureTextField`
+    /// (`kAXSecureTextFieldSubrole`); the role alone never says "secure". Every consumer of a
+    /// snapshot checks the role, so a secure subrole is promoted to the role here, once.
+    static func secureAwareRole(role: String, subrole: String) -> String {
+        role == secureTextFieldRole || subrole == secureTextFieldRole ? secureTextFieldRole : role
+    }
+
+    /// Builds the focused-field context. `focusedValue` is only called for a field that is not
+    /// secure, so the contents of a password field are never read, let alone forwarded.
+    static func windowContext(
+        appName: String,
+        bundleID: String,
+        windowTitle: String,
+        focusedRole: String,
+        focusedSubrole: String,
+        focusedValue: () -> String?
+    ) -> WindowContextSnapshot {
+        let role = secureAwareRole(role: focusedRole, subrole: focusedSubrole)
+        let isSecure = role == secureTextFieldRole
+        var preview = ""
+        if !isSecure,
+           let rawVal = focusedValue()?
+               .replacingOccurrences(of: "\n", with: " ↵ ")
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawVal.isEmpty {
+            preview = rawVal.count > 180 ? "…" + String(rawVal.suffix(180)) : rawVal
+        }
+        return WindowContextSnapshot(
+            frontmostAppName: appName,
+            frontmostBundleID: bundleID,
+            windowTitle: windowTitle,
+            focusedRole: role,
+            isSecureTextFieldFocused: isSecure,
+            focusedValuePreview: preview
+        )
     }
 
     public static func captureSnapshot(
@@ -220,27 +259,13 @@ public enum AccessibilityInspector {
             ?? copyElementArray(appElement, attribute: "AXWindows")?.first
         let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
         let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
-        let focusedRole = focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? ""
-        let isSecure = focusedRole == "AXSecureTextField"
-        let focusedPreview: String
-        if !isSecure,
-           let focusedUI,
-           let rawVal = copyString(focusedUI, attribute: "AXValue")?
-               .replacingOccurrences(of: "\n", with: " ↵ ")
-               .trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawVal.isEmpty {
-            focusedPreview = rawVal.count > 180 ? "…" + String(rawVal.suffix(180)) : rawVal
-        } else {
-            focusedPreview = ""
-        }
-
-        let context = WindowContextSnapshot(
-            frontmostAppName: appName,
-            frontmostBundleID: bundleID,
+        let context = windowContext(
+            appName: appName,
+            bundleID: bundleID,
             windowTitle: windowTitle,
-            focusedRole: focusedRole,
-            isSecureTextFieldFocused: isSecure,
-            focusedValuePreview: focusedPreview
+            focusedRole: focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? "",
+            focusedSubrole: focusedUI.flatMap { copyString($0, attribute: "AXSubrole") } ?? "",
+            focusedValue: { focusedUI.flatMap { copyString($0, attribute: "AXValue") } }
         )
 
         let root = focusedWindow ?? appElement
@@ -270,12 +295,13 @@ public enum AccessibilityInspector {
         }
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
         let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
-        let focusedRole = focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? ""
-        return WindowContextSnapshot(
-            frontmostAppName: appName,
-            frontmostBundleID: bundleID,
-            focusedRole: focusedRole,
-            isSecureTextFieldFocused: focusedRole == "AXSecureTextField"
+        return windowContext(
+            appName: appName,
+            bundleID: bundleID,
+            windowTitle: "",
+            focusedRole: focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? "",
+            focusedSubrole: focusedUI.flatMap { copyString($0, attribute: "AXSubrole") } ?? "",
+            focusedValue: { nil }
         )
     }
 
@@ -471,9 +497,10 @@ public enum AccessibilityInspector {
                    frame.width >= 4, frame.height >= 4 {
                     let title = copyString(current, attribute: "AXTitle") ?? ""
                     let label = copyString(current, attribute: "AXDescription") ?? ""
-                    let value = copyValueState(current, role: role)
+                    let reportedRole = secureAwareRole(role: role, subrole: subrole)
+                    let value = copyValueState(current, role: reportedRole)
 
-                    if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || role == "AXSecureTextField" {
+                    if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || reportedRole == secureTextFieldRole {
                         let cx = Double(frame.midX)
                         let cy = Double(frame.midY)
                         let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
@@ -482,10 +509,10 @@ public enum AccessibilityInspector {
                         collected.append(
                             UIElementSummary(
                                 elementID: 0,
-                                role: role,
+                                role: reportedRole,
                                 title: String(title.prefix(80)),
                                 label: String(label.prefix(80)),
-                                value: role == "AXSecureTextField" ? "" : String(value.prefix(40)),
+                                value: reportedRole == secureTextFieldRole ? "" : String(value.prefix(40)),
                                 frameX: Double(frame.origin.x),
                                 frameY: Double(frame.origin.y),
                                 frameWidth: Double(frame.width),
@@ -533,7 +560,7 @@ public enum AccessibilityInspector {
     }
 
     private static func copyValueState(_ element: AXUIElement, role: String) -> String {
-        guard role != "AXSecureTextField" else { return "" }
+        guard role != secureTextFieldRole else { return "" }
         var rawValue: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &rawValue) == .success, let rawValue {
             if let str = rawValue as? String {

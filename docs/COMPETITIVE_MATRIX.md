@@ -78,13 +78,13 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 - **Gemini Live Duplex (`v2.5.3`)**: **`5/5 PASS`** (`gemini-live:gemini-4-live`, `connected=true`, `connect_ms=171.62 ms`, `tool_calls=1` at `888.50 ms`).
 - **Live Desktop E2E (`v2.5.3`)**: **`10/10 PASS`** (Calculator `7+5=12` AX-verified `0 → 12`, Guide AC circle, 22-tool MCP, `helperVersion="2.5.3"`, voice E2E `ok=true`).
 - **Speed & Idle CPU (`v2.5.3` / `v2.5.4`)**: `liveWarmSummary ttftMs p50=680.56 ms` (`71%` KV-cache hit), `parakeetE2EMs p50=22.76 ms` (`matchRate=1.0`), `whisperWarmMs p50=149.07 ms`, pre-PR `v2.5.4` idle CPU **`1.2%`** (down from **`97.6%`** on `v2.5.3`, `0` `argb32_shade_conic_RGB`/`atan2f` samples).
-- **Still Open**: strict chart trough grounding on `deepseek-flash` (`4/5`, `err=255.2 grid / 184.0 px`), `OpenRouter` key rotation (`HTTP 401`), and `AppleSpeech` permission (`notDetermined`).
+- **Still Open**: strict chart trough grounding on `deepseek-flash` (`4/5`, `err=255.2 grid / 184.0 px`), `OpenRouter` key rotation / live verification on default `deepseek/deepseek-chat`, and `AppleSpeech` permission (`notDetermined`).
 
 ---
 
 ## 2. Capability Comparison (Honest Tradeoffs)
 
-| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.7** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
+| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.8** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
 |---|---|---|---|---|---|---|
 | **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 15 fps live / 20 fps default SCK | Preview live mode (~1 fps WS) | Periodic realtime frames / Gemini Live voice+screen | No live video | 20 fps capture prototype |
 | **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench + single-chart/single-app probes)** | Published fixture benchmarks (`BENCHMARKS.md`) | Partial | No | Roadmap |
@@ -94,7 +94,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 | **Privacy & Telemetry** | Cloud audio/video (vendor states no audio/screen retention) | **0 telemetry**, `SCContentFilter` + AX blackouts, incognito/vault shield, local-only socket & Decision 2 guards | Strong privacy + Background mode | Local confirmation | Default-on anonymous PostHog telemetry | Local prototype |
 | **Concurrency & Warm CLIs** | Single primary loop | 3-lane `ConcurrentTaskArbiter` (enforced admission + locked AX/CGEvent) + warm Codex/Claude pools (streaming Claude deltas) | Single lane | Single lane | Pioneered warm CLIs & 3-lane arbiter | Single lane |
 | **Guide Mode, Ink Overlay & Ecosystem** | Native Ink & spatial UI | Metal Blossom pill, InkDSL, 22-tool MCP, CLI, RemoteDesktop, `.mov` export, SQLite/JSONL replay | Click-through ink, Background mode | MCP/ACP cross-OS | Minimal overlay | Prototype |
-| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **468/468 tests in 78 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
+| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **527/527 tests in 84 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
 
 ---
 
@@ -105,7 +105,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 - **Parakeet reliability**: bounded readiness wait (`waitUntilReady` / `warmUp`), deferred `prewakeGPU`, per-request timeout + wedged-worker recovery, and `VoiceTranscriber.transcribeWithOutcome`.
 - **Benchmark honesty**: removed `fpB = fpA` self-diff, `fastDispatchMs` subtraction, `preDriver` tautology, silent Whisper `"scroll down"` fallback, and chart `2.8`-pt wick giveaway; tightened cancel gate to `250 ms` and chart tolerance to `35.0` grid units (max `4` marks).
 
-## 4. What `v2.5.1–v2.5.7` Closed From Audits & Live E2E Testing
+## 4. What `v2.5.1–v2.5.8` Closed From Audits & Live E2E Testing
 - **Gemini Decision 2 polarity & veto (`v2.5.1`)**: read official `/v1beta/decisions` `"noul"` probability first, dropped inverted `"confidence"` fallback, and preserved `>= 0.70` `prompt_injection_detected` vetoes on malformed responses.
 - **Local-only Decision 2 privacy guard (`v2.5.2`)**: enforced `!config.provider.isLocalOnly && config.provider != .demo` across `AgentSession`, `AppController` speech routing, `MCPServer`, and `zeus decide`.
 - **Guide-mode Decision 2 annotations (`v2.5.2`)**: mapped `el_<id>` to visual `.callout` annotations in `.guide` mode instead of mutating `.click` dry-run previews, and escalated non-element mutating actions to the Guide planner.
@@ -115,6 +115,8 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 - **GPU-composited conic aura & idle/paused CPU fix (`v2.5.4`)**: eliminated `97.6–98.7%` CPU software rasterization (`argb32_shade_conic_RGB` / `atan2f`) by replacing SwiftUI `AngularGradient` + `TimelineView` + `.blur` with `ConicBorderGlowView` (`CAGradientLayer(type: .conic)`), pausing aura/Blossom while paused/occluded, and stopping `ZeusBuddyModel`'s timer in `.waiting` (20 fps ambient / 60 fps flight).
 - **Visible live voice text reply card & spoken PCM16 audio probe (`v2.5.5`)**: surfaced Silent-Act and Gemini Live text replies in a scrollable/copyable card under the floating pill, accumulated streaming transcription fragments cleanly with `turnComplete` sealing, added mid-session `onDisconnect` local VAD fallback, and added `live_duplex_audio` (`6/6 PASS` live).
 - **Voice pipeline, HUD clipping & live session audit fixes (`v2.5.6`)**: fixed macOS VPIO 4-channel `DiscreteInOrder` `channelMap = [-1]` silence bug in `PCMResampler`/`ParakeetTranscriber` + mono speech forwarding in `LiveSpeechRecognizer`, added `OtherMicMonitor` background audio helper exclusions + baseline diffing, fixed clipped `52pt` HUD / `0pt` `ScrollView` collapse in `CommandBarView`/`OverlayWindowController`, normalized Gemini Live model IDs (`gemini-4-live`), wired `onHangup` on voice `"stop"`, enabled multilingual Whisper `-l auto`, and fixed `zeus doctor` Keychain lookup.
+- **Live multimodal full-control parity (`v2.5.7`)**: forwarded `allowDestructiveInNeverMode` into both `SafetyGate.evaluate` sites in `LiveMultimodalCoordinator` and exposed the Control Center toggle under `Review Gate → Never`.
+- **Audit high-severity safety fixes, PR #19 hardening & OpenRouter default fix (`v2.5.8`)**: fixed `AXSecureTextField` subrole detection, tokenised destructive shell text checks, out-of-range numeric summary/parser safety, local-only stuck-loop escalation plus fallback restoration on failed escalation, emergency-stop duplex session teardown, coordinated atomic mouse/key release on cancel or `releaseAllHeld()`, innermost-control live batch safety checks, cancellation-aware arbiter waits, loopback/no-proxy pairing enforcement, push-to-talk reservation race, and OpenRouter default model (`deepseek/deepseek-chat`).
 
 ## 5. Remaining Honest Gaps vs Official Skydive
 1. **No proprietary continuous live-video + raw audio-token foundation model** — third-party Live WebSockets remain gated at `1–2 fps` motion-gated JPEGs rather than native continuous video tokens.

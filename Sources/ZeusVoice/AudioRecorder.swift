@@ -439,6 +439,7 @@ public final class AudioRecorder: @unchecked Sendable {
     private let vadEngine = AVAudioEngine()
     private let pcmEngine = AVAudioEngine()
     private let vadEngineLock = NSLock()
+    private let recordingEngineLock = NSLock()
     private let pcmEngineLock = NSLock()
     private var outputFile: AVAudioFile?
     private var outputURL: URL?
@@ -447,10 +448,22 @@ public final class AudioRecorder: @unchecked Sendable {
     private var vadGeneration: UInt64 = 0
     private var pcmStreamActive = false
     private var pcmGeneration: UInt64 = 0
+    private var recordingGeneration: UInt64 = 0
     private var isSpeakerActive = false
     private let lock = NSLock()
+    private let requestMicrophoneAccess: @Sendable () async -> Bool
 
-    public init() {}
+    /// - Parameter requestMicrophoneAccess: asks macOS for microphone access. Tests replace it;
+    ///   the app uses the system prompt.
+    public init(
+        requestMicrophoneAccess: @escaping @Sendable () async -> Bool = {
+            await AVCaptureDevice.requestAccess(for: .audio)
+        }
+    ) {
+        self.requestMicrophoneAccess = requestMicrophoneAccess
+    }
+
+    var isRecordingEngineRunningForTesting: Bool { engine.isRunning }
 
     /// Runs a synchronous primary -> optional fallback audio-engine start while checking a
     /// generation predicate before primary start, before fallback start, and after either start
@@ -490,15 +503,57 @@ public final class AudioRecorder: @unchecked Sendable {
         return true
     }
 
+    /// A claim on the next push-to-talk recording, taken at the moment the user asks for it.
+    public struct RecordingReservation: Sendable {
+        fileprivate let generation: UInt64
+    }
+
+    /// Reserves the next recording. Call it synchronously where the key goes down:
+    /// `startRecording` runs off the caller's actor and may begin late, and a `stopRecording()`
+    /// that arrives in between must still cancel it.
+    public func reserveRecording() -> RecordingReservation {
+        lock.withLock {
+            recordingGeneration &+= 1
+            return RecordingReservation(generation: recordingGeneration)
+        }
+    }
+
+    /// Starts a push-to-talk recording. Throws `CancellationError` when `stopRecording()` ran
+    /// after the reservation was taken: the key is already up, so the microphone must not open.
     public func startRecording(
+        reservation: RecordingReservation? = nil,
         inputDeviceUID: String? = nil,
         onLevel: (@Sendable (Float) -> Void)? = nil
     ) async throws -> URL {
-        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        let generation = (reservation ?? reserveRecording()).generation
+        guard isCurrentRecording(generation) else {
+            throw CancellationError()
+        }
+        // The first answer to this prompt can take seconds, so a stop can overtake it.
+        let granted = await requestMicrophoneAccess()
         guard granted else {
             throw AudioRecorderError.permissionDenied
         }
+        // Strict lock order: recordingEngineLock -> lock (never reversed). Holding the engine
+        // lock across the start means a stop either runs before it, and cancels it here, or
+        // after it, and finds a running engine to stop.
+        return try recordingEngineLock.withLock {
+            guard isCurrentRecording(generation) else {
+                throw CancellationError()
+            }
+            return try startRecordingEngine(inputDeviceUID: inputDeviceUID, onLevel: onLevel)
+        }
+    }
 
+    private func isCurrentRecording(_ generation: UInt64) -> Bool {
+        lock.withLock { recordingGeneration == generation }
+    }
+
+    /// Opens the microphone and starts writing the WAV file. Caller holds `recordingEngineLock`.
+    private func startRecordingEngine(
+        inputDeviceUID: String?,
+        onLevel: (@Sendable (Float) -> Void)?
+    ) throws -> URL {
         AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
@@ -543,15 +598,19 @@ public final class AudioRecorder: @unchecked Sendable {
     }
 
     public func stopRecording() -> URL? {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        return lock.withLock {
-            let url = outputURL
-            outputFile?.close()
-            outputFile = nil
-            outputURL = nil
-            levelCallback = nil
-            return url
+        // Invalidate a start that is reserved, waiting for permission, or about to open the engine.
+        lock.withLock { recordingGeneration &+= 1 }
+        return recordingEngineLock.withLock {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            return lock.withLock {
+                let url = outputURL
+                outputFile?.close()
+                outputFile = nil
+                outputURL = nil
+                levelCallback = nil
+                return url
+            }
         }
     }
 

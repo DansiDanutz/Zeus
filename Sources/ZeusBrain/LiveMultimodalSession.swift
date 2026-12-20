@@ -940,7 +940,11 @@ public actor LiveMultimodalCoordinator {
     private var refCounter = 0
     private var resolvedRefs: [String: ResolvedSemanticTarget] = [:]
     private var motionGate = VideoMotionGate(heartbeatIntervalSeconds: .infinity)
-    private var isStopped = false
+    private var hasStopped = false
+    /// Set by `requestStop()` without waiting for the actor, so a kill switch takes effect at
+    /// the next check instead of after `stop()` has been scheduled.
+    private nonisolated let stopRequested = OSAllocatedUnfairLock(initialState: false)
+    private var isStopped: Bool { hasStopped || stopRequested.withLock { $0 } }
 
     public init(
         backend: LiveMultimodalBackend,
@@ -993,7 +997,8 @@ public actor LiveMultimodalCoordinator {
     }
 
     public func start() async throws {
-        isStopped = false
+        hasStopped = false
+        stopRequested.withLock { $0 = false }
         motionGate = VideoMotionGate(heartbeatIntervalSeconds: .infinity)
         try await backend.connect(
             interactionMode: config.interactionMode,
@@ -1025,8 +1030,14 @@ public actor LiveMultimodalCoordinator {
         onActionLog("Duplex live session connected (\(backend.backendName))")
     }
 
+    /// Refuses every further action from this moment, from any thread. It only raises a flag;
+    /// follow it with `stop()` to cancel the running work and disconnect.
+    public nonisolated func requestStop() {
+        stopRequested.withLock { $0 = true }
+    }
+
     public func stop() async {
-        isStopped = true
+        hasStopped = true
         pendingTools.removeAll()
         activeToolTask?.cancel()
         activeToolTask = nil
@@ -1286,13 +1297,20 @@ public actor LiveMultimodalCoordinator {
             var actionName = "act"
             do {
                 try checkActive()
-                guard let action = StreamCommandParser.parse(line: line) else { continue }
+                if line.allSatisfy(\.isWhitespace) { continue }
+                // A step that cannot be read or located ends the batch. Skipping it would run the
+                // later steps (typing, Return) against whatever the skipped step failed to focus.
+                guard let action = StreamCommandParser.parse(line: line) else {
+                    throw BatchFailure(message: "Could not understand step \(index + 1); the steps after it were not run")
+                }
                 actionName = action.toolName
                 let point: CGPoint?
                 if let target = action.primaryTarget {
                     guard let resolved = await resolveActionPoint(
                         target, frame: frame, geometry: frame.geometry, axElements: ax.elements
-                    ) else { continue }
+                    ) else {
+                        throw BatchFailure(message: "Could not find the target of step \(index + 1); the steps after it were not run")
+                    }
                     point = resolved
                 } else {
                     point = nil
@@ -1314,7 +1332,20 @@ public actor LiveMultimodalCoordinator {
                 var context = ax.windowContext
                 var label = action.primaryTarget?.queryText
                 switch action {
-                case .click, .doubleClick, .rightClick:
+                case .click, .doubleClick, .tripleClick, .rightClick:
+                    // SafetyGate judges a click by the label of what it lands on. A click by
+                    // coordinates or element number names no label, and the words of a text or
+                    // reference target need not match the control it resolved to.
+                    let landedOn: String?
+                    if case let .elementID(id)? = action.primaryTarget {
+                        landedOn = AccessibilityInspector.resolveElementID(id, in: ax.elements)?.bestLabel
+                    } else {
+                        landedOn = point.flatMap { ax.elements.bestLabel(at: $0) }
+                    }
+                    if let landedOn, label == nil
+                        || SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: landedOn) == .destructive {
+                        label = landedOn
+                    }
                     // SafetyGate classifies AXCloseButton and other destructive labels.
                     if let point, let hit = closeButtonInspector(point),
                        SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: hit) == .destructive {

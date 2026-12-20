@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.5.7"
+public let zeusVersion = "2.5.8"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -84,7 +84,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .gemini: "gemini-2.5-flash"
         case .kimi: "kimi-k2.5"
         case .freellmapi: "auto:free-first"
-        case .openrouter: "deepseek/deepseek-flash"
+        case .openrouter: "deepseek/deepseek-chat"
         case .chatgptCLI: "gpt-6-luna"
         case .claudeCodeCLI: "sonnet"
         case .openuncensored: "deepseek-v4.1-flash-1214-uncensored"
@@ -569,12 +569,20 @@ public enum ModelCatalog {
 
         // OpenRouter
         ModelDescriptor(
-            id: "deepseek/deepseek-flash",
-            displayName: "DeepSeek Flash via OpenRouter",
+            id: "deepseek/deepseek-chat",
+            displayName: "DeepSeek Chat via OpenRouter",
             provider: .openrouter,
             supportsVision: true,
             isDefault: true,
-            notes: "DeepSeek Flash routed via OpenRouter."
+            notes: "DeepSeek Chat routed via OpenRouter."
+        ),
+        ModelDescriptor(
+            id: "openrouter/auto",
+            displayName: "OpenRouter Auto Router",
+            provider: .openrouter,
+            supportsVision: true,
+            isDefault: false,
+            notes: "OpenRouter automatic model routing."
         ),
         ModelDescriptor(
             id: "anthropic/claude-sonnet-5.5",
@@ -1027,10 +1035,21 @@ public enum ActionTarget: Codable, Sendable, Equatable {
 
     private func formatCoord(_ v: Double) -> String {
         if v.rounded() == v {
-            return String(Int(v))
+            return wholeNumberSummary(v)
         }
         return String(format: "%.3f", v)
     }
+}
+
+/// Renders a number without its fraction for action summaries. `Int(_:)` traps on NaN, infinity
+/// and anything outside `Int`'s range, and building a log line must never end the process.
+private func wholeNumberSummary(_ value: Double) -> String {
+    guard value.isFinite else { return "\(value)" }
+    let truncated = value.rounded(.towardZero)
+    if let exact = Int(exactly: truncated) {
+        return String(exact)
+    }
+    return "\(truncated)"
 }
 
 public enum MouseButton: String, Codable, Sendable, Equatable {
@@ -1202,15 +1221,17 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "draw path (\(points.count) pts)"
         case let .drawArc(center, radius, startDeg, endDeg):
             let isCircle = abs(endDeg - startDeg) >= 359.5
-            let kind = isCircle ? "circle" : "arc \(Int(startDeg.rounded()))°..\(Int(endDeg.rounded()))°"
-            return "draw \(kind) @\(ActionTarget.point(center).displaySummary) r=\(Int(radius.rounded()))"
+            let kind = isCircle
+                ? "circle"
+                : "arc \(wholeNumberSummary(startDeg.rounded()))°..\(wholeNumberSummary(endDeg.rounded()))°"
+            return "draw \(kind) @\(ActionTarget.point(center).displaySummary) r=\(wholeNumberSummary(radius.rounded()))"
         case let .typeText(text, submit):
             let clipped = text.count > 160 ? String(text.prefix(160)) + "…" : text
             return "type \"\(clipped)\"\(submit ? " + Enter" : "")"
         case let .hotkey(keys):
             return "hotkey \(keys.joined(separator: "+"))"
         case let .scroll(_, dx, dy):
-            return "scroll (dx: \(Int(dx)), dy: \(Int(dy)))"
+            return "scroll (dx: \(wholeNumberSummary(dx)), dy: \(wholeNumberSummary(dy)))"
         case let .glideScroll(direction, speed):
             return speed.lowercased() == "stop" ? "stop scrolling" : "glide scroll \(direction) (\(speed))"
         case .openNotificationCenter:
@@ -1238,7 +1259,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case let .inspect(reason):
             return "inspect (\(reason))"
         case let .zoomInspect(box, reason):
-            return "zoom inspect [\(Int(box.xmin)),\(Int(box.ymin))→\(Int(box.xmax)),\(Int(box.ymax))]: \(reason)"
+            let corners = [box.xmin, box.ymin, box.xmax, box.ymax].map(wholeNumberSummary)
+            return "zoom inspect [\(corners[0]),\(corners[1])→\(corners[2]),\(corners[3])]: \(reason)"
         case let .say(text):
             return "say \"\(text)\""
         case let .annotate(target, style, label, _, toTarget, _, stepNumber, _, options):

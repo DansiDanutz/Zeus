@@ -36,17 +36,17 @@ struct AppControllerV25Tests {
         #expect(await arbiter.activeLaneCount == 2)
     }
 
-    @Test func deferredAppOwnershipDoesNotDeadlock() async {
+    @Test func deferredAppOwnershipDoesNotDeadlock() async throws {
         let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 2)
         #expect(await arbiter.tryAcquireLane(id: "lane-1"))
         #expect(await arbiter.tryAcquireLane(id: "lane-2"))
 
         // First lane acquires Safari immediately; second waits until first releases it.
-        await arbiter.waitForAppAvailability(laneID: "lane-1", targetApp: "Safari")
+        try await arbiter.waitForAppAvailability(laneID: "lane-1", targetApp: "Safari")
         async let secondWait: Void = arbiter.waitForAppAvailability(laneID: "lane-2", targetApp: "Safari")
         try? await Task.sleep(for: .milliseconds(30))
         await arbiter.releaseLane(id: "lane-1")
-        await secondWait
+        try await secondWait
         await arbiter.releaseLane(id: "lane-2")
         #expect(await arbiter.activeLaneCount == 0)
     }

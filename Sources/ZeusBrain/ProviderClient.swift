@@ -616,7 +616,7 @@ func frameText(for request: PlannerRequest) -> String {
 
 public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
     private let provider: ProviderKind
-    private let baseURL: String
+    let baseURL: String
     private let model: String
     private let apiKey: String?
     let session: URLSession
@@ -1420,7 +1420,11 @@ public enum ProviderFactory {
                 ChatGPTCodexCLIClient(model: "gpt-6.1-terra", useWarmSession: config.useWarmCLISessions)
             )
         }
+        // A local-only setup promises that nothing leaves this Mac (SECURITY.md). Getting stuck
+        // may move it to another local model, never to a cloud one or a subscription CLI.
+        let mustStayLocal = config.provider.isLocalOnly
         for entry in config.fallbackChain where entry.enabled && (entry.provider != config.provider || entry.model != config.model) {
+            if mustStayLocal && !entry.provider.isLocalOnly { continue }
             let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
                 ? nil
                 : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
@@ -1428,7 +1432,8 @@ public enum ProviderFactory {
             let client = buildSingleClient(
                 provider: entry.provider,
                 model: entry.model,
-                baseURL: entry.provider.defaultBaseURL,
+                // Another model on the configured provider lives on the configured server.
+                baseURL: entry.provider == config.provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL,
                 apiKey: credential?.apiKey,
                 session: WarmHTTPTransport.shared,
                 useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,

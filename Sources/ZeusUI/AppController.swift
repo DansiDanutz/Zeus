@@ -191,6 +191,13 @@ public final class AppController: ObservableObject {
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
     private var liveCoordinator: LiveMultimodalCoordinator?
+
+    var hasLiveCoordinatorForTesting: Bool { liveCoordinator != nil }
+
+    /// Test seam: attaches a duplex coordinator without opening a socket or the microphone.
+    func installLiveCoordinatorForTesting(_ coordinator: LiveMultimodalCoordinator) {
+        liveCoordinator = coordinator
+    }
     private var liveSocketGeneration: UInt64 = 0
     private var livePCMContinuation: AsyncStream<Data>.Continuation?
     private var liveSocketTask: Task<Void, Never>?
@@ -1385,7 +1392,7 @@ public final class AppController: ObservableObject {
         }
         saveConfig()
         if isRunning {
-            emergencyStop()
+            emergencyStop(endLiveSession: false)
         }
         startSession(goal: workflow.prompt, useFakeDemo: config.provider == .demo)
     }
@@ -1396,7 +1403,7 @@ public final class AppController: ObservableObject {
 
     public func runGuideAnnotationPreview() {
         if isRunning {
-            emergencyStop()
+            emergencyStop(endLiveSession: false)
         }
         startSession(
             goal: "Highlight target control safely (Guide Preview)",
@@ -1408,7 +1415,7 @@ public final class AppController: ObservableObject {
 
     public func runActDryRunPreview() {
         if isRunning {
-            emergencyStop()
+            emergencyStop(endLiveSession: false)
         }
         startSession(
             goal: "Preview desktop action safely (Act Dry-Run)",
@@ -1839,6 +1846,8 @@ public final class AppController: ObservableObject {
             try? FileManager.default.removeItem(at: abortedRecordingURL)
         }
         let coord = liveCoordinator
+        // Takes effect now; `coord.stop()` below only runs once its task is scheduled.
+        coord?.requestStop()
         liveCoordinator = nil
         livePCMContinuation?.finish()
         livePCMContinuation = nil
@@ -2324,16 +2333,22 @@ public final class AppController: ObservableObject {
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
         }
+        // Reserved here, on the main actor, so a key-up that is handled before the task below
+        // gets to run still cancels this start.
+        let reservation = audioRecorder.reserveRecording()
         Task { [weak self] in
             guard let self else { return }
             do {
                 _ = try await self.audioRecorder.startRecording(
+                    reservation: reservation,
                     inputDeviceUID: self.config.voiceInputDeviceUID
                 ) { [weak self] level in
                     Task { @MainActor in
                         self?.handleLiveAudioLevel(level)
                     }
                 }
+            } catch is CancellationError {
+                // The key was released before the microphone opened; `stopVoiceAndSubmit` reset the UI.
             } catch {
                 await MainActor.run {
                     self.isListeningVoice = false
@@ -2355,7 +2370,11 @@ public final class AppController: ObservableObject {
         if !isRunning {
             buddy.setListening(active: false)
         }
-        guard let url = audioRecorder.stopRecording() else { return }
+        guard let url = audioRecorder.stopRecording() else {
+            // Released before the microphone opened: nothing was recorded.
+            if !isRunning { statusLabel = "Ready" }
+            return
+        }
         statusLabel = "Transcribing…"
         let stream = liveScreenStream
         let blackout = config.privacyBlackoutBundleIDs
@@ -2813,7 +2832,17 @@ public final class AppController: ObservableObject {
         }
     }
 
-    public func emergencyStop() {
+    /// Stops everything Zeus is doing.
+    /// - Parameter endLiveSession: `true` for the kill switch (Esc×2, the stop button, a spoken
+    ///   "stop"). `false` when the caller only clears the current run before starting another
+    ///   and an open duplex live session should stay connected.
+    public func emergencyStop(endLiveSession: Bool = true) {
+        // A duplex live session clicks and types from its own queue, outside the task lanes
+        // cancelled below, and the model can start the next action by itself. A kill switch
+        // has to end that session; local Live Voice only listens, so it keeps running.
+        if endLiveSession, liveCoordinator != nil {
+            stopLiveVoiceMode()
+        }
         stopGlideScroll()
         clearPendingConfirmationState()
         cancelSpeculativePreplan()
