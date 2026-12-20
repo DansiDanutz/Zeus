@@ -362,7 +362,9 @@ struct SkydivePhase6Tests {
             inputDriver: driver,
             config: cfg,
             onCaption: { txt in Task { await captions.append(txt) } },
-            onAnnotate: { ann in Task { await drawn.append(ann) } }
+            onAnnotate: { ann in Task { await drawn.append(ann) } },
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            closeButtonInspector: { _ in nil }
         )
 
         try await coordinator.start()

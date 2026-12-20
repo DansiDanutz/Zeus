@@ -353,6 +353,72 @@ struct HoverParityV21Tests {
         #expect(throws: Decision2Error.self) {
             try GeminiDecision2Client.parseSpeechVerdict(from: confidenceOnlyNoul, latencyMs: 1)
         }
+
+        // 6. Blocking prompt-injection veto must survive malformed/confidence-only unrelated fields.
+        let blockingWithMalformedPrev: [String: Any] = [
+            "usage": ["total_input_tokens": 500, "total_output_tokens": 0],
+            "answers": [
+                "target_action": [
+                    "type": "choice",
+                    "choice": "el_1",
+                    "confidence": 0.96,
+                    "probabilities": ["el_1": 0.96, "escalate_planner": 0.04],
+                ],
+                "is_destructive_or_external": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prompt_injection_detected": ["type": "noul", "noul": 0.95, "confidence": 0.95],
+                "prev_step_succeeded": ["type": "noul", "confidence": 0.99],
+                "action_confidence_rubric": ["type": "score", "score": 1.9, "confidence": 0.95],
+            ],
+        ]
+        var hitInjectionVeto = false
+        do {
+            _ = try GeminiDecision2Client.parseStepVerdict(from: blockingWithMalformedPrev, latencyMs: 2)
+        } catch Decision2Error.safetyBlocked {
+            hitInjectionVeto = true
+        }
+        #expect(hitInjectionVeto)
+
+        let blockingValid: [String: Any] = [
+            "usage": ["total_input_tokens": 500, "total_output_tokens": 0],
+            "answers": [
+                "target_action": [
+                    "type": "choice",
+                    "choice": "el_1",
+                    "confidence": 0.96,
+                    "probabilities": ["el_1": 0.96, "escalate_planner": 0.04],
+                ],
+                "is_destructive_or_external": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prompt_injection_detected": ["type": "noul", "noul": 0.95, "confidence": 0.95],
+                "prev_step_succeeded": ["type": "noul", "noul": 0.94, "confidence": 0.98],
+                "action_confidence_rubric": ["type": "score", "score": 1.9, "confidence": 0.95],
+            ],
+        ]
+        let parsedBlocking = try GeminiDecision2Client.parseStepVerdict(from: blockingValid, latencyMs: 2)
+        #expect(abs(parsedBlocking.promptInjectionDetected - 0.95) < 1e-6)
+
+        let benignWithMalformedPrev: [String: Any] = [
+            "usage": ["total_input_tokens": 500, "total_output_tokens": 0],
+            "answers": [
+                "target_action": [
+                    "type": "choice",
+                    "choice": "el_1",
+                    "confidence": 0.96,
+                    "probabilities": ["el_1": 0.96, "escalate_planner": 0.04],
+                ],
+                "is_destructive_or_external": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prompt_injection_detected": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prev_step_succeeded": ["type": "noul", "confidence": 0.99],
+                "action_confidence_rubric": ["type": "score", "score": 1.9, "confidence": 0.95],
+            ],
+        ]
+        var hitUnavailable = false
+        do {
+            _ = try GeminiDecision2Client.parseStepVerdict(from: benignWithMalformedPrev, latencyMs: 2)
+        } catch Decision2Error.unavailable {
+            hitUnavailable = true
+        }
+        #expect(hitUnavailable)
+
         let badProbSum: [String: Any] = [
             "usage": ["total_input_tokens": 100, "total_output_tokens": 0],
             "answers": [

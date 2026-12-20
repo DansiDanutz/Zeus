@@ -1042,7 +1042,7 @@ public actor AgentSession {
                         previousAction: previousActionNote,
                         screenshotJPEG: nil
                     )
-                    if verdict.promptInjectionDetected >= 0.70 {
+                    if verdict.promptInjectionDetected >= GeminiDecision2Client.promptInjectionBlockThreshold {
                         let reason = "Blocked by Gemini Decision 2 safety/prompt-injection guard (score=\(String(format: "%.2f", verdict.promptInjectionDetected)))."
                         let duration = elapsedMs(since: stepStart)
                         await auditLogger.append(sessionID: sessionID, step: step, action: reason, risk: .destructive, verdict: "blocked", durationMs: duration)

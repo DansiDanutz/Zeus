@@ -286,6 +286,7 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     public static let inputTokenPriceUSD: Double = 0.10 / 1_000_000.0
     public static let clarityFloor: Double = 1.35
     public static let claritySure: Double = 1.65
+    public static let promptInjectionBlockThreshold: Double = 0.70
     public static let maxResponseBytes = 4 * 1024 * 1024
 
     private static let safetyErrorCodes: Set<String> = [
@@ -488,6 +489,29 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     // MARK: - Strict Parsing
 
     public static func parseStepVerdict(from json: [String: Any], latencyMs: Double) throws -> Decision2StepVerdict {
+        if let answers = json["answers"] as? [String: Any],
+           let injection = try? parseNoul(answers["prompt_injection_detected"]),
+           injection >= promptInjectionBlockThreshold {
+            do {
+                let usage = try parseUsage(from: json)
+                let target = try parseChoice(answers["target_action"])
+                let destructive = try parseNoul(answers["is_destructive_or_external"])
+                let previous = try parseNoul(answers["prev_step_succeeded"])
+                let clarity = try parseScore(answers["action_confidence_rubric"])
+                return Decision2StepVerdict(
+                    targetAction: target.choice,
+                    confidence: target.confidence,
+                    isDestructiveOrExternal: destructive,
+                    promptInjectionDetected: injection,
+                    previousStepSucceeded: previous,
+                    clarityScore: clarity,
+                    usage: usage,
+                    latencyMs: latencyMs
+                )
+            } catch {
+                throw Decision2Error.safetyBlocked
+            }
+        }
         let usage = try parseUsage(from: json)
         guard let answers = json["answers"] as? [String: Any] else {
             throw Decision2Error.unavailable("missing answers")
