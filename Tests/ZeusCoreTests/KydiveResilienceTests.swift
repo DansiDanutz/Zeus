@@ -124,12 +124,19 @@ private func makeHarness(
     return SessionHarness(session: session, driver: driver, directory: directory)
 }
 
+/// How long `waitForRequestCount` may wait. The suite runs in parallel and a small CI runner can
+/// stall the concurrency pool for several seconds, so this is generous; only a failing test
+/// waits this long.
+private let requestPatience: Duration = .seconds(30)
+
 private func waitForRequestCount(_ planner: RecordingPlanner, _ count: Int) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + requestPatience
     while ContinuousClock.now < deadline {
         if await planner.requests.count >= count { return }
         try await Task.sleep(for: .milliseconds(10))
     }
+    // One last look: the deadline can pass while this task itself was stalled.
+    if await planner.requests.count >= count { return }
     Issue.record("Planner was not called \(count) time(s) before the timeout.")
 }
 

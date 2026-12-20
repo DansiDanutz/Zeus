@@ -2,6 +2,13 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [Unreleased]
+- **Two Callers On One Input Driver (`Sources/ZeusDesktop/InputExecutor.swift`)**: The driver tracked one click, drag or drawn path at a time, so a second caller on the same driver (all Remote Desktop clients share one) made the first gesture skip its button-up and report `CancellationError`, leaving a mouse button down that `releaseAllHeld()` could not see. Each gesture now has its own entry (`activeGestures`) and sends its own button-up, and `releaseAllHeld()` ends every running gesture instead of only the newest.
+- **Clearing A Held Button Before A Gesture (`Sources/ZeusDesktop/InputExecutor.swift`)**: `click`, `drag`, `drawPath` and `holdMouse` cleared a recorded hold through the driver-wide `releaseAllHeld()`, which also cut short every other caller's running gesture. They now release only the recorded hold (`releaseRecordedHold()`); `releaseAllHeld()` still ends every gesture for pause and emergency stop.
+- **Tests (`Tests/ZeusCoreTests/AuditHighFixRuntimeTests.swift`)**: Added `concurrentGesturesEachSendTheirOwnButtonUp` (left and right button), `emergencyReleaseEndsEveryRunningGesture`, `emergencyReleaseCutsShortTwoRunningStrokes` and `startingAGestureWithAHeldButtonLeavesOtherGesturesRunning` (4 new tests, 5 cases).
+- **CI Stability (`Tests/ZeusCoreTests/LiveHardeningV25Tests.swift`)**: The shared `waitUntil` helper waited at most 5 seconds, so a CI runner that stalled for about 6 seconds failed 27 checks on `main` with no product code at fault. It now waits up to 30 seconds; only a failing test waits that long.
+- **CI Stability, More Waits (`KydiveResilienceTests`, `SkydivePhase7Tests`, `SkydiveStreamingTests`, `SkydivePhase11Tests`)**: Five more 5-second polling waits now allow 30 seconds, and `waitForRequestCount` takes a last look after its deadline. Two of them failed a CI run on a stalled runner with no product code at fault.
+
 ## [2.5.10] — Desktop safety and local MCP approval
 
 - Redact typed and pasted secure-field actions from transcripts, audit entries, UI previews and planner history.

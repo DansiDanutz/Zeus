@@ -180,7 +180,7 @@ private actor ScriptedStreamPlanner: VisionPlannerClient {
         let turn = request.step <= turns.count ? turns[request.step - 1] : Turn()
         for (index, action) in turn.actions.enumerated() {
             if turn.requiresExecutionBetweenActions && index == 1 {
-                let execDeadline = ContinuousClock.now + .seconds(5)
+                let execDeadline = ContinuousClock.now + .seconds(30)
                 while await driver.recordedOperations.isEmpty && ContinuousClock.now < execDeadline {
                     try? await Task.sleep(for: .milliseconds(10))
                 }

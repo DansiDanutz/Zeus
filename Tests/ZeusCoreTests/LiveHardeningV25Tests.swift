@@ -315,8 +315,12 @@ private let deleteButton = UIElementSummary(
     frameWidth: 40, frameHeight: 20, normalizedCenterX: 500, normalizedCenterY: 500
 )
 
+/// How long `waitUntil` may wait. The suite runs in parallel and a small CI runner can stall the
+/// concurrency pool for several seconds, so this is generous; only a failing test waits this long.
+private let waitPatience: Duration = .seconds(30)
+
 private func waitUntil(_ predicate: () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + waitPatience
     while !(await predicate()) {
         guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
         try await Task.sleep(for: .milliseconds(5))

@@ -447,7 +447,7 @@ struct SkydivePhase7Tests {
         spokenBackend.emit(.audioChunk(samplePCM, sampleRate: 24_000))
         spokenBackend.emit(.toolCancelled(ids: ["barge-in"]))
         spokenBackend.emit(.inputTranscript("wait"))
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             let nAudio = await spokenAudio.items.count
             let nBarge = await bargeIns.count

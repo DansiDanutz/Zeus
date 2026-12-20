@@ -289,6 +289,203 @@ struct AuditHighFixRuntimeTests {
         #expect(driver.heldPointerButtonForTesting == nil)
     }
 
+    /// Parks every gesture right after its button-down, so a test decides when each continues.
+    private actor GestureGate {
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        private var parkedCount = 0
+
+        func wait() async {
+            guard !isOpen else { return }
+            parkedCount += 1
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func open() {
+            isOpen = true
+            let parked = waiters
+            waiters = []
+            for waiter in parked { waiter.resume() }
+        }
+
+        func parked() -> Int { parkedCount }
+    }
+
+    /// True once `count` gestures are parked at the gate. Generous, because a small CI runner can
+    /// stall the suite for seconds; only a failing test waits this long.
+    private static func waitUntilParked(_ gate: GestureGate, count: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            if await gate.parked() >= count { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return await gate.parked() >= count
+    }
+
+    @Test("Two callers on one driver each get their own button-up", arguments: [MouseButton.left, .right])
+    func concurrentGesturesEachSendTheirOwnButtonUp(_ secondButton: MouseButton) async {
+        let secondDown: CGEventType = secondButton == .right ? .rightMouseDown : .leftMouseDown
+        let secondUp: CGEventType = secondButton == .right ? .rightMouseUp : .leftMouseUp
+        let events = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                events.withLock { $0.append(type) }
+            }
+        )
+        let gate = GestureGate()
+        driver.onBeforeGestureTaskStartForTesting = { await gate.wait() }
+
+        // Two Remote Desktop clients share one driver: both are past their button-down before
+        // either may continue.
+        let drag = Task { try await driver.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 120)) }
+        let click = Task { try await driver.click(at: CGPoint(x: 300, y: 300), button: secondButton, clicks: 1) }
+        #expect(await Self.waitUntilParked(gate, count: 2))
+        await gate.open()
+        let dragResult = await drag.result
+        let clickResult = await click.result
+
+        #expect(throws: Never.self) { try dragResult.get() }
+        #expect(throws: Never.self) { try clickResult.get() }
+        let seen = events.withLock { $0 }
+        #expect(Self.balance(seen, down: .leftMouseDown, up: .leftMouseUp) == 0)
+        #expect(Self.balance(seen, down: secondDown, up: secondUp) == 0)
+        #expect(seen.filter { $0 == .leftMouseUp }.count == (secondButton == .left ? 2 : 1))
+        #expect(seen.filter { $0 == secondUp }.count == (secondButton == .left ? 2 : 1))
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
+    @Test("Emergency release ends every running gesture, not only the newest")
+    func emergencyReleaseEndsEveryRunningGesture() async {
+        let events = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                events.withLock { $0.append(type) }
+            }
+        )
+        let gate = GestureGate()
+        driver.onBeforeGestureTaskStartForTesting = { await gate.wait() }
+
+        let drag = Task { try await driver.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 120)) }
+        let click = Task { try await driver.click(at: CGPoint(x: 300, y: 300), button: .right, clicks: 1) }
+        #expect(await Self.waitUntilParked(gate, count: 2))
+        await driver.releaseAllHeld()
+        let seenWhenReleaseReturned = events.withLock { $0 }
+        await gate.open()
+        let dragResult = await drag.result
+        let clickResult = await click.result
+
+        // Both buttons were already up when the emergency release returned.
+        #expect(Self.balance(seenWhenReleaseReturned, down: .leftMouseDown, up: .leftMouseUp) == 0)
+        #expect(Self.balance(seenWhenReleaseReturned, down: .rightMouseDown, up: .rightMouseUp) == 0)
+        #expect(throws: CancellationError.self) { try dragResult.get() }
+        #expect(throws: CancellationError.self) { try clickResult.get() }
+        let seen = events.withLock { $0 }
+        #expect(seen.filter { $0 == .leftMouseUp }.count == 1)
+        #expect(seen.filter { $0 == .rightMouseUp }.count == 1)
+        #expect(!seen.contains(.leftMouseDragged))
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
+    @Test("Starting a click releases a held button without cutting short another caller's drag")
+    func startingAGestureWithAHeldButtonLeavesOtherGesturesRunning() async throws {
+        let events = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                events.withLock { $0.append(type) }
+            }
+        )
+        let gate = GestureGate()
+        driver.onBeforeGestureTaskStartForTesting = { await gate.wait() }
+
+        // One caller is in the middle of a drag when a button is held, and a second caller
+        // then starts a click: the click has to clear the hold first.
+        let drag = Task { try await driver.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 120)) }
+        #expect(await Self.waitUntilParked(gate, count: 1))
+        try await driver.holdMouse(button: .right)
+        let click = Task { try await driver.click(at: CGPoint(x: 300, y: 300), button: .left, clicks: 1) }
+        #expect(await Self.waitUntilParked(gate, count: 2))
+        await gate.open()
+        let dragResult = await drag.result
+        let clickResult = await click.result
+
+        #expect(throws: Never.self) { try dragResult.get() }
+        #expect(throws: Never.self) { try clickResult.get() }
+        let seen = events.withLock { $0 }
+        #expect(seen.contains(.leftMouseDragged))
+        #expect(Self.balance(seen, down: .leftMouseDown, up: .leftMouseUp) == 0)
+        #expect(seen.filter { $0 == .leftMouseUp }.count == 2)
+        #expect(seen.filter { $0 == .rightMouseDown }.count == 1)
+        #expect(seen.filter { $0 == .rightMouseUp }.count == 1)
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
+    @Test("Emergency release cuts short two strokes that are both being drawn")
+    func emergencyReleaseCutsShortTwoRunningStrokes() async {
+        struct Seen {
+            var types: [CGEventType] = []
+            var upperDrawing = false
+            var lowerDrawing = false
+            var releaseStarted = false
+        }
+        // Long enough (two milliseconds a waypoint) that neither stroke can finish before the
+        // other has started drawing, even when the runner stalls for seconds.
+        let strokeLength = 5_000
+        let lowerStrokeY = 500.0
+        let seen = OSAllocatedUnfairLock(initialState: Seen())
+        let releaseTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        let driverBox = OSAllocatedUnfairLock<CoreGraphicsInputDriver?>(initialState: nil)
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                let isUpper = event.location.y < lowerStrokeY / 2
+                // Release once both strokes have drawn at least one waypoint.
+                let startRelease = seen.withLock { state -> Bool in
+                    state.types.append(type)
+                    if type == .leftMouseDragged {
+                        if isUpper { state.upperDrawing = true } else { state.lowerDrawing = true }
+                    }
+                    guard state.upperDrawing, state.lowerDrawing, !state.releaseStarted else { return false }
+                    state.releaseStarted = true
+                    return true
+                }
+                if startRelease, let target = driverBox.withLock({ $0 }) {
+                    let task = Task { await target.releaseAllHeld() }
+                    releaseTask.withLock { $0 = task }
+                }
+            }
+        )
+        driverBox.withLock { $0 = driver }
+        defer { driverBox.withLock { $0 = nil } }
+
+        let upper = (0..<strokeLength).map { CGPoint(x: 10 + Double($0), y: 10) }
+        let lower = (0..<strokeLength).map { CGPoint(x: 10 + Double($0), y: lowerStrokeY) }
+        let upperStroke = Task { try await driver.drawPath(upper) }
+        let lowerStroke = Task { try await driver.drawPath(lower) }
+        let upperResult = await upperStroke.result
+        let lowerResult = await lowerStroke.result
+        await releaseTask.withLock { $0 }?.value
+
+        #expect(throws: CancellationError.self) { try upperResult.get() }
+        #expect(throws: CancellationError.self) { try lowerResult.get() }
+        let types = seen.withLock { $0.types }
+        #expect(types.filter { $0 == .leftMouseDown }.count == 2)
+        #expect(types.filter { $0 == .leftMouseUp }.count == 2)
+        #expect(types.last == .leftMouseUp)
+        #expect(types.filter { $0 == .leftMouseDragged }.count < strokeLength)
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
     @Test("A click, drag or drawn path keeps its button to itself instead of publishing a hold")
     func gesturesNeverPublishTheirButtonAsAHold() async throws {
         let heldDuringEvents = OSAllocatedUnfairLock(initialState: [MouseButton?]())
