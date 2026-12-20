@@ -1351,7 +1351,7 @@ public actor LiveMultimodalCoordinator {
                        SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: hit) == .destructive {
                         label = hit
                     }
-                case .typeText, .paste:
+                case .typeText, .paste, .hotkey:
                     context = filteredSnapshot(frame.geometry).windowContext
                 default: break
                 }
@@ -1364,7 +1364,7 @@ public actor LiveMultimodalCoordinator {
                 switch verdict {
                 case .allow: break
                 case let .confirm(reason):
-                    let approved = await onConfirmationRequest?(action, reason) ?? false
+                    let approved = await onConfirmationRequest?(SafetyGate.reportingAction(action, context: context), reason) ?? false
                     try checkActive()
                     guard approved else { throw BatchFailure(message: "Confirmation denied", blocked: true) }
                 case let .block(reason), let .dryRunPreview(reason):
@@ -1422,7 +1422,7 @@ public actor LiveMultimodalCoordinator {
         try checkActive()
         // Focus may have changed again while awaiting confirmation or the input lock.
         switch action {
-        case .typeText, .paste:
+        case .typeText, .paste, .hotkey:
             let current = SafetyGate.evaluate(
                 action: action, context: filteredSnapshot(geometry).windowContext,
                 interactionMode: config.interactionMode, reviewMode: config.reviewMode,
