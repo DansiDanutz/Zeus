@@ -65,7 +65,7 @@ public enum SafetyGate {
     }
 
     /// Read-only Spotify deep links the router emits: `spotify:home` and `spotify:search:<unreserved/%XX>`.
-    static func isSafeSpotifyURI(_ raw: String) -> Bool {
+    public static func isSafeSpotifyURI(_ raw: String) -> Bool {
         let lower = raw.lowercased()
         if lower == "spotify:home" { return true }
         let prefix = "spotify:search:"

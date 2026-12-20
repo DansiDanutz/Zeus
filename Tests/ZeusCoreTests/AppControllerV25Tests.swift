@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import ZeusBrain
 import ZeusCore
@@ -33,5 +34,42 @@ struct AppControllerV25Tests {
         await arbiter.releaseLane(id: "a")
         #expect(await arbiter.tryAcquireLane(id: "c", targetApp: "Notes"))
         #expect(await arbiter.activeLaneCount == 2)
+    }
+
+    @Test func deferredAppOwnershipDoesNotDeadlock() async {
+        let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 2)
+        #expect(await arbiter.tryAcquireLane(id: "lane-1"))
+        #expect(await arbiter.tryAcquireLane(id: "lane-2"))
+
+        // First lane acquires Safari immediately; second waits until first releases it.
+        await arbiter.waitForAppAvailability(laneID: "lane-1", targetApp: "Safari")
+        async let secondWait: Void = arbiter.waitForAppAvailability(laneID: "lane-2", targetApp: "Safari")
+        try? await Task.sleep(for: .milliseconds(30))
+        await arbiter.releaseLane(id: "lane-1")
+        await secondWait
+        await arbiter.releaseLane(id: "lane-2")
+        #expect(await arbiter.activeLaneCount == 0)
+    }
+
+    @Test func stopLiveVoiceCleansUpConfirmationAndState() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-appctrl-v25-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ConfigStore(configURL: dir.appendingPathComponent("config.json"))
+        let controller = AppController(configStore: store)
+        controller.isLiveVoiceMode = true
+        controller.isListeningVoice = true
+
+        async let approved = controller.requestLiveConfirmation(
+            action: .click(target: .query("Delete"), button: .left, clicks: 1),
+            reason: "Destructive test"
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        controller.stopLiveVoiceMode()
+
+        #expect(await approved == false)
+        #expect(controller.isLiveVoiceMode == false)
+        #expect(controller.isListeningVoice == false)
+        #expect(controller.pendingConfirmation == nil)
     }
 }

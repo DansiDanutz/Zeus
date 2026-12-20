@@ -958,6 +958,7 @@ public actor LiveMultimodalCoordinator {
         videoPumpTask = nil
         eventLoopTask = nil
         resolvedRefs.removeAll()
+        onGlideScroll?("stop", 0)
         await inputDriver.releaseAllHeld()
         await backend.disconnect()
     }
@@ -996,7 +997,10 @@ public actor LiveMultimodalCoordinator {
             pendingTools.removeAll { interrupted || ids.contains($0.id) }
             if let activeToolCallID, interrupted || ids.contains(activeToolCallID) {
                 activeToolTask?.cancel()
+                onGlideScroll?("stop", 0)
                 await inputDriver.releaseAllHeld()
+            } else if interrupted {
+                onGlideScroll?("stop", 0)
             }
             onActionLog("Cancelled live tool call(s): \(ids.joined(separator: ", "))")
         case let .toolCall(call):

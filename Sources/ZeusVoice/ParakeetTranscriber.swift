@@ -370,6 +370,8 @@ public actor ParakeetTranscriber {
         shutdown()
         if consecutiveTimeouts <= Self.maxRecoverableTimeouts {
             launchAttempts = min(launchAttempts, launchAttemptsLimit - 1)
+        } else {
+            launchAttempts = launchAttemptsLimit
         }
     }
 

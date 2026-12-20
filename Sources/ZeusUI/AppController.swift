@@ -185,6 +185,8 @@ public final class AppController: ObservableObject {
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
     private var liveCoordinator: LiveMultimodalCoordinator?
+    private var livePCMContinuation: AsyncStream<Data>.Continuation?
+    private var liveSocketTask: Task<Void, Never>?
     private var remoteDesktopSession: RemoteDesktopSession?
     private var remoteDesktopConfigSignature: String?
     private var remoteDesktopGeneration: UInt64 = 0
@@ -1163,6 +1165,10 @@ public final class AppController: ObservableObject {
             buddy.setListening(active: false)
         }
         audioRecorder.stopPCMStream()
+        livePCMContinuation?.finish()
+        livePCMContinuation = nil
+        liveSocketTask?.cancel()
+        liveSocketTask = nil
         finishLiveConfirmation(false)
         let coord = liveCoordinator
         liveCoordinator = nil
@@ -1498,11 +1504,9 @@ public final class AppController: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             if runConfig.allowConcurrentLanes {
-                var targetApp = ""
-                if case let .openApp(name) = FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) {
-                    targetApp = name
-                }
-                guard await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID, targetApp: targetApp) else {
+                // Defer target-app ownership until AgentSession.dispatch calls waitForAppAvailability
+                // so two concurrent lanes targeting the same app never deadlock on admission.
+                guard await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID) else {
                     self.appendLog("Task refused: concurrent lane capacity reached.")
                     self.activeLanes.removeValue(forKey: laneID)
                     self.activeLaneCount = self.activeLanes.count
@@ -1705,8 +1709,18 @@ public final class AppController: ObservableObject {
         }
         let coord = liveCoordinator
         liveCoordinator = nil
+        livePCMContinuation?.finish()
+        livePCMContinuation = nil
+        liveSocketTask?.cancel()
+        liveSocketTask = nil
+        finishLiveConfirmation(false)
         if let coord {
-            Task { await coord.stop() }
+            Task {
+                await coord.stop()
+                if self.activeLanes.isEmpty && self.liveCoordinator == nil {
+                    await self.liveScreenStream.stop()
+                }
+            }
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
@@ -1797,8 +1811,11 @@ public final class AppController: ObservableObject {
             onAudioChunk: { data, sampleRate in
                 player.enqueue(pcm16Data: data, sampleRate: sampleRate)
             },
-            onBargeIn: {
+            onBargeIn: { [weak self] in
                 player.interruptAndFlush()
+                Task { @MainActor [weak self] in
+                    self?.stopGlideScroll()
+                }
             },
             taskArbiter: ConcurrentTaskArbiter.shared,
             auditLogger: AuditLogger(),
@@ -1818,22 +1835,36 @@ public final class AppController: ObservableObject {
                 }
             }
         )
+        livePCMContinuation?.finish()
+        livePCMContinuation = nil
+        liveSocketTask?.cancel()
+        liveSocketTask = nil
         liveCoordinator = coordinator
         statusLabel = "Live Socket…"
         let deviceUID = config.voiceInputDeviceUID
         let hardwareAEC = config.enableHardwareAEC
 
-        Task { [weak self] in
+        let socketTask = Task { [weak self] in
             guard let self else { return }
             var pcmCont: AsyncStream<Data>.Continuation?
             let pcmStream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(32)) { cont in
                 pcmCont = cont
+            }
+            let capturedCont = pcmCont
+            await MainActor.run {
+                if self.liveCoordinator === coordinator {
+                    self.livePCMContinuation = capturedCont
+                }
             }
             let pumpTask = Task {
                 for await chunk in pcmStream {
                     if Task.isCancelled { break }
                     await coordinator.pushAudioPCM16(chunk, sampleRate: backend.audioSampleRate)
                 }
+            }
+            defer {
+                capturedCont?.finish()
+                pumpTask.cancel()
             }
 
             do {
@@ -1844,13 +1875,18 @@ public final class AppController: ObservableObject {
                 try await coordinator.start()
                 let stillLive = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
                 guard stillLive else {
-                    pcmCont?.finish()
+                    capturedCont?.finish()
                     pumpTask.cancel()
                     await coordinator.stop()
+                    await MainActor.run {
+                        if self.liveCoordinator === coordinator {
+                            self.livePCMContinuation = nil
+                            self.liveSocketTask = nil
+                        }
+                    }
                     if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                     return
                 }
-                let continuation = pcmCont
                 try await self.audioRecorder.startPCMStream(
                     sampleRate: backend.audioSampleRate,
                     inputDeviceUID: deviceUID,
@@ -1861,15 +1897,21 @@ public final class AppController: ObservableObject {
                         }
                     },
                     onPCMChunk: { chunk in
-                        continuation?.yield(chunk)
+                        capturedCont?.yield(chunk)
                     }
                 )
                 let activeAfterAudio = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
                 if !activeAfterAudio {
-                    pcmCont?.finish()
+                    capturedCont?.finish()
                     pumpTask.cancel()
                     self.audioRecorder.stopPCMStream()
                     await coordinator.stop()
+                    await MainActor.run {
+                        if self.liveCoordinator === coordinator {
+                            self.livePCMContinuation = nil
+                            self.liveSocketTask = nil
+                        }
+                    }
                     if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                     return
                 }
@@ -1877,13 +1919,26 @@ public final class AppController: ObservableObject {
                     self.statusLabel = "Live \(backend.backendName)"
                 }
                 _ = await pumpTask.value
+                await MainActor.run {
+                    if self.liveCoordinator === coordinator {
+                        self.livePCMContinuation = nil
+                        self.liveSocketTask = nil
+                    }
+                }
+                if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) {
+                    await self.liveScreenStream.stop()
+                }
             } catch {
-                pcmCont?.finish()
+                capturedCont?.finish()
                 pumpTask.cancel()
                 self.audioRecorder.stopPCMStream()
                 await coordinator.stop()
                 if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                 await MainActor.run {
+                    if self.liveCoordinator === coordinator {
+                        self.livePCMContinuation = nil
+                        self.liveSocketTask = nil
+                    }
                     guard self.isLiveVoiceMode else { return }
                     if self.liveCoordinator === coordinator {
                         self.liveCoordinator = nil
@@ -1893,6 +1948,7 @@ public final class AppController: ObservableObject {
                 }
             }
         }
+        liveSocketTask = socketTask
     }
 
     private func startFishLive3AgentVoice(apiKey: String) {

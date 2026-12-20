@@ -773,7 +773,7 @@ public enum SpeedBenchmark {
 
         return FastPathBenchSummary(
             trials: firstActionSamples.count,
-            effectiveTrials: trials,
+            effectiveTrials: firstActionSamples.count,
             firstActionMs: LatencyStats.summarize(firstActionSamples),
             totalStepMs: LatencyStats.summarize(totalStepSamples)
         )
@@ -1035,7 +1035,7 @@ public enum SpeedBenchmark {
             serverAvailable: serverAvailable,
             modelName: modelName,
             trials: trialCount,
-            effectiveTrials: trialCount,
+            effectiveTrials: fastSamples.count,
             emptyOrErrorCount: emptyOrErrorCount,
             transcriptMatchRate: matchRate,
             whisperWarmMs: LatencyStats.summarize(whisperSamples),

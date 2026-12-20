@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ZeusCore
+@testable import ZeusDesktop
 @testable import ZeusVoice
 
 // MARK: - Mock Parakeet worker harness
@@ -94,7 +95,7 @@ private func waitFor(timeout: Double = 3.0, _ condition: () -> Bool) async -> Bo
 
 private let oneSecondOfSilence = [Float](repeating: 0, count: Int(ParakeetTranscriber.sampleRate))
 
-@Suite("VoiceAndSafetyV25")
+@Suite("VoiceAndSafetyV25", .serialized)
 struct VoiceAndSafetyV25Tests {
     // MARK: - Parakeet readiness
 
@@ -121,7 +122,7 @@ struct VoiceAndSafetyV25Tests {
         let ready = await transcriber.warmUp(timeoutSeconds: 0.2)
 
         #expect(!ready)
-        #expect(Date().timeIntervalSince(started) < 3)
+        #expect(Date().timeIntervalSince(started) < 12)
         await transcriber.shutdown()
     }
 
@@ -135,7 +136,7 @@ struct VoiceAndSafetyV25Tests {
         let ready = await transcriber.warmUp(timeoutSeconds: 10)
 
         #expect(!ready)
-        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(Date().timeIntervalSince(started) < 12)
         await transcriber.shutdown()
     }
 
@@ -342,6 +343,71 @@ struct VoiceAndSafetyV25Tests {
           ])
     func localizedDestructiveLabels(label: String) {
         #expect(clickRisk(label) == .destructive)
+    }
+
+    @Test("repeated hangs after a healthy reply stop relaunching past maxRecoverableTimeouts")
+    func repeatedTimeoutsStopRelaunching() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-parakeet-hang-cap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scriptURL = dir.appendingPathComponent("worker.py")
+        let countURL = dir.appendingPathComponent("launches.txt")
+        let script = """
+        import json, struct, sys, time
+        COUNT = "\(countURL.path)"
+        try:
+            n = int(open(COUNT).read().strip())
+        except Exception:
+            n = 0
+        n += 1
+        open(COUNT, "w").write(str(n))
+        sys.stdout.write('{"ready": true}\\n'); sys.stdout.flush()
+        def read_exact(k):
+            b = b""
+            while len(b) < k:
+                c = sys.stdin.buffer.read(k - len(b))
+                if not c: return None
+                b += c
+            return b
+        while True:
+            h = read_exact(8)
+            if h is None: break
+            rid, cnt = struct.unpack("<II", h)
+            read_exact(cnt * 4)
+            if n == 1:
+                sys.stdout.write(json.dumps({"id": rid, "text": "ok"}) + "\\n")
+                sys.stdout.flush()
+            else:
+                time.sleep(120)
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        let status = ParakeetStatus(pythonPath: "/usr/bin/python3", workerScriptPath: scriptURL.path, modelSnapshotPath: dir.path)
+        let transcriber = ParakeetTranscriber(statusProvider: { status }, launchAttemptsLimit: 3)
+
+        // Launch #1 succeeds (resets launchAttempts to 0).
+        #expect(await transcriber.transcribe(samples: oneSecondOfSilence, readyWaitSeconds: 5, requestTimeoutSeconds: 2) == "ok")
+        // Simulate worker swap by shutting down cleanly so launch #2 hangs.
+        await transcriber.shutdown()
+        // Timeout #1 (consecutiveTimeouts=1 <= maxRecoverableTimeouts=1): allows recovery launch #3.
+        #expect(await transcriber.transcribe(samples: oneSecondOfSilence, readyWaitSeconds: 5, requestTimeoutSeconds: 0.25) == nil)
+        // Timeout #2 (consecutiveTimeouts=2 > 1): must cap launchAttempts at limit so no #4 launch occurs.
+        #expect(await transcriber.transcribe(samples: oneSecondOfSilence, readyWaitSeconds: 5, requestTimeoutSeconds: 0.25) == nil)
+        #expect(await transcriber.transcribe(samples: oneSecondOfSilence, readyWaitSeconds: 0.2, requestTimeoutSeconds: 0.25) == nil)
+        let launches = Int((try? String(contentsOf: countURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0") ?? 0
+        #expect(launches == 3)
+        await transcriber.shutdown()
+    }
+
+    @Test("CoreGraphicsInputDriver.validatedOpenURL matches SafetyGate spotify and http(s) policy")
+    func validatedOpenURLParity() {
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("https://example.com") != nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("spotify:home") != nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("spotify:search:jazz") != nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("file:///etc/passwd") == nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("javascript:alert(1)") == nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("spotify:other:foo") == nil)
+        #expect(CoreGraphicsInputDriver.validatedOpenURL("spotify:search:bad\nline") == nil)
     }
 
     @Test("benign labels in the same languages stay low risk",

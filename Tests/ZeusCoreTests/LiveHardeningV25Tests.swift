@@ -65,6 +65,7 @@ struct LiveHardeningV25Tests {
         try await waitUntil { await live.driver.releases > 0 }
         #expect(await live.driver.clicks == 1)
         #expect(await live.driver.cancelled)
+        #expect(live.log.withLock { $0.contains("stop 0.0") })
         #expect(reply["ok"] as? Bool == false)
         #expect(reply["executed"] as? Int == 0)
         await coordinator.stop()
@@ -101,7 +102,7 @@ struct LiveHardeningV25Tests {
         try await coordinator.start()
         let reply = try await live.run(["click 20 30"])
         await coordinator.stop()
-        #expect(live.log.withLock { $0 } == ["confirm"])
+        #expect(live.log.withLock { $0 } == ["confirm", "stop 0.0"])
         #expect(reply["ok"] as? Bool == approve)
         #expect(await live.driver.clicks == (approve ? 1 : 0))
     }
@@ -119,7 +120,7 @@ struct LiveHardeningV25Tests {
         await coordinator.stop()
         #expect(reply["blocked"] as? Bool == true)
         #expect(reply["executed"] as? Int == 1)
-        #expect(live.log.withLock { $0 } == ["confirm"])
+        #expect(live.log.withLock { $0 } == ["confirm", "stop 0.0"])
         #expect(await live.driver.textInputs == 0)
     }
 
@@ -164,7 +165,7 @@ struct LiveHardeningV25Tests {
         try await coordinator.start()
         let reply = try await live.run(["glide up fast", "hangup", "click 20 30"])
         try await waitUntil { live.disconnected.withLock { $0 } }
-        #expect(live.log.withLock { $0 } == ["up 160.0", "hangup"])
+        #expect(live.log.withLock { $0 } == ["up 160.0", "hangup", "stop 0.0"])
         #expect(reply["executed"] as? Int == 2)
         #expect(await live.driver.clicks == 0)
     }
