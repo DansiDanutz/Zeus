@@ -1753,22 +1753,7 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        otherMicMonitorTask?.cancel()
-        if config.autoYieldMicToOtherApps {
-            otherMicMonitorTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { break }
-                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
-                    if let externalApp {
-                        await MainActor.run {
-                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
-                        }
-                        break
-                    }
-                }
-            }
-        }
+        startOtherMicMonitor()
 
         if config.useLiveMultimodalSocket, let liveBackend = makeLiveMultimodalBackend() {
             startLiveMultimodalSocket(backend: liveBackend)
@@ -1814,6 +1799,28 @@ public final class AppController: ObservableObject {
         }
 
         startLocalContinuousVAD()
+    }
+
+    private func startOtherMicMonitor() {
+        otherMicMonitorTask?.cancel()
+        otherMicMonitorTask = nil
+        guard config.autoYieldMicToOtherApps else { return }
+        let initialActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
+        otherMicMonitorTask = Task { [weak self] in
+            var tracker = ExternalMicYieldTracker(initialActive: initialActive)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { break }
+                if let externalApp = tracker.poll(
+                    currentActive: OtherMicMonitor.activeExternalRecordingBundleIDs()
+                ) {
+                    await MainActor.run {
+                        self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
+                    }
+                    break
+                }
+            }
+        }
     }
 
     public func stopLiveVoiceMode() {
@@ -1888,7 +1895,9 @@ public final class AppController: ObservableObject {
         )
         guard let chosen else { return nil }
         if chosen == .gemini, let key = geminiKey {
-            let model = config.provider == .gemini ? config.model : "gemini-4-live"
+            let model = config.provider == .gemini
+                ? GeminiLiveMultimodalClient.resolvedLiveModel(for: config.model)
+                : "gemini-4-live"
             return try? GeminiLiveMultimodalClient(apiKey: key, model: model)
         } else if let key = openAIKey {
             let model = (config.provider == .openai && config.model.contains("realtime")) ? config.model : "gpt-realtime-2.1"
@@ -2320,22 +2329,7 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        otherMicMonitorTask?.cancel()
-        if config.autoYieldMicToOtherApps {
-            otherMicMonitorTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { break }
-                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
-                    if let externalApp {
-                        await MainActor.run {
-                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
-                        }
-                        break
-                    }
-                }
-            }
-        }
+        startOtherMicMonitor()
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
         }
@@ -3250,6 +3244,8 @@ public final class AppController: ObservableObject {
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "activeLaneCount": activeLaneCount,
+            "liveMultimodalBackendReady": makeLiveMultimodalBackend() != nil,
+            "liveMultimodalBackendName": makeLiveMultimodalBackend()?.backendName ?? "",
         ]
     }
 

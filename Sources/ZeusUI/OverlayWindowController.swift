@@ -73,31 +73,11 @@ private final class HUDVisualEffectContainerView: NSVisualEffectView {
 
     func applyCornerRadius(_ radius: CGFloat) {
         let clamped = max(16.0, min(26.0, radius))
-        if abs(currentCornerRadius - clamped) < 0.5 && maskImage != nil {
+        if abs(currentCornerRadius - clamped) < 0.5 && (layer?.cornerRadius ?? 0) > 0 {
             return
         }
         currentCornerRadius = clamped
         layer?.cornerRadius = clamped
-        maskImage = Self.makeRoundedMaskImage(cornerRadius: clamped)
-    }
-
-    private static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
-        let edge = cornerRadius * 2.0 + 2.0
-        let size = NSSize(width: edge, height: edge)
-        let image = NSImage(size: size, flipped: false) { rect in
-            NSColor.black.setFill()
-            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
-            path.fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(
-            top: cornerRadius,
-            left: cornerRadius,
-            bottom: cornerRadius,
-            right: cornerRadius
-        )
-        image.resizingMode = .stretch
-        return image
     }
 }
 
@@ -270,7 +250,7 @@ public final class OverlayWindowController {
     private static let minHUDWidth: CGFloat = 276.0
     private static let maxHUDWidth: CGFloat = 420.0
     private static let minHUDHeight: CGFloat = 52.0
-    private static let maxHUDHeight: CGFloat = 380.0
+    private static let maxHUDHeight: CGFloat = 520.0
     private static let menuBarTopOffset: CGFloat = 8.0
 
     private let controller: AppController
@@ -285,7 +265,8 @@ public final class OverlayWindowController {
     nonisolated(unsafe) private var screenChangeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var historyConsoleCloseObserver: NSObjectProtocol?
     private var layoutCancellable: AnyCancellable?
-    private var isProgrammaticResize: Bool = false
+    private var programmaticResizeDepth: Int = 0
+    private var lastMeasuredSwiftUIHeight: CGFloat = OverlayWindowController.minHUDHeight
     private var isHUDGhosted: Bool = false
     private var isHUDDodged: Bool = false
     private var hudSnapCorner: HUDSnapPolicy.Corner?
@@ -394,7 +375,17 @@ public final class OverlayWindowController {
                     onOpenOnboarding: { [weak self] in self?.showOnboarding() },
                     onHideCommandBar: { [weak self] in self?.hideCommandBar() },
                     onSnapToCenter: { [weak self] in self?.snapHUDToCenter() },
-                    onOpenHistoryConsole: { [weak self] in self?.showHistoryConsole() }
+                    onOpenHistoryConsole: { [weak self] in self?.showHistoryConsole() },
+                    onMeasuredContentHeight: { [weak self] height in
+                        Task { @MainActor [weak self] in
+                            guard let self, height.isFinite, height >= Self.minHUDHeight else { return }
+                            let rounded = ceil(height)
+                            if abs(self.lastMeasuredSwiftUIHeight - rounded) > 0.5 {
+                                self.lastMeasuredSwiftUIHeight = rounded
+                                self.resizeHUDToFit(animated: true)
+                            }
+                        }
+                    }
                 )
             )
             hosting.sizingOptions = []
@@ -420,7 +411,7 @@ public final class OverlayWindowController {
                 queue: .main
             ) { [weak self, weak panel] _ in
                 MainActor.assumeIsolated {
-                    guard let self, !self.isProgrammaticResize, let frame = panel?.frame else { return }
+                    guard let self, self.programmaticResizeDepth == 0, let frame = panel?.frame else { return }
                     self.anchoredCenterX = frame.midX
                     self.anchoredTopY = frame.maxY
                     UserDefaults.standard.set(Double(frame.midX), forKey: OverlayWindowController.centerXKey)
@@ -492,9 +483,11 @@ public final class OverlayWindowController {
         let desiredHeight: CGFloat
         if controller.hasExpandedSheet {
             hosting.layoutSubtreeIfNeeded()
-            let measured = ceil(hosting.fittingSize.height)
+            let fitting = ceil(hosting.fittingSize.height)
+            let measured = max(fitting, lastMeasuredSwiftUIHeight)
             desiredHeight = min(Self.maxHUDHeight, max(Self.minHUDHeight, measured))
         } else {
+            lastMeasuredSwiftUIHeight = Self.minHUDHeight
             desiredHeight = Self.minHUDHeight
         }
 
@@ -548,20 +541,23 @@ public final class OverlayWindowController {
             panel.sharingType = .none
         }
 
-        isProgrammaticResize = true
+        programmaticResizeDepth += 1
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(targetFrame, display: true)
-            } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.isProgrammaticResize = false
+            } completionHandler: { [weak self, weak panel] in
+                Task { @MainActor [weak self, weak panel] in
+                    panel?.invalidateShadow()
+                    guard let self else { return }
+                    self.programmaticResizeDepth = max(0, self.programmaticResizeDepth - 1)
                 }
             }
         } else {
             panel.setFrame(targetFrame, display: true, animate: false)
-            isProgrammaticResize = false
+            panel.invalidateShadow()
+            programmaticResizeDepth = max(0, programmaticResizeDepth - 1)
         }
     }
 

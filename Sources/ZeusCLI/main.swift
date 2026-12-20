@@ -146,9 +146,9 @@ struct ZeusCLI {
         }
 
         let keychain = KeychainStore()
-        let cred = keychain.resolveCredential(for: config.provider, allowKeychain: false)
-        let fishCred = keychain.resolveFishAudioAPIKey(allowKeychain: false)
-        let freeLLMCred = keychain.resolveCredential(for: .freellmapi, allowKeychain: false)
+        let cred = keychain.resolveCredential(for: config.provider, allowKeychain: true, allowInteractiveUI: false)
+        let fishCred = keychain.resolveFishAudioAPIKey(allowKeychain: true, allowInteractiveUI: false)
+        let freeLLMCred = keychain.resolveCredential(for: .freellmapi, allowKeychain: true, allowInteractiveUI: false)
         let neuralVoice = LocalMLXVoiceBackend.inspectStatus(fishCloudKeyPresent: fishCred.isPresent)
         let perms = PermissionInspector.currentStatus()
         let whisper = VoiceTranscriber.inspectStatus()

@@ -11,6 +11,7 @@ public struct CommandBarView: View {
     let onHideCommandBar: () -> Void
     let onSnapToCenter: () -> Void
     let onOpenHistoryConsole: () -> Void
+    let onMeasuredContentHeight: ((CGFloat) -> Void)?
 
     private enum PillVisualMode {
         case listening
@@ -25,7 +26,8 @@ public struct CommandBarView: View {
         onOpenOnboarding: @escaping () -> Void,
         onHideCommandBar: @escaping () -> Void = {},
         onSnapToCenter: @escaping () -> Void = {},
-        onOpenHistoryConsole: @escaping () -> Void = {}
+        onOpenHistoryConsole: @escaping () -> Void = {},
+        onMeasuredContentHeight: ((CGFloat) -> Void)? = nil
     ) {
         self.controller = controller
         self.onOpenSettings = onOpenSettings
@@ -33,6 +35,19 @@ public struct CommandBarView: View {
         self.onHideCommandBar = onHideCommandBar
         self.onSnapToCenter = onSnapToCenter
         self.onOpenHistoryConsole = onOpenHistoryConsole
+        self.onMeasuredContentHeight = onMeasuredContentHeight
+    }
+
+    public static func measuredReplyTextHeight(_ text: String, width: CGFloat = 366.0) -> CGFloat {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 20.0 }
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let rect = (trimmed as NSString).boundingRect(
+            with: NSSize(width: max(120.0, width), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return max(20.0, ceil(rect.height) + 6.0)
     }
 
     private var pillMode: PillVisualMode {
@@ -85,10 +100,23 @@ public struct CommandBarView: View {
                     .padding(.bottom, 11)
             }
         }
-        .frame(width: controller.preferredPillWidth, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
         .background(pillSurfaceBackground(cornerRadius: cornerRadius))
         .overlay(pillEdgeBorder(cornerRadius: cornerRadius))
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        onMeasuredContentHeight?(proxy.size.height)
+                    }
+                    .onChange(of: proxy.size.height) { _, newHeight in
+                        onMeasuredContentHeight?(newHeight)
+                    }
+            }
+        )
+        .frame(width: controller.preferredPillWidth, alignment: .top)
+        .frame(maxHeight: .infinity, alignment: .top)
         .onHover { hovering in
             controller.setPillHovered(hovering)
         }
@@ -742,15 +770,25 @@ public struct CommandBarView: View {
                 .help("Dismiss reply")
             }
 
-            ScrollView {
+            let textHeight = Self.measuredReplyTextHeight(text)
+            if textHeight <= 150.0 {
                 Text(text)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(ZeusTheme.textPrimary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    Text(text)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(height: 150.0)
             }
-            .frame(maxHeight: 150)
         }
         .padding(10)
         .background(
@@ -890,7 +928,7 @@ public struct CommandBarView: View {
                     }
                     .padding(5)
                 }
-                .frame(maxHeight: 132)
+                .frame(height: min(132.0, max(44.0, CGFloat(min(controller.conversationTurns.count, 8)) * 38.0)))
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(ZeusTheme.obsidianNight.opacity(0.55))
@@ -942,7 +980,7 @@ public struct CommandBarView: View {
                     }
                     .padding(6)
                 }
-                .frame(maxHeight: 88)
+                .frame(height: min(88.0, max(28.0, CGFloat(controller.stepLogs.count) * 18.0 + 14.0)))
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(ZeusTheme.obsidianNight.opacity(0.72))

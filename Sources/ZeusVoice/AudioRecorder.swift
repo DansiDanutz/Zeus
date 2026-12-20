@@ -262,6 +262,21 @@ final class PCMResampler {
     private let converter: AVAudioConverter
     private let ratio: Double
 
+    /// macOS VoiceProcessingIO exposes a 4-channel `DiscreteInOrder` input layout;
+    /// `AVAudioConverter` defaults `channelMap` to `[-1]` (silence) when downmixing
+    /// discrete layouts to mono. Route channel 0 explicitly instead.
+    static func sanitizedChannelMap(
+        existing: [NSNumber],
+        inputChannels: Int,
+        outputChannels: Int
+    ) -> [NSNumber]? {
+        guard outputChannels == 1, inputChannels >= 1 else { return nil }
+        if existing.isEmpty || existing.allSatisfy({ $0.intValue < 0 }) {
+            return [NSNumber(value: 0)]
+        }
+        return nil
+    }
+
     init(inputFormat: AVAudioFormat, sampleRate: Double) throws {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
               let outputFormat = AVAudioFormat(
@@ -272,6 +287,13 @@ final class PCMResampler {
               ),
               let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             throw AudioRecorderError.formatUnavailable
+        }
+        if let fixedMap = Self.sanitizedChannelMap(
+            existing: converter.channelMap,
+            inputChannels: Int(inputFormat.channelCount),
+            outputChannels: Int(outputFormat.channelCount)
+        ) {
+            converter.channelMap = fixedMap
         }
         self.outputFormat = outputFormat
         self.converter = converter
@@ -929,8 +951,23 @@ public final class AudioRecorder: @unchecked Sendable {
         public let vpioActive: Bool
         public let callbacksReceived: Int
         public let peakRMS: Float
+        public let resampledPeakInt16: Int
         public let durationMs: Double
         public let errorMessage: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case inputDeviceCount
+            case defaultInputName
+            case sampleRate
+            case channelCount
+            case vpioRequested
+            case vpioActive
+            case callbacksReceived
+            case peakRMS
+            case resampledPeakInt16
+            case durationMs
+            case errorMessage
+        }
 
         public init(
             inputDeviceCount: Int,
@@ -941,6 +978,7 @@ public final class AudioRecorder: @unchecked Sendable {
             vpioActive: Bool,
             callbacksReceived: Int,
             peakRMS: Float,
+            resampledPeakInt16: Int = 0,
             durationMs: Double,
             errorMessage: String? = nil
         ) {
@@ -952,8 +990,24 @@ public final class AudioRecorder: @unchecked Sendable {
             self.vpioActive = vpioActive
             self.callbacksReceived = callbacksReceived
             self.peakRMS = peakRMS
+            self.resampledPeakInt16 = resampledPeakInt16
             self.durationMs = durationMs
             self.errorMessage = errorMessage
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.inputDeviceCount = try c.decode(Int.self, forKey: .inputDeviceCount)
+            self.defaultInputName = try c.decode(String.self, forKey: .defaultInputName)
+            self.sampleRate = try c.decode(Double.self, forKey: .sampleRate)
+            self.channelCount = try c.decode(Int.self, forKey: .channelCount)
+            self.vpioRequested = try c.decode(Bool.self, forKey: .vpioRequested)
+            self.vpioActive = try c.decode(Bool.self, forKey: .vpioActive)
+            self.callbacksReceived = try c.decode(Int.self, forKey: .callbacksReceived)
+            self.peakRMS = try c.decode(Float.self, forKey: .peakRMS)
+            self.resampledPeakInt16 = try c.decodeIfPresent(Int.self, forKey: .resampledPeakInt16) ?? 0
+            self.durationMs = try c.decode(Double.self, forKey: .durationMs)
+            self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         }
     }
 
@@ -961,16 +1015,18 @@ public final class AudioRecorder: @unchecked Sendable {
         let lock = NSLock()
         var callbacks = 0
         var peakRMS: Float = 0
+        var resampledPeakInt16 = 0
 
-        func record(rms: Float) {
+        func record(rms: Float, resampledPeak: Int) {
             lock.withLock {
                 callbacks += 1
                 if rms > peakRMS { peakRMS = rms }
+                if resampledPeak > resampledPeakInt16 { resampledPeakInt16 = resampledPeak }
             }
         }
 
-        func snapshot() -> (callbacks: Int, peakRMS: Float) {
-            lock.withLock { (callbacks, peakRMS) }
+        func snapshot() -> (callbacks: Int, peakRMS: Float, resampledPeakInt16: Int) {
+            lock.withLock { (callbacks, peakRMS, resampledPeakInt16) }
         }
     }
 
@@ -1055,9 +1111,19 @@ public final class AudioRecorder: @unchecked Sendable {
         }
 
         let tapState = HardwareProbeTapState()
+        let resampler = try? PCMResampler(inputFormat: format, sampleRate: 16_000)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             let rms = Self.computeRMS(buffer: buffer)
-            tapState.record(rms: rms)
+            var peak16 = 0
+            if let converted = resampler?.convert(buffer),
+               let samples = converted.int16ChannelData?[0] {
+                let count = Int(converted.frameLength)
+                for i in 0..<count {
+                    let v = abs(Int(samples[i]))
+                    if v > peak16 { peak16 = v }
+                }
+            }
+            tapState.record(rms: rms, resampledPeak: peak16)
         }
 
         probeEngine.prepare()
@@ -1074,6 +1140,7 @@ public final class AudioRecorder: @unchecked Sendable {
                 vpioActive: vpioActive,
                 callbacksReceived: 0,
                 peakRMS: 0,
+                resampledPeakInt16: 0,
                 durationMs: elapsedMs(),
                 errorMessage: "Failed to start AVAudioEngine: \(error.localizedDescription)"
             )
@@ -1084,6 +1151,14 @@ public final class AudioRecorder: @unchecked Sendable {
         probeEngine.stop()
 
         let snap = tapState.snapshot()
+        let errMessage: String?
+        if snap.callbacks == 0 {
+            errMessage = "Zero audio tap callbacks captured."
+        } else if snap.peakRMS > 0.005 && snap.resampledPeakInt16 == 0 {
+            errMessage = "Resampled 16kHz mono PCM16 output was silent (channelMap drop)."
+        } else {
+            errMessage = nil
+        }
         return AudioHardwareProbeResult(
             inputDeviceCount: devices.count,
             defaultInputName: defaultName,
@@ -1093,8 +1168,9 @@ public final class AudioRecorder: @unchecked Sendable {
             vpioActive: vpioActive,
             callbacksReceived: snap.callbacks,
             peakRMS: snap.peakRMS,
+            resampledPeakInt16: snap.resampledPeakInt16,
             durationMs: elapsedMs(),
-            errorMessage: snap.callbacks > 0 ? nil : "Zero audio tap callbacks captured."
+            errorMessage: errMessage
         )
     }
 }
