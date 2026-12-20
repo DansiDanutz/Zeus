@@ -94,6 +94,7 @@ public struct EvalReport: Codable, Sendable, Equatable {
     public let version: String
     public let timestampISO8601: String
     public let live: Bool
+    public let executionMode: String
     public let provider: String
     public let model: String
     public let passed: Bool
@@ -103,6 +104,7 @@ public struct EvalReport: Codable, Sendable, Equatable {
         version: String = zeusVersion,
         timestampISO8601: String = ISO8601DateFormatter().string(from: Date()),
         live: Bool,
+        executionMode: String = "offline_mock_deterministic",
         provider: String,
         model: String,
         passed: Bool,
@@ -111,10 +113,48 @@ public struct EvalReport: Codable, Sendable, Equatable {
         self.version = version
         self.timestampISO8601 = timestampISO8601
         self.live = live
+        self.executionMode = executionMode
         self.provider = provider
         self.model = model
         self.passed = passed
         self.cases = cases
+    }
+}
+
+public struct ChartAnnotationScore: Sendable, Equatable {
+    public let passed: Bool
+    public let annotationCount: Int
+    public let spuriousAnnotationCount: Int
+    public let peakErrGrid: Double?
+    public let troughErrGrid: Double?
+    public let bestPeakNormX: Double?
+    public let bestPeakNormY: Double?
+    public let bestTroughNormX: Double?
+    public let bestTroughNormY: Double?
+    public let failureReason: String?
+
+    public init(
+        passed: Bool,
+        annotationCount: Int,
+        spuriousAnnotationCount: Int,
+        peakErrGrid: Double?,
+        troughErrGrid: Double?,
+        bestPeakNormX: Double?,
+        bestPeakNormY: Double?,
+        bestTroughNormX: Double?,
+        bestTroughNormY: Double?,
+        failureReason: String?
+    ) {
+        self.passed = passed
+        self.annotationCount = annotationCount
+        self.spuriousAnnotationCount = spuriousAnnotationCount
+        self.peakErrGrid = peakErrGrid
+        self.troughErrGrid = troughErrGrid
+        self.bestPeakNormX = bestPeakNormX
+        self.bestPeakNormY = bestPeakNormY
+        self.bestTroughNormX = bestTroughNormX
+        self.bestTroughNormY = bestTroughNormY
+        self.failureReason = failureReason
     }
 }
 
@@ -157,7 +197,9 @@ public struct BenchmarkChartFixture: @unchecked Sendable {
 /// Deterministic Skydive-parity eval suite covering steering cancellation latency, 0-VLM semantic/anchor
 /// fast-paths, safety/stability gates, and live chart peak/trough precision grounding.
 public enum SkydiveEvalHarness {
-    public static let chartToleranceGridUnits: Double = 55.0
+    public static let chartToleranceGridUnits: Double = 35.0
+    public static let chartMaxAnnotations: Int = 4
+    public static let steeringCancelThresholdMs: Double = 250.0
 
     public static func run(args: [String]) async -> (exitCode: Int32, output: String) {
         let options = EvalOptions.parse(args)
@@ -210,8 +252,10 @@ public enum SkydiveEvalHarness {
         }
 
         let allPassed = cases.allSatisfy(\.passed)
+        let isLiveRun = options.live || options.audioHardware || options.localGrounder || options.speakerToMic
         let report = EvalReport(
-            live: options.live || options.audioHardware || options.localGrounder || options.speakerToMic,
+            live: isLiveRun,
+            executionMode: isLiveRun ? "live_hybrid" : "offline_mock_deterministic",
             provider: config.provider.rawValue,
             model: config.model,
             passed: allPassed,
@@ -391,9 +435,9 @@ public enum SkydiveEvalHarness {
             let yOpen = pt(normX: candle.normX, normY: candle.openY).y
             let yClose = pt(normX: candle.normX, normY: candle.closeY).y
 
-            // Wick
+            // Wick (uniform width across all candles — no thicker-wick giveaway on peak/trough)
             ctx.setStrokeColor(color)
-            ctx.setLineWidth(candle.normX == peakNormX || candle.normX == troughNormX ? 2.8 : 2.0)
+            ctx.setLineWidth(2.0)
             ctx.move(to: CGPoint(x: x, y: yLow))
             ctx.addLine(to: CGPoint(x: x, y: yHigh))
             ctx.strokePath()
@@ -495,9 +539,8 @@ public enum SkydiveEvalHarness {
 
         let succeeded: Bool
         if case .success = result { succeeded = true } else { succeeded = false }
-        // Cancellation must beat the 30 s unsteered turn by a wide margin; the
-        // 5 s budget avoids false failures when 350+ tests saturate a 3-core CI runner.
-        let withinBudget = cancelLatencyMs.map { $0 >= 0 && $0 < 5_000.0 } ?? false
+        // Tight cancellation budget (250 ms) catches regressions while remaining deterministic on CI.
+        let withinBudget = cancelLatencyMs.map { $0 >= 0 && $0 <= steeringCancelThresholdMs } ?? false
         let passed = succeeded && calls == 2 && withinBudget && ops.contains { $0.contains("click(") }
         let cancelStr = cancelLatencyMs.map { String(format: "%.2fms", $0) } ?? "missing"
         var metrics: [String: Double] = [
@@ -1360,6 +1403,95 @@ public enum SkydiveEvalHarness {
 
     // MARK: - Live Chart Grounding Eval
 
+    /// Scores chart peak/trough annotations against ground truth in 0..1000 space.
+    /// Enforces `<= toleranceGridUnits` (default 35.0) for both peak and trough and fails
+    /// scatter-shot annotation sets exceeding `maxAnnotations` (default 4).
+    public static func scoreChartAnnotations(
+        _ annotations: [ScreenAnnotation],
+        geometry: DisplayGeometry,
+        peakNormX: Double,
+        peakNormY: Double,
+        troughNormX: Double,
+        troughNormY: Double,
+        toleranceGridUnits: Double = chartToleranceGridUnits,
+        maxAnnotations: Int = chartMaxAnnotations
+    ) -> ChartAnnotationScore {
+        let count = annotations.count
+        let spuriousCount = max(0, count - maxAnnotations)
+        guard count >= 2 else {
+            return ChartAnnotationScore(
+                passed: false,
+                annotationCount: count,
+                spuriousAnnotationCount: spuriousCount,
+                peakErrGrid: nil,
+                troughErrGrid: nil,
+                bestPeakNormX: nil,
+                bestPeakNormY: nil,
+                bestTroughNormX: nil,
+                bestTroughNormY: nil,
+                failureReason: "expected >=2 annotations, got \(count)"
+            )
+        }
+
+        let candidates: [(index: Int, normX: Double, normY: Double)] = annotations.enumerated().map { idx, ann in
+            let targetX = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalX ?? ann.logicalX) : ann.logicalX
+            let targetY = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalY ?? ann.logicalY) : ann.logicalY
+            let normX = ((targetX - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0
+            let normY = ((targetY - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0
+            return (idx, normX, normY)
+        }
+
+        var bestPeak = candidates[0]
+        var bestTrough = candidates[1]
+        var bestPeakDist = Double.greatestFiniteMagnitude
+        var bestTroughDist = Double.greatestFiniteMagnitude
+        var bestScore = Double.greatestFiniteMagnitude
+
+        for p in candidates {
+            let pDist = hypot(p.normX - peakNormX, p.normY - peakNormY)
+            for t in candidates where t.index != p.index {
+                let tDist = hypot(t.normX - troughNormX, t.normY - troughNormY)
+                if pDist + tDist < bestScore {
+                    bestScore = pDist + tDist
+                    bestPeak = p
+                    bestTrough = t
+                    bestPeakDist = pDist
+                    bestTroughDist = tDist
+                }
+            }
+        }
+
+        let withinTolerance = bestPeakDist <= toleranceGridUnits && bestTroughDist <= toleranceGridUnits
+        let noSpurious = count <= maxAnnotations
+        let passed = withinTolerance && noSpurious
+        let failureReason: String?
+        if !noSpurious {
+            failureReason = "spurious annotations: got \(count), max allowed \(maxAnnotations)"
+        } else if !withinTolerance {
+            failureReason = String(
+                format: "grid error exceeds %.1f tolerance (peak=%.1f, trough=%.1f)",
+                toleranceGridUnits,
+                bestPeakDist,
+                bestTroughDist
+            )
+        } else {
+            failureReason = nil
+        }
+
+        return ChartAnnotationScore(
+            passed: passed,
+            annotationCount: count,
+            spuriousAnnotationCount: spuriousCount,
+            peakErrGrid: bestPeakDist,
+            troughErrGrid: bestTroughDist,
+            bestPeakNormX: bestPeak.normX,
+            bestPeakNormY: bestPeak.normY,
+            bestTroughNormX: bestTrough.normX,
+            bestTroughNormY: bestTrough.normY,
+            failureReason: failureReason
+        )
+    }
+
     private static func runLiveChartPeakTroughEval(config liveConfig: ZeusConfig, tempDir: URL) async -> EvalCaseResult {
         let start = ContinuousClock.now
         if liveConfig.provider.requiresAPIKey,
@@ -1423,69 +1555,55 @@ public enum SkydiveEvalHarness {
         let trace = await session.lastTranscript?.latencyTraces.first
         let modelUsed = trace?.modelUsed ?? cfg.model
 
-        let candidates: [(index: Int, normX: Double, normY: Double, label: String)] = annotations.enumerated().map { idx, ann in
-            let targetX = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalX ?? ann.logicalX) : ann.logicalX
-            let targetY = (ann.style == .arrow || ann.style == .line) ? (ann.endLogicalY ?? ann.logicalY) : ann.logicalY
-            let normX = ((targetX - geom.logicalOriginX) / max(1.0, geom.logicalWidth)) * 1000.0
-            let normY = ((targetY - geom.logicalOriginY) / max(1.0, geom.logicalHeight)) * 1000.0
-            return (idx, normX, normY, ann.label)
-        }
-
         if case let .failure(err) = result {
             return EvalCaseResult(
                 name: "live_chart_peak_trough",
                 passed: false,
                 durationMs: start.elapsedMilliseconds,
-                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) error=\(err.localizedDescription) annotations=\(candidates.count)"
+                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) error=\(err.localizedDescription) annotations=\(annotations.count)"
             )
         }
 
-        guard candidates.count >= 2 else {
+        let score = scoreChartAnnotations(
+            annotations,
+            geometry: geom,
+            peakNormX: fixture.peakNormX,
+            peakNormY: fixture.peakNormY,
+            troughNormX: fixture.troughNormX,
+            troughNormY: fixture.troughNormY
+        )
+
+        guard let bestPeakNormX = score.bestPeakNormX,
+              let bestPeakNormY = score.bestPeakNormY,
+              let bestTroughNormX = score.bestTroughNormX,
+              let bestTroughNormY = score.bestTroughNormY,
+              let bestPeakDist = score.peakErrGrid,
+              let bestTroughDist = score.troughErrGrid else {
             return EvalCaseResult(
                 name: "live_chart_peak_trough",
                 passed: false,
                 durationMs: start.elapsedMilliseconds,
-                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) expected >=2 annotations, got \(candidates.count)"
+                details: "provider=\(cfg.provider.rawValue) model=\(modelUsed) \(score.failureReason ?? "insufficient annotations")"
             )
         }
 
-        var bestPeak = candidates[0]
-        var bestTrough = candidates[1]
-        var bestPeakDist = Double.greatestFiniteMagnitude
-        var bestTroughDist = Double.greatestFiniteMagnitude
-        var bestScore = Double.greatestFiniteMagnitude
-
-        for p in candidates {
-            let pDist = hypot(p.normX - fixture.peakNormX, p.normY - fixture.peakNormY)
-            for t in candidates where t.index != p.index {
-                let tDist = hypot(t.normX - fixture.troughNormX, t.normY - fixture.troughNormY)
-                if pDist + tDist < bestScore {
-                    bestScore = pDist + tDist
-                    bestPeak = p
-                    bestTrough = t
-                    bestPeakDist = pDist
-                    bestTroughDist = tDist
-                }
-            }
-        }
-
         let peakPxErr = hypot(
-            (bestPeak.normX - fixture.peakNormX) * Double(fixture.width) / 1000.0,
-            (bestPeak.normY - fixture.peakNormY) * Double(fixture.height) / 1000.0
+            (bestPeakNormX - fixture.peakNormX) * Double(fixture.width) / 1000.0,
+            (bestPeakNormY - fixture.peakNormY) * Double(fixture.height) / 1000.0
         )
         let troughPxErr = hypot(
-            (bestTrough.normX - fixture.troughNormX) * Double(fixture.width) / 1000.0,
-            (bestTrough.normY - fixture.troughNormY) * Double(fixture.height) / 1000.0
+            (bestTroughNormX - fixture.troughNormX) * Double(fixture.width) / 1000.0,
+            (bestTroughNormY - fixture.troughNormY) * Double(fixture.height) / 1000.0
         )
-        let passed = bestPeakDist <= chartToleranceGridUnits && bestTroughDist <= chartToleranceGridUnits
 
         let ttftStr = String(format: "%.0f", trace?.ttftMs ?? start.elapsedMilliseconds)
-        let peakStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestPeak.normX, bestPeak.normY, bestPeakDist, peakPxErr)
-        let troughStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestTrough.normX, bestTrough.normY, bestTroughDist, troughPxErr)
-        let details = "model=\(modelUsed) ttft=\(ttftStr)ms peak=\(peakStr) | trough=\(troughStr)"
+        let peakStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestPeakNormX, bestPeakNormY, bestPeakDist, peakPxErr)
+        let troughStr = String(format: "(%.1f,%.1f) err=%.1f grid/%.1fpx", bestTroughNormX, bestTroughNormY, bestTroughDist, troughPxErr)
+        let spuriousSuffix = score.spuriousAnnotationCount > 0 ? " | spurious=\(score.spuriousAnnotationCount)" : ""
+        let details = "model=\(modelUsed) ttft=\(ttftStr)ms peak=\(peakStr) | trough=\(troughStr) | annotations=\(score.annotationCount)\(spuriousSuffix)"
         return EvalCaseResult(
             name: "live_chart_peak_trough",
-            passed: passed,
+            passed: score.passed,
             durationMs: start.elapsedMilliseconds,
             details: details,
             metrics: [
@@ -1493,6 +1611,8 @@ public enum SkydiveEvalHarness {
                 "peak_err_px": peakPxErr,
                 "trough_err_grid": bestTroughDist,
                 "trough_err_px": troughPxErr,
+                "annotation_count": Double(score.annotationCount),
+                "spurious_annotations": Double(score.spuriousAnnotationCount),
                 "ttft_ms": trace?.ttftMs ?? 0,
                 "first_action_ms": trace?.firstActionMs ?? 0,
             ]
@@ -1581,7 +1701,7 @@ public enum SkydiveEvalHarness {
 
     private static func formatReport(_ report: EvalReport) -> String {
         var lines: [String] = []
-        lines.append("Zeus Skydive Eval Harness v\(report.version) [\(report.live ? "LIVE" : "OFFLINE")] (\(report.provider) / \(report.model))")
+        lines.append("Zeus Skydive Eval Harness v\(report.version) [\(report.live ? "LIVE" : "OFFLINE") / \(report.executionMode)] (\(report.provider) / \(report.model))")
         for item in report.cases {
             let status = item.passed ? "PASS" : "FAIL"
             let paddedName = item.name.padding(toLength: 26, withPad: " ", startingAt: 0)

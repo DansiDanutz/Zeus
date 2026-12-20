@@ -477,13 +477,13 @@ public actor AgentSession {
             }
         }
 
-        if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty,
-           let fastAction = FastCommandRouter.match(
-               goal: goal,
-               interactionMode: interactionMode,
-               appExists: appExistsProvider
-           ) {
+        if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty {
             let fastStart = ContinuousClock.now
+            if let fastAction = FastCommandRouter.match(
+                goal: goal,
+                interactionMode: interactionMode,
+                appExists: appExistsProvider
+            ) {
             let emptyContext = WindowContextSnapshot()
             eventContinuation.yield(.planned(step: 1, action: fastAction, thought: "Fast-path local command routing (0ms VLM overhead)"))
             let safetyStart = ContinuousClock.now
@@ -567,15 +567,16 @@ public actor AgentSession {
                         step: 1
                     )
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
+                    let fastFirstActionMs = fastStart.elapsedMilliseconds
                     let duration = elapsedMs(since: fastStart)
                     await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "executed", durationMs: duration, note: "fast-path")
                     transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "executed", frameChanged: true, latencyMs: duration))
                     transcript.appendTrace(LatencyTrace(
                         step: 1,
-                        firstActionMs: fastStart.elapsedMilliseconds - fastDispatchMs,
+                        firstActionMs: fastFirstActionMs,
                         safetyMs: fastSafetyMs,
                         dispatchMs: fastDispatchMs,
-                        totalStepMs: fastStart.elapsedMilliseconds,
+                        totalStepMs: max(fastFirstActionMs, fastStart.elapsedMilliseconds),
                         usedFastPath: true,
                         modelUsed: "fast-path"
                     ))
@@ -591,6 +592,7 @@ public actor AgentSession {
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
+            }
             }
         }
 
@@ -2790,12 +2792,13 @@ public actor AgentSession {
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return nil }
-            if config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1 {
-                if backgroundPressProvider(pt, resolution.resolvedLabel) {
-                    return nil
-                }
-            }
+            let tryBackgroundPress = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1
+            let bgPress = backgroundPressProvider
+            let resolvedLabel = resolution.resolvedLabel
             try await runLockedInput {
+                if tryBackgroundPress && bgPress(pt, resolvedLabel) {
+                    return
+                }
                 try await driver.click(at: pt, button: button, clicks: clicks)
             }
         case .doubleClick:
@@ -2833,12 +2836,12 @@ public actor AgentSession {
             if targetingNotificationCenter {
                 throw AgentSessionError.stopped("Close Notification Center first with Escape before typing.")
             }
-            if config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit {
-                if backgroundTypeProvider(text, submit) {
-                    return nil
-                }
-            }
+            let tryBackgroundType = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit
+            let bgType = backgroundTypeProvider
             try await runLockedInput {
+                if tryBackgroundType && bgType(text, submit) {
+                    return
+                }
                 try await driver.typeText(text, submit: submit)
             }
         case let .hotkey(keys):
