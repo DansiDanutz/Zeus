@@ -990,6 +990,32 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
 /// (`claude -p --output-format stream-json --restricted --strict-mcp-config --tools ""`)
 /// without touching API keys or workspace files.
 public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable {
+    final class WarmCommands: @unchecked Sendable {
+        private let lock = NSLock()
+        private var decoder = StreamCommandDecoder()
+        private var receivedDelta = false
+        private var emitted = false
+
+        var hasEmitted: Bool { lock.withLock { emitted } }
+
+        func ingest(_ delta: String) -> [DesktopAction] {
+            lock.withLock {
+                receivedDelta = true
+                let actions = decoder.ingest(delta)
+                if !actions.isEmpty { emitted = true }
+                return actions
+            }
+        }
+
+        func finish(fallback: String) -> [DesktopAction] {
+            lock.withLock {
+                // Some CLI versions return only a terminal result, without deltas.
+                let actions = receivedDelta ? [] : decoder.ingest(fallback)
+                return actions + decoder.finish()
+            }
+        }
+    }
+
     public let model: String
     public let turnTimeoutSeconds: TimeInterval
     private let executablePathOverride: String?
@@ -1118,19 +1144,21 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                         model: resolvedModel,
                         systemPrompt: systemPrompt
                     )
+                    let commands = WarmCommands()
                     if let warm = await WarmClaudeSessionPool.shared.runTurn(
                         key: key,
                         systemPrompt: systemPrompt,
                         inputJSONLine: jsonInputData,
                         timeoutSeconds: timeoutSeconds,
-                        onDelta: { _ in }
-                    ) {
-                        var warmDecoder = StreamCommandDecoder()
-                        if request.useStreamingCommands {
-                            for action in warmDecoder.ingest(warm.text + "\n") {
+                        onDelta: { delta in
+                            guard request.useStreamingCommands else { return }
+                            for action in commands.ingest(delta) {
                                 continuation.yield(.action(action))
                             }
-                            for action in warmDecoder.finish() {
+                        }
+                    ) {
+                        if request.useStreamingCommands {
+                            for action in commands.finish(fallback: warm.text) {
                                 continuation.yield(.action(action))
                             }
                         }
@@ -1142,6 +1170,13 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                             rawAssistantText: warm.text
                         ))
                         continuation.finish()
+                        return
+                    }
+                    // Retrying a partially executed turn could repeat desktop input.
+                    if commands.hasEmitted || Task.isCancelled {
+                        continuation.finish(throwing: Task.isCancelled ? CancellationError() : ProviderClientError.httpError(
+                            statusCode: 502, message: "Warm Claude session interrupted after streaming actions."
+                        ))
                         return
                     }
                 }

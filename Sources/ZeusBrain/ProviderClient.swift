@@ -619,7 +619,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
     private let baseURL: String
     private let model: String
     private let apiKey: String?
-    private let session: URLSession
+    let session: URLSession
     private let maxRetries: Int
     private let retryBaseDelay: Duration
     private let sleepHandler: @Sendable (Duration) async throws -> Void
@@ -1387,7 +1387,7 @@ public enum ProviderFactory {
         model: String,
         baseURL: String,
         apiKey: String?,
-        session: URLSession = .shared,
+        session: URLSession = WarmHTTPTransport.shared,
         useOpenAIResponsesAPI: Bool = false,
         useWarmCLISessions: Bool = true
     ) -> VisionPlannerClient {
@@ -1430,6 +1430,7 @@ public enum ProviderFactory {
                 model: entry.model,
                 baseURL: entry.provider.defaultBaseURL,
                 apiKey: credential?.apiKey,
+                session: WarmHTTPTransport.shared,
                 useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
                 useWarmCLISessions: config.useWarmCLISessions
             )
@@ -1449,6 +1450,7 @@ public enum ProviderFactory {
             model: config.model,
             baseURL: config.resolvedBaseURL(),
             apiKey: key,
+            session: WarmHTTPTransport.shared,
             useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
             useWarmCLISessions: config.useWarmCLISessions
         )
@@ -1466,6 +1468,7 @@ public enum ProviderFactory {
                 model: entry.model,
                 baseURL: url,
                 apiKey: credential?.apiKey,
+                session: WarmHTTPTransport.shared,
                 useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
                 useWarmCLISessions: config.useWarmCLISessions
             )
