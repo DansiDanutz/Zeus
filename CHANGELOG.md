@@ -2,6 +2,13 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.5.10] — Desktop safety and local MCP approval
+
+- Redact typed and pasted secure-field actions from transcripts, audit entries, UI previews and planner history.
+- Keep the pointer stationary during Remote Desktop dry runs.
+- Review file removal, terminal output redirection, inline scripts and terminal submission, including commands entered in fragments.
+- Start `zeus mcp --interactive` to approve individual task actions locally. Unattended servers continue to deny actions needing review. Task arguments cannot override a configured dry run.
+
 ## [2.5.9] — Parallel tasks and live voice recovery
 
 - Use **+** on the running command bar to start up to three tasks. Regular submissions still steer the active task. Pause, resume and manual takeover apply to all lanes.

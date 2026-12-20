@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.5.9 (Skydive Edition)
+# ⚡ Zeus v2.5.10 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -28,7 +28,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.9** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.10** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -133,6 +133,8 @@ Print raw MCP JSON config directly via `~/Applications/Zeus.app/Contents/Helpers
   }
 }
 ```
+
+For local approval of `zeus_run_task` actions, change the arguments to `["mcp", "--interactive"]` and restart the server. Choose **Allow Once** on the Mac to approve a single action. The default button denies it. Unattended servers deny actions that need confirmation. Use `--dry-run` for previews.
 
 ### 4. Hotkeys & Kill Switches
 - With Concurrent Multi-Task Lanes enabled, click **+** on the running command bar to start a separate task (up to three). If typing paused the current tasks, **Resume All & Start** resumes them and starts the new task. Regular command submissions still steer the active task.

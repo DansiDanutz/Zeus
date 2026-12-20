@@ -8,18 +8,23 @@ import Foundation
 /// destructive command past `SafetyGate`. It errs towards asking: a false positive costs the
 /// user one confirmation, a false negative can cost their files.
 ///
-/// It is a list of known-dangerous forms, not a shell parser. Output redirection, inline scripts
-/// (`python -c`, `osascript -e`), process and service control, and a command split over several
-/// typing actions are outside what it can see.
+/// This is a conservative classifier, not a shell parser. The safety gate separately
+/// checks terminal submission, since earlier input may include part of a command.
 enum DestructiveShellText {
-    static func isDestructive(_ text: String) -> Bool {
+    static func isDestructive(_ text: String, inTerminal: Bool = false) -> Bool {
+        // Shell output operators may be glued to a word. Avoid treating prose
+        // comparisons in a document as writes to files.
+        if text.contains(">") {
+            let first = text.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            if inTerminal || first.hasPrefix(">") || redirectCommands.contains(commandName(first)) { return true }
+        }
         let expanded = text
             .replacingOccurrences(of: "${IFS}", with: " ")
             .replacingOccurrences(of: "$IFS", with: " ")
         let collapsed = collapseWhitespace(expanded.lowercased())
         if legacyPatterns.contains(where: { collapsed.contains($0) }) { return true }
         if matchesAny(of: textPatterns, in: collapsed) { return true }
-        return commandSegments(in: expanded).contains { isDestructiveSegment($0, depth: 0) }
+        return commandSegments(in: expanded).contains { isDestructiveSegment($0, depth: 0, inTerminal: inTerminal) }
     }
 
     // MARK: - Fixed patterns
@@ -32,9 +37,11 @@ enum DestructiveShellText {
     ]
 
     private static let fileRemovers: Set<String> = ["rm", "srm", "shred", "unlink"]
-    /// Removers that are also ordinary words; they need an argument that looks like a file.
+    /// Outside a terminal, avoid mistaking sentences like “Unlink your account from Google” for commands.
     private static let wordLikeRemovers: Set<String> = ["shred", "unlink"]
     private static let ownershipChangers: Set<String> = ["chmod", "chown", "chgrp"]
+    private static let redirectCommands: Set<String> = [":", "echo", "printf", "cat", "dd", "curl", "wget", "sed", "awk", "tee"]
+    private static let scriptRunners: Set<String> = ["perl", "ruby", "node", "nodejs", "php", "osascript", "lua", "deno", "bun", "swift"]
     private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "fish"]
     private static let findExecFlags: Set<String> = ["-exec", "-execdir", "-ok", "-okdir"]
     /// Words that can stand in front of a command without being one.
@@ -121,13 +128,13 @@ enum DestructiveShellText {
     // MARK: - Command rules
 
     /// A segment as typed: keywords and `VAR=value` prefixes may come before the command.
-    private static func isDestructiveSegment(_ tokens: [String], depth: Int) -> Bool {
+    private static func isDestructiveSegment(_ tokens: [String], depth: Int, inTerminal: Bool) -> Bool {
         let command = Array(tokens.drop { shellKeywords.contains($0.lowercased()) || isAssignment($0) })
         guard let first = command.first, depth <= maxWrapperDepth else { return false }
-        return isUnreadableCommand(first) || isDestructiveCommand(command, depth: depth)
+        return isUnreadableCommand(first) || isDestructiveCommand(command, depth: depth, inTerminal: inTerminal)
     }
 
-    private static func isDestructiveCommand(_ tokens: [String], depth: Int) -> Bool {
+    private static func isDestructiveCommand(_ tokens: [String], depth: Int, inTerminal: Bool) -> Bool {
         guard let first = tokens.first else { return false }
         let name = commandName(first)
         let arguments = Array(tokens.dropFirst())
@@ -141,16 +148,22 @@ enum DestructiveShellText {
             // The wrapper's options and their values come first (`nice -n 10 rm x`,
             // `timeout 5 rm x`), so try each of the next few words as the wrapped command.
             return arguments.indices.prefix(maxWrapperOptionTokens).contains { start in
-                isDestructiveSegment(Array(arguments[start...]), depth: depth + 1)
+                isDestructiveSegment(Array(arguments[start...]), depth: depth + 1, inTerminal: inTerminal)
             }
         }
-        if shells.contains(name), let flag = arguments.firstIndex(where: { isShortFlag($0) && $0.hasSuffix("c") }) {
-            // `sh -c 'rm -r ~'`: the string after -c is itself a command.
-            return isDestructiveSegment(Array(arguments[(flag + 1)...]), depth: depth + 1)
+        if shells.contains(name), arguments.contains(where: { isShortFlag($0) && $0.contains("c") }) {
+            // Inline shell programs can construct commands dynamically.
+            return true
+        }
+        if name.hasPrefix("python") || scriptRunners.contains(name) {
+            if lowered.contains(where: {
+                $0 == "eval" || $0 == "--eval" || $0.hasPrefix("--eval=")
+                    || (isShortFlag($0) && ($0.contains("e") || $0.contains("c") || $0.hasPrefix("-r")))
+            }) { return true }
         }
         if fileRemovers.contains(name) {
             guard let target = arguments.first else { return false }
-            return !wordLikeRemovers.contains(name) || looksLikeFileArgument(target)
+            return inTerminal || !wordLikeRemovers.contains(name) || arguments.count == 1 || looksLikeFileArgument(target)
         }
         if name.hasPrefix("mkfs") || name.hasPrefix("newfs") {
             return true

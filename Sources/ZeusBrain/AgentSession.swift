@@ -97,6 +97,7 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
     private let localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)?
     private let visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)?
@@ -156,6 +157,7 @@ public actor AgentSession {
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         closeButtonInspector: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) },
+        confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
         visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
@@ -198,6 +200,7 @@ public actor AgentSession {
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
         self.closeButtonInspector = closeButtonInspector
+        self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
         self.localGrounderProvider = localGrounderProvider
         self.visualVerifierEscalator = visualVerifierEscalator
@@ -240,7 +243,7 @@ public actor AgentSession {
         case let .hotkey(keys):
             let lowered = Set(keys.map { $0.lowercased() })
             let hasCmd = lowered.contains("cmd") || lowered.contains("command")
-            return hasCmd && (lowered.contains("v") || lowered.contains("backspace") || lowered.contains("delete"))
+            return SafetyGate.isTerminalSubmission(keys) || (hasCmd && (lowered.contains("backspace") || lowered.contains("delete")))
         default:
             return false
         }
@@ -512,7 +515,8 @@ public actor AgentSession {
             let fastContext: WindowContextSnapshot = Self.requiresLiveWindowContextOnFastPath(fastAction)
                 ? contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
                 : WindowContextSnapshot()
-            eventContinuation.yield(.planned(step: 1, action: fastAction, thought: "Fast-path local command routing (0ms VLM overhead)"))
+            let fastReport = SafetyGate.reportingAction(fastAction, context: fastContext)
+            eventContinuation.yield(.planned(step: 1, action: fastReport, thought: "Fast-path local command routing (0ms VLM overhead)"))
             let safetyStart = ContinuousClock.now
             let risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
             let verdict = SafetyGate.evaluate(
@@ -529,8 +533,8 @@ public actor AgentSession {
             switch verdict {
             case let .block(reason):
                 let duration = elapsedMs(since: fastStart)
-                await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "blocked", durationMs: duration, note: reason)
-                transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "blocked", frameChanged: false, latencyMs: duration))
+                await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "blocked", durationMs: duration, note: reason)
+                transcript.append(TranscriptStep(step: 1, actionSummary: fastReport.summary, risk: risk.rawValue, verdict: "blocked", frameChanged: false, latencyMs: duration))
                 transcript.appendTrace(LatencyTrace(
                     step: 1,
                     firstActionMs: fastStart.elapsedMilliseconds,
@@ -544,8 +548,8 @@ public actor AgentSession {
 
             case let .dryRunPreview(reason):
                 let duration = elapsedMs(since: fastStart)
-                await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "dry_run", durationMs: duration, note: "fast-path: \(reason)")
-                transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "dry_run", frameChanged: false, latencyMs: duration))
+                await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "dry_run", durationMs: duration, note: "fast-path: \(reason)")
+                transcript.append(TranscriptStep(step: 1, actionSummary: fastReport.summary, risk: risk.rawValue, verdict: "dry_run", frameChanged: false, latencyMs: duration))
                 transcript.appendTrace(LatencyTrace(
                     step: 1,
                     firstActionMs: fastStart.elapsedMilliseconds,
@@ -554,20 +558,20 @@ public actor AgentSession {
                     usedFastPath: true,
                     modelUsed: "fast-path"
                 ))
-                eventContinuation.yield(.dryRunPreview(step: 1, action: fastAction, logicalX: nil, logicalY: nil, reason: reason))
-                let summary = "Dry run previewed (fast-path): \(fastAction.summary). No live actions were executed."
-                eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastAction.summary)", frameChanged: false, durationMs: duration))
+                eventContinuation.yield(.dryRunPreview(step: 1, action: fastReport, logicalX: nil, logicalY: nil, reason: reason))
+                let summary = "Dry run previewed (fast-path): \(fastReport.summary). No live actions were executed."
+                eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastReport.summary)", frameChanged: false, durationMs: duration))
                 eventContinuation.yield(.completed(summary: summary))
                 usedFastPathOnly = true
                 return .success(summary)
 
             case let .confirm(reason):
-                eventContinuation.yield(.awaitingConfirmation(step: 1, action: fastAction, reason: reason))
-                let choice: ConfirmationChoice = autoDenyConfirmations ? .deny : await awaitUserConfirmation()
+                eventContinuation.yield(.awaitingConfirmation(step: 1, action: fastReport, reason: reason))
+                let choice = await reviewAction(reason, autoDeny: autoDenyConfirmations)
                 if case .deny = choice {
                     let duration = elapsedMs(since: fastStart)
-                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "denied", durationMs: duration, note: "fast-path")
-                    transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "denied", frameChanged: false, latencyMs: duration))
+                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "denied", durationMs: duration, note: "fast-path")
+                    transcript.append(TranscriptStep(step: 1, actionSummary: fastReport.summary, risk: risk.rawValue, verdict: "denied", frameChanged: false, latencyMs: duration))
                     transcript.appendTrace(LatencyTrace(
                         step: 1,
                         firstActionMs: fastStart.elapsedMilliseconds,
@@ -585,7 +589,7 @@ public actor AgentSession {
                 fallthrough
 
             case .allow:
-                eventContinuation.yield(.executing(step: 1, action: fastAction))
+                eventContinuation.yield(.executing(step: 1, action: fastReport))
                 do {
                     let dispatchStart = ContinuousClock.now
                     _ = try await executeResolvedAction(
@@ -596,8 +600,8 @@ public actor AgentSession {
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let fastFirstActionMs = fastStart.elapsedMilliseconds
                     let duration = elapsedMs(since: fastStart)
-                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastAction.summary, risk: risk, verdict: "executed", durationMs: duration, note: "fast-path")
-                    transcript.append(TranscriptStep(step: 1, actionSummary: fastAction.summary, risk: risk.rawValue, verdict: "executed", frameChanged: true, latencyMs: duration))
+                    await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "executed", durationMs: duration, note: "fast-path")
+                    transcript.append(TranscriptStep(step: 1, actionSummary: fastReport.summary, risk: risk.rawValue, verdict: "executed", frameChanged: true, latencyMs: duration))
                     transcript.appendTrace(LatencyTrace(
                         step: 1,
                         firstActionMs: fastFirstActionMs,
@@ -609,7 +613,7 @@ public actor AgentSession {
                     ))
                     completedExplicitly = true
                     usedFastPathOnly = true
-                    let summary = "Fast-path: \(fastAction.summary)"
+                    let summary = "Fast-path: \(fastReport.summary)"
                     eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
@@ -617,7 +621,7 @@ public actor AgentSession {
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
                     let duration = elapsedMs(since: fastStart)
-                    transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastAction.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
+                    transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastReport.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
@@ -1535,6 +1539,7 @@ public actor AgentSession {
             var actionIndex = -1
             var openedAppInTurn = false
             var sentInputInTurn = false
+            var containsSecureInput = false
             var nonMoveMutatingInStep = false
             var postMutatingEpoch: UInt64 = 0
             var strokesInTurn = 0
@@ -1695,7 +1700,18 @@ public actor AgentSession {
                     }
                 }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
-                eventContinuation.yield(.planned(step: step, action: action, thought: turnThought))
+                var safetyContext = axSnapshot.windowContext
+                if Self.requiresLiveWindowContextOnFastPath(action) {
+                    let live = contextProvider(frame.geometry).windowContext
+                    if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField"
+                        || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
+                            && safetyContext.focusedRole != "AXSecureTextField") {
+                        safetyContext = live
+                    }
+                }
+                let report = SafetyGate.reportingAction(action, context: safetyContext)
+                if report != action { containsSecureInput = true }
+                eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
                 if case let .done(summary) = action {
                     completedExplicitly = true
@@ -1779,7 +1795,7 @@ public actor AgentSession {
                 } catch {
                     transcript.append(TranscriptStep(
                         step: step,
-                        actionSummary: "\(action.summary) [error: \(error.localizedDescription)]",
+                        actionSummary: "\(report.summary) [error: \(error.localizedDescription)]",
                         risk: RiskLevel.low.rawValue,
                         verdict: "failed",
                         frameChanged: frameChangedSincePreviousCapture,
@@ -1809,19 +1825,11 @@ public actor AgentSession {
                         step: step,
                         logicalX: logicalX,
                         logicalY: logicalY,
-                        label: resolution.resolvedLabel ?? action.summary
+                        label: resolution.resolvedLabel ?? report.summary
                     ))
                 }
 
                 // An earlier click in this turn may have moved focus into a password field.
-                var safetyContext = axSnapshot.windowContext
-                if case .typeText = action, sentInputInTurn {
-                    let live = contextProvider(frame.geometry).windowContext
-                    if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField" {
-                        safetyContext = live
-                    }
-                }
-
                 let safetyStart = ContinuousClock.now
                 var effectiveTargetLabel = resolution.resolvedLabel
                 switch action {
@@ -1837,7 +1845,7 @@ public actor AgentSession {
                 default:
                     break
                 }
-                let safeSummary = Self.sanitizedTranscriptSummary(for: action, context: safetyContext)
+                let safeSummary = SessionTranscript.sanitize(report.summary)
                 var risk = SafetyGate.classifyRisk(
                     action: action,
                     context: safetyContext,
@@ -1858,7 +1866,7 @@ public actor AgentSession {
                        interactionMode != .guide,
                        reviewMode != .dryRun,
                        !(reviewMode == .never && config.allowDestructiveInNeverMode) {
-                        verdict = .confirm(reason: "Decision 2 flagged this action as destructive or external: \(action.summary)")
+                        verdict = .confirm(reason: "Decision 2 flagged this action as destructive or external: \(safeSummary)")
                     }
                 }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
@@ -1925,7 +1933,7 @@ public actor AgentSession {
                     ))
                     eventContinuation.yield(.dryRunPreview(
                         step: step,
-                        action: action,
+                        action: report,
                         logicalX: logicalX,
                         logicalY: logicalY,
                         reason: reason
@@ -1940,17 +1948,12 @@ public actor AgentSession {
                 case let .confirm(reason):
                     eventContinuation.yield(.awaitingConfirmation(
                         step: step,
-                        action: action,
+                        action: report,
                         reason: reason,
                         logicalX: logicalX,
                         logicalY: logicalY
                     ))
-                    let choice: ConfirmationChoice
-                    if autoDenyConfirmations {
-                        choice = .deny
-                    } else {
-                        choice = await awaitUserConfirmation()
-                    }
+                    let choice = await reviewAction(reason, autoDeny: autoDenyConfirmations)
                     switch choice {
                     case .deny:
                         let duration = elapsedMs(since: stepStart)
@@ -2018,7 +2021,7 @@ public actor AgentSession {
                     }
                 }
 
-                eventContinuation.yield(.executing(step: step, action: action))
+                eventContinuation.yield(.executing(step: step, action: report))
                 var skippedRedundantExecution = false
                 var blockedZoomReason: String?
                 do {
@@ -2155,13 +2158,12 @@ public actor AgentSession {
                 } else if !skippedRedundantExecution {
                     let isSensitive = safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"
                     let cleanLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let baseSummary = action.summary
                     if !isSensitive,
                        !cleanLabel.isEmpty,
-                       !baseSummary.localizedCaseInsensitiveContains(cleanLabel) {
-                        history.append("Step \(step): \(baseSummary) [\(cleanLabel)]")
+                       !safeSummary.localizedCaseInsensitiveContains(cleanLabel) {
+                        history.append("Step \(step): \(safeSummary) [\(cleanLabel)]")
                     } else {
-                        history.append("Step \(step): \(baseSummary)")
+                        history.append("Step \(step): \(safeSummary)")
                     }
                 }
 
@@ -2177,7 +2179,7 @@ public actor AgentSession {
                         nonMoveMutatingInStep = true
                     }
                     lastExecutedMutatingAction = ExecutedMutatingRecord(
-                        action: action,
+                        action: report,
                         resolvedPoint: resolution.primaryPoint
                     )
                     if let pt = resolution.primaryPoint,
@@ -2221,12 +2223,12 @@ public actor AgentSession {
                 ))
             }
 
-            if isContextualFastPath, let localAction = queuedActions.first {
+            if isContextualFastPath, let localStep = transcript.steps.last {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
-                    ? "Fast-path: \(Self.sanitizedTranscriptSummary(for: localAction, context: axSnapshot.windowContext))"
-                    : "Dry run previewed (fast-path): \(localAction.summary). No live actions were executed."
+                    ? "Fast-path: \(localStep.actionSummary)"
+                    : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)
             }
@@ -2352,6 +2354,7 @@ public actor AgentSession {
                 }
             }
             if config.deepSeekFastMode,
+               !containsSecureInput,
                !isContextualFastPath,
                !planInvalidated,
                !stepUsedZoomCrop,
@@ -2663,17 +2666,6 @@ public actor AgentSession {
         let spanX = max(0, (box.xmax - box.xmin) / dx)
         let spanY = max(0, (box.ymax - box.ymin) / dy)
         return spanX >= 0.78 && spanY >= 0.78
-    }
-
-    private static func sanitizedTranscriptSummary(
-        for action: DesktopAction,
-        context: WindowContextSnapshot
-    ) -> String {
-        if case let .typeText(_, submit) = action,
-           context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
-            return "type \"[REDACTED_SECRET]\"\(submit ? " + Enter" : "")"
-        }
-        return SessionTranscript.sanitize(action.summary)
     }
 
     private static func areSimilarMutatingActions(
@@ -3103,6 +3095,14 @@ public actor AgentSession {
         await withCheckedContinuation { continuation in
             pauseWaiters.append(continuation)
         }
+    }
+
+    private func reviewAction(_ reason: String, autoDeny: Bool) async -> ConfirmationChoice {
+        guard !autoDeny, !Task.isCancelled, stopReason == nil else { return .deny }
+        guard let confirmationHandler else { return await awaitUserConfirmation() }
+        guard !screenLockChecker(), await confirmationHandler(reason),
+              !Task.isCancelled, stopReason == nil, !screenLockChecker() else { return .deny }
+        return .allowOnce
     }
 
     private func awaitUserConfirmation() async -> ConfirmationChoice {

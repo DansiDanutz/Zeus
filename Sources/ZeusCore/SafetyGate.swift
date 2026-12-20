@@ -137,7 +137,8 @@ public enum SafetyGate {
             }
             return .elevated
 
-        case let .typeText(text, _):
+        case let .typeText(text, submit):
+            if submit && isTerminalApp(context.frontmostBundleID) { return .destructive }
             return textRisk(text, context: context)
 
         case let .paste(text):
@@ -147,6 +148,9 @@ public enum SafetyGate {
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            if isTerminalApp(context.frontmostBundleID) && isTerminalSubmission(keys) {
+                return .destructive
+            }
             var candidates: [String] = []
             if !nonModifiers.isEmpty {
                 candidates.append((modifiers + nonModifiers).joined(separator: "+"))
@@ -189,20 +193,18 @@ public enum SafetyGate {
         if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
             return .destructive
         }
-        if DestructiveShellText.isDestructive(text) {
-            return .destructive
-        }
-        if isTerminalApp(context.frontmostBundleID), commandLineCount(text) > 1 {
-            // Typing presses Return at each line break, so this runs a script, not one command.
-            return .destructive
-        }
-        return .low
+        let terminal = isTerminalApp(context.frontmostBundleID)
+        // The current line can contain previous fragments from any input source.
+        // Never assume a trailing line break submits only the text we can see.
+        if terminal && text.contains(where: \.isNewline) { return .destructive }
+        return DestructiveShellText.isDestructive(text, inTerminal: terminal) ? .destructive : .low
     }
 
-    private static func commandLineCount(_ text: String) -> Int {
-        text.split(whereSeparator: \.isNewline)
-            .filter { !$0.allSatisfy(\.isWhitespace) }
-            .count
+    public static func isTerminalSubmission(_ keys: [String]) -> Bool {
+        let (modifiers, keys) = normalizedChordParts(keys)
+        return keys.contains("enter") || keys.contains("return") || keys.contains("keypadenter")
+            || (modifiers.contains("ctrl") && (keys.contains("j") || keys.contains("m")))
+            || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
     public static func evaluate(
@@ -256,22 +258,21 @@ public enum SafetyGate {
         }
     }
 
-    private static func safeActionSummary(_ action: DesktopAction, context: WindowContextSnapshot) -> String {
-        if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
-            switch action {
-            case let .typeText(_, submit):
-                return "type \"[REDACTED_SECRET]\"\(submit ? " + Enter" : "")"
-            case .paste:
-                return "paste \"[REDACTED_SECRET]\""
-            default:
-                break
-            }
+    /// Only the input driver needs the literal contents of a secure field.
+    public static func reportingAction(_ action: DesktopAction, context: WindowContextSnapshot) -> DesktopAction {
+        guard context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" else { return action }
+        switch action {
+        case let .typeText(_, submit): return .typeText(text: "[REDACTED_SECRET]", submit: submit)
+        case .paste: return .paste(text: "[REDACTED_SECRET]")
+        default: return action
         }
-        return AuditLogger.redactSecrets(action.summary)
     }
 
-    /// Hover-safe pre-flight stability check: inspects frontmost app identity BEFORE moving
-    /// the cursor (avoiding post-hover pixel false positives like Opensky #291).
+    private static func safeActionSummary(_ action: DesktopAction, context: WindowContextSnapshot) -> String {
+        AuditLogger.redactSecrets(reportingAction(action, context: context).summary)
+    }
+
+    /// Compare frontmost app identity before moving the cursor.
     public static func checkPreFlightStability(
         expected: WindowContextSnapshot,
         current: WindowContextSnapshot
