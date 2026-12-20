@@ -81,6 +81,7 @@ public final class AppController: ObservableObject {
     @Published public var isHistoryDrawerOpen: Bool = false
     @Published public var stepLogs: [String] = []
     @Published public var isActivityExpanded: Bool = false
+    private var liveConfirmation: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
     @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)?
     @Published public var pendingReview: (step: Int, milliseconds: Int, deadline: Date)?
     @Published public var reticleHighlight: ReticleHighlight?
@@ -1157,10 +1158,14 @@ public final class AppController: ObservableObject {
             buddy.setListening(active: false)
         }
         audioRecorder.stopPCMStream()
+        finishLiveConfirmation(false)
         let coord = liveCoordinator
         liveCoordinator = nil
         if let coord {
-            Task { await coord.stop() }
+            Task {
+                await coord.stop()
+                if self.activeLanes.isEmpty && self.liveCoordinator == nil { await self.liveScreenStream.stop() }
+            }
         }
         fishRealtimeClient?.disconnect()
         fishRealtimeClient = nil
@@ -1488,7 +1493,25 @@ public final class AppController: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             if runConfig.allowConcurrentLanes {
-                _ = await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID)
+                var targetApp = ""
+                if case let .openApp(name) = FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) {
+                    targetApp = name
+                }
+                guard await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID, targetApp: targetApp) else {
+                    self.appendLog("Task refused: concurrent lane capacity reached.")
+                    self.activeLanes.removeValue(forKey: laneID)
+                    self.activeLaneCount = self.activeLanes.count
+                    self.isRunning = !self.activeLanes.isEmpty
+                    if let remaining = self.activeLanes.values.first {
+                        self.activeSession = remaining.session
+                        self.activeTask = remaining.task
+                    } else {
+                        self.activeSession = nil
+                        self.activeTask = nil
+                    }
+                    self.statusLabel = self.isRunning ? "Running…" : "Ready"
+                    return
+                }
             }
             if useLiveStream {
                 try? await self.liveScreenStream.start(
@@ -1528,7 +1551,7 @@ public final class AppController: ObservableObject {
                         self.statusLabel = self.pendingQuestion != nil ? "Live Voice · Reply" : "Live Voice…"
                     }
                 }
-                return useLiveStream && !stillHasStreamLane
+                return useLiveStream && !stillHasStreamLane && self.liveCoordinator == nil
             }
             if shouldStopStream {
                 await self.liveScreenStream.stop()
@@ -1695,19 +1718,22 @@ public final class AppController: ObservableObject {
         appendLog("🎙 Live Voice muted")
     }
 
+    static func resolveLiveMultimodalProvider(config: ZeusConfig, hasGeminiKey: Bool, hasOpenAIKey: Bool) -> ProviderKind? {
+        if config.provider.isLocalOnly || config.provider == .demo { return nil }
+        switch config.provider {
+        case .gemini: return hasGeminiKey ? .gemini : nil
+        case .openai: return hasOpenAIKey ? .openai : nil
+        default: return hasGeminiKey ? .gemini : (hasOpenAIKey ? .openai : nil)
+        }
+    }
+
     private func makeLiveMultimodalBackend() -> (any LiveMultimodalBackend)? {
         let geminiKey = keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
         let openAIKey = keychainStore.resolveCredential(for: .openai, allowInteractiveUI: false).apiKey
 
-        let chosen: ProviderKind?
-        switch config.provider {
-        case .gemini where geminiKey != nil: chosen = .gemini
-        case .openai where openAIKey != nil: chosen = .openai
-        default:
-            if geminiKey != nil { chosen = .gemini }
-            else if openAIKey != nil { chosen = .openai }
-            else { chosen = nil }
-        }
+        let chosen = Self.resolveLiveMultimodalProvider(
+            config: config, hasGeminiKey: geminiKey != nil, hasOpenAIKey: openAIKey != nil
+        )
         guard let chosen else { return nil }
         if chosen == .gemini, let key = geminiKey {
             let model = config.provider == .gemini ? config.model : "gemini-4-live"
@@ -1789,12 +1815,17 @@ public final class AppController: ObservableObject {
             }
 
             do {
+                try? await self.liveScreenStream.start(
+                    maxDimension: 960, blackoutBundleIDs: self.config.privacyBlackoutBundleIDs,
+                    frameRate: 15, incognitoShieldEnabled: self.config.incognitoShieldEnabled
+                )
                 try await coordinator.start()
                 let stillLive = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
                 guard stillLive else {
                     pcmCont?.finish()
                     pumpTask.cancel()
                     await coordinator.stop()
+                    if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                     return
                 }
                 let continuation = pcmCont
@@ -1817,6 +1848,7 @@ public final class AppController: ObservableObject {
                     pumpTask.cancel()
                     self.audioRecorder.stopPCMStream()
                     await coordinator.stop()
+                    if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                     return
                 }
                 await MainActor.run {
@@ -1828,6 +1860,7 @@ public final class AppController: ObservableObject {
                 pumpTask.cancel()
                 self.audioRecorder.stopPCMStream()
                 await coordinator.stop()
+                if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
                 await MainActor.run {
                     guard self.isLiveVoiceMode else { return }
                     if self.liveCoordinator === coordinator {
@@ -2399,12 +2432,38 @@ public final class AppController: ObservableObject {
         lastExternalFrontmostPID = frontPID
     }
 
+    func requestLiveConfirmation(action: DesktopAction, reason: String) async -> Bool {
+        finishLiveConfirmation(false)
+        guard pendingConfirmation == nil, !Task.isCancelled else { return false }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                presentConfirmation(step: 0, action: action, reason: reason)
+                liveConfirmation = (id, continuation)
+                if Task.isCancelled { finishLiveConfirmation(false) }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard self?.liveConfirmation?.id == id else { return }
+                self?.finishLiveConfirmation(false)
+            }
+        }
+    }
+
+    private func finishLiveConfirmation(_ allowed: Bool) {
+        guard let pending = liveConfirmation else { return }
+        liveConfirmation = nil
+        clearPendingConfirmationState()
+        pending.continuation.resume(returning: allowed)
+    }
+
     public func presentConfirmation(
         step: Int,
         action: DesktopAction,
         reason: String,
         armDelayMs: Int = 400
     ) {
+        finishLiveConfirmation(false)
         if let frontPID = frontmostAppPIDProvider(),
            frontPID != ProcessInfo.processInfo.processIdentifier {
             lastExternalFrontmostPID = frontPID
@@ -2425,6 +2484,9 @@ public final class AppController: ObservableObject {
     }
 
     private func clearPendingConfirmationState() {
+        let pendingLive = liveConfirmation
+        liveConfirmation = nil
+        pendingLive?.continuation.resume(returning: false)
         confirmationArmTask?.cancel()
         confirmationArmTask = nil
         confirmationAppearedAt = nil
@@ -2451,6 +2513,7 @@ public final class AppController: ObservableObject {
             }
         }
         let restored = restoreFocusAfterConfirmation()
+        if liveConfirmation != nil { finishLiveConfirmation(true); return }
         stopGlideScroll()
         clearPendingConfirmationState()
         if config.showCompanionPointer {
@@ -2471,6 +2534,7 @@ public final class AppController: ObservableObject {
             return
         }
         _ = restoreFocusAfterConfirmation()
+        if liveConfirmation != nil { finishLiveConfirmation(false); return }
         stopGlideScroll()
         clearPendingConfirmationState()
         guard let session = activeSession else { return }
