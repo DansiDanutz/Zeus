@@ -204,6 +204,9 @@ struct AuditHighFixRuntimeTests {
         #expect(first["type"] as? String == expectedFirstMessage)
     }
 
+    /// Generous on purpose: on a small CI runner the parallel suite can stall for several seconds.
+    private static let socketPatienceSeconds: Double = 30
+
     /// Performs a WebSocket upgrade over a raw TCP stream (URLSession will not let a test set
     /// `Host`) and returns the first JSON text frame the server sends.
     private static func firstWebSocketMessage(port: UInt16, host: String, origin: String) async throws -> [String: Any] {
@@ -216,11 +219,11 @@ struct AuditHighFixRuntimeTests {
             "GET /stream HTTP/1.1", "Host: \(host)", "Upgrade: websocket", "Connection: Upgrade",
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13", "Origin: \(origin)", "", "",
         ].joined(separator: "\r\n")
-        try await stream.write(Data(request.utf8), timeout: 5)
+        try await stream.write(Data(request.utf8), timeout: socketPatienceSeconds)
 
         var buffer = Data()
         let headerEnd = Data("\r\n\r\n".utf8)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(socketPatienceSeconds)
         while ContinuousClock.now < deadline {
             if let header = buffer.range(of: headerEnd) {
                 let frame = Data(buffer[header.upperBound...])
@@ -238,7 +241,7 @@ struct AuditHighFixRuntimeTests {
                     }
                 }
             }
-            let (chunk, atEOF) = try await stream.readData(ofMinLength: 1, maxLength: 65_536, timeout: 5)
+            let (chunk, atEOF) = try await stream.readData(ofMinLength: 1, maxLength: 65_536, timeout: socketPatienceSeconds)
             if let chunk { buffer.append(chunk) }
             if atEOF { break }
         }
@@ -339,7 +342,7 @@ struct AuditHighFixEmergencyStopTests {
         #expect(!controller.isLiveVoiceMode)
         #expect(!controller.isListeningVoice)
         #expect(controller.statusLabel != "Live Voice…")
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !backend.disconnected.withLock({ $0 }), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }

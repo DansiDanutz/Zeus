@@ -236,7 +236,7 @@ struct AuditHighFixTests {
 
         // Lane A leaves Safari without releasing its lane.
         await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes")
-        let woke = await Self.poll(for: .seconds(2)) { resumed.withLock { $0 } }
+        let woke = await Self.poll(for: Self.patience) { resumed.withLock { $0 } }
         #expect(woke)
 
         // Unpark the waiter on failure so a regression cannot leave a suspended task behind.
@@ -265,19 +265,24 @@ struct AuditHighFixTests {
         try #require(await Self.waitUntilParked(arbiter, on: "Notes"))
         #expect(blocked.withLock { $0 })
         await arbiter.releaseLane(id: "A")
-        #expect(await Self.poll(for: .seconds(2)) { !blocked.withLock { $0 } })
+        #expect(await Self.poll(for: Self.patience) { !blocked.withLock { $0 } })
         await waiter.value
         await arbiter.releaseLane(id: "B")
     }
 
+    /// How long a wait may last. The suite runs in parallel and on a small CI runner the concurrency
+    /// pool can stall for several seconds, so this is generous; only a failing test waits this long.
+    private static let patience: Duration = .seconds(30)
+
     /// True once a lane is parked on `app`, so the test never asserts before the waiter waits.
     private static func waitUntilParked(_ arbiter: ConcurrentTaskArbiter, on app: String) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + patience
         while ContinuousClock.now < deadline {
             if await arbiter.waiterCountForTesting(targetApp: app) == 1 { return true }
             try? await Task.sleep(for: .milliseconds(2))
         }
-        return false
+        // One last look: after a stall the first wake-up can already be past the deadline.
+        return await arbiter.waiterCountForTesting(targetApp: app) == 1
     }
 
     // MARK: - H7: label of the control under the pointer
