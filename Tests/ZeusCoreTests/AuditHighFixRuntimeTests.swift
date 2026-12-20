@@ -392,6 +392,42 @@ struct AuditHighFixRuntimeTests {
         #expect(driver.heldPointerButtonForTesting == nil)
     }
 
+    @Test("Starting a click releases a held button without cutting short another caller's drag")
+    func startingAGestureWithAHeldButtonLeavesOtherGesturesRunning() async throws {
+        let events = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                events.withLock { $0.append(type) }
+            }
+        )
+        let gate = GestureGate()
+        driver.onBeforeGestureTaskStartForTesting = { await gate.wait() }
+
+        // One caller is in the middle of a drag when a button is held, and a second caller
+        // then starts a click: the click has to clear the hold first.
+        let drag = Task { try await driver.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 120)) }
+        #expect(await Self.waitUntilParked(gate, count: 1))
+        try await driver.holdMouse(button: .right)
+        let click = Task { try await driver.click(at: CGPoint(x: 300, y: 300), button: .left, clicks: 1) }
+        #expect(await Self.waitUntilParked(gate, count: 2))
+        await gate.open()
+        let dragResult = await drag.result
+        let clickResult = await click.result
+
+        #expect(throws: Never.self) { try dragResult.get() }
+        #expect(throws: Never.self) { try clickResult.get() }
+        let seen = events.withLock { $0 }
+        #expect(seen.contains(.leftMouseDragged))
+        #expect(Self.balance(seen, down: .leftMouseDown, up: .leftMouseUp) == 0)
+        #expect(seen.filter { $0 == .leftMouseUp }.count == 2)
+        #expect(seen.filter { $0 == .rightMouseDown }.count == 1)
+        #expect(seen.filter { $0 == .rightMouseUp }.count == 1)
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
     @Test("Emergency release cuts short two strokes that are both being drawn")
     func emergencyReleaseCutsShortTwoRunningStrokes() async {
         struct Seen {

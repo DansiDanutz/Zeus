@@ -327,9 +327,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     public func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {
         try ensureTrusted()
-        if readPointerState().held != nil {
-            await releaseAllHeld()
-        }
+        await releaseRecordedHold()
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("source")
         }
@@ -373,7 +371,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return
         }
         if state.held != nil {
-            await releaseAllHeld()
+            await releaseRecordedHold()
         }
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("holdMouse source")
@@ -437,6 +435,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         for gesture in pendingGestures {
             await releaseCancelledGesture(id: gesture.id, downPosted: gesture.downPosted, task: gesture.task)
         }
+        await releaseRecordedHold()
+    }
+
+    /// Releases the one button recorded as held: a `holdMouse` hold, or a button whose button-up
+    /// could not be created. Unlike `releaseAllHeld()` it leaves running gestures alone, so a
+    /// caller that starts a click, drag, hold or drawn path clears the hold without cutting
+    /// short another caller's gesture on the same driver.
+    private func releaseRecordedHold() async {
         guard let held = readPointerState().held else { return }
         do {
             try await releaseMouse(button: held)
@@ -447,9 +453,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     public func drag(from start: CGPoint, to end: CGPoint) async throws {
         try ensureTrusted()
-        if readPointerState().held != nil {
-            await releaseAllHeld()
-        }
+        await releaseRecordedHold()
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("drag source")
         }
@@ -491,9 +495,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     public func drawPath(_ points: [CGPoint]) async throws {
         guard points.count >= 2 else { return }
         try ensureTrusted()
-        if readPointerState().held != nil {
-            await releaseAllHeld()
-        }
+        await releaseRecordedHold()
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("drawPath source")
         }
