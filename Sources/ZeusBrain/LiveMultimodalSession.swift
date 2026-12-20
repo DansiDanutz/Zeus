@@ -66,7 +66,7 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
     public let backendName: String
-    public let maxVideoFPS: Double = 1.0
+    public let maxVideoFPS: Double = 2.0
     public let audioSampleRate: Int = 16_000
     public let events: AsyncStream<LiveMultimodalEvent>
 
@@ -427,9 +427,9 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
 
 public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unchecked Sendable {
     public let backendName: String
-    public let maxVideoFPS: Double = 0.75
+    public let maxVideoFPS: Double = 1.0
     public let audioSampleRate: Int = 24_000
-    public let keepImages: Int = 2
+    public let keepImages: Int = 3
     public let events: AsyncStream<LiveMultimodalEvent>
 
     private let continuation: AsyncStream<LiveMultimodalEvent>.Continuation
@@ -851,11 +851,23 @@ public actor LiveMultimodalCoordinator {
     private let onAudioChunk: @Sendable (Data, Int) -> Void
     private let onBargeIn: @Sendable () -> Void
 
+    private let snapshotProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
+    private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let taskArbiter: ConcurrentTaskArbiter?
+    private let auditLogger: AuditLogger?
+    private let onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)?
+    private let onHangup: (@Sendable () -> Void)?
+    private let onGlideScroll: (@Sendable (String, Double) -> Void)?
+    private let sessionID = UUID().uuidString
+    private var pendingTools: [LiveToolCallPayload] = []
+    private var activeToolTask: Task<Void, Never>?
+    private var activeToolCallID: String?
+    private var toolGeneration = 0
     private var eventLoopTask: Task<Void, Never>?
     private var videoPumpTask: Task<Void, Never>?
     private var refCounter = 0
     private var resolvedRefs: [String: ResolvedSemanticTarget] = [:]
-    private var motionGate = VideoMotionGate()
+    private var motionGate = VideoMotionGate(heartbeatIntervalSeconds: .infinity)
     private var isStopped = false
 
     public init(
@@ -870,7 +882,16 @@ public actor LiveMultimodalCoordinator {
         onInkCommand: @escaping @Sendable (InkCommand) -> Void = { _ in },
         onActionLog: @escaping @Sendable (String) -> Void = { _ in },
         onAudioChunk: @escaping @Sendable (Data, Int) -> Void = { _, _ in },
-        onBargeIn: @escaping @Sendable () -> Void = {}
+        onBargeIn: @escaping @Sendable () -> Void = {},
+        snapshotProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = {
+            AccessibilityInspector.captureSnapshot(geometry: $0)
+        },
+        closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
+        taskArbiter: ConcurrentTaskArbiter? = nil,
+        auditLogger: AuditLogger? = nil,
+        onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)? = nil,
+        onHangup: (@Sendable () -> Void)? = nil,
+        onGlideScroll: (@Sendable (String, Double) -> Void)? = nil
     ) {
         self.backend = backend
         self.capturer = capturer
@@ -884,11 +905,18 @@ public actor LiveMultimodalCoordinator {
         self.onActionLog = onActionLog
         self.onAudioChunk = onAudioChunk
         self.onBargeIn = onBargeIn
+        self.snapshotProvider = snapshotProvider
+        self.closeButtonInspector = closeButtonInspector ?? { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) }
+        self.taskArbiter = taskArbiter
+        self.auditLogger = auditLogger
+        self.onConfirmationRequest = onConfirmationRequest
+        self.onHangup = onHangup
+        self.onGlideScroll = onGlideScroll
     }
 
     public func start() async throws {
         isStopped = false
-        motionGate = VideoMotionGate()
+        motionGate = VideoMotionGate(heartbeatIntervalSeconds: .infinity)
         try await backend.connect(
             interactionMode: config.interactionMode,
             speakAudio: config.voiceSpeakBackEnabled
@@ -904,15 +932,10 @@ public actor LiveMultimodalCoordinator {
             var pacer = VideoPumpPacer(targetIntervalMs: intervalMs)
             while !Task.isCancelled {
                 let started = ContinuousClock.now
-                if let frame = try? await capturer.capture(
-                    maxDimension: 960,
-                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
-                    incognitoShieldEnabled: config.incognitoShieldEnabled
-                ) {
-                    if self.shouldSendVideoFrame(thumbnail16x16: frame.thumbnail16x16) {
-                        let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
-                        await backend.sendVideoFrame(jpeg)
-                    }
+                if let frame = try? await captureFrame(), !Task.isCancelled,
+                   shouldSendVideoFrame(thumbnail16x16: frame.thumbnail16x16) {
+                    let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
+                    await backend.sendVideoFrame(jpeg)
                 }
                 let elapsedMs = started.elapsedMilliseconds
                 if pacer.record(elapsedMs: elapsedMs) {
@@ -926,11 +949,17 @@ public actor LiveMultimodalCoordinator {
 
     public func stop() async {
         isStopped = true
+        pendingTools.removeAll()
+        activeToolTask?.cancel()
+        activeToolTask = nil
+        activeToolCallID = nil
         videoPumpTask?.cancel()
         eventLoopTask?.cancel()
         videoPumpTask = nil
         eventLoopTask = nil
         resolvedRefs.removeAll()
+        onGlideScroll?("stop", 0)
+        await inputDriver.releaseAllHeld()
         await backend.disconnect()
     }
 
@@ -948,6 +977,7 @@ public actor LiveMultimodalCoordinator {
     }
 
     private func handle(_ event: LiveMultimodalEvent) async {
+        guard !isStopped else { return }
         switch event {
         case let .connected(name):
             onActionLog("Live socket ready: \(name)")
@@ -956,20 +986,26 @@ public actor LiveMultimodalCoordinator {
             onTranscript(text)
             let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if ["stop", "cancel", "halt", "abort", "stop it", "never mind"].contains(norm) {
-                isStopped = true
-                await inputDriver.releaseAllHeld()
                 onActionLog("Stopped live duplex session on voice command.")
                 await stop()
             }
         case let .outputText(text):
             onCaption(text)
         case let .toolCancelled(ids):
-            if ids.contains("barge-in") {
-                onBargeIn()
+            let interrupted = ids.contains("barge-in")
+            if interrupted { onBargeIn() }
+            pendingTools.removeAll { interrupted || ids.contains($0.id) }
+            if let activeToolCallID, interrupted || ids.contains(activeToolCallID) {
+                activeToolTask?.cancel()
+                onGlideScroll?("stop", 0)
+                await inputDriver.releaseAllHeld()
+            } else if interrupted {
+                onGlideScroll?("stop", 0)
             }
             onActionLog("Cancelled live tool call(s): \(ids.joined(separator: ", "))")
         case let .toolCall(call):
-            await executeLiveToolCall(call)
+            pendingTools.append(call)
+            startNextTool()
         case let .audioChunk(data, sampleRate):
             if config.voiceSpeakBackEnabled {
                 onAudioChunk(data, sampleRate)
@@ -979,19 +1015,75 @@ public actor LiveMultimodalCoordinator {
         }
     }
 
-    private func executeLiveToolCall(_ call: LiveToolCallPayload) async {
-        let frame = try? await capturer.capture(
+    // Keep tool calls ordered while the socket loop remains free to deliver cancellation.
+    private func startNextTool() {
+        guard !isStopped, activeToolTask == nil, !pendingTools.isEmpty else { return }
+        let call = pendingTools.removeFirst()
+        toolGeneration &+= 1
+        let generation = toolGeneration
+        activeToolCallID = call.id
+        activeToolTask = Task {
+            await executeLiveToolCall(call)
+            guard activeToolCallID == call.id, generation == toolGeneration else { return }
+            activeToolTask = nil
+            activeToolCallID = nil
+            startNextTool()
+        }
+    }
+
+    private func filteredSnapshot(_ geometry: DisplayGeometry) -> AccessibilitySnapshot {
+        let raw = snapshotProvider(geometry)
+        let filtered = AccessibilityInspector.privacyFilteredSnapshot(
+            raw,
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
+        )
+        // Blackout strips even the secure role. Keep only the local safety bit in that case.
+        if filtered.windowContext == WindowContextSnapshot(),
+           raw.windowContext.isSecureTextFieldFocused || raw.windowContext.focusedRole == "AXSecureTextField" {
+            return AccessibilitySnapshot(windowContext: WindowContextSnapshot(isSecureTextFieldFocused: true), elements: [])
+        }
+        return filtered
+    }
+
+    private func captureFrame() async throws -> CapturedFrame {
+        try await capturer.capture(
             maxDimension: 960,
             blackoutBundleIDs: config.privacyBlackoutBundleIDs,
             incognitoShieldEnabled: config.incognitoShieldEnabled
         )
+    }
+
+    private func respond(_ call: LiveToolCallPayload, _ fields: [String: Any]) async {
+        let data = try? JSONSerialization.data(withJSONObject: fields)
+        let json = data.map { String(decoding: $0, as: UTF8.self) } ?? #"{"ok":false,"error":"encoding failed"}"#
+        await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: json)
+    }
+
+    private func executeLiveToolCall(_ call: LiveToolCallPayload) async {
+        let frame: CapturedFrame?
+        do {
+            try Task.checkCancellation()
+            frame = try await captureFrame()
+        } catch {
+            if call.name.lowercased() == "act" || Task.isCancelled {
+                await respond(call, ["ok": false, "executed": 0, "error": error.localizedDescription])
+                return
+            }
+            frame = nil
+        }
+        guard !Task.isCancelled, !isStopped else {
+            await respond(call, ["ok": false, "executed": 0, "error": "cancelled"])
+            return
+        }
         let geom = frame?.geometry ?? ScreenCaptureKitDriver.currentPrimaryGeometry()
-        let ax = AccessibilityInspector.captureSnapshot(geometry: geom)
+        let ax = filteredSnapshot(geom)
 
         switch call.name.lowercased() {
         case "find":
             let target = (call.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let hit = await resolveTargetQuery(target, frame: frame, geometry: geom, axElements: ax.elements) {
+                guard !Task.isCancelled, !isStopped else { return }
                 refCounter += 1
                 let ref = "t\(refCounter)"
                 resolvedRefs[ref] = hit
@@ -1005,7 +1097,7 @@ public actor LiveMultimodalCoordinator {
 
         case "check":
             let summary = "frontmost=\(ax.windowContext.frontmostAppName), focused=\(ax.windowContext.focusedRole), elements=\(ax.elements.count)"
-            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"state":"\#(summary)"}"#)
+            await respond(call, ["state": summary])
 
         case "say":
             if let txt = call.text, !txt.isEmpty {
@@ -1020,6 +1112,7 @@ public actor LiveMultimodalCoordinator {
         case "draw":
             var placed = 0
             for rawLine in call.lines {
+                guard !Task.isCancelled, !isStopped else { return }
                 guard let action = StreamCommandParser.parse(line: rawLine) else { continue }
                 if case let .annotate(target, style, label, _, toTarget, colorHex, stepNum, points, options) = action {
                     let pt = await resolveActionPoint(target, frame: frame, geometry: geom, axElements: ax.elements)
@@ -1029,6 +1122,7 @@ public actor LiveMultimodalCoordinator {
                     } else {
                         endPt = nil
                     }
+                    guard !Task.isCancelled, !isStopped else { return }
                     if let pt {
                         let resolvedPts = try? points?.map { spec -> [Double] in
                             let r = try CoordinateNormalizer.resolve(point: spec, geometry: geom)
@@ -1062,88 +1156,196 @@ public actor LiveMultimodalCoordinator {
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"drawn":\#(placed)}"#)
 
         case "act":
-            var executed = 0
-            for rawLine in call.lines {
-                guard !isStopped, let action = StreamCommandParser.parse(line: rawLine) else { continue }
-                let label = action.primaryTarget?.queryText
-                let verdict = SafetyGate.evaluate(
-                    action: action,
-                    context: ax.windowContext,
-                    interactionMode: config.interactionMode,
-                    reviewMode: config.reviewMode,
-                    resolvedTargetLabel: label
-                )
-                guard case .allow = verdict else {
-                    await backend.sendToolResponse(
-                        callID: call.id,
-                        name: call.name,
-                        responseJSON: #"{"ok":false,"blocked":true,"executed":\#(executed)}"#
-                    )
-                    return
-                }
-                do {
-                    if let pt = action.primaryTarget {
-                        guard let resolved = await resolveActionPoint(pt, frame: frame, geometry: geom, axElements: ax.elements) else {
-                            continue
-                        }
-                        switch action {
-                        case let .click(_, button, clicks):
-                            try await inputDriver.click(at: resolved, button: button, clicks: clicks)
-                        case .doubleClick:
-                            try await inputDriver.click(at: resolved, button: .left, clicks: 2)
-                        case .rightClick:
-                            try await inputDriver.click(at: resolved, button: .right, clicks: 1)
-                        case .move:
-                            try await inputDriver.move(to: resolved)
-                        case let .scroll(_, dx, dy):
-                            try await inputDriver.scroll(at: resolved, deltaX: dx, deltaY: dy)
-                        default:
-                            break
-                        }
-                    } else {
-                        switch action {
-                        case let .typeText(text, submit):
-                            try await inputDriver.typeText(text, submit: submit)
-                        case let .hotkey(keys):
-                            try await inputDriver.hotkey(keys)
-                        case let .scroll(_, dx, dy):
-                            try await inputDriver.scroll(at: nil, deltaX: dx, deltaY: dy)
-                        case let .openApp(name):
-                            try await inputDriver.openApp(name)
-                        case let .openURL(url):
-                            try await inputDriver.openURL(url)
-                        case let .spotlight(query):
-                            try await inputDriver.spotlight(query)
-                        case let .paste(text):
-                            try await inputDriver.pasteText(text)
-                        case .releaseAll:
-                            await inputDriver.releaseAllHeld()
-                        case .hangup:
-                            onActionLog("Live hangup requested")
-                        case let .glideScroll(direction, speed):
-                            onActionLog("Glide scroll \(direction) (\(speed))")
-                        case .openNotificationCenter:
-                            if config.reviewMode != .dryRun {
-                                _ = AccessibilityInspector.openNotificationCenter()
-                            }
-                        case let .ink(command):
-                            onInkCommand(command)
-                        default:
-                            break
-                        }
-                    }
-                    executed += 1
-                    onActionLog("Live act: \(action.summary)")
-                } catch {
-                    onActionLog("Live act error: \(error.localizedDescription)")
-                    break
-                }
-            }
-            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true,"executed":\#(executed)}"#)
+            if let frame { await executeBatch(call, frame: frame, ax: ax) }
 
         default:
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":false,"error":"unknown_tool"}"#)
         }
+    }
+
+    private struct BatchFailure: LocalizedError {
+        let message: String
+        var blocked = false
+        var errorDescription: String? { message }
+    }
+
+    private func checkActive() throws {
+        if Task.isCancelled || isStopped { throw CancellationError() }
+    }
+
+    private func executeBatch(_ call: LiveToolCallPayload, frame: CapturedFrame, ax: AccessibilitySnapshot) async {
+        let initialFP = call.lines.count > 1 ? frame.cgImage.map(FrameLumaFingerprint.compute) : nil
+        var executed = 0
+        for (index, line) in call.lines.enumerated() {
+            let start = ContinuousClock.now
+            var risk = RiskLevel.low
+            var actionName = "act"
+            do {
+                try checkActive()
+                guard let action = StreamCommandParser.parse(line: line) else { continue }
+                actionName = action.toolName
+                let point: CGPoint?
+                if let target = action.primaryTarget {
+                    guard let resolved = await resolveActionPoint(
+                        target, frame: frame, geometry: frame.geometry, axElements: ax.elements
+                    ) else { continue }
+                    point = resolved
+                } else {
+                    point = nil
+                }
+                try checkActive()
+                if executed > 0 {
+                    await capturer.invalidateCachedFrame()
+                    let current = try await captureFrame()
+                    guard let initialFP, let image = current.cgImage else {
+                        throw BatchFailure(message: "Cannot verify mid-batch screen stability")
+                    }
+                    let currentFP = FrameLumaFingerprint.compute(from: image)
+                    if FrameLumaFingerprint.normalizedMeanAbsoluteDifference(initialFP, currentFP) > 0.15 {
+                        throw BatchFailure(message: "Aborted after mid-batch screen mutation")
+                    }
+                    try checkActive()
+                }
+
+                var context = ax.windowContext
+                var label = action.primaryTarget?.queryText
+                switch action {
+                case .click, .doubleClick, .rightClick:
+                    // SafetyGate classifies AXCloseButton and other destructive labels.
+                    if let point, let hit = closeButtonInspector(point),
+                       SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: hit) == .destructive {
+                        label = hit
+                    }
+                case .typeText, .paste:
+                    context = filteredSnapshot(frame.geometry).windowContext
+                default: break
+                }
+                risk = SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: label)
+                let verdict = SafetyGate.evaluate(
+                    action: action, context: context, interactionMode: config.interactionMode,
+                    reviewMode: config.reviewMode, resolvedTargetLabel: label
+                )
+                switch verdict {
+                case .allow: break
+                case let .confirm(reason):
+                    let approved = await onConfirmationRequest?(action, reason) ?? false
+                    try checkActive()
+                    guard approved else { throw BatchFailure(message: "Confirmation denied", blocked: true) }
+                case let .block(reason), let .dryRunPreview(reason):
+                    throw BatchFailure(message: reason, blocked: true)
+                }
+
+                let operation: @Sendable () async throws -> Bool = {
+                    try await self.dispatch(action, at: point, geometry: frame.geometry, approvedVerdict: verdict)
+                }
+                let performed: Bool
+                if let taskArbiter {
+                    performed = try await taskArbiter.withInputLock(laneID: sessionID, operation: operation)
+                } else {
+                    performed = try await operation()
+                }
+                if performed {
+                    executed += 1
+                    onActionLog("Live act: \(action.toolName)")
+                }
+                try checkActive()
+                await auditLogger?.append(
+                    sessionID: sessionID, step: index + 1, action: action.toolName, risk: risk,
+                    verdict: performed ? "executed" : "skipped", durationMs: Int(start.elapsedMilliseconds)
+                )
+                try checkActive()
+                if case .hangup = action {
+                    await respond(call, ["ok": true, "executed": executed])
+                    if !Task.isCancelled { await stop() }
+                    return
+                }
+            } catch {
+                let cancelled = Task.isCancelled || isStopped || error is CancellationError
+                let blocked = (error as? BatchFailure)?.blocked == true
+                let message = cancelled ? "cancelled" : error.localizedDescription
+                let verdict = cancelled ? "cancelled" : (blocked ? "blocked" : "error")
+                await auditLogger?.append(
+                    sessionID: sessionID, step: index + 1, action: actionName, risk: risk,
+                    verdict: verdict, durationMs: Int(start.elapsedMilliseconds)
+                )
+                onActionLog("Live act: \(verdict)")
+                await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message])
+                return
+            }
+        }
+        if Task.isCancelled || isStopped {
+            await respond(call, ["ok": false, "executed": executed, "error": "cancelled"])
+        } else {
+            await respond(call, ["ok": true, "executed": executed])
+        }
+    }
+
+    private func dispatch(
+        _ action: DesktopAction, at point: CGPoint?, geometry: DisplayGeometry, approvedVerdict: SafetyVerdict
+    ) async throws -> Bool {
+        try checkActive()
+        // Focus may have changed again while awaiting confirmation or the input lock.
+        switch action {
+        case .typeText, .paste:
+            let current = SafetyGate.evaluate(
+                action: action, context: filteredSnapshot(geometry).windowContext,
+                interactionMode: config.interactionMode, reviewMode: config.reviewMode
+            )
+            guard current == .allow || current == approvedVerdict else {
+                throw BatchFailure(message: "Text input focus changed before dispatch", blocked: true)
+            }
+        default: break
+        }
+
+        switch action {
+        case let .click(_, button, clicks):
+            guard let point else { return false }
+            try await inputDriver.click(at: point, button: button, clicks: clicks)
+        case .doubleClick:
+            guard let point else { return false }
+            try await inputDriver.click(at: point, button: .left, clicks: 2)
+        case .rightClick:
+            guard let point else { return false }
+            try await inputDriver.click(at: point, button: .right, clicks: 1)
+        case .move:
+            guard let point else { return false }
+            try await inputDriver.move(to: point)
+        case let .scroll(_, dx, dy):
+            try await inputDriver.scroll(at: point, deltaX: dx, deltaY: dy)
+        case let .typeText(text, submit):
+            try await inputDriver.typeText(text, submit: submit)
+        case let .hotkey(keys):
+            try await inputDriver.hotkey(keys)
+        case let .openApp(name):
+            try await inputDriver.openApp(name)
+        case let .openURL(url):
+            try await inputDriver.openURL(url)
+        case let .spotlight(query):
+            try await inputDriver.spotlight(query)
+        case let .paste(text):
+            try await inputDriver.pasteText(text)
+        case .releaseAll:
+            await inputDriver.releaseAllHeld()
+        case .hangup:
+            onHangup?()
+        case let .glideScroll(direction, speed):
+            guard let onGlideScroll else { return false }
+            // Match AppController's scroll magnitude in points per tick.
+            let magnitude: Double = switch speed {
+            case "fast": 160
+            case "medium": 85
+            case "slow": 40
+            default: 0
+            }
+            onGlideScroll(direction, magnitude)
+        case .openNotificationCenter:
+            return AccessibilityInspector.openNotificationCenter()
+        case let .ink(command):
+            onInkCommand(command)
+        default:
+            return false
+        }
+        return true
     }
 
     private func resolveActionPoint(

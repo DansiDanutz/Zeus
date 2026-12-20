@@ -707,12 +707,23 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         throw InputExecutionError.appNotFound(name)
     }
 
-    public func openURL(_ urlString: String) async throws {
+    public static func validatedOpenURL(_ urlString: String) -> URL? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
+        guard let url = URL(string: trimmed) else { return nil }
+        if SafetyGate.isSafeSpotifyURI(trimmed) {
+            return url
+        }
+        guard let scheme = url.scheme?.lowercased(),
               (scheme == "https" || scheme == "http"),
               url.host != nil else {
+            return nil
+        }
+        return url
+    }
+
+    public func openURL(_ urlString: String) async throws {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = Self.validatedOpenURL(trimmed) else {
             throw InputExecutionError.eventCreationFailed("Unsupported or unsafe URL scheme: \(urlString)")
         }
         let opened = await MainActor.run { NSWorkspace.shared.open(url) }

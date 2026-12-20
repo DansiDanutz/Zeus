@@ -7,6 +7,12 @@ public struct ParakeetStatus: Sendable, Equatable {
     public let workerScriptPath: String?
     public let modelSnapshotPath: String?
 
+    public init(pythonPath: String?, workerScriptPath: String?, modelSnapshotPath: String?) {
+        self.pythonPath = pythonPath
+        self.workerScriptPath = workerScriptPath
+        self.modelSnapshotPath = modelSnapshotPath
+    }
+
     public var isInstalled: Bool {
         pythonPath != nil && workerScriptPath != nil && modelSnapshotPath != nil
     }
@@ -21,15 +27,44 @@ public actor ParakeetTranscriber {
 
     private static let modelDirName = "models--mlx-community--parakeet-tdt-0.6b-v2"
 
+    public static let defaultReadyWaitSeconds: Double = 2.5
+    public static let defaultRequestTimeoutSeconds: Double = 8.0
+    private static let defaultLaunchAttemptsLimit = 3
+    /// Consecutive hung requests tolerated before recovery launches stop (prevents an 8 s stall per utterance).
+    private static let maxRecoverableTimeouts = 1
+
+    private let statusProvider: @Sendable () -> ParakeetStatus
+    private let launchAttemptsLimit: Int
+    private let writeQueue = DispatchQueue(label: "zeus.parakeet.stdin-writer")
+
     private var process: Process?
     private var stdinHandle: FileHandle?
+    private var stdoutHandle: FileHandle?
     private var stdoutBuffer = Data()
     private var isReady = false
     private var nextID: UInt32 = 0
+    private var generation = 0
     private var pending: [UInt32: CheckedContinuation<String?, Never>] = [:]
+    private var pendingTimeouts: [UInt32: Task<Void, Never>] = [:]
+    private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var readyWaiterTimeouts: [UUID: Task<Void, Never>] = [:]
+    private var pendingGPUWake = false
     private var launchAttempts = 0
+    private var consecutiveTimeouts = 0
 
-    public init() {}
+    public init() {
+        self.statusProvider = { ParakeetTranscriber.inspectStatus() }
+        self.launchAttemptsLimit = Self.defaultLaunchAttemptsLimit
+    }
+
+    /// Injectable status/launcher for deterministic tests (mock worker, no MLX model needed).
+    init(statusProvider: @escaping @Sendable () -> ParakeetStatus, launchAttemptsLimit: Int = 3) {
+        self.statusProvider = statusProvider
+        self.launchAttemptsLimit = max(1, launchAttemptsLimit)
+    }
+
+    var isWorkerReady: Bool { isReady }
+    var hasWorkerProcess: Bool { process != nil }
 
     public static func inspectStatus(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -60,10 +95,15 @@ public actor ParakeetTranscriber {
         if let voiceHome, !voiceHome.isEmpty {
             workerCandidates.append("\(voiceHome)/zeus_parakeet_worker.py")
         }
-        workerCandidates.append(contentsOf: [
-            "\(home)/.local/share/zeus-voice/zeus_parakeet_worker.py",
-            "\(home)/Zeus/scripts/zeus_parakeet_worker.py",
-        ])
+        workerCandidates.append("\(home)/.local/share/zeus-voice/zeus_parakeet_worker.py")
+        #if DEBUG
+        // Development builds only: repo checkout `scripts/` relative to this source file.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        workerCandidates.append(repoRoot.appendingPathComponent("scripts/zeus_parakeet_worker.py").path)
+        #endif
         let worker = workerCandidates.first { fm.fileExists(atPath: $0) }
 
         var snapshotsDirs: [String] = []
@@ -125,38 +165,89 @@ public actor ParakeetTranscriber {
     }
 
     /// Feeds 1 second of silence to wake Apple Silicon GPU clocks while the user is still speaking.
+    /// If the worker is still loading, the wake frame is deferred until `{"ready": true}` arrives.
     public func prewakeGPU() {
         ensureLaunched()
-        guard isReady, let stdinHandle else { return }
-        nextID &+= 1
-        let frame = Self.packFrame(id: nextID, samples: [Float](repeating: 0, count: Int(Self.sampleRate)))
-        try? stdinHandle.write(contentsOf: frame)
+        guard process != nil else { return }
+        guard isReady else {
+            pendingGPUWake = true
+            return
+        }
+        sendWakeFrame()
     }
 
-    public func transcribe(audioFileURL: URL) async -> String? {
+    /// Spawns the worker (if needed) and waits for `{"ready": true}` within a bounded timeout.
+    public func warmUp(timeoutSeconds: Double = 15.0) async -> Bool {
         ensureLaunched()
-        guard isReady,
-              let samples = Self.loadMono16kFloat32(from: audioFileURL),
-              !samples.isEmpty else {
+        return await waitUntilReady(timeoutSeconds: timeoutSeconds)
+    }
+
+    /// Suspends until the worker reports ready (true) or exits / shuts down / times out (false).
+    public func waitUntilReady(timeoutSeconds: Double = 12.0) async -> Bool {
+        if isReady { return true }
+        guard process != nil else { return false }
+        let waiterID = UUID()
+        let timeout = max(0, timeoutSeconds)
+        return await withCheckedContinuation { continuation in
+            readyWaiters[waiterID] = continuation
+            readyWaiterTimeouts[waiterID] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard !Task.isCancelled else { return }
+                await self?.resolveReadyWaiter(waiterID, value: false)
+            }
+        }
+    }
+
+    public func transcribe(
+        audioFileURL: URL,
+        readyWaitSeconds: Double = ParakeetTranscriber.defaultReadyWaitSeconds,
+        requestTimeoutSeconds: Double = ParakeetTranscriber.defaultRequestTimeoutSeconds
+    ) async -> String? {
+        ensureLaunched()
+        guard process != nil else { return nil }
+        if !isReady {
+            guard await waitUntilReady(timeoutSeconds: readyWaitSeconds) else { return nil }
+        }
+        guard let samples = Self.loadMono16kFloat32(from: audioFileURL), !samples.isEmpty else {
             return nil
+        }
+        return await transcribe(
+            samples: samples,
+            readyWaitSeconds: readyWaitSeconds,
+            requestTimeoutSeconds: requestTimeoutSeconds
+        )
+    }
+
+    /// Sends 16 kHz mono Float32 samples to the warm worker; `nil` means the caller should fall back to Whisper.
+    func transcribe(
+        samples: [Float],
+        readyWaitSeconds: Double,
+        requestTimeoutSeconds: Double
+    ) async -> String? {
+        ensureLaunched()
+        guard process != nil, !samples.isEmpty else { return nil }
+        if !isReady {
+            guard await waitUntilReady(timeoutSeconds: readyWaitSeconds) else { return nil }
         }
         let maxCount = Int(Self.sampleRate * Self.maxSeconds)
         let clipped = samples.count > maxCount ? Array(samples.prefix(maxCount)) : samples
-        return await send(samples: clipped)
+        return await send(samples: clipped, timeoutSeconds: requestTimeoutSeconds)
     }
 
     public func shutdown() {
+        generation += 1
         let proc = process
         process = nil
+        stdoutHandle?.readabilityHandler = nil
+        stdoutHandle = nil
+        proc?.terminate()
         stdinHandle?.closeFile()
         stdinHandle = nil
         isReady = false
-        proc?.terminate()
-        let waiting = pending
-        pending.removeAll()
-        for (_, cont) in waiting {
-            cont.resume(returning: nil)
-        }
+        pendingGPUWake = false
+        stdoutBuffer.removeAll()
+        failAllPending()
+        resolveAllReadyWaiters(false)
     }
 
     public static func shutdownSync() {
@@ -167,14 +258,16 @@ public actor ParakeetTranscriber {
     }
 
     private func ensureLaunched() {
-        guard process == nil, launchAttempts < 3 else { return }
-        let status = Self.inspectStatus()
+        guard process == nil, launchAttempts < launchAttemptsLimit else { return }
+        let status = statusProvider()
         guard let python = status.pythonPath,
               let worker = status.workerScriptPath,
               let snapshot = status.modelSnapshotPath else {
             return
         }
         launchAttempts += 1
+        generation += 1
+        let launchGeneration = generation
         let proc = Process()
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
@@ -192,13 +285,16 @@ public actor ParakeetTranscriber {
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            }
             Task {
-                await self?.handleStdoutChunk(chunk)
+                await self?.handleStdoutChunk(chunk, generation: launchGeneration)
             }
         }
         proc.terminationHandler = { [weak self] _ in
             Task {
-                await self?.handleProcessExit()
+                await self?.handleProcessExit(generation: launchGeneration)
             }
         }
 
@@ -206,32 +302,94 @@ public actor ParakeetTranscriber {
             try proc.run()
             process = proc
             stdinHandle = stdinPipe.fileHandleForWriting
+            stdoutHandle = stdoutPipe.fileHandleForReading
         } catch {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             process = nil
             stdinHandle = nil
+            stdoutHandle = nil
         }
     }
 
-    private func send(samples: [Float]) async -> String? {
+    private func send(samples: [Float], timeoutSeconds: Double) async -> String? {
         guard let stdinHandle else { return nil }
         nextID &+= 1
         let reqID = nextID
         let frame = Self.packFrame(id: reqID, samples: samples)
+        let timeout = max(0, timeoutSeconds)
         return await withCheckedContinuation { continuation in
             pending[reqID] = continuation
+            pendingTimeouts[reqID] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard !Task.isCancelled else { return }
+                await self?.requestTimedOut(reqID)
+            }
+            writeFrame(frame, to: stdinHandle, failureRequestID: reqID)
+        }
+    }
+
+    /// Writes off-actor so a wedged worker with a full stdin pipe can never block the timeout path.
+    private func writeFrame(_ frame: Data, to handle: FileHandle, failureRequestID: UInt32?) {
+        writeQueue.async { [weak self] in
             do {
-                try stdinHandle.write(contentsOf: frame)
+                try handle.write(contentsOf: frame)
             } catch {
-                pending.removeValue(forKey: reqID)
-                continuation.resume(returning: nil)
+                guard let failureRequestID else { return }
+                Task { await self?.completePending(failureRequestID, text: nil) }
             }
         }
     }
 
-    private func handleStdoutChunk(_ chunk: Data) {
+    private func sendWakeFrame() {
+        guard let stdinHandle else { return }
+        nextID &+= 1
+        let frame = Self.packFrame(id: nextID, samples: [Float](repeating: 0, count: Int(Self.sampleRate)))
+        writeFrame(frame, to: stdinHandle, failureRequestID: nil)
+    }
+
+    /// Resumes a pending request exactly once (no-op when it was already completed).
+    private func completePending(_ id: UInt32, text: String?) {
+        pendingTimeouts.removeValue(forKey: id)?.cancel()
+        guard let continuation = pending.removeValue(forKey: id) else { return }
+        continuation.resume(returning: text)
+    }
+
+    private func failAllPending() {
+        for id in Array(pending.keys) {
+            completePending(id, text: nil)
+        }
+        for (_, task) in pendingTimeouts { task.cancel() }
+        pendingTimeouts.removeAll()
+    }
+
+    private func requestTimedOut(_ id: UInt32) {
+        guard pending[id] != nil else { return }
+        completePending(id, text: nil)
+        consecutiveTimeouts += 1
+        // Tear down the wedged worker; allow one recovery launch even if attempts were exhausted.
+        shutdown()
+        if consecutiveTimeouts <= Self.maxRecoverableTimeouts {
+            launchAttempts = min(launchAttempts, launchAttemptsLimit - 1)
+        } else {
+            launchAttempts = launchAttemptsLimit
+        }
+    }
+
+    private func resolveReadyWaiter(_ id: UUID, value: Bool) {
+        readyWaiterTimeouts.removeValue(forKey: id)?.cancel()
+        readyWaiters.removeValue(forKey: id)?.resume(returning: value)
+    }
+
+    private func resolveAllReadyWaiters(_ value: Bool) {
+        for id in Array(readyWaiters.keys) {
+            resolveReadyWaiter(id, value: value)
+        }
+    }
+
+    private func handleStdoutChunk(_ chunk: Data, generation chunkGeneration: Int) {
+        guard chunkGeneration == generation else { return }
         if chunk.isEmpty {
-            handleProcessExit()
+            handleProcessExit(generation: chunkGeneration)
             return
         }
         stdoutBuffer.append(chunk)
@@ -242,26 +400,34 @@ public actor ParakeetTranscriber {
             switch Self.parseResponseLine(line) {
             case .ready:
                 isReady = true
-            case let .result(id, text):
-                if let cont = pending.removeValue(forKey: id) {
-                    cont.resume(returning: text)
+                resolveAllReadyWaiters(true)
+                if pendingGPUWake {
+                    pendingGPUWake = false
+                    sendWakeFrame()
                 }
+            case let .result(id, text):
+                if pending[id] != nil {
+                    consecutiveTimeouts = 0
+                    launchAttempts = 0
+                }
+                completePending(id, text: text)
             case .ignored:
                 break
             }
         }
     }
 
-    private func handleProcessExit() {
+    private func handleProcessExit(generation exitGeneration: Int) {
+        guard exitGeneration == generation else { return }
         process = nil
         stdinHandle = nil
+        stdoutHandle?.readabilityHandler = nil
+        stdoutHandle = nil
         isReady = false
+        pendingGPUWake = false
         stdoutBuffer.removeAll()
-        let waiting = pending
-        pending.removeAll()
-        for (_, cont) in waiting {
-            cont.resume(returning: nil)
-        }
+        failAllPending()
+        resolveAllReadyWaiters(false)
     }
 
     private static func loadMono16kFloat32(from url: URL) -> [Float]? {

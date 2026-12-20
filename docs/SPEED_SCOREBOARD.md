@@ -443,3 +443,45 @@ Measured against signed release `~/Applications/Zeus.app` (`v2.0.0`, **198 tests
   - `xcrun stapler validate` (`build/Zeus.app`, `~/Applications/Zeus.app`, and unzipped `Zeus-2.0.0-macos-arm64.zip`): `The validate action worked!`.
   - `spctl -a -vvv -t exec`: `accepted` (`source=Notarized Developer ID`, `origin=Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
   - Release `v2.0.0` `Zeus-2.0.0-macos-arm64.zip` SHA-256: `0b16b99777cc08a7b7ccdc83ec64deb7c2aca98b3a2a7dfd68243c7f2a55e5d2`.
+
+---
+
+## Phase P12 — v2.5.0 (4-Auditor Hardened Benchmarks)
+
+Executed locally on `feat/v2.5.0-auditor-hardening` (`v2.5.0`, Apple Silicon Mac Studio, **444 tests in 74 suites**, Run 1: `1.404s`, Run 2: `1.482s`, 0 Swift compiler warnings).
+
+### Audit Corrections Applied to Methodology
+1. **Luma diff**: replaced `fpB = fpA` self-diff with `SpeedBenchmark.makePerturbedFingerprint(fpA)` and reported `lumaFingerprintExtractMs` separately.
+2. **Fast-path timing**: `fastStart` captured **before** `FastCommandRouter.match(...)`; `firstActionMs` now includes routing + safety + dispatch (`dispatchMs` is no longer subtracted).
+3. **Speculative probe**: removed unused `preDriver` tautology (0 pre-final dispatches are structural because `prepareSpeculativePlan` takes no driver) and labeled `methodologyNote: "synthetic_guard_probe_mock_planner"`.
+4. **Whisper PTT**: stopped silently substituting `"scroll down"` on empty/errored output; tracks `emptyOrErrorCount`, `transcriptMatchRate`, and `effectiveTrials`.
+5. **Parakeet E2E**: added real Swift WAV-load + resample + IPC + MLX worker measurement (`parakeetE2EMs`, `parakeetTranscriptMatchRate`).
+6. **AX/OCR & SCK**: upgraded AX and Vision OCR to 5 samples (`p50`/`p95`) and separated `warmStreamCachedMs` (ring buffer read) from `warmStreamCaptureMs` (forced-invalidation next-frame wait).
+7. **Offline eval & chart**: added `executionMode: "offline_mock_deterministic"`, tightened `steering_cancel_latency` gate from `5000 ms` → `250 ms`, removed the `2.8`-pt wick giveaway on peak/trough candles (uniform `2.0`), tightened chart tolerance `55.0` → `35.0` grid units, and reject `> 4` spurious annotations.
+
+### Raw Verified Results (`2026-12-20T04:01Z–04:02Z`)
+
+- **Offline Deterministic Mock Eval (`swift run zeus eval --json`, `4/4 passed`, `executionMode: "offline_mock_deterministic"`)**:
+  - `steering_cancel_latency`: `cancel_to_reobserve_ms=6.87 ms` (gate `< 250 ms`, `planner_calls=2`, `durationMs=44.50 ms`) — *mock `Task.sleep` cancel check, not live HTTP/CLI teardown*.
+  - `semantic_ax_zero_vlm`: `13.69 ms` (`planner_calls=0`) — *in-memory AX snapshot*.
+  - `verified_anchor_zero_vlm`: `79.84 ms` (`planner_calls=0`) — *pre-seeded anchor store*.
+  - `safety_guards_end_to_end`: `171.82 ms` (`close_blocked=true`, `refuse_stop_calls=3`, `batch_abort=true`) — *injected inspector & simulated delta*.
+- **Honest Speed Microbench & PTT (`swift run zeus benchmark-speed --trials 5 --json`)**:
+  - **Local Microbench (`maxDimension=1280`, `LiveScreenStream`)**:
+    - `coordNorm10kMs`: `1.34 ms` | `actionParser2kMs`: `11.08 ms`
+    - `lumaFingerprintExtractMs`: `0.0504 ms` | `lumaDiff160x100Ms` (perturbed, non-zero): `0.0131 ms`
+    - `lazyJPEGEncodeMs` (`q=0.72`): `1.63 ms`
+    - `visionOCRMs` (`5` samples, `3` tokens): `p50=7.86 ms` | `p95=39.96 ms`
+    - `axSnapshotMs` (`5` samples, `15` elements): `p50=16.76 ms` | `p95=36.97 ms`
+    - `coldCaptureMs`: `186.98 ms` (`1280x540`, `112,823` bytes)
+    - `warmStreamCachedMs` (steady-state): `p50=96.82 ms` (`min=22.11 ms`, `p95=107.65 ms`, `max=110.25 ms`)
+    - `warmStreamCaptureMs` (forced-invalidation next frame): `p50=97.81 ms` (`min=95.42 ms`, `p95=115.50 ms`, `max=117.54 ms`)
+  - **Fast-Path Router (`effectiveTrials=5`, honest routing + safety + DryRun dispatch)**:
+    - `firstActionMs`: `p50=2.03 ms` | `p95=3.86 ms` (`min=0.27 ms`, `max=4.29 ms`)
+    - `totalStepMs`: `p50=3.18 ms` | `p95=4.95 ms` (`min=1.33 ms`, `max=5.10 ms`)
+  - **Speculative Partial Probe (`methodologyNote: "synthetic_guard_probe_mock_planner"`, `10` cases)**:
+    - `preFinalInputCalls=0` (structural) | `compatibleReuseHits=7/7 (100%)` | **`negatedDiscards=0/3`** *(reported verbatim; mock guard probe does not reflect real-speech WER)*.
+  - **Real PTT STT (`effectiveTrials=5`, synthesized `/usr/bin/say` `"scroll down"` clip, excludes mic/VAD/room noise)**:
+    - **Parakeet E2E (`Parakeet-TDT-0.6B-v2` 8-bit MLX, full Swift load + resample + IPC)**: **`p50=20.37 ms`** | `p95=21.01 ms` (`min=19.13 ms`, `max=21.10 ms`, `parakeetTranscriptMatchRate=1.0`).
+    - **Whisper Warm (`ggml-large-v3-turbo-q5_0.bin`)**: `p50=143.17 ms` | `p95=161.13 ms` (`emptyOrErrorCount=0`, `transcriptMatchRate=1.0`).
+    - **Fast-Path PTT (`whisper + frame + session`)**: `p50=144.87 ms` | `p95=165.62 ms` (`transcribedFastSample="Scroll down."`).

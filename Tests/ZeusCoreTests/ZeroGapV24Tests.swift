@@ -325,7 +325,7 @@ struct ZeroGapV24Tests {
 
         let smoke = controller.smokeSummarySnapshot()
         #expect(smoke["activeLaneCount"] as? Int == 0)
-        #expect(smoke["version"] as? String == "2.4.0")
+        #expect(smoke["version"] as? String == zeusVersion)
     }
 
     // MARK: - 6. GazeTracker reset/summary & GazeCalibrationModel 9-dot state machine
