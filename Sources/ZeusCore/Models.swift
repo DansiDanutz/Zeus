@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.1.1"
+public let zeusVersion = "2.1.2"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -1516,7 +1516,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .kokoroLocal: "Kokoro 82M Instant (Local MLX · 100ms)"
         case .chatterboxLocal: "Chatterbox Expressive (Local MLX)"
         case .fishRealtimeCloud: "Fish Audio Realtime1-Mini (Cloud WebSocket)"
-        case .fishLive3Agent: "Fish Audio Live 3 Agent (Full-Duplex)"
+        case .fishLive3Agent: "Fish Audio Private Agent (Verified + Realtime WS)"
         case .fishStudioCloud: "Fish Studio Cloud TTS (S2 / S3 Pro)"
         case .systemApple: "Kokoro Neural Fallback (Local)"
         }
@@ -1528,7 +1528,7 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .kokoroLocal: "Kokoro"
         case .chatterboxLocal: "Chatterbox"
         case .fishRealtimeCloud: "Realtime1"
-        case .fishLive3Agent: "Fish Live 3"
+        case .fishLive3Agent: "Fish Agent"
         case .fishStudioCloud: "Fish Cloud"
         case .systemApple: "Kokoro Fallback"
         }

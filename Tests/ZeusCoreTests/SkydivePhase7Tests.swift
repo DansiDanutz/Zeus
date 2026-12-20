@@ -217,14 +217,17 @@ struct SkydivePhase7Tests {
         cfg.fastCommandRoutingEnabled = false
         cfg.selfLearningEnabled = false
 
+        let closeTemp = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-close-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: closeTemp) }
         let session = AgentSession(
             goal: "Click red button",
             config: cfg,
             planner: planner,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driver, delta: 0, tileFraction: 0),
             inputDriver: driver,
+            auditLogger: AuditLogger(logURL: closeTemp.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-close-\(UUID().uuidString)"),
+            sessionsDirectory: closeTemp,
             closeButtonInspector: { _ in "AXCloseButton" },
             screenLockChecker: { false }
         )
@@ -297,14 +300,17 @@ struct SkydivePhase7Tests {
              .typeText(text: "should-abort", submit: false)],
             [.done(summary: "Re-observed cleanly")],
         ])
+        let batch1Temp = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch1-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: batch1Temp) }
         let sessionMutated = AgentSession(
             goal: "Batch click then type",
             config: cfg,
             planner: plannerMutated,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driverMutated, delta: 0.25, tileFraction: 0.50),
             inputDriver: driverMutated,
+            auditLogger: AuditLogger(logURL: batch1Temp.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch1-\(UUID().uuidString)"),
+            sessionsDirectory: batch1Temp,
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
@@ -322,14 +328,17 @@ struct SkydivePhase7Tests {
             .typeText(text: "allowed", submit: false),
             .done(summary: "Batched"),
         ]])
+        let batch2Temp = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch2-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: batch2Temp) }
         let sessionMinor = AgentSession(
             goal: "Batch click then type",
             config: cfg,
             planner: plannerMinor,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driverMinor, delta: 0.02, tileFraction: 0.125),
             inputDriver: driverMinor,
+            auditLogger: AuditLogger(logURL: batch2Temp.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch2-\(UUID().uuidString)"),
+            sessionsDirectory: batch2Temp,
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
@@ -364,14 +373,17 @@ struct SkydivePhase7Tests {
         cfg.fastCommandRoutingEnabled = false
         cfg.selfLearningEnabled = false
 
+        let refuseTemp = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-refuse-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: refuseTemp) }
         let session = AgentSession(
             goal: "Stuck mutating loop in guide mode",
             config: cfg,
             planner: planner,
             capturer: MutationAwareCapturerP7(frame: frame, driver: driver, delta: 0, tileFraction: 0),
             inputDriver: driver,
+            auditLogger: AuditLogger(logURL: refuseTemp.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
-            sessionsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-refuse-\(UUID().uuidString)"),
+            sessionsDirectory: refuseTemp,
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )

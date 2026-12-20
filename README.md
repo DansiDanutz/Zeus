@@ -14,7 +14,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.1.1** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.1.2** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -26,7 +26,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 | **Voice Input + Silent-Act + Optional Neural TTS** | Live Audio | Local Whisper | Bilingual ASR | Whisper + TTS | Voice Option | **Live On-Device Speech + `whisper-cli` + Native Cues (Optional Kokoro / Fish S2 Pro)** |
 | **Self-Learning Playbooks & UI Anchors** | No | No | No | No | No | **Yes (`SelfLearningStore` + `zeus_memory`)** |
 | **App-Level Privacy Blackout Shield** | **No** | No | No | No | No | **Yes (`SCContentFilter` + Live Incognito Shield + AX Redaction)** |
-| **Fish Audio Live 3 Private Agent & Voice Catalog** | No | No | No | No | No | **Yes (`public_enabled: false`, `record_audio: false`, client-tools only)** |
+| **Fish Audio Private Agent & Voice Catalog** | No | No | No | No | No | **Yes (`public_enabled: false`, `record_audio: false`, client-tools only; live audio over Fish Realtime WS)** |
 | **Gemini Decision 2 Fast Judge & Daily Budget** | No | No | No | No | No | **Yes (`/v1beta/decisions`, fail-closed safety, persistent UTC cap)** |
 | **Prompt-Injection Guard & 2× Workflow Distillation** | No | No | No | No | No | **Yes (`SafetyGate.detectPromptInjection` + `WorkflowSuggestion`)** |
 | **Fail-Closed DeepSeek Finish / Refusal Handling** | N/A | Yes | Partial | Yes | Yes | **Yes (`finish_reason`, refusal, no prose→done)** |

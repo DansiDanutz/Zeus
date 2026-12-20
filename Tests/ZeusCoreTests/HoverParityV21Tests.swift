@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import Testing
 import ZeusBrain
@@ -839,6 +840,153 @@ struct HoverParityV21Tests {
         #expect(obj["fishAgentConfigured"] as? Bool == true)
         #expect(obj["pendingWorkflowSuggestionCount"] as? Int == 0)
         #expect(obj["helperVersion"] is String)
+    }
+
+    @Test("Mixed capture filter tracks blackout-app windows alongside incognito windows and changes to blackoutBundleIDs")
+    func blackoutWindowExclusionAndRefresh() async throws {
+        let ownPID: pid_t = 4242
+        // Own PID always excluded
+        #expect(ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: ownPID, ownPID: ownPID, windowTitle: "HUD", appName: "Zeus",
+            bundleID: "dev.danslab.zeus", blackoutBundleIDs: [], incognitoShieldEnabled: false
+        ))
+        // Blackout app excluded even when incognitoShieldEnabled is false
+        #expect(ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: 5555, ownPID: ownPID, windowTitle: "New Window", appName: "Bitwarden",
+            bundleID: "com.bitwarden.desktop", blackoutBundleIDs: ["com.bitwarden.desktop"], incognitoShieldEnabled: false
+        ))
+        // Vault window always excluded
+        #expect(ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: 6666, ownPID: ownPID, windowTitle: "Personal Vault", appName: "1Password",
+            bundleID: "com.1password.1password", blackoutBundleIDs: [], incognitoShieldEnabled: false
+        ))
+        // Incognito window excluded only when incognitoShieldEnabled == true
+        #expect(ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: 7777, ownPID: ownPID, windowTitle: "New Tab — Incognito", appName: "Google Chrome",
+            bundleID: "com.google.Chrome", blackoutBundleIDs: [], incognitoShieldEnabled: true
+        ))
+        #expect(!ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: 7777, ownPID: ownPID, windowTitle: "New Tab — Incognito", appName: "Google Chrome",
+            bundleID: "com.google.Chrome", blackoutBundleIDs: [], incognitoShieldEnabled: false
+        ))
+        // Regular non-blackout window allowed
+        #expect(!ScreenCaptureUtilities.shouldExcludeWindow(
+            ownerPID: 8888, ownPID: ownPID, windowTitle: "Notes", appName: "TextEdit",
+            bundleID: "com.apple.TextEdit", blackoutBundleIDs: ["com.bitwarden.desktop"], incognitoShieldEnabled: true
+        ))
+
+        final class WindowScanBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ids: Set<CGWindowID> = [9001] // incognito window already open
+            private var scans: [([String], Bool)] = []
+            func setIDs(_ newIDs: Set<CGWindowID>) { lock.withLock { ids = newIDs } }
+            func recordScan(blackout: [String], shield: Bool) -> Set<CGWindowID> {
+                lock.withLock {
+                    scans.append((blackout, shield))
+                    return ids
+                }
+            }
+            func allScans() -> [([String], Bool)] { lock.withLock { scans } }
+        }
+        let scanBox = WindowScanBox()
+        let stream = LiveScreenStream(
+            ringCapacity: 4,
+            excludedWindowIDsProvider: { blackout, shield in
+                scanBox.recordScan(blackout: blackout, shield: shield)
+            },
+            fallbackCapture: { maxDim, blackout, _, _ in
+                try await SyntheticScreenCapture().capture(maxDimension: maxDim, blackoutBundleIDs: blackout)
+            }
+        )
+
+        // Initial capture sees incognito window 9001
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: ["com.bitwarden.desktop"], incognitoShieldEnabled: true)
+        // New blackout-app window 7777 opens while incognito window 9001 remains open
+        scanBox.setIDs([9001, 7777])
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: ["com.bitwarden.desktop"], incognitoShieldEnabled: true)
+        // blackoutBundleIDs changes even without window list change
+        _ = try await stream.capture(maxDimension: 640, blackoutBundleIDs: ["com.bitwarden.desktop", "com.apple.Notes"], incognitoShieldEnabled: true)
+
+        let scans = scanBox.allScans()
+        #expect(scans.count >= 3)
+        #expect(scans[0].0 == ["com.bitwarden.desktop"] && scans[0].1 == true)
+        #expect(scans[1].0 == ["com.bitwarden.desktop"] && scans[1].1 == true)
+        #expect(scans.contains { $0.0 == ["com.bitwarden.desktop", "com.apple.Notes"] && $0.1 == true })
+
+        // Verify filter-refresh suspension and host-clock PTS cutoff barrier
+        let cutoff = CMTime(seconds: 10.0, preferredTimescale: 600)
+        let beforeCutoff = CMTime(seconds: 9.9, preferredTimescale: 600)
+        let atCutoff = CMTime(seconds: 10.0, preferredTimescale: 600)
+        let afterCutoff = CMTime(seconds: 10.2, preferredTimescale: 600)
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: true, samplePTS: afterCutoff, minAcceptedPTS: .invalid))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: true, samplePTS: afterCutoff, minAcceptedPTS: cutoff))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: beforeCutoff, minAcceptedPTS: cutoff))
+        #expect(!ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: .invalid, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: atCutoff, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: afterCutoff, minAcceptedPTS: cutoff))
+        #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: .invalid, minAcceptedPTS: .invalid))
+    }
+
+    @Test("Fish Private Agent label accurately reflects Realtime WS transport without Full-Duplex claim")
+    func fishAgentLabelAccuracy() {
+        #expect(VoiceEngineKind.fishLive3Agent.rawValue == "fish_live3_agent")
+        #expect(!VoiceEngineKind.fishLive3Agent.displayName.contains("Full-Duplex"))
+        #expect(VoiceEngineKind.fishLive3Agent.displayName.contains("Realtime WS"))
+        #expect(VoiceEngineKind.fishLive3Agent.shortBadgeName == "Fish Agent")
+    }
+
+    @MainActor
+    @Test("AppController routes ambiguous live-voice utterances through Decision 2 when decision2ForVoiceIntent is enabled")
+    func liveVoiceRoutesAmbiguousThroughDecision2() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v212-d2voice-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let utterance = "open the notes app"
+        let rules = SpeechDecisionModel.evaluate(utterance, isRunning: false, hasPendingConfirmation: false)
+        #expect(rules.addressedConfidence > 0.25 && rules.addressedConfidence < 0.80)
+
+        let cfgStore = ConfigStore(configURL: tempDir.appendingPathComponent("config.json"))
+        let learnStore = SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        let controller = AppController(configStore: cfgStore, learningStore: learnStore)
+        controller.config.decisionModelEnabled = true
+        controller.config.decisionModelUseOllama = false
+        controller.config.decision2Enabled = true
+        controller.config.decision2ForVoiceIntent = true
+        controller.isLiveVoiceMode = true
+        controller.isRunning = false
+        controller.isPaused = false
+        controller.statusLabel = "Live Voice…"
+
+        final class CallBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var transcripts: [String] = []
+            func append(_ t: String) { lock.withLock { transcripts.append(t) } }
+            func all() -> [String] { lock.withLock { transcripts } }
+        }
+        let calls = CallBox()
+        controller.decision2SpeechClassifier = { transcript, _, _, _ in
+            calls.append(transcript)
+            return SpeechDecision(
+                kind: .background,
+                addressedConfidence: 0.12,
+                isAddressedToMe: false,
+                isDone: false,
+                isRisky: false,
+                reasons: ["decision2:background_chatter"],
+                source: "decision2"
+            )
+        }
+
+        controller.processVoiceTranscriptForTesting(utterance)
+        for _ in 0..<40 {
+            if !calls.all().isEmpty && controller.statusLabel == "Listening…" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(calls.all() == [utterance])
+        #expect(controller.statusLabel == "Listening…")
+        #expect(!controller.isRunning)
     }
 
     private static func readBody(from request: URLRequest) -> Data {

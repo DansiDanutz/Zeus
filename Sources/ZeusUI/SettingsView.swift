@@ -845,7 +845,7 @@ public struct SettingsView: View {
                     .onChange(of: controller.config.voiceCustomReferenceText) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Fish Audio Live 3 Private Agent & Cloud", subtitle: "Stored securely in macOS Keychain under account `fish_audio`.") {
+            settingsCard(title: "Fish Audio Live 3 Private Agent & Cloud", subtitle: "Private Live 3 agent setup & verification (zero-recording, client-tools only) with live audio over Fish Realtime WebSocket. Key stored in Keychain under `fish_audio`.") {
                 HStack(spacing: 8) {
                     SecureField("Fish Audio API Key (Keychain)", text: $uiState.fishAPIKeyField)
                         .textFieldStyle(.roundedBorder)
@@ -951,7 +951,7 @@ public struct SettingsView: View {
                     statusPill(label: "Kokoro 82M", ok: status.kokoroCached)
                     statusPill(label: "Chatterbox 8-bit", ok: status.chatterboxCached)
                     statusPill(label: "Fish Cloud Key", ok: status.fishCloudKeyPresent)
-                    statusPill(label: "Fish Live 3 Agent", ok: !controller.config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    statusPill(label: "Fish Private Agent", ok: !controller.config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     statusPill(label: "Whisper CLI", ok: controller.whisperStatus.cliPath != nil)
                     statusPill(label: "Whisper Models (\(controller.whisperStatus.modelPaths.count))", ok: !controller.whisperStatus.modelPaths.isEmpty)
                     statusPill(label: "Apple Speech", ok: controller.whisperStatus.appleSpeechAvailable)

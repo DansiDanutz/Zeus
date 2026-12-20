@@ -134,6 +134,7 @@ public final class AppController: ObservableObject {
     public var startExternalLiveSpeechHandler: (() async throws -> Void)?
     public var stopExternalLiveSpeechHandler: (() -> Void)?
     public var playCueHandler: ((String) -> Void)?
+    public var decision2SpeechClassifier: (@Sendable (_ transcript: String, _ isRunning: Bool, _ hasPendingConfirmation: Bool, _ threshold: Double) async -> SpeechDecision?)?
     public var frontmostAppPIDProvider: () -> pid_t? = {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
@@ -1539,7 +1540,7 @@ public final class AppController: ObservableObject {
                 let host = URL(string: session.livekitURL)?.host ?? "pinned-host"
                 await MainActor.run {
                     guard self.isLiveVoiceMode else { return }
-                    self.appendLog("Fish Live 3 agent session ready (\(resolvedAgentID) · \(host)).")
+                    self.appendLog("Fish Private Agent verified (\(resolvedAgentID) · pinned \(host)) — streaming via Fish Realtime WebSocket.")
                     self.startFishRealtimeVoice(
                         apiKey: apiKey,
                         createResponse: speakBack,
@@ -1774,6 +1775,10 @@ public final class AppController: ObservableObject {
         micLevelSamples = Array(repeating: 0.0, count: 28)
     }
 
+    public func processVoiceTranscriptForTesting(_ rawText: String) {
+        processVoiceTranscript(rawText)
+    }
+
     private func processVoiceTranscript(_ rawText: String) {
         decisionUtteranceEpoch &+= 1
         let utteranceEpoch = decisionUtteranceEpoch
@@ -1794,22 +1799,57 @@ public final class AppController: ObservableObject {
             let isAmbiguous = !rules.isDone
                 && rules.addressedConfidence > 0.25
                 && rules.addressedConfidence < 0.80
-            if config.decisionModelUseOllama && isAmbiguous {
-                let classifier = OllamaLogprobClassifier(
-                    model: config.decisionModelOllamaModel,
-                    session: decisionClassifierSession
-                )
+            let googleKey = keychainStore.resolveCredential(for: .gemini).apiKey
+            let injectedDecision2 = decision2SpeechClassifier
+            let canUseDecision2 = config.decision2Enabled
+                && config.decision2ForVoiceIntent
+                && (injectedDecision2 != nil || (googleKey?.isEmpty == false))
+            if isAmbiguous && (canUseDecision2 || config.decisionModelUseOllama) {
                 let threshold = config.decisionModelThreshold
                 let running = isRunning
+                let dailyBudgetUSD = config.decision2DailyBudgetUSD
+                let useOllama = config.decisionModelUseOllama
+                let ollamaModel = config.decisionModelOllamaModel
+                let classifierSession = decisionClassifierSession
                 Task { [weak self] in
-                    let decision = await classifier.classify(
-                        text,
-                        isRunning: running,
-                        hasPendingConfirmation: hasPending,
-                        threshold: threshold
-                    )
+                    var resolved: SpeechDecision?
+                    if canUseDecision2 {
+                        if let injectedDecision2 {
+                            resolved = await injectedDecision2(text, running, hasPending, threshold)
+                        } else if let googleKey, !googleKey.isEmpty {
+                            let judge = GeminiDecision2Client(apiKey: googleKey, dailyBudgetUSD: dailyBudgetUSD)
+                            if let verdict = try? await judge.classifySpeech(
+                                transcript: text,
+                                isRunning: running,
+                                hasPendingConfirmation: hasPending
+                            ) {
+                                resolved = verdict.toSpeechDecision(
+                                    transcript: text,
+                                    isRunning: running,
+                                    threshold: threshold
+                                )
+                            }
+                            let spent = await Decision2DailyBudget.shared.currentSpentUSD()
+                            await MainActor.run { [weak self] in
+                                self?.decision2SpentTodayUSD = spent
+                            }
+                        }
+                    }
+                    if resolved == nil && useOllama {
+                        let classifier = OllamaLogprobClassifier(
+                            model: ollamaModel,
+                            session: classifierSession
+                        )
+                        resolved = await classifier.classify(
+                            text,
+                            isRunning: running,
+                            hasPendingConfirmation: hasPending,
+                            threshold: threshold
+                        )
+                    }
+                    let finalDecision = resolved ?? rules
                     guard let self, self.decisionUtteranceEpoch == utteranceEpoch else { return }
-                    if !self.handleDecisionModel(decision) {
+                    if !self.handleDecisionModel(finalDecision) {
                         self.handleVoiceIntent(intent)
                     }
                 }

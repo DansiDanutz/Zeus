@@ -306,7 +306,7 @@ public final class MCPServer: @unchecked Sendable {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "action": ["type": "string", "enum": ["stats", "query", "teach", "reset"]],
+                        "action": ["type": "string", "enum": ["stats", "query", "teach", "suggestions", "reset"]],
                         "goal": ["type": "string"],
                         "app_bundle_id": ["type": "string"],
                         "rule": ["type": "string"],
@@ -398,6 +398,7 @@ public final class MCPServer: @unchecked Sendable {
                         "pending_confirmation": ["type": "boolean"],
                         "threshold": ["type": "number"],
                         "use_ollama": ["type": "boolean"],
+                        "use_decision2": ["type": "boolean"],
                         "model": ["type": "string"],
                     ],
                     "required": ["transcript"],
@@ -1258,8 +1259,28 @@ public final class MCPServer: @unchecked Sendable {
         let pending = args["pending_confirmation"] as? Bool ?? false
         let threshold = (args["threshold"] as? NSNumber)?.doubleValue ?? config.decisionModelThreshold
         let useOllama = args["use_ollama"] as? Bool ?? config.decisionModelUseOllama
+        let useDecision2 = args["use_decision2"] as? Bool ?? (config.decision2Enabled && config.decision2ForVoiceIntent)
+        var resolvedDecision: SpeechDecision?
+        if useDecision2,
+           let googleKey = KeychainStore().resolveCredential(for: .gemini, allowKeychain: false).apiKey,
+           !googleKey.isEmpty {
+            let judge = GeminiDecision2Client(apiKey: googleKey, dailyBudgetUSD: config.decision2DailyBudgetUSD)
+            if let verdict = try? await judge.classifySpeech(
+                transcript: transcript,
+                isRunning: isRunning,
+                hasPendingConfirmation: pending
+            ) {
+                resolvedDecision = verdict.toSpeechDecision(
+                    transcript: transcript,
+                    isRunning: isRunning,
+                    threshold: threshold
+                )
+            }
+        }
         let decision: SpeechDecision
-        if useOllama {
+        if let resolvedDecision {
+            decision = resolvedDecision
+        } else if useOllama {
             let model = (args["model"] as? String) ?? config.decisionModelOllamaModel
             decision = await OllamaLogprobClassifier(model: model).classify(
                 transcript,
@@ -1498,6 +1519,25 @@ public final class MCPServer: @unchecked Sendable {
             } catch {
                 return errorResult(error.localizedDescription)
             }
+        case "suggestions":
+            let existing = configStore.load().workflows
+            let suggestions = learningStore.pendingWorkflowSuggestions(existingWorkflows: existing)
+            let rows: [[String: Any]] = suggestions.map { s in
+                [
+                    "id": s.id,
+                    "name": s.name,
+                    "goalPattern": s.goalPattern,
+                    "appName": s.appName,
+                    "steps": s.steps,
+                    "successCount": s.successCount,
+                    "successRate": s.successRate,
+                ]
+            }
+            return textResult(encodePrettyJSON([
+                "ok": true,
+                "count": rows.count,
+                "suggestions": rows,
+            ]))
         case "query":
             let goal = (args["goal"] as? String) ?? ""
             let appID = (args["app_bundle_id"] as? String) ?? ""
