@@ -744,6 +744,7 @@ public enum SpeedBenchmark {
         fastConfig.reviewMode = .safe
         fastConfig.fastCommandRoutingEnabled = true
         fastConfig.selfLearningEnabled = false
+        fastConfig.decision2Enabled = false // Synthetic probes should never request provider credentials.
         fastConfig.maxSteps = 1
 
         var firstActionSamples: [Double] = []
@@ -1139,6 +1140,7 @@ public enum SpeedBenchmark {
         specCfg.interactionMode = .act
         specCfg.reviewMode = .safe
         specCfg.selfLearningEnabled = false
+        specCfg.decision2Enabled = false
         specCfg.maxSteps = 1
 
         let planner = CountingMockPlanner()

@@ -4,24 +4,26 @@ import os
 @testable import ZeusBrain
 
 struct LaneRegressionTests {
+    // Match the existing arbiter tests' allowance for a loaded CI runner.
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !(await condition()) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @Test func switchingAppsDoesNotCreateACycle() async throws {
         let arbiter = ConcurrentTaskArbiter()
         for (lane, app) in [("A", "Safari"), ("B", "Notes")] {
             #expect(await arbiter.tryAcquireLane(id: lane, targetApp: app))
         }
         let first = Task { try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes") }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while await arbiter.waiterCountForTesting(targetApp: "Notes") == 0, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
         defer { first.cancel() }
-        try #require(await arbiter.waiterCountForTesting(targetApp: "Notes") == 1)
+        try await waitUntil { await arbiter.waiterCountForTesting(targetApp: "Notes") == 1 }
         let second = Task { try await arbiter.waitForAppAvailability(laneID: "B", targetApp: "Safari") }
         defer { second.cancel() }
-        while await arbiter.waiterCountForTesting(targetApp: "Notes") != 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(await arbiter.waiterCountForTesting(targetApp: "Notes") == 0)
+        try await waitUntil { await arbiter.waiterCountForTesting(targetApp: "Notes") == 0 }
         try await first.value
         try await second.value
     }
@@ -44,16 +46,9 @@ struct LaneRegressionTests {
             }
         }
         defer { release.finish(); queued.cancel() }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while await arbiter.inputWaiterCountForTesting == 0, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        try #require(await arbiter.inputWaiterCountForTesting == 1)
+        try await waitUntil { await arbiter.inputWaiterCountForTesting == 1 }
         queued.cancel()
-        while await arbiter.inputWaiterCountForTesting != 0, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        #expect(await arbiter.inputWaiterCountForTesting == 0)
+        try await waitUntil { await arbiter.inputWaiterCountForTesting == 0 }
         release.finish()
         try await owner.value
         let result = await queued.result
