@@ -169,6 +169,55 @@ struct LiveHardeningV25Tests {
         #expect(reply["executed"] as? Int == 2)
         #expect(await live.driver.clicks == 0)
     }
+
+    @Test func sayAndClearSkipCaptureAndAX() async throws {
+        struct ThrowingCapture: ScreenCapturing {
+            func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+                throw URLError(.cannotLoadFromNetwork)
+            }
+        }
+        let snapshotCalls = OSAllocatedUnfairLock(initialState: 0)
+        let captions = OSAllocatedUnfairLock(initialState: [String]())
+        let clears = OSAllocatedUnfairLock(initialState: 0)
+        let live = Fixture()
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        let coordinator = LiveMultimodalCoordinator(
+            backend: live,
+            capturer: ThrowingCapture(),
+            inputDriver: live.driver,
+            config: config,
+            onCaption: { txt in captions.withLock { $0.append(txt) } },
+            onClearAnnotations: { clears.withLock { $0 += 1 } },
+            snapshotProvider: { _ in
+                snapshotCalls.withLock { $0 += 1 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+            },
+            closeButtonInspector: { _ in nil }
+        )
+        try await coordinator.start()
+
+        live.reply.withLock { $0 = nil }
+        live.stream.continuation.yield(.toolCall(.init(id: "s1", name: "say", text: "Hello live")))
+        let sayReply = try await live.response()
+        #expect(sayReply["ok"] as? Bool == true)
+
+        live.reply.withLock { $0 = nil }
+        live.stream.continuation.yield(.toolCall(.init(id: "c1", name: "clear")))
+        let clearReply = try await live.response()
+        #expect(clearReply["ok"] as? Bool == true)
+
+        live.reply.withLock { $0 = nil }
+        live.stream.continuation.yield(.toolCall(.init(id: "u1", name: "nonexistent")))
+        let unknownReply = try await live.response()
+        #expect(unknownReply["ok"] as? Bool == false)
+        #expect(unknownReply["error"] as? String == "unknown_tool")
+
+        await coordinator.stop()
+        #expect(snapshotCalls.withLock { $0 } == 0)
+        #expect(captions.withLock { $0 } == ["Hello live"])
+        #expect(clears.withLock { $0 } == 1)
+    }
 }
 
 private func waitUntil(_ predicate: () async -> Bool) async throws {

@@ -1061,12 +1061,36 @@ public actor LiveMultimodalCoordinator {
     }
 
     private func executeLiveToolCall(_ call: LiveToolCallPayload) async {
+        guard !Task.isCancelled, !isStopped else {
+            await respond(call, ["ok": false, "executed": 0, "error": "cancelled"])
+            return
+        }
+
+        let toolName = call.name.lowercased()
+        switch toolName {
+        case "say":
+            if let txt = call.text, !txt.isEmpty {
+                onCaption(txt)
+            }
+            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
+            return
+        case "clear":
+            onClearAnnotations()
+            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
+            return
+        case "find", "check", "draw", "act":
+            break
+        default:
+            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":false,"error":"unknown_tool"}"#)
+            return
+        }
+
         let frame: CapturedFrame?
         do {
             try Task.checkCancellation()
             frame = try await captureFrame()
         } catch {
-            if call.name.lowercased() == "act" || Task.isCancelled {
+            if toolName == "act" || Task.isCancelled {
                 await respond(call, ["ok": false, "executed": 0, "error": error.localizedDescription])
                 return
             }
@@ -1079,7 +1103,7 @@ public actor LiveMultimodalCoordinator {
         let geom = frame?.geometry ?? ScreenCaptureKitDriver.currentPrimaryGeometry()
         let ax = filteredSnapshot(geom)
 
-        switch call.name.lowercased() {
+        switch toolName {
         case "find":
             let target = (call.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let hit = await resolveTargetQuery(target, frame: frame, geometry: geom, axElements: ax.elements) {
@@ -1098,16 +1122,6 @@ public actor LiveMultimodalCoordinator {
         case "check":
             let summary = "frontmost=\(ax.windowContext.frontmostAppName), focused=\(ax.windowContext.focusedRole), elements=\(ax.elements.count)"
             await respond(call, ["state": summary])
-
-        case "say":
-            if let txt = call.text, !txt.isEmpty {
-                onCaption(txt)
-            }
-            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
-
-        case "clear":
-            onClearAnnotations()
-            await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
 
         case "draw":
             var placed = 0

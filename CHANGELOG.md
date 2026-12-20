@@ -2,6 +2,11 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.5.1] — Fix P0 Gemini Decision 2 `noul` Polarity Inversion Caught in Live E2E
+- **P0 Fix (`Sources/ZeusBrain/GeminiDecision2Client.swift`)**: Updated `parseNoul` to read Google `/v1beta/decisions`'s official `"noul"` probability field first (retaining `"probability"`/`"value"` compatibility) and removed the inverted fallback to `"confidence"`. Previously, a confident `"NO"` (`{"type": "noul", "noul": 0.01, "confidence": 0.99}`) was parsed as `0.99` ("YES"), inverting `prompt_injection_detected`, `is_destructive_or_external`, `prev_step_succeeded`, and `is_risky_request` and blocking live desktop tasks (caught only by running real live E2E tests against notarized `v2.5.0`). Confidence-only `noul` payloads now fail closed with `Decision2Error.unavailable`.
+- **Eval Prompt Clarity (`Sources/ZeusBrain/SkydiveEvalHarness.swift`)**: Fixed `"Point out the top and the button on this chart"` typo to `"Point out ONLY the highest peak and the lowest bottom on this chart"` while keeping uniform `2.0` wicks, `35.0` grid-unit tolerance, and `<= 4` max annotations unchanged.
+- **Tests (`Tests/ZeusCoreTests/HoverParityV21Tests.swift`)**: Added regression coverage for official `noul` + `confidence` payloads on both `judgeStep` and `classifySpeech`, plus rejecting confidence-only `noul` responses.
+
 ## [2.5.0] — 4-Auditor Hardening: Live Safety/Cancel Parity, Parakeet Readiness/Timeouts, Warm Transport & Honest Benchmarks
 - **Live Multimodal Safety, Cancellation & Privacy (`Sources/ZeusBrain/LiveMultimodalSession.swift`, `Sources/ZeusUI/AppController.swift`)**:
   - Switched live `executeLiveToolCall` AX capture to `AccessibilityInspector.privacyFilteredSnapshot(...)` honoring blackout apps and incognito shield.
