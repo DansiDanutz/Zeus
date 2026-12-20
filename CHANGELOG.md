@@ -2,6 +2,12 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.5.4] — GPU-Composited Conic Screen-Edge Aura & Idle/Paused CPU Fix
+- **Root Cause (`sample` on `v2.5.3`)**: Running `Zeus.app` burned `97.6–98.7%` CPU while `Paused` (921/1,049 main-thread samples inside `CoreGraphics` `argb32_shade_conic_RGB` + `atan2f`), caused by 30 fps SwiftUI `TimelineView` + `AngularGradient` + `.blur(radius: 12)` borders forcing full-screen CPU software rasterization, compounded by `ZeusBuddyModel`'s 60 fps timer staying active in `.waiting`/`Paused` state.
+- **GPU-Composited Conic Borders (`Sources/ZeusUI/ConicBorderGlowView.swift`, `ReticleOverlayView.swift`, `CommandBarView.swift`)**: Replaced both CPU `AngularGradient` + `TimelineView` sites (and the full-screen `.blur` passes) with a reusable `CAGradientLayer(type: .conic)` + `CAShapeLayer` mask view (`layerContentsRedrawPolicy = .never`), rotated on CoreAnimation/GPU via `CABasicAnimation("transform.rotation.z")`, paused automatically when occluded or paused, with `0.05`-step mic-level quantization to avoid silent-room geometry churn.
+- **Paused / Ambient CPU Fixes (`CommandBarView.swift`, `ZeusFlight.swift`)**: Dropped `BlossomMTKView` to its idle `12 fps` cadence while `pillMode == .acting && controller.isPaused`, stopped `ZeusBuddyModel`'s timer in `.waiting` (unless flying or rippling) and under Reduce Motion, and lowered ambient bobbing from `60 fps` to `20 fps` while preserving `60 fps` flight/ripple curves.
+- **Tests (`Tests/ZeusCoreTests/IdleCPUGuardV254Tests.swift`)**: Added regression coverage for `ConicBorderGlowPolicy`, GPU `CAGradientLayer(type: .conic)` animation toggling, and `ZeusBuddyModel` `.waiting` timer stop.
+
 ## [2.5.3] — Decision 2 Multi-Step Act Continuation & Gemini Live Handshake Fix
 - **Decision 2 Multi-Step Act Continuation (`Sources/ZeusBrain/AgentSession.swift`)**: Split Decision 2 telemetry (`usedDecision2FastJudge`) from single-step early termination (`isContextualFastPath`), so Decision 2 `.act` steps no longer abort multi-step tasks (e.g. `Calculator 7 + 5 = 12`) after a single mid-task click. Early termination remains active only for `.guide` mode annotations (or explicit `step_complete` `.done` actions). Also passed compact recent history (`history.suffix(6)`) to `judgeStep` and appended resolved non-sensitive control labels (e.g. `Step 3: click #12 [5]`) to step history.
 - **Gemini Live `BidiGenerateContent` Native-Audio Setup & Close-Reason Reporting (`Sources/ZeusBrain/LiveMultimodalSession.swift`)**:

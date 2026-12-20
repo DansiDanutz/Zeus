@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.5.3 (Skydive Edition)
+# ⚡ Zeus v2.5.4 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -14,9 +14,21 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ---
 
+## 4-Auditor Blind Benchmark vs Official Skydive & All Clones
+
+**Zeus ranked 4/4 unanimous #1 overall (`79.1 / 100` vs Official Skydive `75.8`)**, `#1` open-source clone on Core Skydive Parity (**`74.3`**, `85.8%` of Skydive's `86.6`), and `10/10` live desktop E2E + `5/5` Gemini Live Duplex on notarized `v2.5.3`. Full per-auditor scores, all 10 weighted categories, and honest caveats: [docs/COMPETITIVE_MATRIX.md](docs/COMPETITIVE_MATRIX.md) · [docs/SPEED_SCOREBOARD.md](docs/SPEED_SCOREBOARD.md).
+
+<p align="center">
+  <a href="docs/COMPETITIVE_MATRIX.md">
+    <img src="docs/assets/zeus-benchmark-portrait.png" alt="Zeus 4-Auditor Blind Benchmark vs Official Skydive and All Clones" width="640">
+  </a>
+</p>
+
+---
+
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.3** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.4** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |

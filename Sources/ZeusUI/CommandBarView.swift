@@ -59,7 +59,7 @@ public struct CommandBarView: View {
     private var blossomState: BlossomVisualState {
         switch pillMode {
         case .listening: return .listening
-        case .acting: return .acting
+        case .acting: return controller.isPaused ? .idle : .acting
         case .done: return .done
         case .idle: return .idle
         }
@@ -147,7 +147,7 @@ public struct CommandBarView: View {
             // Skydive Blossom Metal liquid-glass material over the top pill row.
             BlossomMetalSurface(
                 state: blossomState,
-                micLevel: controller.micLevel,
+                micLevel: (pillMode == .acting && controller.isPaused) ? 0.0 : controller.micLevel,
                 reduceMotion: ZeusTheme.shouldReduceMotion
             )
             .frame(height: 52)
@@ -174,28 +174,32 @@ public struct CommandBarView: View {
                 .shadow(color: ZeusTheme.auraEmerald.opacity(0.45), radius: 8)
 
         case .acting:
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
-                let angle = reduceMotion
-                    ? 0.0
-                    : context.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy: 2.8) / 2.8 * 360.0
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(
-                        AngularGradient(
-                            gradient: Gradient(colors: [
-                                ZeusTheme.electricGold.opacity(0.95),
-                                ZeusTheme.auraCyan.opacity(0.92),
-                                ZeusTheme.auraGold.opacity(0.55),
-                                Color.white.opacity(0.32),
-                                ZeusTheme.electricGold.opacity(0.95),
-                            ]),
-                            center: .center,
-                            angle: .degrees(angle)
-                        ),
-                        lineWidth: 1.5
-                    )
-                    .shadow(color: ZeusTheme.auraCyan.opacity(0.32), radius: 7)
-            }
+            let colors: [NSColor] = controller.isPaused
+                ? [
+                    NSColor(ZeusTheme.dryRun.opacity(0.65)),
+                    NSColor(ZeusTheme.auraGold.opacity(0.45)),
+                    NSColor(ZeusTheme.dryRun.opacity(0.65)),
+                ]
+                : [
+                    NSColor(ZeusTheme.electricGold.opacity(0.95)),
+                    NSColor(ZeusTheme.auraCyan.opacity(0.92)),
+                    NSColor(ZeusTheme.auraGold.opacity(0.55)),
+                    NSColor(Color.white.opacity(0.32)),
+                    NSColor(ZeusTheme.electricGold.opacity(0.95)),
+                ]
+            ConicBorderGlowView(
+                colors: colors,
+                cornerRadius: cornerRadius,
+                lineWidth: 1.5,
+                haloWidth: 0,
+                rotationPeriod: 2.8,
+                animated: !controller.isPaused && !reduceMotion
+            )
+            .shadow(
+                color: (controller.isPaused ? ZeusTheme.dryRun : ZeusTheme.auraCyan).opacity(0.30),
+                radius: 7
+            )
+            .allowsHitTesting(false)
 
         case .done:
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

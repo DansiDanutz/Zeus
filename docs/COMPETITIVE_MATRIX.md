@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+<p align="center">
+  <img src="assets/zeus-benchmark-portrait.png" alt="Zeus 4-Auditor Blind Benchmark vs Official Skydive and All Clones" width="720">
+</p>
+
 This document replaces the earlier one-sided defect checklist with an evidence-backed comparison across **Official Skydive** and the five primary open-source macOS/desktop alternatives.
 
 > **Methodology caveat:** Zeus was audited directly from source code and local test/benchmark execution in this repository. Competitor scores are derived from published documentation, READMEs, and architectural disclosures — **not** matched local execution on identical hardware and tasks (no cross-product OSWorld 2.1 benchmark has been executed locally).
@@ -36,11 +40,51 @@ A second strictly blind round (no prior `v2.4.0` scores or expected lift shared)
 
 *Zeus ranked **4/4 unanimous #1 overall** (`79.1` vs Official Skydive `75.8`, tighter `10.0`-pt spread vs `12.8`-pt in `v2.4.0`), while **Official Skydive** remained **4/4 #1 on Core Parity (`86.6` vs Zeus `74.3`)**.*
 
+### 1c. Complete 10-Category Breakdown — All 6 Products (`v2.5.1` 4-Auditor Means, `0–10`)
+
+*Core Skydive Parity categories (55% total weight) are marked with `*`.*
+
+| Category | Wt | Zeus | Official Skydive | Freefall | DeskDive | OsmoDive | Doppio | Zeus − Sky |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Real-Time Streaming UX* | 15% | 7.25 | **9.38** | 7.00 | 5.38 | 6.25 | 5.25 | -2.12 |
+| 2. Visual Grounding & Precision* | 12% | 6.75 | **8.75** | 6.62 | 6.25 | 6.00 | 5.00 | -2.00 |
+| 3. Safety, Privacy & Fail-Closed Guards* | 10% | **8.12** | 7.38 | 7.38 | 7.25 | 6.00 | 4.75 | **+0.75** |
+| 4. Speed, Latency & Benchmark Honesty* | 10% | 7.25 | **8.50** | 6.88 | 6.75 | 6.12 | 4.62 | -1.25 |
+| 5. Model Ecosystem & Zero-Key / Local | 10% | **9.25** | 2.88 | 8.25 | 8.12 | 7.75 | 5.75 | **+6.38** |
+| 6. Action Execution & OS Reliability | 12% | 7.62 | **8.62** | 7.50 | 7.50 | 6.88 | 5.00 | -1.00 |
+| 7. Extensibility, MCP, Remote & History | 10% | **9.12** | 4.38 | 7.25 | 7.88 | 5.25 | 4.25 | **+4.75** |
+| 8. Overlay / Guide UX & Visual Feedback* | 8% | 8.12 | **9.00** | 7.50 | 6.12 | 5.12 | 5.00 | -0.88 |
+| 9. Code Quality, Tests & Rigor | 7% | **7.88** | 7.38 | 6.88 | 7.12 | 6.38 | 5.12 | **+0.50** |
+| 10. Packaging, Notarization & Polish | 6% | 8.75 | **9.00** | 5.88 | 6.50 | 5.12 | 3.88 | -0.25 |
+
+### 1d. Per-Auditor 10-Category Raw Scores (`v2.5.1`, Zeus / Official Skydive)
+
+| Category (Wt) | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon |
+|---|---:|---:|---:|---:|
+| 1. Live Voice & Real-Time Streaming UX* (15%) | 6.5 / 9.5 | 7.5 / 9.5 | 7.5 / 9.0 | 7.5 / 9.5 |
+| 2. Visual Grounding & Precision* (12%) | 6.0 / 9.0 | 6.5 / 8.5 | 7.5 / 8.5 | 7.0 / 9.0 |
+| 3. Safety, Privacy & Fail-Closed Guards* (10%) | 7.5 / 7.0 | 7.5 / 8.0 | 9.0 / 7.0 | 8.5 / 7.5 |
+| 4. Speed, Latency & Benchmark Honesty* (10%) | 7.5 / 8.5 | 6.5 / 8.5 | 8.0 / 8.5 | 7.0 / 8.5 |
+| 5. Model Ecosystem & Zero-Key / Local (10%) | 9.0 / 2.0 | 9.0 / 2.0 | 9.5 / 4.5 | 9.5 / 3.0 |
+| 6. Action Execution & OS Reliability (12%) | 7.0 / 8.5 | 7.5 / 9.0 | 8.0 / 8.5 | 8.0 / 8.5 |
+| 7. Extensibility, MCP, Remote & History (10%) | 9.0 / 3.0 | 9.0 / 4.0 | 9.5 / 5.5 | 9.0 / 5.0 |
+| 8. Overlay / Guide UX & Visual Feedback* (8%) | 7.5 / 9.0 | 8.5 / 9.0 | 8.5 / 9.0 | 8.0 / 9.0 |
+| 9. Code Quality, Tests & Rigor (7%) | 6.5 / 7.0 | 8.0 / 6.5 | 8.5 / 8.0 | 8.5 / 8.0 |
+| 10. Packaging, Notarization & Polish (6%) | 8.5 / 9.0 | 9.0 / 9.0 | 9.0 / 9.0 | 8.5 / 9.0 |
+
+### 1e. Latest Verified Notarized Live Metrics (`v2.5.3` / `v2.5.4`)
+
+Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full history in [`docs/SPEED_SCOREBOARD.md`](SPEED_SCOREBOARD.md) (`Phase P15`):
+- **Gemini Live Duplex (`v2.5.3`)**: **`5/5 PASS`** (`gemini-live:gemini-4-live`, `connected=true`, `connect_ms=171.62 ms`, `tool_calls=1` at `888.50 ms`).
+- **Live Desktop E2E (`v2.5.3`)**: **`10/10 PASS`** (Calculator `7+5=12` AX-verified `0 → 12`, Guide AC circle, 22-tool MCP, `helperVersion="2.5.3"`, voice E2E `ok=true`).
+- **Speed & Idle CPU (`v2.5.3` / `v2.5.4`)**: `liveWarmSummary ttftMs p50=680.56 ms` (`71%` KV-cache hit), `parakeetE2EMs p50=22.76 ms` (`matchRate=1.0`), `whisperWarmMs p50=149.07 ms`, pre-PR `v2.5.4` idle CPU **`1.2%`** (down from **`97.6%`** on `v2.5.3`, `0` `argb32_shade_conic_RGB`/`atan2f` samples).
+- **Still Open**: strict chart trough grounding on `deepseek-flash` (`4/5`, `err=255.2 grid / 184.0 px`), `OpenRouter` key rotation (`HTTP 401`), and `AppleSpeech` permission (`notDetermined`).
+
 ---
 
 ## 2. Capability Comparison (Honest Tradeoffs)
 
-| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.3** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
+| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.4** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
 |---|---|---|---|---|---|---|
 | **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 15 fps live / 20 fps default SCK | Preview live mode (~1 fps WS) | Periodic realtime frames / Gemini Live voice+screen | No live video | 20 fps capture prototype |
 | **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench + single-chart/single-app probes)** | Published fixture benchmarks (`BENCHMARKS.md`) | Partial | No | Roadmap |
@@ -50,7 +94,7 @@ A second strictly blind round (no prior `v2.4.0` scores or expected lift shared)
 | **Privacy & Telemetry** | Cloud audio/video (vendor states no audio/screen retention) | **0 telemetry**, `SCContentFilter` + AX blackouts, incognito/vault shield, local-only socket & Decision 2 guards | Strong privacy + Background mode | Local confirmation | Default-on anonymous PostHog telemetry | Local prototype |
 | **Concurrency & Warm CLIs** | Single primary loop | 3-lane `ConcurrentTaskArbiter` (enforced admission + locked AX/CGEvent) + warm Codex/Claude pools (streaming Claude deltas) | Single lane | Single lane | Pioneered warm CLIs & 3-lane arbiter | Single lane |
 | **Guide Mode, Ink Overlay & Ecosystem** | Native Ink & spatial UI | Metal Blossom pill, InkDSL, 22-tool MCP, CLI, RemoteDesktop, `.mov` export, SQLite/JSONL replay | Click-through ink, Background mode | MCP/ACP cross-OS | Minimal overlay | Prototype |
-| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **461/461 tests in 76 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
+| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **464/464 tests in 77 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
 
 ---
 
@@ -61,13 +105,14 @@ A second strictly blind round (no prior `v2.4.0` scores or expected lift shared)
 - **Parakeet reliability**: bounded readiness wait (`waitUntilReady` / `warmUp`), deferred `prewakeGPU`, per-request timeout + wedged-worker recovery, and `VoiceTranscriber.transcribeWithOutcome`.
 - **Benchmark honesty**: removed `fpB = fpA` self-diff, `fastDispatchMs` subtraction, `preDriver` tautology, silent Whisper `"scroll down"` fallback, and chart `2.8`-pt wick giveaway; tightened cancel gate to `250 ms` and chart tolerance to `35.0` grid units (max `4` marks).
 
-## 4. What `v2.5.1–v2.5.3` Closed From Audits & Live E2E Testing
+## 4. What `v2.5.1–v2.5.4` Closed From Audits & Live E2E Testing
 - **Gemini Decision 2 polarity & veto (`v2.5.1`)**: read official `/v1beta/decisions` `"noul"` probability first, dropped inverted `"confidence"` fallback, and preserved `>= 0.70` `prompt_injection_detected` vetoes on malformed responses.
 - **Local-only Decision 2 privacy guard (`v2.5.2`)**: enforced `!config.provider.isLocalOnly && config.provider != .demo` across `AgentSession`, `AppController` speech routing, `MCPServer`, and `zeus decide`.
 - **Guide-mode Decision 2 annotations (`v2.5.2`)**: mapped `el_<id>` to visual `.callout` annotations in `.guide` mode instead of mutating `.click` dry-run previews, and escalated non-element mutating actions to the Guide planner.
 - **Fast-path secure-field safety (`v2.5.2`)**: classified `cmd+v` into `AXSecureTextField` as `.destructive` and fetched live window context for fast-path text/paste/destructive chords without slowing non-text fast commands.
 - **Benchmark, prompt & smoke integrity (`v2.5.2`)**: reported requested vs effective fast-path trials separately, dropped silent `0` fallback in PTT timing, tightened `"scroll down"` match verification, aligned `compactLivePrompt` FPS (`2 fps` Gemini / `1 fps` OpenAI), populated `helperVersion` in `refreshReadiness()`, and added opt-in `zeus eval --live-duplex`.
 - **Decision 2 multi-step Act & Gemini Live handshake (`v2.5.3`)**: stopped Decision 2 `.act` steps from aborting multi-step goals early, propagated compact history + non-sensitive target labels to subsequent steps, switched Gemini Live setup to `["AUDIO"]` + `outputAudioTranscription` with `outputTranscription` parsing, and surfaced WebSocket close codes/reasons.
+- **GPU-composited conic aura & idle/paused CPU fix (`v2.5.4`)**: eliminated `97.6–98.7%` CPU software rasterization (`argb32_shade_conic_RGB` / `atan2f`) by replacing SwiftUI `AngularGradient` + `TimelineView` + `.blur` with `ConicBorderGlowView` (`CAGradientLayer(type: .conic)`), pausing aura/Blossom while paused/occluded, and stopping `ZeusBuddyModel`'s timer in `.waiting` (20 fps ambient / 60 fps flight).
 
 ## 5. Remaining Honest Gaps vs Official Skydive
 1. **No proprietary continuous live-video + raw audio-token foundation model** — third-party Live WebSockets remain gated at `1–2 fps` motion-gated JPEGs rather than native continuous video tokens.

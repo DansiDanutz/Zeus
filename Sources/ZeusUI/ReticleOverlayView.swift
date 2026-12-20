@@ -22,6 +22,7 @@ public struct ReticleOverlayView: View {
                         isListening: controller.isListeningVoice || controller.isLiveVoiceMode,
                         isActing: controller.isRunning,
                         isSpeaking: controller.isSpeakingVoice,
+                        isPaused: controller.isPaused,
                         reduceMotion: reduceMotion
                     )
                 }
@@ -102,63 +103,60 @@ public struct ReticleOverlayView: View {
         isListening: Bool,
         isActing: Bool,
         isSpeaking: Bool,
+        isPaused: Bool,
         reduceMotion: Bool
     ) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
-            let wave = reduceMotion ? 0.5 : pulsePhase(date: context.date, speed: isActing ? 2.8 : 2.1)
-            let sweepDegrees = reduceMotion
-                ? 0.0
-                : context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: 5.5) / 5.5 * 360.0
-            let levelBoost = isListening ? min(1.0, max(0.0, micLevel)) : 0.0
-            let baseOpacity: Double = isActing ? 0.30 : (isSpeaking ? 0.24 : 0.26)
-            let opacity = baseOpacity + (0.14 * wave) + (0.34 * Double(levelBoost))
-            let outerWidth: CGFloat = (isActing ? 4.2 : 3.4) + (4.5 * levelBoost)
-
-            let colors: [Color] = {
-                if isActing {
-                    return [
-                        ZeusTheme.electricGold.opacity(opacity),
-                        ZeusTheme.auraCyan.opacity(opacity * 0.92),
-                        ZeusTheme.auraGold.opacity(opacity * 0.85),
-                        ZeusTheme.auraCyan.opacity(opacity * 0.78),
-                        ZeusTheme.electricGold.opacity(opacity),
-                    ]
-                }
-                if isSpeaking {
-                    return [
-                        ZeusTheme.speakingCyan.opacity(opacity),
-                        ZeusTheme.auraEmerald.opacity(opacity * 0.85),
-                        ZeusTheme.electricGold.opacity(opacity * 0.70),
-                        ZeusTheme.speakingCyan.opacity(opacity),
-                    ]
-                }
+        let levelBoost = isListening ? ConicBorderGlowPolicy.quantizedMicLevel(Float(micLevel)) : 0.0
+        let isActivelyPaused = isActing && isPaused && !isListening && !isSpeaking
+        let opacity: Double = {
+            if isActivelyPaused { return 0.28 }
+            let base: Double = isActing ? 0.34 : (isSpeaking ? 0.28 : 0.30)
+            return min(0.95, base + (0.34 * Double(levelBoost)))
+        }()
+        let outerWidth: CGFloat = isActivelyPaused ? 2.5 : ((isActing ? 4.2 : 3.4) + (4.5 * levelBoost))
+        let colors: [NSColor] = {
+            if isActivelyPaused {
                 return [
-                    ZeusTheme.auraEmerald.opacity(opacity),
-                    ZeusTheme.auraCyan.opacity(opacity * 0.94),
-                    ZeusTheme.auraTeal.opacity(opacity * 0.85),
-                    ZeusTheme.auraEmerald.opacity(opacity),
+                    NSColor(ZeusTheme.dryRun.opacity(opacity)),
+                    NSColor(ZeusTheme.auraGold.opacity(opacity * 0.72)),
+                    NSColor(ZeusTheme.dryRun.opacity(opacity)),
                 ]
-            }()
-
-            let edgeGradient = AngularGradient(
-                gradient: Gradient(colors: colors),
-                center: .center,
-                angle: .degrees(sweepDegrees)
-            )
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(edgeGradient, lineWidth: outerWidth * 2.0)
-                    .blur(radius: 12)
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(edgeGradient, lineWidth: outerWidth)
-                    .blur(radius: 4)
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(edgeGradient, lineWidth: 1.5)
             }
-            .frame(width: size.width, height: size.height)
-        }
+            if isActing {
+                return [
+                    NSColor(ZeusTheme.electricGold.opacity(opacity)),
+                    NSColor(ZeusTheme.auraCyan.opacity(opacity * 0.92)),
+                    NSColor(ZeusTheme.auraGold.opacity(opacity * 0.85)),
+                    NSColor(ZeusTheme.auraCyan.opacity(opacity * 0.78)),
+                    NSColor(ZeusTheme.electricGold.opacity(opacity)),
+                ]
+            }
+            if isSpeaking {
+                return [
+                    NSColor(ZeusTheme.speakingCyan.opacity(opacity)),
+                    NSColor(ZeusTheme.auraEmerald.opacity(opacity * 0.85)),
+                    NSColor(ZeusTheme.electricGold.opacity(opacity * 0.70)),
+                    NSColor(ZeusTheme.speakingCyan.opacity(opacity)),
+                ]
+            }
+            return [
+                NSColor(ZeusTheme.auraEmerald.opacity(opacity)),
+                NSColor(ZeusTheme.auraCyan.opacity(opacity * 0.94)),
+                NSColor(ZeusTheme.auraTeal.opacity(opacity * 0.85)),
+                NSColor(ZeusTheme.auraEmerald.opacity(opacity)),
+            ]
+        }()
+
+        ConicBorderGlowView(
+            colors: colors,
+            cornerRadius: 18,
+            lineWidth: outerWidth,
+            haloWidth: outerWidth * 2.6,
+            haloOpacity: 0.30,
+            rotationPeriod: isActing ? 4.5 : 5.5,
+            animated: !isActivelyPaused && !reduceMotion
+        )
+        .frame(width: size.width, height: size.height)
     }
 
     // MARK: - Skydive Ink DSL Canvas (pen1..pen7, eraser, bg, shapes, labels)
@@ -1273,7 +1271,7 @@ private struct ZeusBuddyCompanionOverlayView: View {
 
                 // 3. Flying Lightning-Drop Companion + Concentric Mic Rings + Verb Bubble
                 let headPt = clamped(buddy.position)
-                let bobOffset: CGFloat = (reduceMotion || buddy.isFlying || buddy.state == .done || buddy.state == .error)
+                let bobOffset: CGFloat = (reduceMotion || buddy.isFlying || buddy.state == .waiting || buddy.state == .done || buddy.state == .error)
                     ? 0.0
                     : CGFloat(sin(buddy.phase * 1.4) * 2.2)
 

@@ -285,17 +285,36 @@ public final class ZeusBuddyModel: ObservableObject {
     @Published public private(set) var isFlying: Bool = false
 
     nonisolated(unsafe) private var frameTimer: Timer?
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
     private var activeFlight: ZeusFlight?
     private var rippleStartTime: CFTimeInterval?
     private let rippleDuration: CFTimeInterval = 0.44
     private var lastTickTime: CFTimeInterval = CACurrentMediaTime()
     private var autoHideTask: Task<Void, Never>?
 
-    public init() {}
+    private let reduceMotionProvider: @MainActor () -> Bool
+
+    public init(
+        reduceMotionProvider: @escaping @MainActor () -> Bool = { ZeusTheme.shouldReduceMotion }
+    ) {
+        self.reduceMotionProvider = reduceMotionProvider
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncTimerState()
+            }
+        }
+    }
 
     deinit {
         frameTimer?.invalidate()
         frameTimer = nil
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
     }
 
     public var isTimerRunning: Bool {
@@ -314,7 +333,7 @@ public final class ZeusBuddyModel: ObservableObject {
             from: startPoint,
             to: target,
             startTime: now,
-            reduceMotion: ZeusTheme.shouldReduceMotion
+            reduceMotion: reduceMotionProvider()
         )
         activeFlight = flight
         state = .acting
@@ -439,16 +458,25 @@ public final class ZeusBuddyModel: ObservableObject {
 
     // MARK: - 60fps Timer Lifecycle (0% Idle CPU)
 
+    private var currentTimerInterval: TimeInterval = 0
+
     private var needsAnimationTimer: Bool {
         if activeFlight != nil || rippleStartTime != nil {
             return true
         }
-        switch state {
-        case .listening, .thinking, .acting, .waiting:
-            return true
-        case .hidden, .done, .error:
+        if reduceMotionProvider() {
             return false
         }
+        switch state {
+        case .listening, .thinking, .acting:
+            return true
+        case .waiting, .hidden, .done, .error:
+            return false
+        }
+    }
+
+    private var desiredTimerInterval: TimeInterval {
+        (activeFlight != nil || rippleStartTime != nil) ? (1.0 / 60.0) : (1.0 / 20.0)
     }
 
     private func syncTimerState() {
@@ -460,9 +488,14 @@ public final class ZeusBuddyModel: ObservableObject {
     }
 
     private func startTimerIfNeeded() {
-        guard frameTimer == nil else { return }
+        let interval = desiredTimerInterval
+        if frameTimer != nil, abs(currentTimerInterval - interval) < 0.001 {
+            return
+        }
+        stopTimer()
+        currentTimerInterval = interval
         lastTickTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tick()
             }
@@ -474,6 +507,7 @@ public final class ZeusBuddyModel: ObservableObject {
     private func stopTimer() {
         frameTimer?.invalidate()
         frameTimer = nil
+        currentTimerInterval = 0
     }
 
     private func tick() {
@@ -481,7 +515,7 @@ public final class ZeusBuddyModel: ObservableObject {
         let dt = min(0.05, max(0.001, now - lastTickTime))
         lastTickTime = now
 
-        if !ZeusTheme.shouldReduceMotion {
+        if !reduceMotionProvider() {
             phase = (phase + dt * 2.2).truncatingRemainder(dividingBy: 1000.0)
         }
 
@@ -514,9 +548,7 @@ public final class ZeusBuddyModel: ObservableObject {
             }
         }
 
-        if !needsAnimationTimer {
-            stopTimer()
-        }
+        syncTimerState()
     }
 
     private func defaultTopCenterAnchor() -> CGPoint {

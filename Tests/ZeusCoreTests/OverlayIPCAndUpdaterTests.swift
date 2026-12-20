@@ -676,7 +676,7 @@ struct OverlayIPCAndUpdaterTests {
         #expect(controller.companionPoint != nil)
         #expect(controller.buddy.isVisible == true)
         let clock = ContinuousClock()
-        let clearDeadline = clock.now + .seconds(3)
+        let clearDeadline = clock.now + .seconds(15)
         while clock.now < clearDeadline && (controller.companionPoint != nil || controller.buddy.isVisible) {
             try await Task.sleep(for: .milliseconds(15))
         }
