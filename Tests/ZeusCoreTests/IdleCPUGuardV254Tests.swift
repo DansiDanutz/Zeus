@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QuartzCore
 import Testing
 @testable import ZeusUI
@@ -51,7 +52,7 @@ struct IdleCPUGuardV254Tests {
     }
 
     @MainActor
-    @Test func buddyModelStopsTimerWhileWaitingOrPaused() {
+    @Test func buddyModelStopsTimerWhileWaitingOrPaused() async throws {
         let buddy = ZeusBuddyModel(reduceMotionProvider: { false })
         buddy.setThinking(verb: "Checking…")
         #expect(buddy.isTimerRunning == true)
@@ -69,8 +70,32 @@ struct IdleCPUGuardV254Tests {
         buddy.hide()
         #expect(buddy.isTimerRunning == false)
 
-        let reducedBuddy = ZeusBuddyModel(reduceMotionProvider: { true })
-        reducedBuddy.setThinking(verb: "Checking…")
-        #expect(reducedBuddy.isTimerRunning == false)
+        let reduceMotion = OSAllocatedUnfairLock(initialState: true)
+        let dynamicBuddy = ZeusBuddyModel(reduceMotionProvider: { reduceMotion.withLock { $0 } })
+        dynamicBuddy.setThinking(verb: "Checking…")
+        #expect(dynamicBuddy.isTimerRunning == false)
+
+        reduceMotion.withLock { $0 = false }
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        for _ in 0..<25 {
+            if dynamicBuddy.isTimerRunning { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(dynamicBuddy.isTimerRunning == true)
+
+        reduceMotion.withLock { $0 = true }
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        for _ in 0..<25 {
+            if !dynamicBuddy.isTimerRunning { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(dynamicBuddy.isTimerRunning == false)
+        dynamicBuddy.hide()
     }
 }

@@ -147,7 +147,7 @@ public struct CommandBarView: View {
             // Skydive Blossom Metal liquid-glass material over the top pill row.
             BlossomMetalSurface(
                 state: blossomState,
-                micLevel: controller.micLevel,
+                micLevel: (pillMode == .acting && controller.isPaused) ? 0.0 : controller.micLevel,
                 reduceMotion: ZeusTheme.shouldReduceMotion
             )
             .frame(height: 52)

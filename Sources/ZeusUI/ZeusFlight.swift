@@ -285,6 +285,7 @@ public final class ZeusBuddyModel: ObservableObject {
     @Published public private(set) var isFlying: Bool = false
 
     nonisolated(unsafe) private var frameTimer: Timer?
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
     private var activeFlight: ZeusFlight?
     private var rippleStartTime: CFTimeInterval?
     private let rippleDuration: CFTimeInterval = 0.44
@@ -297,11 +298,23 @@ public final class ZeusBuddyModel: ObservableObject {
         reduceMotionProvider: @escaping @MainActor () -> Bool = { ZeusTheme.shouldReduceMotion }
     ) {
         self.reduceMotionProvider = reduceMotionProvider
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncTimerState()
+            }
+        }
     }
 
     deinit {
         frameTimer?.invalidate()
         frameTimer = nil
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
     }
 
     public var isTimerRunning: Bool {
