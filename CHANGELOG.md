@@ -2,6 +2,33 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.5.0] — 4-Auditor Hardening: Live Safety/Cancel Parity, Parakeet Readiness/Timeouts, Warm Transport & Honest Benchmarks
+- **Live Multimodal Safety, Cancellation & Privacy (`Sources/ZeusBrain/LiveMultimodalSession.swift`, `Sources/ZeusUI/AppController.swift`)**:
+  - Switched live `executeLiveToolCall` AX capture to `AccessibilityInspector.privacyFilteredSnapshot(...)` honoring blackout apps and incognito shield.
+  - Added tracked `activeToolTask` cancellation on `.toolCancelled` / `barge-in` (releasing held inputs immediately), interactive `.confirm` via `onConfirmationRequest`, `AXCloseButton` hit-test guard, live pre-type/paste secure-field recheck, mid-batch `FrameLumaFingerprint` mutation abort (`> 0.15`), `ConcurrentTaskArbiter` input locking, `AuditLogger` recording, real `.hangup`/`.glideScroll` callbacks, and JSON-serialized `ok: false` responses on errors/cancellations (never false `ok: true`).
+  - Raised motion-gated live caps to `2.0 fps` (Gemini Live) and `1.0 fps` with 3-frame retention (OpenAI Realtime).
+  - Added `AppController.resolveLiveMultimodalProvider` preventing local-only (`ollama`, `lmStudio`, `demo`) configs from silently opening cloud Gemini/OpenAI live sockets; started `liveScreenStream` before `coordinator.start()`; enforced `ConcurrentTaskArbiter.tryAcquireLane` admission; added cancellable `requestLiveConfirmation`.
+- **Warm HTTP/2 Transport & Streaming Warm Claude CLI (`Sources/ZeusBrain/ProviderClient.swift`, `Sources/ZeusBrain/CLISubscriptionClient.swift`)**:
+  - Wired `ProviderFactory.buildSingleClient`, `makeClient`, and `buildEscalatedClient` to use `WarmHTTPTransport.shared` (fixing silently bypassed HTTP/2 prewarming).
+  - Wired lock-protected incremental `StreamCommandDecoder` into `WarmClaudeSessionPool.shared.runTurn`'s `onDelta` callback so Claude CLI actions stream mid-turn without duplicate completion emission.
+- **Parakeet MLX Readiness/Timeouts & SafetyGate Harmony (`Sources/ZeusVoice/ParakeetTranscriber.swift`, `Sources/ZeusVoice/VoiceTranscriber.swift`, `Sources/ZeusCore/DirectSiteRouter.swift`, `Sources/ZeusCore/SafetyGate.swift`)**:
+  - Added `waitUntilReady`, `warmUp`, deferred `prewakeGPU`, per-request timeout + wedged-worker teardown/recovery, serial stdin writes, EOF handler cleanup, and removed hardcoded developer script path lookup (keeping `preferParakeetSTT` default `false`).
+  - Added `VoiceTranscriber.transcribeWithOutcome` returning text and `TranscriptionEngine` metadata with clean Whisper fallback.
+  - Harmonized `DirectSiteRouter` ASCII-only percent encoding with `SafetyGate` so safe `spotify:home` and `spotify:search:<safe>` classify `.elevated` while arbitrary/injected schemes remain `.destructive`; added diacritic-insensitive ES/FR/DE/RO destructive UI labels.
+- **Honest Benchmarks & Stricter Eval Harness (`Sources/ZeusBrain/AgentSession.swift`, `Sources/ZeusBrain/SpeedBenchmark.swift`, `Sources/ZeusBrain/SkydiveEvalHarness.swift`)**:
+  - Started fast-path timing before `FastCommandRouter.match` and stopped subtracting `dispatchMs`; serialized background AX press/type through `runLockedInput`.
+  - Replaced `fpB = fpA` luma self-diff with `makePerturbedFingerprint` + separate `lumaFingerprintExtractMs`; moved AX/OCR microbench to 5 samples (p50/p95); separated `warmStreamCachedMs` from `warmStreamCaptureMs`; removed unused `preDriver` tautology and added `methodologyNote: "synthetic_guard_probe_mock_planner"`; stopped silent Whisper fallback substitution (`emptyOrErrorCount`, `transcriptMatchRate`, `effectiveTrials`) and added real Swift `parakeetE2EMs` benchmarking.
+  - Tightened `steering_cancel_latency` gate from `5000 ms` to `250 ms`, added `executionMode: "offline_mock_deterministic"`, uniform `2.0` candlestick wicks, `35.0` grid-unit chart tolerance, and `scoreChartAnnotations` rejecting `> 4` spurious marks.
+- **CI & Docs**: Added `scripts/zeus_parakeet_worker.py` to `.github/workflows/ci.yml` `py_compile`, caught up `CHANGELOG.md` / `README.md`, logged Phase P12 raw v2.5.0 numbers in `docs/SPEED_SCOREBOARD.md`, and replaced `docs/COMPETITIVE_MATRIX.md` with the 4-auditor 6-product comparison.
+- **Tests**: Added `LiveHardeningV25Tests`, `VoiceAndSafetyV25Tests`, `AppControllerV25Tests`, and `BenchmarkIntegrityV25Tests`; fixed `ZeroGapV24Tests` version assertion to compare against `zeusVersion` (**444 tests in 74 suites passing**).
+
+## [2.4.0] — Zero-Gap Flagship Edition (#12)
+- Added 3-lane `ConcurrentTaskArbiter`, warm Codex app-server & Claude stream-json CLI pools, Keychain `LAContext(interactionNotAllowed: true)` non-blocking cache, and portable Parakeet MLX path lookup.
+- Verified Apple Notarized Developer ID release (`v2.4.0`), 407 tests across 70 test types (69 explicit `@Suite` declarations).
+
+## [2.3.0] — OsmoDive Leapfrog Edition (#12)
+- Added opt-in local `ParakeetTranscriber` (`Parakeet-TDT-0.6B-v2` 8-bit MLX worker), `OtherMicMonitor` mic auto-yield, `AdaptiveRoomNoiseFloor` VAD, `DirectSiteRouter`, and 9-dot `GazeTracker` / `GazeFit` calibration.
+
 ## [2.2.0] — Motion-Gated Live Video, Zero-Key Smart Readiness, 1-Click Shortcut Borrow & Audit Pruning
 - **Motion-gated live multimodal video (`Sources/ZeusBrain/LiveMultimodalSession.swift`)**:
   - Added `VideoMotionGate` skipping static frames (sending only motion deltas `>= 0.015` MAD plus a 10s heartbeat) with `videoPumpStats()` reporting `sent`, `skipped`, and `savingsPercent`.

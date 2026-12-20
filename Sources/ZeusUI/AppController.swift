@@ -314,6 +314,11 @@ public final class AppController: ObservableObject {
         Task {
             await WarmHTTPTransport.prewarm(baseURL: warmBaseURL)
         }
+        if self.config.preferParakeetSTT && ParakeetTranscriber.isInstalled() {
+            Task(priority: .utility) {
+                _ = await ParakeetTranscriber.shared.warmUp()
+            }
+        }
     }
 
     // MARK: - Skydive Pill Layout & Interaction State
@@ -1794,6 +1799,23 @@ public final class AppController: ObservableObject {
             },
             onBargeIn: {
                 player.interruptAndFlush()
+            },
+            taskArbiter: ConcurrentTaskArbiter.shared,
+            auditLogger: AuditLogger(),
+            onConfirmationRequest: { [weak self] action, reason in
+                guard let self else { return false }
+                return await self.requestLiveConfirmation(action: action, reason: reason)
+            },
+            onHangup: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.stopLiveVoiceMode()
+                }
+            },
+            onGlideScroll: { [weak self] direction, magnitude in
+                let speedLabel: String = magnitude >= 120 ? "fast" : (magnitude >= 60 ? "medium" : (magnitude > 0 ? "slow" : "stop"))
+                Task { @MainActor [weak self] in
+                    self?.startGlideScroll(direction: direction, speed: speedLabel)
+                }
             }
         )
         liveCoordinator = coordinator

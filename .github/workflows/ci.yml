@@ -36,7 +36,7 @@ jobs:
         run: |
           zsh -n scripts/build-app.sh
           bash -n scripts/check-version.sh
-          python3 -m py_compile scripts/zeus_tts_worker.py
+          python3 -m py_compile scripts/zeus_tts_worker.py scripts/zeus_parakeet_worker.py
           grep -q 'Refusing silent ad-hoc signing' scripts/build-app.sh
           ! ./scripts/build-app.sh --notarize --allow-adhoc 2>/dev/null
 
