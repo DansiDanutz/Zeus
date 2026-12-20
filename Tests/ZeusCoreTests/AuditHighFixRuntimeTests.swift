@@ -502,6 +502,133 @@ struct AuditHighFixEmergencyStopTests {
         return (controller, dir)
     }
 
+    @Test func staleSocketFailureLeavesReplacementAlone() {
+        let (controller, dir) = makeController()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func socket() -> LiveMultimodalCoordinator {
+            LiveMultimodalCoordinator(backend: StubLiveBackend(), capturer: FailingCapture(),
+                                      inputDriver: DryRunInputDriver(), config: ZeusConfig())
+        }
+        let old = socket()
+        let current = socket()
+        controller.isLiveVoiceMode = true
+        controller.installLiveCoordinatorForTesting(current)
+        controller.handleSocketFailure(old, reason: "late failure")
+        #expect(controller.ownsLiveSocket(current))
+        #expect(!controller.stepLogs.contains { $0.contains("late failure") })
+        controller.handleSocketFailure(current, reason: "connection lost")
+        #expect(!controller.hasLiveCoordinatorForTesting)
+        #expect(controller.statusLabel == "Live Voice · Local")
+        // Stop synchronously before the queued fallback can open a real microphone.
+        controller.stopLiveVoiceMode()
+    }
+
+    @Test func parallelCommandRequiresCapacityAndExplicitIntent() {
+        let (controller, dir) = makeController()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        controller.config.provider = .ollama
+        controller.config.allowConcurrentLanes = true
+        controller.config.showCompanionPointer = false
+        controller.config.fastCommandRoutingEnabled = true
+        controller.config.reviewMode = .dryRun
+        controller.config.interactionMode = .act
+        defer { controller.emergencyStop() }
+        controller.startSession(goal: "scroll down")
+        #expect(controller.canStartParallelTask)
+        controller.config.allowConcurrentLanes = false
+        #expect(!controller.canStartParallelTask)
+        controller.config.allowConcurrentLanes = true
+        controller.inputText = "steer"
+        controller.submitOrSteer()
+        #expect(controller.activeLaneCount == 1)
+        // The takeover guard can pause the run while the user types into the popover.
+        controller.isPaused = true
+        #expect(controller.canStartParallelTask)
+        for count in 2...3 {
+            controller.parallelPrompt = "scroll up"
+            controller.submitParallelTask()
+            #expect(controller.activeLaneCount == count)
+            #expect(controller.parallelPrompt.isEmpty)
+        }
+        controller.parallelPrompt = "keep my draft"
+        controller.submitParallelTask()
+        #expect(!controller.canStartParallelTask)
+        #expect(controller.activeLaneCount == 3)
+        #expect(controller.parallelPrompt == "keep my draft")
+    }
+
+    @Test func parallelQuestionSurvivesAndReplyDoesNotSteerAnotherTask() {
+        let (controller, dir) = makeController()
+        defer { controller.emergencyStop(); try? FileManager.default.removeItem(at: dir) }
+        controller.config.provider = .ollama
+        controller.config.showCompanionPointer = false
+        controller.config.voiceSpeakBackEnabled = false
+        controller.config.fastCommandRoutingEnabled = true
+        controller.config.allowConcurrentLanes = true
+        controller.config.reviewMode = .dryRun
+        controller.config.interactionMode = .act
+        controller.startSession(goal: "scroll down")
+        controller.startSession(goal: "scroll up")
+        let asking = AgentSession(goal: "clarify", config: controller.config, planner: DemoScriptedClient(),
+                                  capturer: FailingCapture(), inputDriver: DryRunInputDriver(), sessionsDirectory: dir)
+        let question = "Which direction?"
+        controller.handle(event: .askedUser(question: question), from: asking)
+        #expect(controller.isRunning)
+        #expect(controller.pendingQuestion == question)
+        #expect(controller.conversationTurns.last?.isQuestion == true)
+        #expect(controller.conversationTurns.last?.text == question)
+        controller.submitOrSteer(text: "scroll down")
+        #expect(controller.pendingQuestion == nil)
+        #expect(controller.activeLaneCount == 3)
+        #expect(controller.conversationTurns.last?.role == .user)
+    }
+
+    @Test func overlappingRequestsKeepTheirOriginalOwner() async throws {
+        let (controller, dir) = makeController()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        controller.config.showCompanionPointer = false
+        controller.config.voiceSpeakBackEnabled = false
+        controller.config.reviewMode = .always
+        controller.config.interactionMode = .act
+        controller.config.fastCommandRoutingEnabled = true
+        controller.config.selfLearningEnabled = false
+        func lane(_ goal: String) -> AgentSession {
+            AgentSession(goal: goal, config: controller.config, planner: DemoScriptedClient(),
+                         capturer: FailingCapture(), inputDriver: DryRunInputDriver(),
+                         auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit")),
+                         sessionsDirectory: dir, screenLockChecker: { false })
+        }
+        let a = lane("scroll down")
+        let b = lane("scroll up")
+        func request(_ session: AgentSession) async throws {
+            for await event in session.events {
+                if case .awaitingConfirmation = event {
+                    controller.handle(event: event, from: session)
+                    return
+                }
+            }
+            Issue.record("Expected an approval prompt")
+        }
+        let first = Task { await a.run() }
+        let second = Task { await b.run() }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            await a.emergencyStop(reason: "test timeout")
+            await b.emergencyStop(reason: "test timeout")
+        }
+        defer { timeout.cancel() }
+        try await request(a)
+        try await request(b)
+        #expect(controller.confirmationOwner === a)
+        controller.denyConfirmation()
+        #expect(controller.confirmationOwner === b)
+        controller.approveConfirmation(sessionWide: false, fromUserClick: false)
+        #expect(controller.confirmationOwner == nil)
+        #expect(controller.pendingConfirmation == nil)
+        if case .success = await first.value { Issue.record("Denied lane ran") }
+        _ = try await second.value.get()
+    }
+
     // H5: the duplex live coordinator runs its own action queue, outside the task lanes.
     @Test("The emergency stop ends a duplex Live Voice session")
     func emergencyStopEndsDuplexLiveSession() async throws {
