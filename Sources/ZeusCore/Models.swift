@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.5.8"
+public let zeusVersion = "2.5.9"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 

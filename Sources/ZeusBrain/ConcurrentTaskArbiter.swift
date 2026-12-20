@@ -9,7 +9,7 @@ public actor ConcurrentTaskArbiter {
     public let maxConcurrentLanes: Int
     private var activeLanes: [String: String] = [:] // laneID -> normalized app key
     private var inputHeldByLane: String?
-    private var inputWaiters: [CheckedContinuation<Void, Never>] = []
+    private var inputWaiters: [(id: UUID, lane: String, continuation: CheckedContinuation<Void, Error>)] = []
     private var appWaiters: [String: [(id: UUID, continuation: CheckedContinuation<Void, Error>)]] = [:]
 
     public init(maxConcurrentLanes: Int = 3) {
@@ -19,6 +19,8 @@ public actor ConcurrentTaskArbiter {
     public var activeLaneCount: Int {
         activeLanes.count
     }
+
+    var inputWaiterCountForTesting: Int { inputWaiters.count }
 
     /// Number of lanes parked on `targetApp`. Tests use it to know a waiter is really waiting.
     func waiterCountForTesting(targetApp: String) -> Int {
@@ -42,6 +44,11 @@ public actor ConcurrentTaskArbiter {
         try Task.checkCancellation()
         let key = Self.normalizeApp(targetApp)
         guard !key.isEmpty else { return }
+        // Never hold one app while waiting for another. Keep the planning slot reserved.
+        if let previous = activeLanes[laneID], previous != key, !previous.isEmpty {
+            activeLanes[laneID] = ""
+            resumeAppWaiters(for: previous)
+        }
         while activeLanes.contains(where: { $0.key != laneID && $0.value == key }) {
             try Task.checkCancellation()
             let waiterID = UUID()
@@ -58,45 +65,48 @@ public actor ConcurrentTaskArbiter {
             }
         }
         try Task.checkCancellation()
-        let previousKey = activeLanes.updateValue(key, forKey: laneID)
-        if let previousKey, previousKey != key {
-            // The lane left its old app without releasing: that app is free now, and the lanes
-            // parked on it would otherwise sleep until some unrelated lane released it.
-            resumeAppWaiters(for: previousKey)
-        }
+        activeLanes[laneID] = key
     }
 
-    /// Serializes physical mouse/keyboard actions across concurrent lanes.
+    /// Hand off ownership directly to the next waiter, even if the previous lane
+    /// was removed while its driver was still unwinding.
     public func withInputLock<T: Sendable>(
         laneID: String,
         operation: @Sendable () async throws -> T
-    ) async rethrows -> T {
-        while inputHeldByLane != nil && inputHeldByLane != laneID {
-            await withCheckedContinuation { continuation in
-                inputWaiters.append(continuation)
+    ) async throws -> T {
+        try Task.checkCancellation()
+        if inputHeldByLane != nil {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    inputWaiters.append((id, laneID, continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelInputWaiter(id) }
             }
+        } else {
+            inputHeldByLane = laneID
         }
-        let previous = inputHeldByLane
-        inputHeldByLane = laneID
         defer {
-            inputHeldByLane = previous
-            if inputHeldByLane == nil && !inputWaiters.isEmpty {
+            if inputWaiters.isEmpty {
+                inputHeldByLane = nil
+            } else {
                 let next = inputWaiters.removeFirst()
-                next.resume()
+                inputHeldByLane = next.lane
+                next.continuation.resume()
             }
         }
+        try Task.checkCancellation()
         return try await operation()
+    }
+
+    private func cancelInputWaiter(_ id: UUID) {
+        guard let index = inputWaiters.firstIndex(where: { $0.id == id }) else { return }
+        inputWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     public func releaseLane(id: String) {
         guard let appKey = activeLanes.removeValue(forKey: id) else { return }
-        if inputHeldByLane == id {
-            inputHeldByLane = nil
-            if !inputWaiters.isEmpty {
-                let next = inputWaiters.removeFirst()
-                next.resume()
-            }
-        }
         resumeAppWaiters(for: appKey)
     }
 

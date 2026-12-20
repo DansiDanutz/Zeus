@@ -268,7 +268,7 @@ struct ZeroGapV24Tests {
     // MARK: - 4. AgentSession + ConcurrentTaskArbiter serialization
 
     @Test("ConcurrentTaskArbiter serializes overlapping input across two concurrent lanes")
-    func concurrentArbiterSerializesTwoSessions() async {
+    func concurrentArbiterSerializesTwoSessions() async throws {
         let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 3)
         actor OverlapProbe {
             var active = 0
@@ -284,17 +284,18 @@ struct ZeroGapV24Tests {
         #expect(await arbiter.tryAcquireLane(id: "a", targetApp: "Safari") == true)
         #expect(await arbiter.tryAcquireLane(id: "b", targetApp: "Notes") == true)
 
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                await arbiter.withInputLock(laneID: "a") {
+                try await arbiter.withInputLock(laneID: "a") {
                     await probe.run()
                 }
             }
             group.addTask {
-                await arbiter.withInputLock(laneID: "b") {
+                try await arbiter.withInputLock(laneID: "b") {
                     await probe.run()
                 }
             }
+            try await group.waitForAll()
         }
         await arbiter.releaseLane(id: "a")
         await arbiter.releaseLane(id: "b")
