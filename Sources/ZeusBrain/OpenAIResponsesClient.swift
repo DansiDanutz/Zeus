@@ -142,20 +142,23 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
 
         let hasPriorImage = previousResponseID != nil
             || request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil })
-        let skipFrameImage = request.omitImageBecauseUnchanged
-            && hasPriorImage
-            && request.zoomedCropImageData == nil
+        let skipFrameImage = (!request.includeImage && request.zoomedCropImageData == nil)
+            || (request.omitImageBecauseUnchanged
+                && hasPriorImage
+                && request.zoomedCropImageData == nil)
 
         if !skipFrameImage {
             let frameData = request.preEncodedFrameData
                 ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
             let frameMime = request.preEncodedFrameMimeType
                 ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
-            content.append([
-                "type": "input_image",
-                "image_url": "data:\(frameMime);base64,\(frameData.base64EncodedString())",
-                "detail": "auto",
-            ])
+            if !frameData.isEmpty {
+                content.append([
+                    "type": "input_image",
+                    "image_url": "data:\(frameMime);base64,\(frameData.base64EncodedString())",
+                    "detail": "auto",
+                ])
+            }
             if let crop = request.zoomedCropImageData {
                 userText += "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")"
                 content[0] = ["type": "input_text", "text": userText]

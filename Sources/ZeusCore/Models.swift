@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.2.0"
+public let zeusVersion = "2.4.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -18,6 +18,7 @@ public let defaultPrivacyBlackoutBundleIDs: [String] = [
 public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case deepseek
     case ollama
+    case lmstudio
     case openai
     case anthropic
     case gemini
@@ -26,6 +27,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     case openrouter
     case chatgptCLI = "chatgpt"
     case claudeCodeCLI = "claudecode"
+    case openuncensored
+    case venice
     case custom
     case demo
 
@@ -35,6 +38,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "DeepSeek"
         case .ollama: "Ollama (Local)"
+        case .lmstudio: "LM Studio (Local :1234)"
         case .openai: "OpenAI"
         case .anthropic: "Anthropic"
         case .gemini: "Gemini"
@@ -43,6 +47,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "OpenRouter"
         case .chatgptCLI: "ChatGPT (Codex CLI)"
         case .claudeCodeCLI: "Claude (Claude Code CLI)"
+        case .openuncensored: "OpenUncensored (Abliterated)"
+        case .venice: "Venice AI (Uncensored / Abliterated)"
         case .custom: "Custom OpenAI-Compatible"
         case .demo: "Demo (Offline)"
         }
@@ -52,6 +58,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "https://api.deepseek.com/v1"
         case .ollama: "http://127.0.0.1:11434/v1"
+        case .lmstudio: "http://127.0.0.1:1234/v1"
         case .openai: "https://api.openai.com/v1"
         case .anthropic: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -60,6 +67,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "https://openrouter.ai/api/v1"
         case .chatgptCLI: "cli://codex"
         case .claudeCodeCLI: "cli://claude"
+        case .openuncensored: "https://api.openuncensored.com/v1"
+        case .venice: "https://api.venice.ai/api/v1"
         case .custom: "http://127.0.0.1:8080/v1"
         case .demo: "local://demo"
         }
@@ -69,6 +78,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "deepseek-flash"
         case .ollama: "qwen3-vl:8b-instruct"
+        case .lmstudio: "local-model"
         case .openai: "gpt-6-luna"
         case .anthropic: "claude-sonnet-5-5"
         case .gemini: "gemini-2.5-flash"
@@ -77,6 +87,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .openrouter: "deepseek/deepseek-flash"
         case .chatgptCLI: "gpt-6-luna"
         case .claudeCodeCLI: "sonnet"
+        case .openuncensored: "deepseek-v4.1-flash-1214-uncensored"
+        case .venice: "deepseek-v4-1-flash-uncensored"
         case .custom: "gpt-4o"
         case .demo: "demo-scripted"
         }
@@ -85,7 +97,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     public var envVarName: String? {
         switch self {
         case .deepseek: "DEEPSEEK_API_KEY"
-        case .ollama: nil
+        case .ollama, .lmstudio: nil
         case .openai: "OPENAI_API_KEY"
         case .anthropic: "ANTHROPIC_API_KEY"
         case .gemini: "GEMINI_API_KEY"
@@ -93,6 +105,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .freellmapi: "FREELMAPI_API_KEY"
         case .openrouter: "OPENROUTER_API_KEY"
         case .chatgptCLI, .claudeCodeCLI: nil
+        case .openuncensored: "OPENUNCENSORED_API_KEY"
+        case .venice: "VENICE_API_KEY"
         case .custom: "ZEUS_CUSTOM_API_KEY"
         case .demo: nil
         }
@@ -100,14 +114,14 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .ollama, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
-        case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .custom: true
+        case .ollama, .lmstudio, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
+        case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .openuncensored, .venice, .custom: true
         }
     }
 
     public var isLocalOnly: Bool {
         switch self {
-        case .ollama, .demo: true
+        case .ollama, .lmstudio, .demo: true
         default: false
         }
     }
@@ -118,6 +132,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Screenshots, prompts, and UI metadata are sent to api.deepseek.com (DeepSeek). Privacy-blackout apps are excluded before capture."
         case .ollama:
             "100% Local on this Mac via Ollama (127.0.0.1:11434). Nothing leaves your computer."
+        case .lmstudio:
+            "100% Local on this Mac via LM Studio (127.0.0.1:1234). Nothing leaves your computer."
         case .openai:
             "Screenshots, prompts, and UI metadata are sent to api.openai.com. Privacy-blackout apps are excluded before capture."
         case .anthropic:
@@ -134,6 +150,10 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Runs your locally signed-in Codex CLI (`codex login`) in locked-down read-only mode without reading API keys or keychain credentials. Screenshots and prompts go to OpenAI via Codex CLI."
         case .claudeCodeCLI:
             "Runs your locally signed-in Claude Code CLI in restricted no-tool mode without reading API keys or keychain credentials. Screenshots and prompts go to Anthropic via Claude Code CLI."
+        case .openuncensored:
+            "Screenshots, prompts, and UI metadata are sent to api.openuncensored.com (OpenUncensored abliterated models). Privacy-blackout apps are excluded before capture."
+        case .venice:
+            "Screenshots, prompts, and UI metadata are sent to api.venice.ai (Venice AI uncensored/abliterated models). Privacy-blackout apps are excluded before capture."
         case .custom:
             "Screenshots, prompts, and UI metadata are sent to your configured custom endpoint. Privacy-blackout apps are excluded before capture."
         case .demo:
@@ -430,6 +450,122 @@ public enum ModelCatalog {
             isDefault: false,
             notes: "Fast GLM 5.3 Flash routed via FreeLLMAPI."
         ),
+        ModelDescriptor(
+            id: "codex-subscription-gpt-5.4",
+            displayName: "Codex Subscription GPT-5.4 (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "OpenAI Codex subscription routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "kimi-subscription-kimi-for-coding-highspeed",
+            displayName: "Kimi Subscription Highspeed (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "High-speed Kimi subscription routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "gemma-4-31b-heretic",
+            displayName: "Gemma 4 31B Heretic Abliterated (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Abliterated/heretic model routed via FreeLLMAPI."
+        ),
+        ModelDescriptor(
+            id: "gemma-4-e4b-uncensored-aggressive",
+            displayName: "Gemma 4 E4B Uncensored (:31415)",
+            provider: .freellmapi,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Uncensored local/routed model via FreeLLMAPI."
+        ),
+
+        // OpenUncensored (Abliterated)
+        ModelDescriptor(
+            id: "deepseek-v4.1-flash-1214-uncensored",
+            displayName: "DeepSeek V4.1 Flash Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Top-ranked abliterated multimodal model on api.openuncensored.com."
+        ),
+        ModelDescriptor(
+            id: "kimi-k3.1-pro-uncensored",
+            displayName: "Kimi K3.1 Pro Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Kimi K3.1 Pro abliterated model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "abliterated-large-flash",
+            displayName: "Abliterated Large Flash (Vision)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast abliterated vision model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "abliterated-model",
+            displayName: "Abliterated Model (Vision)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "General abliterated vision model via OpenUncensored."
+        ),
+        ModelDescriptor(
+            id: "glm-5.3-flash-uncensored",
+            displayName: "GLM 5.3 Flash Uncensored (OpenUncensored)",
+            provider: .openuncensored,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast GLM 5.3 Flash abliterated model via OpenUncensored."
+        ),
+
+        // Venice AI (Uncensored / Abliterated)
+        ModelDescriptor(
+            id: "deepseek-v4-1-flash-uncensored",
+            displayName: "DeepSeek V4.1 Flash Uncensored (Venice)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: true,
+            notes: "Fast vision-capable uncensored DeepSeek V4.1 Flash via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "venice-uncensored-1-2",
+            displayName: "Venice Uncensored 1.2 (Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Venice native uncensored vision model."
+        ),
+        ModelDescriptor(
+            id: "abliteration-abliterated-model-large-flash-v2",
+            displayName: "Abliterated Large Flash v2 (Venice Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Fast abliterated vision model via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "glm-5-3-flash-uncensored",
+            displayName: "GLM 5.3 Flash Uncensored (Venice Vision)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "GLM 5.3 Flash uncensored vision model via Venice AI."
+        ),
+        ModelDescriptor(
+            id: "obliteratus-kimi-k3-1-pro",
+            displayName: "Obliteratus Kimi K3.1 Pro (Venice)",
+            provider: .venice,
+            supportsVision: true,
+            isDefault: false,
+            notes: "Abliterated Kimi K3.1 Pro via Venice AI."
+        ),
 
         // OpenRouter
         ModelDescriptor(
@@ -548,9 +684,26 @@ public enum ModelCatalog {
         for provider: ProviderKind,
         includeNonVision: Bool = false,
         discoveredOllamaModels: [OllamaModelInfo] = [],
-        discoveredFreeLLMModels: [String] = []
+        discoveredFreeLLMModels: [String] = [],
+        discoveredLMStudioModels: [String] = []
     ) -> [ModelDescriptor] {
         var list = allBuiltIn.filter { $0.provider == provider }
+
+        if provider == .lmstudio && !discoveredLMStudioModels.isEmpty {
+            let existingIDs = Set(list.map(\.id))
+            for modelID in discoveredLMStudioModels where !existingIDs.contains(modelID) {
+                list.append(
+                    ModelDescriptor(
+                        id: modelID,
+                        displayName: "\(modelID) (LM Studio Live)",
+                        provider: .lmstudio,
+                        supportsVision: isLikelyVisionModel(name: modelID) || includeNonVision,
+                        isDefault: list.isEmpty,
+                        notes: "Auto-discovered from local LM Studio (127.0.0.1:1234)."
+                    )
+                )
+            }
+        }
 
         if provider == .ollama && !discoveredOllamaModels.isEmpty {
             let existingIDs = Set(list.map(\.id))
@@ -596,6 +749,7 @@ public enum ModelCatalog {
             "-vl", "vl:", "vision", "llava", "minicpm-v", "pixtral", "moondream",
             "gemma3", "flash", "gpt-4o", "gpt-5", "gpt-6", "luna", "terra", "astra",
             "claude", "sonnet", "opus", "haiku", "gemini", "kimi", "glm-5", "auto:",
+            "uncensored", "abliterat", "heretic", "obliterat", "codex-subscription",
         ]
         if lower.contains("reasoner") || lower.contains("v4-pro") || lower.contains("embed") {
             return false
@@ -898,6 +1052,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case typeText(text: String, submit: Bool)
     case hotkey(keys: [String])
     case scroll(target: ActionTarget?, deltaX: Double, deltaY: Double)
+    case glideScroll(direction: String, speed: String)
+    case openNotificationCenter
     case openApp(name: String)
     case openURL(url: String)
     case spotlight(query: String)
@@ -955,8 +1111,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             false
         case .confirmPause, .hangup, .ink:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
             true
+        case let .glideScroll(_, speed):
+            speed.lowercased() != "stop"
         }
     }
 
@@ -975,6 +1133,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .typeText: "type_text"
         case .hotkey: "hotkey"
         case .scroll: "scroll"
+        case .glideScroll: "glide_scroll"
+        case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
@@ -1051,6 +1211,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "hotkey \(keys.joined(separator: "+"))"
         case let .scroll(_, dx, dy):
             return "scroll (dx: \(Int(dx)), dy: \(Int(dy)))"
+        case let .glideScroll(direction, speed):
+            return speed.lowercased() == "stop" ? "stop scrolling" : "glide scroll \(direction) (\(speed))"
+        case .openNotificationCenter:
+            return "open Notification Center"
         case let .openApp(name):
             return "open app \"\(name)\""
         case let .openURL(url):
@@ -1365,15 +1529,34 @@ public struct WhisperStatus: Codable, Sendable, Equatable {
     public let cliPath: String?
     public let modelPaths: [String]
     public let appleSpeechAvailable: Bool
+    public let parakeetAvailable: Bool
 
-    public init(cliPath: String?, modelPaths: [String], appleSpeechAvailable: Bool) {
+    public init(
+        cliPath: String?,
+        modelPaths: [String],
+        appleSpeechAvailable: Bool,
+        parakeetAvailable: Bool = false
+    ) {
         self.cliPath = cliPath
         self.modelPaths = modelPaths
         self.appleSpeechAvailable = appleSpeechAvailable
+        self.parakeetAvailable = parakeetAvailable
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cliPath, modelPaths, appleSpeechAvailable, parakeetAvailable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cliPath = try c.decodeIfPresent(String.self, forKey: .cliPath)
+        modelPaths = try c.decodeIfPresent([String].self, forKey: .modelPaths) ?? []
+        appleSpeechAvailable = try c.decodeIfPresent(Bool.self, forKey: .appleSpeechAvailable) ?? false
+        parakeetAvailable = try c.decodeIfPresent(Bool.self, forKey: .parakeetAvailable) ?? false
     }
 
     public var isReady: Bool {
-        (cliPath != nil && !modelPaths.isEmpty) || appleSpeechAvailable
+        parakeetAvailable || (cliPath != nil && !modelPaths.isEmpty) || appleSpeechAvailable
     }
 }
 
@@ -1698,6 +1881,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var decision2DailyBudgetUSD: Double
     public var decision2ForVoiceIntent: Bool
     public var incognitoShieldEnabled: Bool
+    public var autoYieldMicToOtherApps: Bool
+    public var adaptiveNoiseFloorVAD: Bool
+    public var preferParakeetSTT: Bool
+    public var useWarmCLISessions: Bool
+    public var preferAXFirstOnDemandVision: Bool
+    public var escalateModelOnStuck: Bool
+    public var gazeTrackingEnabled: Bool
+    public var allowConcurrentLanes: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -1765,7 +1956,15 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decision2Enabled: Bool = false,
         decision2DailyBudgetUSD: Double = 0.50,
         decision2ForVoiceIntent: Bool = true,
-        incognitoShieldEnabled: Bool = true
+        incognitoShieldEnabled: Bool = true,
+        autoYieldMicToOtherApps: Bool = true,
+        adaptiveNoiseFloorVAD: Bool = true,
+        preferParakeetSTT: Bool = false,
+        useWarmCLISessions: Bool = true,
+        preferAXFirstOnDemandVision: Bool = false,
+        escalateModelOnStuck: Bool = true,
+        gazeTrackingEnabled: Bool = false,
+        allowConcurrentLanes: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1831,6 +2030,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.decision2DailyBudgetUSD = max(0, decision2DailyBudgetUSD)
         self.decision2ForVoiceIntent = decision2ForVoiceIntent
         self.incognitoShieldEnabled = incognitoShieldEnabled
+        self.autoYieldMicToOtherApps = autoYieldMicToOtherApps
+        self.adaptiveNoiseFloorVAD = adaptiveNoiseFloorVAD
+        self.preferParakeetSTT = preferParakeetSTT
+        self.useWarmCLISessions = useWarmCLISessions
+        self.preferAXFirstOnDemandVision = preferAXFirstOnDemandVision
+        self.escalateModelOnStuck = escalateModelOnStuck
+        self.gazeTrackingEnabled = gazeTrackingEnabled
+        self.allowConcurrentLanes = allowConcurrentLanes
     }
 
     public init(from decoder: Decoder) throws {
@@ -1899,6 +2106,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decision2DailyBudgetUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .decision2DailyBudgetUSD) ?? 0.50)
         decision2ForVoiceIntent = try container.decodeIfPresent(Bool.self, forKey: .decision2ForVoiceIntent) ?? true
         incognitoShieldEnabled = try container.decodeIfPresent(Bool.self, forKey: .incognitoShieldEnabled) ?? true
+        autoYieldMicToOtherApps = try container.decodeIfPresent(Bool.self, forKey: .autoYieldMicToOtherApps) ?? true
+        adaptiveNoiseFloorVAD = try container.decodeIfPresent(Bool.self, forKey: .adaptiveNoiseFloorVAD) ?? true
+        preferParakeetSTT = try container.decodeIfPresent(Bool.self, forKey: .preferParakeetSTT) ?? false
+        useWarmCLISessions = try container.decodeIfPresent(Bool.self, forKey: .useWarmCLISessions) ?? true
+        preferAXFirstOnDemandVision = try container.decodeIfPresent(Bool.self, forKey: .preferAXFirstOnDemandVision) ?? false
+        escalateModelOnStuck = try container.decodeIfPresent(Bool.self, forKey: .escalateModelOnStuck) ?? true
+        gazeTrackingEnabled = try container.decodeIfPresent(Bool.self, forKey: .gazeTrackingEnabled) ?? false
+        allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

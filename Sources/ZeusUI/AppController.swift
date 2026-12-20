@@ -52,6 +52,8 @@ public final class AppController: ObservableObject {
     @Published public var ollamaModels: [OllamaModelInfo] = []
     @Published public var freeLLMReachable: Bool = false
     @Published public var freeLLMModels: [String] = []
+    @Published public var lmStudioReachable: Bool = false
+    @Published public var lmStudioModels: [String] = []
     @Published public var whisperStatus: WhisperStatus
     @Published public var neuralVoiceStatus: NeuralVoiceStatus
     @Published public var readiness: ReadinessReport?
@@ -132,6 +134,15 @@ public final class AppController: ObservableObject {
     @Published public var fishAgentStatusMessage: String? = nil
     @Published public var pendingWorkflowSuggestions: [WorkflowSuggestion] = []
     @Published public var readyFallbackSuggestion: ZeroKeyBackendSuggestion? = nil
+    @Published public var activeLaneCount: Int = 0
+    @Published public var gazeCalibrationSummary: String = GazeTracker.shared.calibrationSummary
+
+    private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:]
+    private var relativeScrollMemory = RelativeScrollMemory()
+    private var glideScrollTask: Task<Void, Never>?
+    private var earlyLaunchedAppInUtterance: String?
+    private var otherMicMonitorTask: Task<Void, Never>?
+    private var gazeCalibrationWindowController: GazeCalibrationWindowController?
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -231,7 +242,7 @@ public final class AppController: ObservableObject {
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
         self.neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
-            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
+            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey(allowInteractiveUI: false).isPresent
         )
         self.readiness = nil
         self.availableAudioInputs = AudioDeviceDiscovery.inputDevices()
@@ -368,6 +379,22 @@ public final class AppController: ObservableObject {
         playCueHandler?(kind)
     }
 
+    public static func shouldSpeculativelyLaunchApp(_ appName: String, config: ZeusConfig) -> Bool {
+        guard !appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if case .allow = SafetyGate.evaluate(
+            action: .openApp(name: appName),
+            context: WindowContextSnapshot(),
+            interactionMode: config.interactionMode,
+            reviewMode: config.reviewMode,
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+        ) {
+            return true
+        }
+        return false
+    }
+
     public func handleLivePartialTranscript(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         livePartialTranscript = trimmed
@@ -401,6 +428,14 @@ public final class AppController: ObservableObject {
                let stableClause = partialClauseDetector.ingest(partial: trimmed),
                FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
                 launchSpeculativePreplan(for: stableClause)
+            }
+            if !isRunning && !isPaused && config.fastCommandRoutingEnabled && earlyLaunchedAppInUtterance == nil,
+               let earlyApp = FastCommandRouter.extractEarlyAppLaunch(fromPartialTranscript: trimmed),
+               Self.shouldSpeculativelyLaunchApp(earlyApp, config: config) {
+                earlyLaunchedAppInUtterance = earlyApp
+                Task.detached(priority: .userInitiated) {
+                    try? await CoreGraphicsInputDriver().openApp(earlyApp)
+                }
             }
         }
     }
@@ -469,9 +504,100 @@ public final class AppController: ObservableObject {
 
     public func handleLiveUtterance(_ text: String) {
         livePartialTranscript = ""
+        earlyLaunchedAppInUtterance = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         processVoiceTranscript(trimmed)
+    }
+
+    public func pauseVoiceForSystemEvent(reason: String) {
+        guard isLiveVoiceMode || isListeningVoice else { return }
+        stopGlideScroll()
+        stopLiveVoiceMode()
+        statusLabel = "Paused"
+        appendLog("🎙 \(reason)")
+    }
+
+    public func setGazeTrackingEnabled(_ enabled: Bool) {
+        config.gazeTrackingEnabled = enabled
+        saveConfig()
+        if enabled {
+            Task {
+                let ok = await GazeTracker.shared.start()
+                await MainActor.run {
+                    self.gazeCalibrationSummary = GazeTracker.shared.calibrationSummary
+                    if !ok {
+                        self.config.gazeTrackingEnabled = false
+                        self.saveConfig()
+                        self.appendLog("Camera permission unavailable — eye-tracking gaze hint disabled.")
+                    }
+                }
+            }
+        } else {
+            GazeTracker.shared.stop()
+            gazeCalibrationSummary = GazeTracker.shared.calibrationSummary
+        }
+    }
+
+    public func openGazeCalibration() {
+        Task { [weak self] in
+            if !GazeTracker.shared.isRunning {
+                let ok = await GazeTracker.shared.start()
+                guard ok else {
+                    await MainActor.run {
+                        self?.appendLog("Camera permission unavailable — grant Camera access to calibrate eye-tracking.")
+                    }
+                    return
+                }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.config.gazeTrackingEnabled = true
+                self.saveConfig()
+                let wc = GazeCalibrationWindowController { [weak self] summary in
+                    Task { @MainActor [weak self] in
+                        self?.gazeCalibrationSummary = summary
+                        self?.gazeCalibrationWindowController = nil
+                        self?.appendLog("👁 Gaze calibration updated: \(summary)")
+                    }
+                }
+                self.gazeCalibrationWindowController = wc
+                wc.show()
+            }
+        }
+    }
+
+    public func resetGazeCalibration() {
+        GazeTracker.shared.resetCalibration()
+        gazeCalibrationSummary = GazeTracker.shared.calibrationSummary
+        appendLog("👁 Gaze calibration cleared.")
+    }
+
+    public func startGlideScroll(direction: String, speed: String) {
+        stopGlideScroll()
+        let lowerSpeed = speed.lowercased()
+        guard lowerSpeed != "stop" else { return }
+        let stepDeltaY: Double = {
+            let mag: Double = switch lowerSpeed {
+            case "fast": 160
+            case "medium": 85
+            default: 40
+            }
+            return direction.lowercased() == "up" ? mag : -mag
+        }()
+        appendLog("Auto-scroll \(direction) (\(lowerSpeed)) — Esc or \"stop scrolling\" to stop")
+        let driver = CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
+        glideScrollTask = Task {
+            while !Task.isCancelled {
+                try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
+                try? await Task.sleep(for: .milliseconds(160))
+            }
+        }
+    }
+
+    public func stopGlideScroll() {
+        glideScrollTask?.cancel()
+        glideScrollTask = nil
     }
 
     // MARK: - Readiness & Config
@@ -479,22 +605,30 @@ public final class AppController: ObservableObject {
     public func refreshReadiness() async {
         permissions = PermissionInspector.currentStatus()
         whisperStatus = VoiceTranscriber.inspectStatus()
-        neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
-            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
-        )
+        let store = keychainStore
+        let currentProvider = config.provider
+        let (fishKeyPresent, freeLLMKey, cred) = await Task.detached(priority: .utility) {
+            (
+                store.resolveFishAudioAPIKey(allowInteractiveUI: false).isPresent,
+                store.resolveCredential(for: .freellmapi, allowInteractiveUI: false).apiKey,
+                store.resolveCredential(for: currentProvider, allowInteractiveUI: false)
+            )
+        }.value
+        neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(fishCloudKeyPresent: fishKeyPresent)
 
         async let ollamaDiscovery = OllamaDiscovery.discover()
+        async let lmStudioDiscovery = LMStudioDiscovery.discover()
         async let freeLLMDiscovery = FreeLLMAPIDiscovery.discover(
             baseURL: ProviderKind.freellmapi.defaultBaseURL,
-            apiKey: keychainStore.resolveCredential(for: .freellmapi).apiKey
+            apiKey: freeLLMKey
         )
-        let (ollama, freeLLM) = await (ollamaDiscovery, freeLLMDiscovery)
+        let (ollama, lmStudio, freeLLM) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery)
         ollamaReachable = ollama.reachable
         ollamaModels = ollama.models
+        lmStudioReachable = lmStudio.reachable
+        lmStudioModels = lmStudio.models
         freeLLMReachable = freeLLM.reachable
         freeLLMModels = freeLLM.models
-
-        let cred = keychainStore.resolveCredential(for: config.provider)
         var problems: [String] = []
         if permissions.screenRecording != .granted {
             problems.append("Grant \(permissions.screenRecordingSettingsLabel)")
@@ -604,7 +738,10 @@ public final class AppController: ObservableObject {
 
     public func refreshDecision2Status() async {
         decision2SpentTodayUSD = await Decision2DailyBudget.shared.currentSpentUSD()
-        decision2KeyPresent = keychainStore.resolveCredential(for: .gemini).isPresent
+        let store = keychainStore
+        decision2KeyPresent = await Task.detached(priority: .utility) {
+            store.resolveCredential(for: .gemini, allowInteractiveUI: false).isPresent
+        }.value
     }
 
     public func refreshWorkflowSuggestions() {
@@ -665,7 +802,7 @@ public final class AppController: ObservableObject {
 
     public func refreshNeuralVoiceStatus() {
         neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(
-            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey().isPresent
+            fishCloudKeyPresent: keychainStore.resolveFishAudioAPIKey(allowInteractiveUI: false).isPresent
         )
     }
 
@@ -907,9 +1044,23 @@ public final class AppController: ObservableObject {
         isPinging = true
         lastPingMessage = nil
         defer { isPinging = false }
+        let snapshot = config
+        let store = keychainStore
         do {
-            let client = ProviderFactory.makeClient(config: config, keychain: keychainStore)
-            let ping = try await client.ping()
+            let ping = try await Task.detached(priority: .userInitiated) {
+                let key: String? = (snapshot.provider.isLocalOnly || snapshot.provider == .demo)
+                    ? nil
+                    : store.resolveCredential(for: snapshot.provider, allowInteractiveUI: false).apiKey
+                let client = ProviderFactory.buildSingleClient(
+                    provider: snapshot.provider,
+                    model: snapshot.model,
+                    baseURL: snapshot.resolvedBaseURL(),
+                    apiKey: key,
+                    useOpenAIResponsesAPI: snapshot.useOpenAIResponsesAPI,
+                    useWarmCLISessions: snapshot.useWarmCLISessions
+                )
+                return try await client.ping()
+            }.value
             lastPingMessage = ping.message
         } catch {
             lastPingMessage = "Error: \(error.localizedDescription)"
@@ -1215,21 +1366,67 @@ public final class AppController: ObservableObject {
         let priorTurns = Array(conversationTurns.suffix(8))
         appendConversationTurn(ConversationTurn(role: .user, text: goal))
 
-        activeTask?.cancel()
+        var runConfig = config
+        if let forcedMode { runConfig.interactionMode = forcedMode }
+        if let forcedReview { runConfig.reviewMode = forcedReview }
+
+        let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
+            ? DryRunInputDriver()
+            : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
+
+        // Exact half-delta / full-delta RelativeScrollMemory fast path (0 AI calls, 0 capture).
+        if !useFakeDemo && runConfig.fastCommandRoutingEnabled,
+           let followUp = relativeScrollMemory.matchFollowUp(goal, now: Date().timeIntervalSince1970),
+           case let .scroll(_, dx, dy) = followUp {
+            stopGlideScroll()
+            let label = dy < 0 ? "Scrolling down…" : (dy > 0 ? "Scrolling up…" : "Scrolling…")
+            statusLabel = label
+            liveActionVerb = label
+            appendLog("Fast scroll follow-up: dx=\(Int(dx)) dy=\(Int(dy))")
+            Task {
+                try? await driver.scroll(at: nil, deltaX: dx, deltaY: dy)
+                await MainActor.run {
+                    if self.activeLanes.isEmpty {
+                        self.isRunning = false
+                        self.liveActionVerb = ""
+                        self.statusLabel = self.isLiveVoiceMode ? "Live Voice…" : "Done"
+                    }
+                }
+            }
+            return
+        }
+
+        let canAddConcurrentLane = runConfig.allowConcurrentLanes
+            && !useFakeDemo
+            && !activeLanes.isEmpty
+            && activeLanes.count < 3
+
+        if !canAddConcurrentLane {
+            for (oldID, oldLane) in activeLanes {
+                oldLane.task.cancel()
+                let s = oldLane.session
+                Task {
+                    await s.emergencyStop(reason: "Replaced by new command")
+                    await ConcurrentTaskArbiter.shared.releaseLane(id: oldID)
+                }
+            }
+            activeLanes.removeAll()
+            activeTask?.cancel()
+            activeLaneCount = 0
+        }
+
         companionClearTask?.cancel()
+        stopGlideScroll()
         clearPendingConfirmationState()
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
         isPaused = false
         lastPlannedIsAnnotation = false
-        liveActionVerb = "Starting…"
-        statusLabel = "Starting…"
+        liveActionVerb = canAddConcurrentLane ? "Starting lane \(activeLanes.count + 1)…" : "Starting…"
+        statusLabel = liveActionVerb
         appendLog("Goal: \(goal)")
 
-        var runConfig = config
-        if let forcedMode { runConfig.interactionMode = forcedMode }
-        if let forcedReview { runConfig.reviewMode = forcedReview }
         activeRunMode = runConfig.interactionMode
         activeRunReview = runConfig.reviewMode
 
@@ -1243,9 +1440,6 @@ public final class AppController: ObservableObject {
         let capturer: ScreenCapturing = useFakeDemo
             ? SyntheticScreenCapture()
             : liveScreenStream
-        let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
-            ? DryRunInputDriver()
-            : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
 
         let prePlan = parkedPreplan
         parkedPreplan = nil
@@ -1255,6 +1449,15 @@ public final class AppController: ObservableObject {
         speculativeTask = nil
         partialClauseDetector.reset()
 
+        let laneID = "lane-\(UUID().uuidString.prefix(8))"
+        let store = keychainStore
+        let escalationConfig = runConfig
+        let escalationProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = runConfig.escalateModelOnStuck
+            ? { @Sendable in ProviderFactory.buildEscalatedClient(from: escalationConfig, keychain: store) }
+            : nil
+        let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
+            ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
+            : nil
         let session = AgentSession(
             goal: goal,
             config: runConfig,
@@ -1262,18 +1465,31 @@ public final class AppController: ObservableObject {
             capturer: capturer,
             inputDriver: driver,
             learningStore: learningStore,
+            escalationPlannerProvider: escalationProvider,
+            gazeHintProvider: gazeProvider,
+            taskArbiter: runConfig.allowConcurrentLanes ? ConcurrentTaskArbiter.shared : nil,
+            laneID: runConfig.allowConcurrentLanes ? laneID : nil,
             conversationContext: priorTurns,
             prefetchedFrame: useFakeDemo ? nil : preFrame,
             prefetchedPlan: useFakeDemo ? nil : prePlan
         )
         activeSession = session
 
+        if runConfig.fastCommandRoutingEnabled,
+           let matchedFast = FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode),
+           case let .scroll(_, dx, dy) = matchedFast {
+            relativeScrollMemory.record(deltaX: dx, deltaY: dy, now: Date().timeIntervalSince1970)
+        }
+
         let isInstantFastPath = !useFakeDemo &&
             runConfig.fastCommandRoutingEnabled &&
             FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) != nil
         let useLiveStream = !useFakeDemo && !isInstantFastPath
-        activeTask = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
+            if runConfig.allowConcurrentLanes {
+                _ = await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID)
+            }
             if useLiveStream {
                 try? await self.liveScreenStream.start(
                     maxDimension: 1280,
@@ -1291,21 +1507,36 @@ public final class AppController: ObservableObject {
             }
             _ = await session.run(autoDenyConfirmations: false)
             _ = await consumer.value
-            if useLiveStream {
+            if runConfig.allowConcurrentLanes {
+                await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
+            }
+            let shouldStopStream = await MainActor.run { () -> Bool in
+                self.activeLanes.removeValue(forKey: laneID)
+                self.activeLaneCount = self.activeLanes.count
+                let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
+                if let remaining = self.activeLanes.values.first {
+                    self.activeSession = remaining.session
+                    self.activeTask = remaining.task
+                } else {
+                    self.isRunning = false
+                    self.isPaused = false
+                    self.clearPendingConfirmationState()
+                    self.activeSession = nil
+                    self.liveActionVerb = ""
+                    self.scheduleCompanionClear()
+                    if self.isLiveVoiceMode {
+                        self.statusLabel = self.pendingQuestion != nil ? "Live Voice · Reply" : "Live Voice…"
+                    }
+                }
+                return useLiveStream && !stillHasStreamLane
+            }
+            if shouldStopStream {
                 await self.liveScreenStream.stop()
             }
-            await MainActor.run {
-                self.isRunning = false
-                self.isPaused = false
-                self.clearPendingConfirmationState()
-                self.activeSession = nil
-                self.liveActionVerb = ""
-                self.scheduleCompanionClear()
-                if self.isLiveVoiceMode {
-                    self.statusLabel = self.pendingQuestion != nil ? "Live Voice · Reply" : "Live Voice…"
-                }
-            }
         }
+        activeTask = task
+        activeLanes[laneID] = (session: session, task: task, useLiveStream: useLiveStream)
+        activeLaneCount = activeLanes.count
     }
 
     // MARK: - Skydive Live Voice ("I Talk, Zeus Acts")
@@ -1355,6 +1586,25 @@ public final class AppController: ObservableObject {
         }
         Task {
             await VoiceTranscriber.warmupServer()
+            if config.preferParakeetSTT && ParakeetTranscriber.isInstalled() {
+                await ParakeetTranscriber.shared.prewakeGPU()
+            }
+        }
+        otherMicMonitorTask?.cancel()
+        if config.autoYieldMicToOtherApps {
+            otherMicMonitorTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { break }
+                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
+                    if let externalApp {
+                        await MainActor.run {
+                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
+                        }
+                        break
+                    }
+                }
+            }
         }
 
         if config.useLiveMultimodalSocket, let liveBackend = makeLiveMultimodalBackend() {
@@ -1412,12 +1662,19 @@ public final class AppController: ObservableObject {
         bufferedVoicePreview = ""
         livePartialTranscript = ""
 
+        stopGlideScroll()
+        otherMicMonitorTask?.cancel()
+        otherMicMonitorTask = nil
+        earlyLaunchedAppInUtterance = nil
         if externalLiveSpeechActive {
             stopExternalLiveSpeechHandler?()
             externalLiveSpeechActive = false
         }
         audioRecorder.stopContinuousVAD()
         audioRecorder.stopPCMStream()
+        if let abortedRecordingURL = audioRecorder.stopRecording() {
+            try? FileManager.default.removeItem(at: abortedRecordingURL)
+        }
         let coord = liveCoordinator
         liveCoordinator = nil
         if let coord {
@@ -1439,8 +1696,8 @@ public final class AppController: ObservableObject {
     }
 
     private func makeLiveMultimodalBackend() -> (any LiveMultimodalBackend)? {
-        let geminiKey = keychainStore.resolveCredential(for: .gemini).apiKey
-        let openAIKey = keychainStore.resolveCredential(for: .openai).apiKey
+        let geminiKey = keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
+        let openAIKey = keychainStore.resolveCredential(for: .openai, allowInteractiveUI: false).apiKey
 
         let chosen: ProviderKind?
         switch config.provider {
@@ -1702,7 +1959,10 @@ public final class AppController: ObservableObject {
             guard let self else { return }
             do {
                 try await self.audioRecorder.startContinuousVAD(
-                    config: VADConfig.forSpeedProfile(self.config.speedProfile),
+                    config: VADConfig.forSpeedProfile(
+                        self.config.speedProfile,
+                        adaptiveNoiseFloor: self.config.adaptiveNoiseFloorVAD
+                    ),
                     inputDeviceUID: self.config.voiceInputDeviceUID,
                     enableHardwareAEC: self.config.enableHardwareAEC,
                     onLevel: { [weak self] level in
@@ -1735,7 +1995,8 @@ public final class AppController: ObservableObject {
                                     maxDimension: 1280,
                                     blackoutBundleIDs: blackout
                                 )
-                                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url)
+                                let preferParakeet = await MainActor.run { self.config.preferParakeetSTT }
+                                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url, preferParakeet: preferParakeet)
                                 let (text, preFrame) = try await (transcriptText, parallelFrame)
                                 await MainActor.run {
                                     if preFrame != nil {
@@ -1779,6 +2040,25 @@ public final class AppController: ObservableObject {
         playCueKind("listen_start")
         Task {
             await VoiceTranscriber.warmupServer()
+            if config.preferParakeetSTT && ParakeetTranscriber.isInstalled() {
+                await ParakeetTranscriber.shared.prewakeGPU()
+            }
+        }
+        otherMicMonitorTask?.cancel()
+        if config.autoYieldMicToOtherApps {
+            otherMicMonitorTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { break }
+                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
+                    if let externalApp {
+                        await MainActor.run {
+                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
+                        }
+                        break
+                    }
+                }
+            }
         }
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
@@ -1818,6 +2098,7 @@ public final class AppController: ObservableObject {
         statusLabel = "Transcribing…"
         let stream = liveScreenStream
         let blackout = config.privacyBlackoutBundleIDs
+        let preferParakeet = config.preferParakeetSTT
 
         Task { [weak self] in
             defer { try? FileManager.default.removeItem(at: url) }
@@ -1826,7 +2107,7 @@ public final class AppController: ObservableObject {
                     maxDimension: 1280,
                     blackoutBundleIDs: blackout
                 )
-                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url)
+                async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url, preferParakeet: preferParakeet)
                 let (text, preFrame) = try await (transcriptText, parallelFrame)
                 await MainActor.run {
                     guard let self else { return }
@@ -1877,7 +2158,7 @@ public final class AppController: ObservableObject {
             let isAmbiguous = !rules.isDone
                 && rules.addressedConfidence > 0.25
                 && rules.addressedConfidence < 0.80
-            let googleKey = keychainStore.resolveCredential(for: .gemini).apiKey
+            let googleKey = keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
             let injectedDecision2 = decision2SpeechClassifier
             let canUseDecision2 = config.decision2Enabled
                 && config.decision2ForVoiceIntent
@@ -2170,6 +2451,7 @@ public final class AppController: ObservableObject {
             }
         }
         let restored = restoreFocusAfterConfirmation()
+        stopGlideScroll()
         clearPendingConfirmationState()
         if config.showCompanionPointer {
             buddy.setThinking(verb: "Continuing…")
@@ -2189,6 +2471,7 @@ public final class AppController: ObservableObject {
             return
         }
         _ = restoreFocusAfterConfirmation()
+        stopGlideScroll()
         clearPendingConfirmationState()
         guard let session = activeSession else { return }
         Task {
@@ -2232,9 +2515,16 @@ public final class AppController: ObservableObject {
     }
 
     public func emergencyStop() {
+        stopGlideScroll()
         clearPendingConfirmationState()
         cancelSpeculativePreplan()
         parkedPrefetchedFrame = nil
+        let lanesToStop = activeLanes
+        activeLanes.removeAll()
+        activeLaneCount = 0
+        for (_, lane) in lanesToStop {
+            lane.task.cancel()
+        }
         activeTask?.cancel()
         donePillResetTask?.cancel()
         donePillResetTask = nil
@@ -2253,14 +2543,27 @@ public final class AppController: ObservableObject {
         } else {
             buddy.hide()
         }
-        guard let session = activeSession else {
-            isRunning = false
-            isPaused = false
-            statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
+        if lanesToStop.isEmpty {
+            guard let session = activeSession else {
+                isRunning = false
+                isPaused = false
+                statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
+                return
+            }
+            Task {
+                await session.emergencyStop(reason: "Stopped by user (Esc×2)")
+            }
             return
         }
+        activeSession = nil
+        isRunning = false
+        isPaused = false
+        statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
         Task {
-            await session.emergencyStop(reason: "Stopped by user (Esc×2)")
+            for (laneID, lane) in lanesToStop {
+                await lane.session.emergencyStop(reason: "Stopped by user (Esc×2)")
+                await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
+            }
         }
     }
 
@@ -2570,8 +2873,10 @@ public final class AppController: ObservableObject {
             "privacyBlackoutCount": config.privacyBlackoutBundleIDs.count,
             "ollamaReachable": ollamaReachable,
             "ollamaVisionModels": ollamaModels.filter(\.supportsVision).map(\.name),
+            "lmStudioReachable": lmStudioReachable,
             "freeLLMReachable": freeLLMReachable,
             "whisperReady": whisperStatus.isReady,
+            "parakeetAvailable": whisperStatus.parakeetAvailable,
             "neuralVoiceReady": neuralVoiceStatus.isLocalNeuralReady,
             "voiceEngine": config.voiceEngine.rawValue,
             "voiceSpeakBackEnabled": config.voiceSpeakBackEnabled,
@@ -2602,6 +2907,15 @@ public final class AppController: ObservableObject {
             "pendingWorkflowSuggestionCount": pendingWorkflowSuggestions.count,
             "helperVersion": helperAgentStatus.helperVersion ?? "",
             "readyFallbackBackend": readyFallbackSuggestion?.displayLabel ?? "",
+            "autoYieldMicToOtherApps": config.autoYieldMicToOtherApps,
+            "adaptiveNoiseFloorVAD": config.adaptiveNoiseFloorVAD,
+            "preferParakeetSTT": config.preferParakeetSTT,
+            "useWarmCLISessions": config.useWarmCLISessions,
+            "preferAXFirstOnDemandVision": config.preferAXFirstOnDemandVision,
+            "escalateModelOnStuck": config.escalateModelOnStuck,
+            "gazeTrackingEnabled": config.gazeTrackingEnabled,
+            "allowConcurrentLanes": config.allowConcurrentLanes,
+            "activeLaneCount": activeLaneCount,
         ]
     }
 
@@ -3026,6 +3340,9 @@ public final class AppController: ObservableObject {
                 stopLiveVoiceMode()
             }
 
+        case let .glideScrollRequested(direction, speed):
+            startGlideScroll(direction: direction, speed: speed)
+
         case let .inkCommand(command):
             applyInk(command)
 
@@ -3135,6 +3452,10 @@ public final class AppController: ObservableObject {
             return combo.isEmpty ? "Pressing shortcut…" : "Pressing \(combo)"
         case .scroll:
             return "Scrolling…"
+        case .glideScroll:
+            return "Auto-scrolling…"
+        case .openNotificationCenter:
+            return "Notifications…"
         case let .openApp(name):
             let short = name.count > 18 ? String(name.prefix(17)) + "…" : name
             return "Opening \(short)…"

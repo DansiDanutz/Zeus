@@ -23,8 +23,9 @@ public struct SessionBudget: Sendable, Equatable {
         case .gemini: (1.25, 10.00)
         case .kimi: (0.60, 2.50)
         case .openrouter: (1.00, 3.00)
+        case .openuncensored, .venice: (0.60, 2.00)
         case .freellmapi, .chatgptCLI, .claudeCodeCLI: (0.50, 1.50)
-        case .ollama, .demo: (0.0, 0.0)
+        case .ollama, .lmstudio, .demo: (0.0, 0.0)
         case .custom: (1.00, 3.00)
         }
     }

@@ -176,9 +176,9 @@ public struct SettingsView: View {
         .frame(minWidth: 740, idealWidth: 780, minHeight: 540, idealHeight: 580)
         .task {
             await controller.refreshReadiness()
-            uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider) ?? ""
-            uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio") ?? ""
-            uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini) ?? ""
+            uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider, allowInteractiveUI: false) ?? ""
+            uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio", allowInteractiveUI: false) ?? ""
+            uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini, allowInteractiveUI: false) ?? ""
             await uiState.refreshAuditLog()
             uiState.refreshLearningMemory(using: controller.learningStore)
             controller.refreshWorkflowSuggestions()
@@ -484,6 +484,59 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.showVLMCoordinateGrid) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.preferAXFirstOnDemandVision) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AX-First On-Demand Vision (Names First, Pictures on Demand)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Starts with Accessibility element names only and captures screenshots when the model asks or gets stuck (charts still send grids immediately).")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.preferAXFirstOnDemandVision) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.allowConcurrentLanes) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Concurrent Multi-Task Lanes (Up to 3)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Plans up to 3 requests in parallel while safely serializing mouse/keyboard actions and busy apps.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.allowConcurrentLanes) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: Binding(
+                    get: { controller.config.gazeTrackingEnabled },
+                    set: { controller.setGazeTrackingEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Webcam Eye-Tracking Gaze Hint (Opt-In Camera)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Rough in-memory fixation hints for \"click that\" / \"here\" via Apple Vision. Frames are never saved or sent.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text(controller.gazeCalibrationSummary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                    Spacer()
+                    Button("Calibrate (9-Dot)") {
+                        controller.openGazeCalibration()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .controlSize(.small)
+                    Button("Reset") {
+                        controller.resetGazeCalibration()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
 
             settingsCard(
@@ -558,21 +611,24 @@ public struct SettingsView: View {
                     .disabled(!controller.config.borrowSystemShortcuts && controller.helperAgentStatus.borrowedShortcuts.isEmpty)
                 }
 
+                let borrowedIDs = Set(controller.helperAgentStatus.borrowedShortcuts.map(\.symbolID))
+                let activeConflicts = controller.helperAgentStatus.conflicts.filter { !borrowedIDs.contains($0.symbolID) }
+
                 if !controller.helperAgentStatus.borrowedShortcuts.isEmpty {
-                    Text("Borrowed: " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (\($0.shortcut))" }.joined(separator: ", "))
+                    Text("Borrowed cleanly (zero conflict): " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (#\($0.symbolID), \($0.shortcut))" }.joined(separator: ", "))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(ZeusTheme.textMuted)
+                        .foregroundStyle(ZeusTheme.doneEmerald)
                         .lineLimit(2)
                 }
 
-                ForEach(Array(controller.helperAgentStatus.conflicts.enumerated()), id: \.offset) { _, conflict in
+                ForEach(Array(activeConflicts.enumerated()), id: \.offset) { _, conflict in
                     Text(conflict.message)
                         .font(.system(size: 10.5))
                         .foregroundStyle(ZeusTheme.dryRun)
                         .lineLimit(2)
                 }
 
-                if !controller.helperAgentStatus.conflicts.isEmpty && !controller.config.borrowSystemShortcuts {
+                if !activeConflicts.isEmpty && !controller.config.borrowSystemShortcuts {
                     HStack {
                         Button("Borrow Conflicting Shortcuts") {
                             controller.config.borrowSystemShortcuts = true
@@ -805,6 +861,39 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.voiceLiveAutoEndpoint) { _, _ in controller.saveConfig() }
 
+                Toggle(isOn: $controller.config.autoYieldMicToOtherApps) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-Yield Mic to Calls & Dictation Apps")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Automatically pauses hands-free listening when FaceTime, Zoom, Voice Memos, or dictation apps use the microphone.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoYieldMicToOtherApps) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.adaptiveNoiseFloorVAD) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Adaptive Room Noise-Floor VAD")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Tracks a rolling 3-second quietest floor so fans or videos never lock hands-free listening open.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.adaptiveNoiseFloorVAD) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.preferParakeetSTT) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Prefer NVIDIA Parakeet MLX STT (8-bit)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Uses warm local parakeet-tdt-0.6b-v2 on Apple Silicon when installed, falling back seamlessly to Whisper.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.preferParakeetSTT) { _, _ in controller.saveConfig() }
+
                 if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
                     let isCodex = controller.config.provider == .chatgptCLI
                     let installed = isCodex
@@ -977,6 +1066,7 @@ public struct SettingsView: View {
                     statusPill(label: "Whisper CLI", ok: controller.whisperStatus.cliPath != nil)
                     statusPill(label: "Whisper Models (\(controller.whisperStatus.modelPaths.count))", ok: !controller.whisperStatus.modelPaths.isEmpty)
                     statusPill(label: "Apple Speech", ok: controller.whisperStatus.appleSpeechAvailable)
+                    statusPill(label: "Parakeet MLX", ok: controller.whisperStatus.parakeetAvailable)
                 }
 
                 HStack {
@@ -999,7 +1089,7 @@ public struct SettingsView: View {
                     get: { controller.config.provider },
                     set: { prov in
                         controller.selectProvider(prov)
-                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov) ?? ""
+                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov, allowInteractiveUI: false) ?? ""
                         uiState.keyStatusMessage = nil
                     }
                 )) {
@@ -1012,7 +1102,8 @@ public struct SettingsView: View {
                     for: controller.config.provider,
                     includeNonVision: controller.config.showNonVisionModels,
                     discoveredOllamaModels: controller.ollamaModels,
-                    discoveredFreeLLMModels: controller.freeLLMModels
+                    discoveredFreeLLMModels: controller.freeLLMModels,
+                    discoveredLMStudioModels: controller.lmStudioModels
                 )
                 Picker("Primary Model", selection: $controller.config.model) {
                     ForEach(available) { m in
@@ -1133,6 +1224,10 @@ public struct SettingsView: View {
                         label: "FreeLLMAPI :31415 (\(controller.freeLLMModels.count))",
                         ok: controller.freeLLMReachable
                     )
+                    statusPill(
+                        label: "LM Studio :1234 (\(controller.lmStudioModels.count))",
+                        ok: controller.lmStudioReachable
+                    )
                     Spacer()
                     Button("Rediscover") {
                         Task { await controller.refreshReadiness() }
@@ -1205,6 +1300,28 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.enableVisualActionVerifier) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.useWarmCLISessions) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Warm Persistent CLI Sessions (Claude / Codex)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Keeps locked-down `claude stream-json` processes warm across turns to skip cold-start latency.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useWarmCLISessions) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.escalateModelOnStuck) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-Escalate to Stronger Model When Stuck")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Automatically promotes to Opus / GPT-6.1 Terra / next fallback after repeated unchanged steps.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.escalateModelOnStuck) { _, _ in controller.saveConfig() }
             }
 
             settingsCard(title: "Google Gemini Decision 2 (Fast Judge & Daily Budget)", subtitle: "Zero-output-token safety, click, injection, and voice-intent classifier backed by a shared persistent UTC daily cap.") {
@@ -1368,7 +1485,8 @@ public struct SettingsView: View {
                         for: uiState.newFallbackProvider,
                         includeNonVision: false,
                         discoveredOllamaModels: controller.ollamaModels,
-                        discoveredFreeLLMModels: controller.freeLLMModels
+                        discoveredFreeLLMModels: controller.freeLLMModels,
+                        discoveredLMStudioModels: controller.lmStudioModels
                     )
                     if !quickModels.isEmpty {
                         Picker("Model", selection: $uiState.newFallbackModel) {

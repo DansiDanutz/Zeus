@@ -1545,7 +1545,7 @@ struct ZeusCLI {
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
           zeus demo [--mode act|guide]

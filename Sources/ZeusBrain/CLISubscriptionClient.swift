@@ -76,7 +76,7 @@ public enum CLISubscriptionHelpers {
         return true
     }
 
-    public static func codexArguments(framePath: String, model: String) -> [String] {
+    public static func codexArguments(framePath: String?, model: String) -> [String] {
         var args = [
             "exec",
             "--ephemeral",
@@ -92,8 +92,10 @@ public enum CLISubscriptionHelpers {
             "--disable", "unified_exec",
             "-c", "model_reasoning_effort=\"low\"",
             "--json",
-            "-i", framePath,
         ]
+        if let framePath, !framePath.isEmpty {
+            args += ["-i", framePath]
+        }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             args += ["-m", trimmed]
@@ -659,12 +661,16 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
     public init(
         model: String = "gpt-6-luna",
         turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
-        executablePathOverride: String? = nil
+        executablePathOverride: String? = nil,
+        useWarmSession: Bool = true
     ) {
         self.model = model
         self.turnTimeoutSeconds = turnTimeoutSeconds
         self.executablePathOverride = executablePathOverride
+        self.useWarmSession = useWarmSession
     }
+
+    public let useWarmSession: Bool
 
     public static func locateBinary() -> String? {
         let home = NSHomeDirectory()
@@ -721,6 +727,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
         let resolvedModel = model
         let timeoutSeconds = turnTimeoutSeconds
         let binPath = resolveBinary()
+        let tryWarm = useWarmSession && executablePathOverride == nil
         return AsyncThrowingStream { continuation in
             let guardController = CLISubprocessGuard()
             let task = Task {
@@ -731,32 +738,102 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     ))
                     return
                 }
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                let userText = request.formattedUserText()
+                let jpegData: Data? = request.includeImage
+                    ? (request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid))
+                    : nil
+                let mime = request.preEncodedFrameMimeType ?? "image/jpeg"
+
+                if tryWarm {
+                    final class WarmDeltaBox: @unchecked Sendable {
+                        let lock = NSLock()
+                        var decoder = StreamCommandDecoder()
+                        var emittedAction = false
+                    }
+                    let box = WarmDeltaBox()
+                    let imageDataURL = jpegData.map { "data:\(mime);base64,\($0.base64EncodedString())" }
+                    let warmStart = ContinuousClock.now
+                    if let warm = await WarmCodexAppServerPool.shared.runTurn(
+                        binaryPath: bin,
+                        model: resolvedModel,
+                        systemPrompt: systemPrompt,
+                        userText: userText,
+                        imageDataURL: imageDataURL,
+                        effort: "low",
+                        timeoutSeconds: timeoutSeconds,
+                        onDelta: { delta in
+                            guard request.useStreamingCommands else { return }
+                            let actions = box.lock.withLock {
+                                let out = box.decoder.ingest(delta)
+                                if !out.isEmpty { box.emittedAction = true }
+                                return out
+                            }
+                            for action in actions {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                    ), !warm.text.isEmpty {
+                        if request.useStreamingCommands {
+                            let tail = box.lock.withLock {
+                                let out = box.decoder.finish()
+                                if !out.isEmpty { box.emittedAction = true }
+                                return out
+                            }
+                            for action in tail {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                        continuation.yield(.completed(
+                            modelUsed: resolvedModel,
+                            latencyMs: Int(warmStart.elapsedMilliseconds.rounded()),
+                            ttftMs: warm.ttftMs,
+                            usage: nil,
+                            rawAssistantText: warm.text
+                        ))
+                        continuation.finish()
+                        return
+                    }
+                    // Only fall back to ephemeral `codex exec` if zero actions were emitted yet.
+                    let emittedWarmAction = box.lock.withLock { box.emittedAction }
+                    if emittedWarmAction {
+                        continuation.finish(throwing: ProviderClientError.httpError(
+                            statusCode: 502,
+                            message: "Warm codex app-server interrupted after emitting an action."
+                        ))
+                        return
+                    }
+                }
+
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-codex") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
                 }
                 defer { try? FileManager.default.removeItem(at: tempDir) }
 
-                let frameURL = tempDir.appendingPathComponent("frame.jpg")
-                let jpegData = request.preEncodedFrameData
-                    ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-                do {
-                    try jpegData.write(to: frameURL, options: .atomic)
-                } catch {
-                    continuation.finish(throwing: error)
-                    return
+                let framePath: String?
+                if let jpegData {
+                    let frameURL = tempDir.appendingPathComponent("frame.jpg")
+                    do {
+                        try jpegData.write(to: frameURL, options: .atomic)
+                        framePath = frameURL.path
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                } else {
+                    framePath = nil
                 }
 
-                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let combinedPrompt = """
                 \(systemPrompt)
 
-                \(request.formattedUserText())
+                \(userText)
                 """
 
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: frameURL.path, model: resolvedModel)
+                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: framePath, model: resolvedModel)
                 proc.currentDirectoryURL = tempDir
                 proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
 
@@ -920,12 +997,16 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
     public init(
         model: String = "sonnet",
         turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
-        executablePathOverride: String? = nil
+        executablePathOverride: String? = nil,
+        useWarmSession: Bool = true
     ) {
         self.model = model
         self.turnTimeoutSeconds = turnTimeoutSeconds
         self.executablePathOverride = executablePathOverride
+        self.useWarmSession = useWarmSession
     }
+
+    public let useWarmSession: Bool
 
     public static func locateBinary() -> String? {
         let home = NSHomeDirectory()
@@ -987,6 +1068,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
         let resolvedModel = model
         let timeoutSeconds = turnTimeoutSeconds
         let binPath = resolveBinary()
+        let preferWarm = useWarmSession
         return AsyncThrowingStream { continuation in
             let guardController = CLISubprocessGuard()
             let task = Task {
@@ -997,34 +1079,31 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     ))
                     return
                 }
-                guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
-                    continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
-                    return
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                var contentBlocks: [[String: Any]] = []
+                if request.includeImage {
+                    let frameData = request.preEncodedFrameData
+                        ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+                    let frameMime = request.preEncodedFrameMimeType
+                        ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
+                    contentBlocks.append([
+                        "type": "image",
+                        "source": [
+                            "type": "base64",
+                            "media_type": frameMime,
+                            "data": frameData.base64EncodedString(),
+                        ],
+                    ])
                 }
-                defer { try? FileManager.default.removeItem(at: tempDir) }
-
-                let frameData = request.preEncodedFrameData
-                    ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-                let frameMime = request.preEncodedFrameMimeType
-                    ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
+                contentBlocks.append([
+                    "type": "text",
+                    "text": request.formattedUserText(),
+                ])
                 let userPayload: [String: Any] = [
                     "type": "user",
                     "message": [
                         "role": "user",
-                        "content": [
-                            [
-                                "type": "image",
-                                "source": [
-                                    "type": "base64",
-                                    "media_type": frameMime,
-                                    "data": frameData.base64EncodedString(),
-                                ],
-                            ],
-                            [
-                                "type": "text",
-                                "text": request.formattedUserText(),
-                            ],
-                        ],
+                        "content": contentBlocks,
                     ],
                 ]
                 guard let jsonInputData = try? JSONSerialization.data(withJSONObject: userPayload) else {
@@ -1032,7 +1111,47 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                if preferWarm && executablePathOverride == nil {
+                    let start = ContinuousClock.now
+                    let key = WarmClaudeSessionPool.SessionKey(
+                        binaryPath: bin,
+                        model: resolvedModel,
+                        systemPrompt: systemPrompt
+                    )
+                    if let warm = await WarmClaudeSessionPool.shared.runTurn(
+                        key: key,
+                        systemPrompt: systemPrompt,
+                        inputJSONLine: jsonInputData,
+                        timeoutSeconds: timeoutSeconds,
+                        onDelta: { _ in }
+                    ) {
+                        var warmDecoder = StreamCommandDecoder()
+                        if request.useStreamingCommands {
+                            for action in warmDecoder.ingest(warm.text + "\n") {
+                                continuation.yield(.action(action))
+                            }
+                            for action in warmDecoder.finish() {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                        continuation.yield(.completed(
+                            modelUsed: resolvedModel,
+                            latencyMs: Int(start.elapsedMilliseconds.rounded()),
+                            ttftMs: warm.ttftMs,
+                            usage: nil,
+                            rawAssistantText: warm.text
+                        ))
+                        continuation.finish()
+                        return
+                    }
+                }
+
+                guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
+                    continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
+                    return
+                }
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
                 proc.arguments = CLISubscriptionHelpers.claudeArguments(systemPrompt: systemPrompt, model: resolvedModel)

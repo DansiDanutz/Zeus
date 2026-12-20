@@ -164,6 +164,7 @@ public struct VoiceTurnAssembler: Sendable {
         "the", "a", "an", "and", "or", "but", "that", "where",
         "when", "which", "who", "whom", "whose", "about", "from",
         "into", "onto", "my", "this", "your", "our", "their",
+        "then", "um", "uh", "so", "also", "called", "because",
     ]
 
     private static let ditransitiveMeVerbs: Set<String> = [

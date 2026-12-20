@@ -405,6 +405,12 @@ public struct CommandBarView: View {
                     .foregroundStyle(ZeusTheme.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+
+                if controller.activeLaneCount > 1 {
+                    Text("(\(controller.activeLaneCount) lanes)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ZeusTheme.auraCyan)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
