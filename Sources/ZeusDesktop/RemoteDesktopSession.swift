@@ -68,7 +68,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     public typealias InputHandler = @Sendable (RemoteInputEvent) async -> Bool
 
     private let geometryProvider: @Sendable () -> DisplayGeometry
-    private let driver: CoreGraphicsInputDriver
+    private let driver: any DesktopInputDriver
     private let contextProvider: @Sendable () -> WindowContextSnapshot
     private let interactionMode: InteractionMode
     private let reviewMode: ReviewMode
@@ -78,7 +78,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
 
     public init(
         geometryProvider: @escaping @Sendable () -> DisplayGeometry = { ScreenCaptureKitDriver.currentPrimaryGeometry() },
-        driver: CoreGraphicsInputDriver = CoreGraphicsInputDriver(),
+        driver: any DesktopInputDriver = CoreGraphicsInputDriver(),
         contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { WindowContextSnapshot() },
         interactionMode: InteractionMode = .act,
         reviewMode: ReviewMode = .safe,
@@ -126,12 +126,13 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             reviewMode: reviewMode,
             allowDestructiveInNeverMode: allowDestructiveInNeverMode
         )
+        let report = SafetyGate.reportingAction(decision.action, context: context)
         let start = ContinuousClock.now
         switch decision.verdict {
         case let .confirm(reason), let .block(reason):
             await record(
                 event,
-                action: decision.action,
+                action: report,
                 risk: decision.risk,
                 verdict: "blocked",
                 durationMs: elapsedMs(since: start),
@@ -141,7 +142,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         case let .dryRunPreview(reason):
             await record(
                 event,
-                action: decision.action,
+                action: report,
                 risk: decision.risk,
                 verdict: "dry_run",
                 durationMs: elapsedMs(since: start),
@@ -165,7 +166,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
                 guard let deltas = Self.validatedScrollDeltas(deltaX: event.deltaX, deltaY: event.deltaY) else {
                     await record(
                         event,
-                        action: decision.action,
+                        action: report,
                         risk: decision.risk,
                         verdict: "blocked",
                         durationMs: elapsedMs(since: start),
@@ -188,7 +189,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             }
             await record(
                 event,
-                action: decision.action,
+                action: report,
                 risk: decision.risk,
                 verdict: "executed",
                 durationMs: elapsedMs(since: start),
@@ -198,7 +199,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         } catch {
             await record(
                 event,
-                action: decision.action,
+                action: report,
                 risk: decision.risk,
                 verdict: "failed",
                 durationMs: elapsedMs(since: start),
@@ -226,7 +227,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         let risk = SafetyGate.classifyRisk(action: riskAction, context: context, resolvedTargetLabel: nil)
         // Pointer motion is never worth a confirmation prompt in `.always` mode,
         // but Guide and dry-run still gate it.
-        let effectiveReview: ReviewMode = event.kind == .move ? .safe : reviewMode
+        let effectiveReview: ReviewMode = event.kind == .move && reviewMode == .always ? .safe : reviewMode
         let verdict = SafetyGate.evaluate(
             action: riskAction,
             context: context,

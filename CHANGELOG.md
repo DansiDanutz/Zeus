@@ -8,6 +8,13 @@ All notable changes to Zeus are documented in this file.
 - **Tests (`Tests/ZeusCoreTests/AuditHighFixRuntimeTests.swift`)**: Added `concurrentGesturesEachSendTheirOwnButtonUp` (left and right button), `emergencyReleaseEndsEveryRunningGesture`, `emergencyReleaseCutsShortTwoRunningStrokes` and `startingAGestureWithAHeldButtonLeavesOtherGesturesRunning` (4 new tests, 5 cases).
 - **CI Stability (`Tests/ZeusCoreTests/LiveHardeningV25Tests.swift`)**: The shared `waitUntil` helper waited at most 5 seconds, so a CI runner that stalled for about 6 seconds failed 27 checks on `main` with no product code at fault. It now waits up to 30 seconds; only a failing test waits that long.
 
+## [2.5.10] — Desktop safety and local MCP approval
+
+- Redact typed and pasted secure-field actions from transcripts, audit entries, UI previews and planner history.
+- Keep the pointer stationary during Remote Desktop dry runs.
+- Review file removal, terminal output redirection, inline scripts and terminal submission, including commands entered in fragments.
+- Start `zeus mcp --interactive` to approve individual task actions locally. Unattended servers continue to deny actions needing review. Task arguments cannot override a configured dry run.
+
 ## [2.5.9] — Parallel tasks and live voice recovery
 
 - Use **+** on the running command bar to start up to three tasks. Regular submissions still steer the active task. Pause, resume and manual takeover apply to all lanes.

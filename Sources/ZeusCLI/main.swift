@@ -455,7 +455,20 @@ struct ZeusCLI {
             return
         }
         let dryRun = args.contains("--dry-run")
-        let server = MCPServer(dryRunByDefault: dryRun)
+        var confirmation: MCPServer.TaskConfirmation?
+        if args.contains("--interactive") {
+            confirmation = { reason in
+                // Keep stdio exclusively for JSON-RPC. Only the local alternate button approves.
+                var response: CFOptionFlags = 0
+                let status = CFUserNotificationDisplayAlert(
+                    45, CFOptionFlags(kCFUserNotificationCautionAlertLevel), nil, nil, nil,
+                    "Zeus MCP • Review action" as CFString, reason as CFString,
+                    "Deny" as CFString, "Allow Once" as CFString, nil, &response
+                )
+                return status == 0 && response == CFOptionFlags(kCFUserNotificationAlternateResponse)
+            }
+        }
+        let server = MCPServer(dryRunByDefault: dryRun, taskConfirmation: confirmation)
         await server.runStdioLoop()
     }
 
@@ -1549,7 +1562,7 @@ struct ZeusCLI {
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
           zeus demo [--mode act|guide]
-          zeus mcp [--print-config] [--dry-run]
+          zeus mcp [--print-config] [--dry-run] [--interactive]
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
           zeus audit [--limit N] [--prune [--keep N]] [--json]
           zeus memory [stats|list|suggestions|teach "<rule>" [--app <bundleID>]|reset] [--json]

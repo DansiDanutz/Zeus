@@ -138,11 +138,9 @@ struct AuditHighFixTests {
         #expect(SafetyGate.classifyRisk(action: script, context: Self.terminal) == .destructive)
         // The same text in a document is only a line break.
         #expect(SafetyGate.classifyRisk(action: script, context: Self.notes) == .low)
-        // One line, or a trailing line break, is a single command and stays low.
-        for single in ["ls -la", "ls -la\n"] {
-            let action = DesktopAction.typeText(text: single, submit: false)
-            #expect(SafetyGate.classifyRisk(action: action, context: Self.terminal) == .low)
-        }
+        // A trailing Return can submit a line assembled across multiple actions.
+        #expect(SafetyGate.classifyRisk(action: .typeText(text: "ls -la", submit: false), context: Self.terminal) == .low)
+        #expect(SafetyGate.classifyRisk(action: .typeText(text: "ls -la\n", submit: false), context: Self.terminal) == .destructive)
     }
 
     // MARK: - H3: extreme numbers

@@ -16,6 +16,8 @@ private enum MCPInputError: Error, LocalizedError {
 }
 
 public final class MCPServer: @unchecked Sendable {
+    public typealias TaskConfirmation = @Sendable (String) async -> Bool
+    private let taskConfirmation: TaskConfirmation?
     private let configStore: ConfigStore
     private let keychainStore: KeychainStore
     private let capturer: ScreenCapturing
@@ -48,8 +50,10 @@ public final class MCPServer: @unchecked Sendable {
         taskQueueStore: TaskQueueStore = TaskQueueStore(),
         historyStore: HistoryStore = HistoryStore(),
         homeDirectory: URL? = nil,
-        moviesDirectory: URL? = nil
+        moviesDirectory: URL? = nil,
+        taskConfirmation: TaskConfirmation? = nil
     ) {
+        self.taskConfirmation = taskConfirmation
         self.configStore = configStore
         self.keychainStore = keychainStore
         self.capturer = capturer
@@ -315,7 +319,7 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "zeus_run_task",
-                "description": "Run Zeus's full autonomous vision loop to complete or visually guide a desktop task.",
+                "description": "Run Zeus's full autonomous vision loop to complete or visually guide a desktop task. Actions requiring review are denied unless the server was started with --interactive for local approval.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -707,7 +711,7 @@ public final class MCPServer: @unchecked Sendable {
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
                     config.maxSteps = min(50, maxSteps)
                 }
-                let dryRun = dryRunByDefault || ((args["dry_run"] as? Bool) ?? (config.reviewMode == .dryRun))
+                let dryRun = dryRunByDefault || config.reviewMode == .dryRun || (args["dry_run"] as? Bool == true)
                 if dryRun {
                     config.reviewMode = .dryRun
                 }
@@ -719,9 +723,12 @@ public final class MCPServer: @unchecked Sendable {
                     capturer: capturer,
                     inputDriver: dryRun ? DryRunInputDriver() : inputDriver,
                     auditLogger: auditLogger,
-                    learningStore: learningStore
+                    sessionsDirectory: historyStore.directory,
+                    learningStore: learningStore,
+                    confirmationHandler: taskConfirmation,
+                    screenLockChecker: screenLockChecker
                 )
-                let res = await session.run(autoDenyConfirmations: true)
+                let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {
                 case let .success(summary):
                     return textResult(encodePrettyJSON(["ok": true, "summary": summary]))
@@ -795,12 +802,13 @@ public final class MCPServer: @unchecked Sendable {
             return max(1, Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000))
         }
 
+        let report = SafetyGate.reportingAction(action, context: rawAxSnap.windowContext)
         switch verdict {
         case let .dryRunPreview(reason):
             await auditLogger.append(
                 sessionID: "mcp",
                 step: 0,
-                action: action.summary,
+                action: report.summary,
                 risk: risk,
                 verdict: "dry_run",
                 durationMs: elapsedMs(),
@@ -809,7 +817,7 @@ public final class MCPServer: @unchecked Sendable {
             return textResult(encodePrettyJSON([
                 "ok": true,
                 "dryRun": true,
-                "action": action.summary,
+                "action": report.summary,
                 "logicalX": resolvedPt?.x as Any,
                 "logicalY": resolvedPt?.y as Any,
                 "note": reason,
@@ -818,7 +826,7 @@ public final class MCPServer: @unchecked Sendable {
             await auditLogger.append(
                 sessionID: "mcp",
                 step: 0,
-                action: action.summary,
+                action: report.summary,
                 risk: risk,
                 verdict: "blocked",
                 durationMs: elapsedMs(),
@@ -855,7 +863,7 @@ public final class MCPServer: @unchecked Sendable {
         await auditLogger.append(
             sessionID: "mcp",
             step: 0,
-            action: action.summary,
+            action: report.summary,
             risk: risk,
             verdict: "executed",
             durationMs: elapsedMs()
@@ -864,7 +872,7 @@ public final class MCPServer: @unchecked Sendable {
         return textResult(encodePrettyJSON([
             "ok": true,
             "dryRun": false,
-            "action": action.summary,
+            "action": report.summary,
             "logicalX": resolvedPt?.x as Any,
             "logicalY": resolvedPt?.y as Any,
         ]))

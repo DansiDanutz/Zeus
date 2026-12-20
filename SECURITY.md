@@ -22,6 +22,9 @@ Users can add or remove bundle identifiers anytime in **Settings → Safety & Sh
 
 ## 4. SafetyGate & Human Override
 - **Review Modes**: `safe` (default — auto-allows ordinary navigation, pauses for confirmation on destructive actions/commands/hotkeys/password fields), `always`, `never`, and `dry-run`.
+- **Terminal review** — In recognized terminal apps, Safe mode asks before submitting even an ordinary line, since it may complete an earlier command. Inspect the entire line in the terminal before approving. Shell detection is heuristic and may miss embedded terminals or custom key bindings.
+- **Secure fields** — When Accessibility identifies a secure field, Zeus redacts typed and pasted action text in transcripts, audit entries, confirmation previews and planner history. Avoid putting secrets in task goals or steering instructions.
+- **MCP task approval** — Start `zeus mcp --interactive` for a local, single-action prompt. The server denies requests requiring review when unattended, on prompt failure or after 45 seconds. Client arguments cannot grant approval or disable configured dry-run mode for `zeus_run_task`.
 - **Guide Mode**: Blocks all mutating desktop actions (`click`, `type_text`, `hotkey`, `drag`, `open_app`) while allowing non-destructive visual `annotate` overlays.
 - **Physical Takeover**: Moving your physical mouse or pressing a key pauses Zeus immediately.
 - **Emergency Kill Switch**: Double-tapping `Esc` (< 600ms) stops Zeus immediately.
