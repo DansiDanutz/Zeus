@@ -1526,6 +1526,19 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.reviewMode) { _, _ in controller.saveConfig() }
 
+                if controller.config.reviewMode == .never {
+                    Toggle(isOn: $controller.config.allowDestructiveInNeverMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Full Autonomous Control (Skip All Approval Prompts)")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Execute destructive/close/send actions without asking for confirmation. Esc×2 emergency stop and Privacy Blackout apps stay active.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(ZeusTheme.textSecondary)
+                        }
+                    }
+                    .onChange(of: controller.config.allowDestructiveInNeverMode) { _, _ in controller.saveConfig() }
+                }
+
                 Stepper("Max Steps per Task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
                     .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
 

@@ -116,6 +116,8 @@ public actor AgentSession {
 
     private var activePlanner: VisionPlannerClient
     private var didEscalateModel: Bool = false
+    private var fallbackPlannerBeforeEscalation: VisionPlannerClient?
+    private var escalatedPlannerLabel: String?
     private var needsVisionImage: Bool = true
     private var glimpsesSent: Int = 0
     private var targetingNotificationCenter: Bool = false
@@ -376,6 +378,10 @@ public actor AgentSession {
         completedExplicitly = false
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
+        activePlanner = planner
+        didEscalateModel = false
+        fallbackPlannerBeforeEscalation = nil
+        escalatedPlannerLabel = nil
         lastTranscript = nil
         sessionTokenUsage = .zero
         frameEpochCounter = 0
@@ -607,6 +613,8 @@ public actor AgentSession {
                     eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
+                } catch is CancellationError {
+                    return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
                     let duration = elapsedMs(since: fastStart)
                     transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastAction.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
@@ -806,6 +814,8 @@ public actor AgentSession {
                 needsVisionImage = true
                 if config.escalateModelOnStuck, !didEscalateModel, let escalated = escalationPlannerProvider?() {
                     didEscalateModel = true
+                    fallbackPlannerBeforeEscalation = activePlanner
+                    escalatedPlannerLabel = escalated.label
                     activePlanner = escalated.client
                     eventContinuation.yield(.fallbackActivated(
                         from: config.model,
@@ -1171,6 +1181,8 @@ public actor AgentSession {
                         history.append("Step \(step): User steered or paused while the model was thinking — discarded that stale proposal and will observe the screen again.")
                         planInvalidated = true
                     } else if let first {
+                        fallbackPlannerBeforeEscalation = nil
+                        escalatedPlannerLabel = nil
                         firstActionMs = stepStart.elapsedMilliseconds
                         stepModelUsed = streamMeta.modelUsed
                         queuedActions = [first]
@@ -1265,6 +1277,16 @@ public actor AgentSession {
                         planInvalidated = true
                     } else if (error as? URLError)?.code == .cancelled {
                         return .failure(AgentSessionError.stopped("Stopped by user."))
+                    } else if let previousPlanner = fallbackPlannerBeforeEscalation {
+                        let failedLabel = escalatedPlannerLabel ?? "escalated planner"
+                        activePlanner = previousPlanner
+                        fallbackPlannerBeforeEscalation = nil
+                        escalatedPlannerLabel = nil
+                        eventContinuation.yield(.fallbackActivated(
+                            from: failedLabel,
+                            to: config.model,
+                            reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
+                        ))
                     } else {
                         eventContinuation.yield(.fallbackActivated(
                             from: "\(config.model) (streaming)",
@@ -1284,7 +1306,15 @@ public actor AgentSession {
             }
 
             // Bounded parse-repair loop (up to 2 correction retries per step instead of failing immediately).
-            for attempt in firstAttempt..<3 where queuedActions.isEmpty && !planInvalidated {
+            var attempt = firstAttempt
+            var restoredFromFailedEscalation = false
+            while attempt < 3 && queuedActions.isEmpty && !planInvalidated {
+                var shouldAdvanceAttempt = true
+                defer {
+                    if shouldAdvanceAttempt {
+                        attempt += 1
+                    }
+                }
                 do {
                     let buildStart = ContinuousClock.now
                     let req = plannerRequest(attempt: attempt, streaming: false)
@@ -1351,6 +1381,10 @@ public actor AgentSession {
                         eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
+                    if let parsedTurn, !parsedTurn.actions.isEmpty {
+                        fallbackPlannerBeforeEscalation = nil
+                        escalatedPlannerLabel = nil
+                    }
                     sentUserTextForTurn = req.formattedUserText()
                     nonStreamingAssistantText = response.assistantText
                         ?? response.toolCalls.map { "\($0.name)(\($0.argumentsJSON))" }.joined(separator: "\n")
@@ -1413,6 +1447,22 @@ public actor AgentSession {
                     }
                     if (error as? URLError)?.code == .cancelled {
                         return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if let previousPlanner = fallbackPlannerBeforeEscalation {
+                        let failedLabel = escalatedPlannerLabel ?? "escalated planner"
+                        activePlanner = previousPlanner
+                        fallbackPlannerBeforeEscalation = nil
+                        escalatedPlannerLabel = nil
+                        eventContinuation.yield(.fallbackActivated(
+                            from: failedLabel,
+                            to: config.model,
+                            reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
+                        ))
+                        if !restoredFromFailedEscalation {
+                            restoredFromFailedEscalation = true
+                            shouldAdvanceAttempt = false
+                            continue
+                        }
                     }
                     transcript.append(TranscriptStep(
                         step: step,
@@ -2018,6 +2068,23 @@ public actor AgentSession {
                         }
                     }
                 } catch is CancellationError {
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if isPaused || interruptionEpoch != planEpoch {
+                        await waitIfPaused()
+                        if let reason = stopReason {
+                            return .failure(AgentSessionError.stopped(reason))
+                        }
+                        if Task.isCancelled {
+                            return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        history.append("Step \(step): Interrupted in-flight input action on pause/steer — re-observing.")
+                        break
+                    }
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
                     if Task.isCancelled || (error as? URLError)?.code == .cancelled {
@@ -2911,7 +2978,11 @@ public actor AgentSession {
             }
         case let .openApp(name):
             if let taskArbiter, let laneID {
-                await taskArbiter.waitForAppAvailability(laneID: laneID, targetApp: name)
+                try await taskArbiter.waitForAppAvailability(laneID: laneID, targetApp: name)
+            }
+            try Task.checkCancellation()
+            if let reason = stopReason {
+                throw AgentSessionError.stopped(reason)
             }
             try await runLockedInput {
                 try await driver.openApp(name)

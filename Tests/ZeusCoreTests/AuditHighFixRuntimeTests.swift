@@ -166,6 +166,45 @@ struct AuditHighFixRuntimeTests {
         #expect(seen.last?.location == lastDragged)
     }
 
+    @Test("Emergency release cancels an active drawn path with one button-up and no trailing drags")
+    func emergencyReleaseCancelsActiveDrawPathAtomically() async {
+        let events = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let releaseTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        let driverBox = OSAllocatedUnfairLock<CoreGraphicsInputDriver?>(initialState: nil)
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let type = event.type
+                let shouldRelease = events.withLock { all -> Bool in
+                    all.append(type)
+                    return type == .leftMouseDragged && all.filter { $0 == .leftMouseDragged }.count == 2
+                }
+                if shouldRelease, let target = driverBox.withLock({ $0 }) {
+                    let task = Task { await target.releaseAllHeld() }
+                    releaseTask.withLock { $0 = task }
+                }
+            }
+        )
+        driverBox.withLock { $0 = driver }
+        defer { driverBox.withLock { $0 = nil } }
+
+        let path = [CGPoint(x: 10, y: 10), CGPoint(x: 120, y: 60), CGPoint(x: 240, y: 120)]
+        let result = await Task { try await driver.drawPath(path) }.result
+        await releaseTask.withLock { $0 }?.value
+        #expect(throws: CancellationError.self) { try result.get() }
+
+        let seen = events.withLock { $0 }
+        let upIndices = seen.indices.filter { seen[$0] == .leftMouseUp }
+        #expect(upIndices.count == 1)
+        if let upIndex = upIndices.first {
+            #expect(!seen[(upIndex + 1)...].contains(.leftMouseDragged))
+        }
+        #expect(Self.balance(seen, down: .leftMouseDown, up: .leftMouseUp) == 0)
+        #expect(seen.last == .leftMouseUp)
+        #expect(driver.heldPointerButtonForTesting == nil)
+    }
+
     @Test("A click, drag or drawn path keeps its button to itself instead of publishing a hold")
     func gesturesNeverPublishTheirButtonAsAHold() async throws {
         let heldDuringEvents = OSAllocatedUnfairLock(initialState: [MouseButton?]())

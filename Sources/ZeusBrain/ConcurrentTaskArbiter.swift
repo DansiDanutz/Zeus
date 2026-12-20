@@ -10,7 +10,7 @@ public actor ConcurrentTaskArbiter {
     private var activeLanes: [String: String] = [:] // laneID -> normalized app key
     private var inputHeldByLane: String?
     private var inputWaiters: [CheckedContinuation<Void, Never>] = []
-    private var appWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var appWaiters: [String: [(id: UUID, continuation: CheckedContinuation<Void, Error>)]] = [:]
 
     public init(maxConcurrentLanes: Int = 3) {
         self.maxConcurrentLanes = max(1, maxConcurrentLanes)
@@ -38,14 +38,26 @@ public actor ConcurrentTaskArbiter {
     }
 
     /// Waits until no other active lane owns `targetApp` before binding this lane to it.
-    public func waitForAppAvailability(laneID: String, targetApp: String) async {
+    public func waitForAppAvailability(laneID: String, targetApp: String) async throws {
+        try Task.checkCancellation()
         let key = Self.normalizeApp(targetApp)
         guard !key.isEmpty else { return }
         while activeLanes.contains(where: { $0.key != laneID && $0.value == key }) {
-            await withCheckedContinuation { continuation in
-                appWaiters[key, default: []].append(continuation)
+            try Task.checkCancellation()
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    appWaiters[key, default: []].append((id: waiterID, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelAppWaiter(for: key, waiterID: waiterID) }
             }
         }
+        try Task.checkCancellation()
         let previousKey = activeLanes.updateValue(key, forKey: laneID)
         if let previousKey, previousKey != key {
             // The lane left its old app without releasing: that app is free now, and the lanes
@@ -88,11 +100,23 @@ public actor ConcurrentTaskArbiter {
         resumeAppWaiters(for: appKey)
     }
 
+    private func cancelAppWaiter(for appKey: String, waiterID: UUID) {
+        guard var waiters = appWaiters[appKey],
+              let idx = waiters.firstIndex(where: { $0.id == waiterID }) else { return }
+        let removed = waiters.remove(at: idx)
+        if waiters.isEmpty {
+            appWaiters.removeValue(forKey: appKey)
+        } else {
+            appWaiters[appKey] = waiters
+        }
+        removed.continuation.resume(throwing: CancellationError())
+    }
+
     /// Wakes every lane parked on `appKey`; each re-checks ownership and parks again if needed.
     private func resumeAppWaiters(for appKey: String) {
         guard !appKey.isEmpty, let waiters = appWaiters.removeValue(forKey: appKey) else { return }
         for waiter in waiters {
-            waiter.resume()
+            waiter.continuation.resume()
         }
     }
 

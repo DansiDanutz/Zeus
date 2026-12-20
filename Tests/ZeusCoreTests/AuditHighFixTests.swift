@@ -246,27 +246,27 @@ struct AuditHighFixTests {
     @Test("A lane waiting for an app resumes when the owning lane moves to another app")
     func arbiterWakesWaiterWhenOwnerSwitchesApp() async throws {
         let arbiter = ConcurrentTaskArbiter()
-        await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Safari")
+        try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Safari")
         let resumed = OSAllocatedUnfairLock(initialState: false)
         let waiter = Task {
-            await arbiter.waitForAppAvailability(laneID: "B", targetApp: "Safari")
+            try await arbiter.waitForAppAvailability(laneID: "B", targetApp: "Safari")
             resumed.withLock { $0 = true }
         }
         try #require(await Self.waitUntilParked(arbiter, on: "Safari"))
         #expect(!resumed.withLock { $0 })
 
         // Lane A leaves Safari without releasing its lane.
-        await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes")
+        try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes")
         let woke = await Self.poll(for: Self.patience) { resumed.withLock { $0 } }
         #expect(woke)
 
         // Unpark the waiter on failure so a regression cannot leave a suspended task behind.
         if !woke {
             await arbiter.releaseLane(id: "A")
-            await arbiter.waitForAppAvailability(laneID: "C", targetApp: "Safari")
+            try await arbiter.waitForAppAvailability(laneID: "C", targetApp: "Safari")
             await arbiter.releaseLane(id: "C")
         }
-        await waiter.value
+        try await waiter.value
         await arbiter.releaseLane(id: "A")
         await arbiter.releaseLane(id: "B")
         #expect(await arbiter.activeLaneCount == 0)
@@ -275,20 +275,133 @@ struct AuditHighFixTests {
     @Test("A lane that moved away no longer blocks its old app, and still owns the new one")
     func arbiterOwnershipFollowsLane() async throws {
         let arbiter = ConcurrentTaskArbiter()
-        await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Safari")
-        await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes")
+        try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Safari")
+        try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Notes")
 
         let blocked = OSAllocatedUnfairLock(initialState: true)
         let waiter = Task {
-            await arbiter.waitForAppAvailability(laneID: "B", targetApp: " notes ")
+            try await arbiter.waitForAppAvailability(laneID: "B", targetApp: " notes ")
             blocked.withLock { $0 = false }
         }
         try #require(await Self.waitUntilParked(arbiter, on: "Notes"))
         #expect(blocked.withLock { $0 })
         await arbiter.releaseLane(id: "A")
         #expect(await Self.poll(for: Self.patience) { !blocked.withLock { $0 } })
-        await waiter.value
+        try await waiter.value
         await arbiter.releaseLane(id: "B")
+    }
+
+    @Test("A cancelled waiter wakes with CancellationError and never rebinds targetApp")
+    func arbiterCancelledWaiterDoesNotRebindOrBlock() async throws {
+        let arbiter = ConcurrentTaskArbiter()
+        try await arbiter.waitForAppAvailability(laneID: "A", targetApp: "Safari")
+        try await arbiter.waitForAppAvailability(laneID: "B", targetApp: "Notes")
+
+        let waiter = Task {
+            try await arbiter.waitForAppAvailability(laneID: "B", targetApp: "Safari")
+        }
+        try #require(await Self.waitUntilParked(arbiter, on: "Safari"))
+        waiter.cancel()
+
+        let result = await waiter.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(await arbiter.waiterCountForTesting(targetApp: "Safari") == 0)
+
+        // After A releases Safari, C acquires it immediately because B never rebound to Safari.
+        await arbiter.releaseLane(id: "A")
+        let cAcquired = OSAllocatedUnfairLock(initialState: false)
+        let cTask = Task {
+            try await arbiter.waitForAppAvailability(laneID: "C", targetApp: "Safari")
+            cAcquired.withLock { $0 = true }
+        }
+        #expect(await Self.poll(for: Self.patience) { cAcquired.withLock { $0 } })
+        try await cTask.value
+        await arbiter.releaseLane(id: "B")
+        await arbiter.releaseLane(id: "C")
+        #expect(await arbiter.activeLaneCount == 0)
+    }
+
+    // MARK: - Escalation recovery & OpenRouter default
+
+    @Test("A failing escalated planner restores the original planner and retries on the same step")
+    func failedEscalationRestoresOriginalPlannerOnSameStep() async throws {
+        let escalatedFailures = OSAllocatedUnfairLock(initialState: 0)
+        let failedStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let recoveredStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let primary = StuckThenRecoverPlanner(
+            didEscalateFail: { escalatedFailures.withLock { $0 > 0 } },
+            onRecover: { step in recoveredStep.withLock { $0 = step } }
+        )
+        let failing = FailingEscalatedPlanner(onFail: { step in
+            escalatedFailures.withLock { $0 += 1 }
+            failedStep.withLock { $0 = step }
+        })
+
+        var config = ZeusConfig()
+        config.provider = .lmstudio
+        config.model = "local-primary"
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.maxSteps = 4
+        config.useStreamingCommands = false
+        config.escalateModelOnStuck = true
+        config.preferAXFirstOnDemandVision = false
+        config.selfLearningEnabled = false
+        config.decision2Enabled = false
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-escalation-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = AgentSession(
+            goal: "Click until the view updates",
+            config: config,
+            planner: primary,
+            capturer: StaticAuditCapturer(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Notes",
+                        frontmostBundleID: "com.apple.Notes",
+                        windowTitle: "Doc"
+                    ),
+                    elements: []
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: dir.appendingPathComponent("sessions", isDirectory: true),
+            screenLockChecker: { false },
+            escalationPlannerProvider: { ("Ollama · failing-model", failing) }
+        )
+
+        let eventTask = Task { () -> [String] in
+            var reasons: [String] = []
+            for await event in session.events {
+                if case let .fallbackActivated(_, _, reason) = event {
+                    reasons.append(reason)
+                }
+            }
+            return reasons
+        }
+        let result = await session.run()
+        let fallbackReasons = await eventTask.value
+
+        let summary = try result.get()
+        #expect(summary == "Recovered after escalation failure")
+        #expect(escalatedFailures.withLock { $0 } == 1)
+        #expect(failedStep.withLock { $0 } != nil)
+        #expect(failedStep.withLock { $0 } == recoveredStep.withLock { $0 })
+        #expect(fallbackReasons.contains { $0.contains("restored original planner") })
+    }
+
+    @Test("OpenRouter defaults to deepseek/deepseek-chat and includes openrouter/auto")
+    func openRouterDefaultsToDeepSeekChat() {
+        #expect(ProviderKind.openrouter.defaultModel == "deepseek/deepseek-chat")
+        let models = ModelCatalog.models(for: .openrouter)
+        #expect(models.first(where: \.isDefault)?.id == "deepseek/deepseek-chat")
+        #expect(models.contains { $0.id == "openrouter/auto" })
     }
 
     /// How long a wait may last. The suite runs in parallel and on a small CI runner the concurrency
@@ -371,4 +484,83 @@ struct AuditHighFixSummaryTests {
         #expect(DesktopAction.scroll(target: nil, deltaX: 0, deltaY: -240).summary == "scroll (dx: 0, dy: -240)")
         #expect(ActionTarget.point(PointSpec(x: 512, y: 384.5)).displaySummary == "(512, 384.500)")
     }
+}
+
+private actor StuckThenRecoverPlanner: VisionPlannerClient {
+    let didEscalateFail: @Sendable () -> Bool
+    let onRecover: @Sendable (Int) -> Void
+
+    init(didEscalateFail: @escaping @Sendable () -> Bool, onRecover: @escaping @Sendable (Int) -> Void) {
+        self.didEscalateFail = didEscalateFail
+        self.onRecover = onRecover
+    }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if didEscalateFail() {
+            onRecover(request.step)
+            return PlannerResponse(
+                toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Recovered after escalation failure\"}")],
+                assistantText: nil,
+                modelUsed: "local-primary",
+                latencyMs: 1
+            )
+        }
+        return PlannerResponse(
+            toolCalls: [ToolCallPayload(name: "click", argumentsJSON: "{\"x\":500,\"y\":300}")],
+            assistantText: nil,
+            modelUsed: "local-primary",
+            latencyMs: 1
+        )
+    }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .lmstudio, model: "local-primary", latencyMs: 1, message: "OK")
+    }
+}
+
+private actor FailingEscalatedPlanner: VisionPlannerClient {
+    let onFail: @Sendable (Int) -> Void
+
+    init(onFail: @escaping @Sendable (Int) -> Void) {
+        self.onFail = onFail
+    }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        onFail(request.step)
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: false, provider: .ollama, model: "failing-model", latencyMs: 1, message: "unreachable")
+    }
+}
+
+private actor StaticAuditCapturer: ScreenCapturing {
+    private let frame: CapturedFrame
+
+    init() {
+        let geom = DisplayGeometry(
+            displayID: 1,
+            logicalOriginX: 0,
+            logicalOriginY: 0,
+            logicalWidth: 1000,
+            logicalHeight: 1000,
+            backingScaleFactor: 1.0,
+            imageWidth: 100,
+            imageHeight: 100
+        )
+        self.frame = CapturedFrame(
+            geometry: geom,
+            imageData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            mimeType: "image/jpeg",
+            cgImage: nil,
+            thumbnail16x16: Array(repeating: 128, count: 256)
+        )
+    }
+
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
+    func invalidateCachedFrame() async {}
+    func clearFrameBarrier() async {}
+    func currentFrameEpoch() async -> UInt64 { frame.epoch }
+    func waitForSettledFrame(afterEpoch: UInt64, maxWaitMs: Int, maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { frame }
 }

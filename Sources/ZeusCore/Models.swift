@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.5.6"
+public let zeusVersion = "2.5.8"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -84,7 +84,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .gemini: "gemini-2.5-flash"
         case .kimi: "kimi-k2.5"
         case .freellmapi: "auto:free-first"
-        case .openrouter: "deepseek/deepseek-flash"
+        case .openrouter: "deepseek/deepseek-chat"
         case .chatgptCLI: "gpt-6-luna"
         case .claudeCodeCLI: "sonnet"
         case .openuncensored: "deepseek-v4.1-flash-1214-uncensored"
@@ -569,12 +569,20 @@ public enum ModelCatalog {
 
         // OpenRouter
         ModelDescriptor(
-            id: "deepseek/deepseek-flash",
-            displayName: "DeepSeek Flash via OpenRouter",
+            id: "deepseek/deepseek-chat",
+            displayName: "DeepSeek Chat via OpenRouter",
             provider: .openrouter,
             supportsVision: true,
             isDefault: true,
-            notes: "DeepSeek Flash routed via OpenRouter."
+            notes: "DeepSeek Chat routed via OpenRouter."
+        ),
+        ModelDescriptor(
+            id: "openrouter/auto",
+            displayName: "OpenRouter Auto Router",
+            provider: .openrouter,
+            supportsVision: true,
+            isDefault: false,
+            notes: "OpenRouter automatic model routing."
         ),
         ModelDescriptor(
             id: "anthropic/claude-sonnet-5.5",
