@@ -94,7 +94,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 | **Privacy & Telemetry** | Cloud audio/video (vendor states no audio/screen retention) | **0 telemetry**, `SCContentFilter` + AX blackouts, incognito/vault shield, local-only socket & Decision 2 guards | Strong privacy + Background mode | Local confirmation | Default-on anonymous PostHog telemetry | Local prototype |
 | **Concurrency & Warm CLIs** | Single primary loop | 3-lane `ConcurrentTaskArbiter` (enforced admission + locked AX/CGEvent) + warm Codex/Claude pools (streaming Claude deltas) | Single lane | Single lane | Pioneered warm CLIs & 3-lane arbiter | Single lane |
 | **Guide Mode, Ink Overlay & Ecosystem** | Native Ink & spatial UI | Metal Blossom pill, InkDSL, 22-tool MCP, CLI, RemoteDesktop, `.mov` export, SQLite/JSONL replay | Click-through ink, Background mode | MCP/ACP cross-OS | Minimal overlay | Prototype |
-| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **525/525 tests in 84 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
+| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **527/527 tests in 84 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
 
 ---
 

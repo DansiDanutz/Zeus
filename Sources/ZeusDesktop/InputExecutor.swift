@@ -157,6 +157,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private var heldButton: MouseButton?
     private var lastPointerLocation: CGPoint?
     private var activeGesture: ActiveGestureState?
+    private var _onBeforeGestureTaskStartForTesting: (@Sendable () async -> Void)?
+
+    var onBeforeGestureTaskStartForTesting: (@Sendable () async -> Void)? {
+        get { stateLock.withLock { _onBeforeGestureTaskStartForTesting } }
+        set { stateLock.withLock { _onBeforeGestureTaskStartForTesting = newValue } }
+    }
 
     /// - Parameters:
     ///   - accessibilityTrustChecker: whether this process may post input events.
@@ -879,6 +885,18 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
     }
 
+    private func beginGestureBody(id: UUID) -> Bool {
+        stateLock.withLock {
+            guard let gesture = activeGesture,
+                  gesture.id == id,
+                  !gesture.cancelRequested,
+                  !gesture.released else {
+                return false
+            }
+            return true
+        }
+    }
+
     private func finishGesture(id: UUID) {
         let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
             guard let gesture = activeGesture, gesture.id == id else { return [] }
@@ -941,17 +959,34 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
             throw CancellationError()
         }
-        let gestureTask = Task {
-            try await body()
+        if let hook = onBeforeGestureTaskStartForTesting {
+            await hook()
         }
-        let cancelNow: Bool = stateLock.withLock {
-            guard var gesture = activeGesture, gesture.id == gestureID else { return true }
-            gesture.task = gestureTask
+        let startedTask: Task<Void, Error>? = stateLock.withLock {
+            guard var gesture = activeGesture,
+                  gesture.id == gestureID,
+                  !gesture.cancelRequested,
+                  !gesture.released else {
+                return nil
+            }
+            let task = Task {
+                guard self.beginGestureBody(id: gestureID) else {
+                    throw CancellationError()
+                }
+                try await body()
+            }
+            gesture.task = task
             activeGesture = gesture
-            return gesture.cancelRequested
+            return task
         }
-        if cancelNow {
-            gestureTask.cancel()
+        guard let gestureTask = startedTask else {
+            if claimGestureRelease(id: gestureID) != nil {
+                postButtonUp(button, at: abortPoint(), clickState: clickState, source: source)
+                completeGestureRelease(id: gestureID)
+            } else {
+                await waitForGestureRelease(id: gestureID)
+            }
+            throw CancellationError()
         }
         do {
             try await withTaskCancellationHandler {

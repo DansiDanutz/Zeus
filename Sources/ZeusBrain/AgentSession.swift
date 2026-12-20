@@ -1223,19 +1223,6 @@ public actor AgentSession {
                               reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
                         correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
                         firstAttempt = 1
-                    } else if case let .incompleteResponse(reason) = sessionError,
-                              let previousPlanner = fallbackPlannerBeforeEscalation {
-                        let failedLabel = escalatedPlannerLabel ?? "escalated planner"
-                        activePlanner = previousPlanner
-                        fallbackPlannerBeforeEscalation = nil
-                        escalatedPlannerLabel = nil
-                        correctionFeedback = nil
-                        eventContinuation.yield(.fallbackActivated(
-                            from: failedLabel,
-                            to: config.model,
-                            reason: "Escalated planner failed (incomplete response: \(reason)); restored original planner"
-                        ))
-                        firstAttempt = 0
                     } else {
                         transcript.append(TranscriptStep(
                             step: step,
@@ -1372,11 +1359,14 @@ public actor AgentSession {
                     }
                     if let finishReason = response.finishReason?.lowercased(),
                        finishReason != "stop", finishReason != "tool_calls" {
-                        if (finishReason == "length" || finishReason == "max_tokens"), attempt < 2 {
+                        let isTruncation = finishReason == "length" || finishReason == "max_tokens"
+                        if isTruncation, attempt < 2 {
                             correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
                             continue
                         }
-                        if let previousPlanner = fallbackPlannerBeforeEscalation, !restoredFromFailedEscalation {
+                        if isTruncation,
+                           let previousPlanner = fallbackPlannerBeforeEscalation,
+                           !restoredFromFailedEscalation {
                             let failedLabel = escalatedPlannerLabel ?? "escalated planner"
                             activePlanner = previousPlanner
                             fallbackPlannerBeforeEscalation = nil

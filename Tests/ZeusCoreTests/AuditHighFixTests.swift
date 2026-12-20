@@ -542,6 +542,94 @@ struct AuditHighFixTests {
         #expect(fallbackReasons.contains { $0.contains("restored original planner") })
     }
 
+    @Test("Refusal and content_filter on an escalated planner stay fail-closed", arguments: [
+        "nonstream_content_filter",
+        "nonstream_refusal",
+        "stream_refusal",
+        "stream_content_filter",
+    ])
+    func escalatedRefusalAndContentFilterStayFailClosed(_ mode: String) async throws {
+        let escalatedCalls = OSAllocatedUnfairLock(initialState: 0)
+        let recoveredCalls = OSAllocatedUnfairLock(initialState: 0)
+        let primary = StuckThenRecoverPlanner(
+            didEscalateFail: { escalatedCalls.withLock { $0 > 0 } },
+            onRecover: { _ in recoveredCalls.withLock { $0 += 1 } }
+        )
+        let useStreaming = mode.hasPrefix("stream_")
+        let refusing = RefusingEscalatedPlanner(mode: mode, onCall: {
+            escalatedCalls.withLock { $0 += 1 }
+        })
+
+        var config = ZeusConfig()
+        config.provider = .lmstudio
+        config.model = "local-primary"
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.maxSteps = 4
+        config.useStreamingCommands = useStreaming
+        config.escalateModelOnStuck = true
+        config.preferAXFirstOnDemandVision = false
+        config.selfLearningEnabled = false
+        config.decision2Enabled = false
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-escalation-refusal-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = AgentSession(
+            goal: "Click until the view updates",
+            config: config,
+            planner: primary,
+            capturer: StaticAuditCapturer(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Notes",
+                        frontmostBundleID: "com.apple.Notes",
+                        windowTitle: "Doc"
+                    ),
+                    elements: []
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: dir.appendingPathComponent("sessions", isDirectory: true),
+            screenLockChecker: { false },
+            escalationPlannerProvider: { ("Anthropic · refusing-model", refusing) }
+        )
+
+        let eventTask = Task { () -> [String] in
+            var reasons: [String] = []
+            for await event in session.events {
+                if case let .fallbackActivated(_, _, reason) = event {
+                    reasons.append(reason)
+                }
+            }
+            return reasons
+        }
+        let result = await session.run()
+        let fallbackReasons = await eventTask.value
+
+        switch result {
+        case .success:
+            Issue.record("Expected escalated refusal mode \(mode) to fail closed")
+        case let .failure(error):
+            switch (mode, error as? AgentSessionError) {
+            case ("nonstream_content_filter", .incompleteResponse("content_filter")),
+                 ("stream_content_filter", .incompleteResponse("content_filter")),
+                 ("nonstream_refusal", .providerRefused("Policy refusal")),
+                 ("stream_refusal", .providerRefused("Policy refusal")):
+                break
+            default:
+                Issue.record("Unexpected error for mode \(mode): \(error)")
+            }
+        }
+        #expect(escalatedCalls.withLock { $0 } == 1)
+        #expect(recoveredCalls.withLock { $0 } == 0)
+        #expect(!fallbackReasons.contains { $0.contains("restored original planner") })
+    }
+
     @Test("OpenRouter defaults to deepseek/deepseek-chat and includes openrouter/auto")
     func openRouterDefaultsToDeepSeekChat() {
         #expect(ProviderKind.openrouter.defaultModel == "deepseek/deepseek-chat")
@@ -710,6 +798,53 @@ private actor TruncatingEscalatedPlanner: VisionPlannerClient {
 
     func ping() async throws -> PingResult {
         PingResult(ok: true, provider: .ollama, model: "truncating-model", latencyMs: 1, message: "ok")
+    }
+}
+
+private actor RefusingEscalatedPlanner: VisionPlannerClient {
+    let mode: String
+    let onCall: @Sendable () -> Void
+
+    init(mode: String, onCall: @escaping @Sendable () -> Void) {
+        self.mode = mode
+        self.onCall = onCall
+    }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        onCall()
+        if mode == "nonstream_refusal" {
+            return PlannerResponse(
+                toolCalls: [],
+                assistantText: nil,
+                modelUsed: "refusing-model",
+                latencyMs: 1,
+                refusal: "Policy refusal"
+            )
+        }
+        return PlannerResponse(
+            toolCalls: [],
+            assistantText: nil,
+            modelUsed: "refusing-model",
+            latencyMs: 1,
+            finishReason: "content_filter"
+        )
+    }
+
+    nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        let mode = self.mode
+        let onCall = self.onCall
+        return AsyncThrowingStream { continuation in
+            onCall()
+            if mode == "stream_content_filter" {
+                continuation.finish(throwing: AgentSessionError.incompleteResponse("content_filter"))
+            } else {
+                continuation.finish(throwing: AgentSessionError.providerRefused("Policy refusal"))
+            }
+        }
+    }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .anthropic, model: "refusing-model", latencyMs: 1, message: "ok")
     }
 }
 
