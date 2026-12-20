@@ -701,3 +701,31 @@ Raw JSON evidence files committed under `docs/benchmarks/v2.5.3/`:
   - 0 orphaned Zeus workers (`zeus_parakeet_worker.py` owned by running `Zeus.app`).
   - **Observed**: running `Zeus.app` PID `60917` stayed at **`98.7%` CPU** (`02:32` elapsed) after the suite completed — worth profiling in a follow-up.
   - Still open: strict chart trough grounding (`deepseek-flash` `err=255.2 grid / 184.0 px`), `OpenRouter` API key rotation (`HTTP 401`), and `AppleSpeech` permission (`notDetermined`).
+
+---
+
+## Phase P16 — v2.5.4 (GPU Conic Screen-Edge Aura CPU Fix & Portrait Benchmark Infographic)
+
+Measured on `main` @ `556b8d8e5c35856b15a42a63e0669ca54ac24265` (PR #17 squash-merged, tag `v2.5.4`, Apple Silicon Mac Studio, installed notarized `~/Applications/Zeus.app`, **464/464 tests in 77 suites** passed 2× consecutive: `3.423s` run 2, 0 Swift compiler warnings, Codex review 0 findings, both CodeRabbit threads resolved, CI `build-test-eval` green on PR #17 `58b80e2`).
+
+### Release & Signing
+- **Apple Notarization & Gatekeeper**:
+  - Submission `97666af2-544c-4a72-823d-40970242a8bd`: **`Accepted`**, stapled (`xcrun stapler validate`: `The validate action worked!`).
+  - `spctl --assess --type execute --verbose=4 ~/Applications/Zeus.app`: **`accepted`** (`source=Notarized Developer ID`, `Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
+  - Release `Zeus-2.5.4-macos-arm64.zip` SHA-256: `2752e153aaed831803772a58728059af70bf6ca6c33ecc83a2450ec021066001` (`shasum -a 256 -c`: `OK`).
+
+### Before vs After Live CPU Proof (`sample <PID> 2`)
+| Build | State | CPU | `argb32_shade_conic_RGB` / `atan2f` samples | Notes |
+|---|---|---:|---:|---|
+| `v2.5.3` (PID `60917`) | `Paused` | **`97.6–98.7%`** | **`921/1,049`** main-thread samples | 30 fps SwiftUI `AngularGradient` + `.blur(radius: 12)` CPU rasterization; 60 fps `ZeusBuddyModel` timer active while `.waiting` |
+| `v2.5.4` pre-PR (`build/Zeus.app`, PID `72363`, 10s) | Running | **`1.2%`** | **`0`** | `ConicBorderGlowView` (`CAGradientLayer(type: .conic)`, `layerContentsRedrawPolicy = .never`), paused aura/Blossom freeze (`micLevel: 0.0`), 20 fps ambient / `.waiting` stopped |
+| `v2.5.4` installed notarized (`~/Applications/Zeus.app`, PID `6619`, 12s) | Running | **`1.6%`** (`0.77s` total CPU) | **`0`** | `CFBundleShortVersionString=2.5.4`, stapled, Gatekeeper accepted |
+
+### Installed Notarized Sanity Checks (`v2.5.4`)
+- **Smoke Test**: `ok=true`, `version="2.5.4"`, `helperVersion="2.5.4"`.
+- **Live Duplex Socket** (`zeus eval --live-duplex --provider deepseek --json`): **`passed: true`** (`gemini-live:gemini-4-live`, **`connected=true`**, `connect_ms=101.83 ms`, `first_event_ms=342.05 ms`, `events=2`, **`tool_calls=1` at `770.97 ms`**).
+
+### Benchmark Visualization & Complete Matrix Added
+- Portrait infographic (`2160×3840` Retina PNG): [`docs/assets/zeus-benchmark-portrait.png`](assets/zeus-benchmark-portrait.png)
+- Complete 10-category × 6-product & raw per-auditor tables: [`docs/COMPETITIVE_MATRIX.md`](COMPETITIVE_MATRIX.md) (`README.md` updated).
+- Still open: strict chart trough grounding (`deepseek-flash` `err=255.2 grid / 184.0 px`), `OpenRouter` API key rotation (`HTTP 401`), and `AppleSpeech` permission (`notDetermined`).
