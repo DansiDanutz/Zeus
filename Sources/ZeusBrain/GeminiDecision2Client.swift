@@ -574,7 +574,7 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     private static func parseNoul(_ raw: Any?) throws -> Double {
         guard let obj = raw as? [String: Any],
               (obj["type"] as? String) == "noul",
-              let prob = finiteUnitProbability(obj["probability"] ?? obj["value"] ?? obj["confidence"]) else {
+              let prob = finiteUnitProbability(obj["noul"] ?? obj["probability"] ?? obj["value"]) else {
             throw Decision2Error.unavailable("invalid noul answer")
         }
         return prob

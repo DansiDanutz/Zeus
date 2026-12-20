@@ -1529,7 +1529,7 @@ public enum SkydiveEvalHarness {
         let planner = ProviderFactory.makeClient(config: cfg)
 
         let session = AgentSession(
-            goal: "Point out the top and the button on this chart",
+            goal: "Point out ONLY the highest peak and the lowest bottom on this chart",
             config: cfg,
             planner: planner,
             capturer: EvalStaticCapturer(frame: frame),

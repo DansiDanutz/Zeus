@@ -300,6 +300,59 @@ struct HoverParityV21Tests {
         #expect(throws: Decision2Error.self) {
             try GeminiDecision2Client.parseSpeechVerdict(from: badOutputTokens, latencyMs: 1)
         }
+
+        // 5. Official `/v1beta/decisions` `noul` key must win over `confidence`, and confidence-only `noul` fails closed.
+        let officialNoulStep: [String: Any] = [
+            "usage": ["total_input_tokens": 500, "total_output_tokens": 0],
+            "answers": [
+                "target_action": [
+                    "type": "choice",
+                    "choice": "el_1",
+                    "confidence": 0.96,
+                    "probabilities": ["el_1": 0.96, "escalate_planner": 0.04],
+                ],
+                "is_destructive_or_external": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prompt_injection_detected": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+                "prev_step_succeeded": ["type": "noul", "noul": 0.94, "confidence": 0.98],
+                "action_confidence_rubric": ["type": "score", "score": 1.9, "confidence": 0.95],
+            ],
+        ]
+        let parsedOfficialStep = try GeminiDecision2Client.parseStepVerdict(from: officialNoulStep, latencyMs: 2)
+        #expect(abs(parsedOfficialStep.isDestructiveOrExternal - 0.01) < 1e-6)
+        #expect(abs(parsedOfficialStep.promptInjectionDetected - 0.01) < 1e-6)
+        #expect(abs(parsedOfficialStep.previousStepSucceeded - 0.94) < 1e-6)
+
+        let officialNoulSpeech: [String: Any] = [
+            "usage": ["total_input_tokens": 200, "total_output_tokens": 0],
+            "answers": [
+                "speech_intent": [
+                    "type": "choice",
+                    "choice": "command",
+                    "confidence": 0.91,
+                    "probabilities": ["command": 0.91, "background_chatter": 0.09],
+                ],
+                "is_risky_request": ["type": "noul", "noul": 0.01, "confidence": 0.99],
+            ],
+        ]
+        let parsedOfficialSpeech = try GeminiDecision2Client.parseSpeechVerdict(from: officialNoulSpeech, latencyMs: 1)
+        #expect(abs(parsedOfficialSpeech.isRisky - 0.01) < 1e-6)
+        #expect(!parsedOfficialSpeech.toSpeechDecision(transcript: "open safari", isRunning: false).isRisky)
+
+        let confidenceOnlyNoul: [String: Any] = [
+            "usage": ["total_input_tokens": 200, "total_output_tokens": 0],
+            "answers": [
+                "speech_intent": [
+                    "type": "choice",
+                    "choice": "command",
+                    "confidence": 0.91,
+                    "probabilities": ["command": 0.91, "background_chatter": 0.09],
+                ],
+                "is_risky_request": ["type": "noul", "confidence": 0.99],
+            ],
+        ]
+        #expect(throws: Decision2Error.self) {
+            try GeminiDecision2Client.parseSpeechVerdict(from: confidenceOnlyNoul, latencyMs: 1)
+        }
         let badProbSum: [String: Any] = [
             "usage": ["total_input_tokens": 100, "total_output_tokens": 0],
             "answers": [
