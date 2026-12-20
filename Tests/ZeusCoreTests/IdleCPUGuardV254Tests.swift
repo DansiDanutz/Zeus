@@ -52,11 +52,9 @@ struct IdleCPUGuardV254Tests {
 
     @MainActor
     @Test func buddyModelStopsTimerWhileWaitingOrPaused() {
-        let buddy = ZeusBuddyModel()
+        let buddy = ZeusBuddyModel(reduceMotionProvider: { false })
         buddy.setThinking(verb: "Checking…")
-        if !ZeusTheme.shouldReduceMotion {
-            #expect(buddy.isTimerRunning == true)
-        }
+        #expect(buddy.isTimerRunning == true)
 
         buddy.setWaiting(verb: "Paused")
         #expect(buddy.state == .waiting)
@@ -66,10 +64,13 @@ struct IdleCPUGuardV254Tests {
         buddy.fly(to: CGPoint(x: 900, y: 600), verb: "Moving")
         buddy.setWaiting(verb: "Paused")
         #expect(buddy.state == .waiting)
-        if buddy.isFlying {
-            #expect(buddy.isTimerRunning == true)
-        }
+        #expect(buddy.isFlying == true)
+        #expect(buddy.isTimerRunning == true)
         buddy.hide()
         #expect(buddy.isTimerRunning == false)
+
+        let reducedBuddy = ZeusBuddyModel(reduceMotionProvider: { true })
+        reducedBuddy.setThinking(verb: "Checking…")
+        #expect(reducedBuddy.isTimerRunning == false)
     }
 }

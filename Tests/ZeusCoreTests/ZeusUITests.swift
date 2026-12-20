@@ -55,7 +55,7 @@ struct ZeusUITests {
         #expect(endSample.isFinished == true)
         #expect(endSample.trail.isEmpty)
 
-        let buddy = ZeusBuddyModel()
+        let buddy = ZeusBuddyModel(reduceMotionProvider: { false })
         #expect(buddy.state == .hidden)
         #expect(buddy.isTimerRunning == false)
 

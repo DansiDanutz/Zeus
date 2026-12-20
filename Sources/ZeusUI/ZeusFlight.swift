@@ -291,7 +291,13 @@ public final class ZeusBuddyModel: ObservableObject {
     private var lastTickTime: CFTimeInterval = CACurrentMediaTime()
     private var autoHideTask: Task<Void, Never>?
 
-    public init() {}
+    private let reduceMotionProvider: @MainActor () -> Bool
+
+    public init(
+        reduceMotionProvider: @escaping @MainActor () -> Bool = { ZeusTheme.shouldReduceMotion }
+    ) {
+        self.reduceMotionProvider = reduceMotionProvider
+    }
 
     deinit {
         frameTimer?.invalidate()
@@ -314,7 +320,7 @@ public final class ZeusBuddyModel: ObservableObject {
             from: startPoint,
             to: target,
             startTime: now,
-            reduceMotion: ZeusTheme.shouldReduceMotion
+            reduceMotion: reduceMotionProvider()
         )
         activeFlight = flight
         state = .acting
@@ -445,7 +451,7 @@ public final class ZeusBuddyModel: ObservableObject {
         if activeFlight != nil || rippleStartTime != nil {
             return true
         }
-        if ZeusTheme.shouldReduceMotion {
+        if reduceMotionProvider() {
             return false
         }
         switch state {
@@ -496,7 +502,7 @@ public final class ZeusBuddyModel: ObservableObject {
         let dt = min(0.05, max(0.001, now - lastTickTime))
         lastTickTime = now
 
-        if !ZeusTheme.shouldReduceMotion {
+        if !reduceMotionProvider() {
             phase = (phase + dt * 2.2).truncatingRemainder(dividingBy: 1000.0)
         }
 
