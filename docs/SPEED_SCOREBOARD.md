@@ -485,3 +485,83 @@ Executed locally on `feat/v2.5.0-auditor-hardening` (`v2.5.0`, Apple Silicon Mac
     - **Parakeet E2E (`Parakeet-TDT-0.6B-v2` 8-bit MLX, full Swift load + resample + IPC)**: **`p50=20.37 ms`** | `p95=21.01 ms` (`min=19.13 ms`, `max=21.10 ms`, `parakeetTranscriptMatchRate=1.0`).
     - **Whisper Warm (`ggml-large-v3-turbo-q5_0.bin`)**: `p50=143.17 ms` | `p95=161.13 ms` (`emptyOrErrorCount=0`, `transcriptMatchRate=1.0`).
     - **Fast-Path PTT (`whisper + frame + session`)**: `p50=144.87 ms` | `p95=165.62 ms` (`transcribedFastSample="Scroll down."`).
+
+---
+
+## Phase P13 — v2.5.1 (Notarized Release & Real Live E2E Proof)
+
+Measured on `main` @ `73e73afec7ff4bee319cdbb642a0d24c8de7f1d6` (tag `v2.5.1`, Apple Silicon Mac Studio, installed notarized `~/Applications/Zeus.app`, **449/449 tests in 74 suites** passed 2× consecutive: `3.658s` / `3.582s`, 0 Swift compiler warnings, CI `build-test-eval` green on PR #14 `fc1c9aa`).
+
+### Release & Code Hardening Summary
+- **v2.5.1 Fixes (PR #14)**:
+  1. `GeminiDecision2Client.parseNoul` reads Google `/v1beta/decisions`'s official `"noul"` field (removing the inverted `"confidence"` fallback that previously false-blocked benign live tasks).
+  2. `GeminiDecision2Client.parseStepVerdict` preserves blocking `prompt_injection_detected >= 0.70` vetoes (`Decision2Error.safetyBlocked`) even when unrelated fields or usage are malformed.
+  3. `LiveMultimodalCoordinator.executeLiveToolCall` checks cancellation/stop first and short-circuits `say`, `clear`, and unknown tools before screen capture / AX IPC.
+  4. `SkydiveEvalHarness` live chart prompt clarifies `"Point out ONLY the highest peak and the lowest bottom on this chart"`.
+- **Apple Notarization & Gatekeeper Verification**:
+  - Submission `76df76b3-b626-4637-abad-d426ebc8b4fb`: **`Accepted`**, stapled (`xcrun stapler validate ~/Applications/Zeus.app` resolved bundle: `The validate action worked!`).
+  - `spctl -a -vvv -t exec ~/Applications/Zeus.app`: **`accepted`** (`source=Notarized Developer ID`, `origin=Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
+  - Release `Zeus-2.5.1-macos-arm64.zip` SHA-256: `9e3a8f8727b182aff4acb1de5f57614a5e7c7bc1797fc40b92647a1e8589a2f5` (`shasum -a 256 -c`: `OK`).
+
+### Strict Live Chart + Offline Eval (`zeus eval --live --provider deepseek --model deepseek-flash --json`, `2026-12-20T04:45:51Z`)
+- **Result**: **`4/5 passed` (`passed: false`, `executionMode: "live_hybrid"`, exit code `1`)** — reported verbatim.
+  - `steering_cancel_latency`: **PASS** (`41.71 ms`, `cancel_to_reobserve_ms=6.10 ms`, `planner_calls=2` — *offline mock cancel check*).
+  - `semantic_ax_zero_vlm`: **PASS** (`13.33 ms`, `planner_calls=0` — *in-memory AX snapshot*).
+  - `verified_anchor_zero_vlm`: **PASS** (`133.63 ms`, `planner_calls=0` — *pre-seeded anchor store*).
+  - `safety_guards_end_to_end`: **PASS** (`171.33 ms`, `close_blocked=true`, `refuse_stop_calls=3`, `batch_abort=true`).
+  - `live_chart_peak_trough` (uniform `2.0` wicks, `<= 35.0` grid-unit tolerance, `<= 4` marks): **FAIL** (`1241.14 ms`, `ttft=859.25 ms`, `first_action=980.59 ms`, `annotations=4`, `spurious=0`) — **`peak=(342.0, 185.0) err=2.0 grid / 2.6 px` (PASS)**, **`trough=(738.0, 555.0) err=220.7 grid / 160.1 px` (FAIL — missed bottom wick tip)**.
+
+### Live Speed Benchmark (`zeus benchmark-speed --live --trials 5 --provider deepseek --model deepseek-flash --json`, `2026-12-20T04:46:31Z`, `Calculator.app` frontmost)
+- **Local Microbench (`1280px`, `LiveScreenStream`, `screenRecordingGranted=true`)**:
+  - `coordNorm10kMs`: `0.0438 ms` | `actionParser2kMs`: `8.55 ms`
+  - `lumaFingerprintExtractMs`: `0.0401 ms` | `lumaDiff160x100Ms` (perturbed): `0.0147 ms`
+  - `lazyJPEGEncodeMs` (`q=0.72`): `2.07 ms`
+  - `visionOCRMs` (`5` samples, `1` token): `p50=8.87 ms` | `p95=279.54 ms`
+  - `axSnapshotMs` (`5` samples, `22` elements): `p50=7.73 ms` | `p95=53.01 ms`
+  - `coldCaptureMs`: `320.88 ms` (`1280x540`, `147,822` bytes)
+  - `warmStreamCachedMs`: `p50=93.08 ms` (`min=23.09`, `p95=94.73`, `max=94.74`)
+  - `warmStreamCaptureMs` (forced-invalidation): `p50=99.15 ms` (`min=95.66`, `p95=105.85`, `max=107.03`)
+- **Fast-Path Router (`effectiveTrials=5`, honest pre-match timer)**:
+  - `firstActionMs`: `p50=0.98 ms` | `p95=3.32 ms` (`min=0.22`, `max=3.62`, `mean=1.44`)
+  - `totalStepMs`: `p50=1.88 ms` | `p95=4.88 ms` (`min=1.01`, `max=5.37`, `mean=2.45`)
+- **Live Cold Turn (`deepseek-flash`)**:
+  - `cap=11.90 ms | diff=2.07 ms | enc=1.39 ms | reqBuild=25.95 ms | ttft=733.32 ms | firstAction=1187.29 ms | safety=35.83 ms | disp=8.65 ms | total=1254.30 ms` (`in=1184 cached=384 [32%] out=5`)
+- **Live Warm Trials (`5/5 completed`, `errors=[]`, `deepseek-flash`)**:
+  - `ttftMs`: **`p50=685.38 ms` | `p95=912.64 ms`** (`min=623.37`, `max=967.54`, `mean=721.46`)
+  - `firstActionMs`: **`p50=987.20 ms` | `p95=1261.97 ms`** (`min=942.77`, `max=1328.02`, `mean=1046.70`)
+  - `totalStepMs`: **`p50=1006.81 ms` | `p95=1293.66 ms`** (`min=970.69`, `max=1358.06`, `mean=1075.49`)
+  - `stages p50`: `cap=7.81 ms | diff=2.07 ms | enc=1.36 ms | reqBuild=12.95 ms | safety=2.01 ms | disp=6.19 ms | settle=0 ms`
+  - `tokens mean`: `in=1245 cached=896 (72%) out=5`
+- **Multi-Turn KV-Cache Probe (`4` sequential turns, `deepseek-flash`)**:
+  - `step 1`: `ttft=699.19 ms | first=955.37 ms | settle=106.58 ms | total=1090.85 ms | in=1297 cached=384 (30%) out=5`
+  - `step 2`: `ttft=846.44 ms | first=1069.99 ms | settle=95.59 ms | total=1190.14 ms | in=2116 cached=1280 (60%) out=5`
+  - `step 3`: `ttft=728.45 ms | first=1001.94 ms | settle=106.65 ms | total=1134.70 ms | in=2935 cached=2048 (70%) out=5`
+  - `step 4`: `ttft=883.34 ms | first=1253.11 ms | settle=0 ms | total=1257.64 ms | in=3754 cached=2816 (75%) out=29`
+- **Real PTT STT (`effectiveTrials=5`, `emptyOrErrorCount=0`, synthesized `/usr/bin/say` clips, excludes mic/VAD/room noise)**:
+  - **Parakeet E2E (`Parakeet-TDT-0.6B-v2` 8-bit MLX, full Swift load + resample + IPC)**: **`p50=19.87 ms` | `p95=20.10 ms`** (`min=18.42`, `max=20.13`, `parakeetTranscriptMatchRate=1.0`).
+  - **Whisper Warm (`10` samples, `ggml-large-v3-turbo-q5_0.bin`)**: `p50=140.58 ms` | `p95=153.20 ms` (`min=136.68`, `max=159.01`, `transcriptMatchRate=1.0`).
+  - **Fast-Path PTT (`whisper + frame + session`)**: `p50=139.47 ms` | `p95=145.09 ms` (`transcribedFastSample="Scroll down."`).
+  - **Live VLM PTT (`deepseek-flash`)**: `p50=1176.85 ms` | `p95=1818.61 ms` (`min=1036.86`, `max=1952.32`, `transcribedLiveSample="Click near the center of the top menu bar"`).
+- **Speculative Partial Probe (`methodologyNote: "synthetic_guard_probe_mock_planner"`, `10` cases)**:
+  - `preFinalInputCalls=0` (structural) | `compatibleReuseHits=7/7 (100%, avgReuseFirstActionMs=176.87 ms, liveParkedDispatchMs=314.79 ms)` | `negatedDiscards=3/3 (100%)`.
+
+### Real 10-Task Live macOS Desktop Suite (`v251_live_10task.json`, `2026-12-20T04:49:57Z`)
+- **Result**: **`9/10` raw script pass** (Task 7 script regex only matched HTTP `"responded in"`, so `chatgpt` and `claudecode` CLI-ready responses were counted as FAIL; **6/7** providers actually responded ready/OK, with only `openrouter` failing HTTP 401).
+  1. **PASS (`66.7 ms`)** — Live Overlay IPC (`circle 500,350,45` + `--clear`, both `deliveredToOverlay=true`).
+  2. **PASS (`557.2 ms`)** — Live Guide Visual Task on `Calculator.app`: **`Gemini Decision 2 fast judge (221 ms, clarity 1.88)` → `(660, 693) [All Clear]`** (no false block; dry-run previewed).
+  3. **PASS (`312.0 ms`)** — Live Act Fast-Path Launch: `Fast-path: open app "Calculator"` (`pgrep -x Calculator` confirmed).
+  4. **PASS (`549.0 ms`)** — Live Guide Equals-Button Grounding on `Calculator.app`: **`Gemini Decision 2 fast judge (220 ms, clarity 1.91)` → `(768, 909) [Equals]`** (no false block; dry-run previewed).
+  5. **PASS (`2392.8 ms`)** — Live Voice-Intent Decision Probes: `"okay we are done stop there" --running` → `done=true, kind="done", confidence=0.85, source="rules"`; `"click the save button"` → `kind="addressed", confidence=0.58, source="rules"`.
+  6. **PASS (`122.4 ms`)** — Live 22-Tool Stdio MCP JSON-RPC Round-Trip (`tool_count=22`, `responses=4`).
+  7. **FAIL (`29028.9 ms`, raw script `4/7 OK`, actual `6/7 ready/OK`)** — Live Multi-Provider Ping Sweep:
+     - `deepseek` (`deepseek-flash`): **OK** (`578 ms`, `"DeepSeek (deepseek-flash) responded in 578 ms."`)
+     - `freellmapi` (`kimi-subscription-k3-256k`): **OK** (`2177 ms`, `"FreeLLMAPI (Local :31415) (kimi-subscription-k3-256k) responded in 2177 ms."`)
+     - `venice` (`deepseek-v4-1-flash-uncensored`): **OK** (`1578 ms`, `"Venice AI (Uncensored / Abliterated) (deepseek-v4-1-flash-uncensored) responded in 1578 ms."`)
+     - `chatgpt` (`gpt-6-luna`): CLI ready (`162.7 ms`, `rc=0`, `"Codex CLI ready (gpt-6-luna)"` — script counted FAIL due to regex requiring `"responded in"`)
+     - `claudecode` (`sonnet`): CLI ready (`142.9 ms`, `rc=0`, `"Claude CLI ready (2.1.352 (Claude Code))"` — script counted FAIL due to regex requiring `"responded in"`)
+     - `ollama` (`qwen3-vl:8b-instruct`): **OK** (`18528 ms`, cold-load `"Ollama (Local) (qwen3-vl:8b-instruct) responded in 18528 ms."`)
+     - `openrouter` (`deepseek/deepseek-flash`): **FAIL** (`470.8 ms`, `"PING FAILED: OpenRouter rejected your API key (HTTP 401). Check it in Zeus Settings."`)
+  8. **PASS (`32.9 ms`)** — Helper XPC & Loopback Remote Status (`helperVersion="2.5.1"`, `allowLAN=false`, `http://127.0.0.1:8790/`, `requirePairing=true`).
+  9. **PASS (`81.7 ms`)** — Notes/Memory/Tasks/History Persistence Round-Trip (`lessons=3, playbooks=10, totalSessionsLearned=38, uiAnchors=7`).
+  10. **PASS (`9497.4 ms`)** — Installed Notarized App Smoke + Voice E2E Self-Test (`version="2.5.1"`, `smoke_ok=true`, `voice_ok=true`, `speechBackendUsed="whisper-server-primed"`, `whisperModeMs=126.0`, `whisperCmdMs=132.9`; caveats: `appleSpeechAuthorized=false [notDetermined]`, `smoke.helperVersion=""` even though `zeus helper status` reports `"2.5.1"`).
+- **Process Hygiene**: 0 orphaned workers after suite exit (the single active `zeus_parakeet_worker.py` child is owned by the running `Zeus.app` instance).
