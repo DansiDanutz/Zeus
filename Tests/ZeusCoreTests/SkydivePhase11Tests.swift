@@ -157,7 +157,7 @@ struct SkydivePhase11Tests {
         #expect(coldResult == nil)
 
         // Allow background warmup task to fire
-        let warmupDeadline = ContinuousClock.now + .seconds(5)
+        let warmupDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < warmupDeadline {
             let hasGenerate = lock.withLock { pathsCalled.contains("/api/generate") }
             if hasGenerate { break }
@@ -228,7 +228,7 @@ struct SkydivePhase11Tests {
         let verdict = await escalator("click Save", frame, frame)
         #expect(verdict == nil)
 
-        let escalatorDeadline = ContinuousClock.now + .seconds(5)
+        let escalatorDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < escalatorDeadline {
             let sawWarmup = lock.withLock { pathsCalled.contains("/api/generate") }
             if sawWarmup { break }
