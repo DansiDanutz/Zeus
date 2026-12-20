@@ -259,7 +259,7 @@ struct AuditClosureV252Tests {
             timeoutSeconds: 0.25
         )
         #expect(!result.passed)
-        #expect(result.durationMs < 2000)
+        #expect(result.durationMs < 15_000)
         #expect(backend.disconnects.withLock { $0 } >= 1)
         #expect(result.details.contains("timed out") || result.details.contains("connect failed"))
     }

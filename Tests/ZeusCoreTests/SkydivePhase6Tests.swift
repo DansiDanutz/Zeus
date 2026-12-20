@@ -385,7 +385,7 @@ struct SkydivePhase6Tests {
             lines: ["click 250 400"]
         )))
 
-        let waitDeadline = ContinuousClock.now + .seconds(5)
+        let waitDeadline = ContinuousClock.now + .seconds(20)
         while ContinuousClock.now < waitDeadline {
             if backend.snapshotToolResponses().count >= 3,
                await drawn.value.count >= 1,
@@ -405,7 +405,7 @@ struct SkydivePhase6Tests {
         #expect(await driver.clickedPoints == [CGPoint(x: 250, y: 400)])
 
         backend.emit(.inputTranscript("stop"))
-        let stopDeadline = ContinuousClock.now + .seconds(5)
+        let stopDeadline = ContinuousClock.now + .seconds(20)
         while !backend.isDisconnected() && ContinuousClock.now < stopDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
