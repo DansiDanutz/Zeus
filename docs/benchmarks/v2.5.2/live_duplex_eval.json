@@ -1,0 +1,64 @@
+{
+  "cases" : [
+    {
+      "details" : "cancel_to_reobserve=6.31ms calls=2 ops=1 ok=true",
+      "durationMs" : 52.975084,
+      "metrics" : {
+        "cancel_to_reobserve_ms" : 6.311208,
+        "planner_calls" : 2
+      },
+      "name" : "steering_cancel_latency",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(620, 400, left, x1)",
+      "durationMs" : 11.929916,
+      "metrics" : {
+        "duration_ms" : 11.931333,
+        "planner_calls" : 0
+      },
+      "name" : "semantic_ax_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(760, 140, left, x1)",
+      "durationMs" : 159.217875,
+      "metrics" : {
+        "duration_ms" : 159.219958,
+        "planner_calls" : 0
+      },
+      "name" : "verified_anchor_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "close_blocked=true refuse_stop_calls=3 batch_abort=true",
+      "durationMs" : 179.237042,
+      "metrics" : {
+        "batch_abort" : 1,
+        "close_blocked" : 1,
+        "refuse_stop_calls" : 3
+      },
+      "name" : "safety_guards_end_to_end",
+      "passed" : true
+    },
+    {
+      "details" : "backend=gemini-live:gemini-4-live connected=false events=1 tool_calls=0 text=\"\" error=The operation couldn’t be completed. Socket is not connected",
+      "durationMs" : 693.125834,
+      "metrics" : {
+        "connect_ms" : 324.262959,
+        "events_received" : 1,
+        "first_event_ms" : 693.085417,
+        "tool_calls_received" : 0
+      },
+      "name" : "live_duplex_socket",
+      "passed" : false
+    }
+  ],
+  "executionMode" : "live_hybrid",
+  "live" : true,
+  "model" : "deepseek-flash",
+  "passed" : false,
+  "provider" : "deepseek",
+  "timestampISO8601" : "2026-12-20T11:13:33Z",
+  "version" : "2.5.2"
+}

@@ -565,3 +565,71 @@ Measured on `main` @ `73e73afec7ff4bee319cdbb642a0d24c8de7f1d6` (tag `v2.5.1`, A
   9. **PASS (`81.7 ms`)** — Notes/Memory/Tasks/History Persistence Round-Trip (`lessons=3, playbooks=10, totalSessionsLearned=38, uiAnchors=7`).
   10. **PASS (`9497.4 ms`)** — Installed Notarized App Smoke + Voice E2E Self-Test (`version="2.5.1"`, `smoke_ok=true`, `voice_ok=true`, `speechBackendUsed="whisper-server-primed"`, `whisperModeMs=126.0`, `whisperCmdMs=132.9`; caveats: `appleSpeechAuthorized=false [notDetermined]`, `smoke.helperVersion=""` even though `zeus helper status` reports `"2.5.1"`).
 - **Process Hygiene**: 0 orphaned workers after suite exit (the single active `zeus_parakeet_worker.py` child is owned by the running `Zeus.app` instance).
+
+---
+
+## Phase P14 — v2.5.2 (Notarized Release, 4-Auditor Closure, Live Duplex Probe & Multi-Step Calculator Act)
+
+Measured on `main` @ `cedcbbba037d4dd9c734d8ceafdccc25ccb70b74` (tag `v2.5.2`, Apple Silicon Mac Studio, installed notarized `~/Applications/Zeus.app`, **457/457 tests in 75 suites** passed 2× consecutive: `3.519s` / `3.733s`, 0 Swift compiler warnings, CI `build-test-eval` green on PR #15 `85902bf`).
+
+Raw JSON evidence files committed under `docs/benchmarks/v2.5.2/`:
+- [`docs/benchmarks/v2.5.2/live_duplex_eval.json`](benchmarks/v2.5.2/live_duplex_eval.json)
+- [`docs/benchmarks/v2.5.2/live_chart_eval.json`](benchmarks/v2.5.2/live_chart_eval.json)
+- [`docs/benchmarks/v2.5.2/live_speed_bench.json`](benchmarks/v2.5.2/live_speed_bench.json)
+- [`docs/benchmarks/v2.5.2/live_10task_eval.json`](benchmarks/v2.5.2/live_10task_eval.json)
+
+### Release & Code Hardening Summary
+- **Apple Notarization & Gatekeeper Verification**:
+  - Submission `6f1a08d9-efb6-47c8-9145-985cd735fa86`: **`Accepted`**, stapled (`xcrun stapler validate`: `The validate action worked!`).
+  - `spctl -a -vvv -t exec ~/Applications/Zeus.app`: **`accepted`** (`source=Notarized Developer ID`, `origin=Developer ID Application: Dan Semenescu (3RUJZ24Y76)`).
+  - Release `Zeus-2.5.2-macos-arm64.zip` SHA-256: `e86d47bad05cbff069e6a50cc22f1d585f9a4851f815831ba86df0cfdc1932d5` (`shasum -a 256 -c`: `OK`).
+- **PR #15 Closure**: local-only Decision 2 guard across all 4 call sites, Guide-mode Decision 2 `.callout` annotations, fast-path `cmd+v`/secure-field protection, `helperStatusGeneration` race guard across all 5 update sites, `effectiveTrials/trials` display fix, `deltaY < 0` `"scroll down"` match, `compactLivePrompt` FPS alignment, `NOTICES.md` / `README.md` / `COMPETITIVE_MATRIX.md` accuracy updates, and `zeus eval --live-duplex` with bounded connect+probe timeout & OpenAI server error handling.
+
+### Raw Live Eval Results (All Disclosed Verbatim)
+1. **Live Duplex Socket Probe** (`zeus eval --live-duplex --provider deepseek --json`, `2026-12-20T11:13:33Z`): **`4/5 passed` (`passed: false`, exit `1`)**.
+   - Offline 4/4 passed (`steering_cancel_latency=6.31 ms`, `semantic_ax_zero_vlm=11.93 ms`, `verified_anchor_zero_vlm=159.22 ms`, `safety_guards_end_to_end=179.24 ms`).
+   - `live_duplex_socket`: **FAIL** (`693.13 ms`, `connect_ms=324.26 ms`, `first_event_ms=693.09 ms`, `backend=gemini-live:gemini-4-live`, `connected=false`, `events=1`, `tool_calls=0`, `error="The operation couldn’t be completed. Socket is not connected"`). *Real finding surfaced by the new live-duplex probe: the Gemini Live WebSocket handshake dropped immediately after opening.*
+2. **Strict Live Chart + Offline Eval** (`zeus eval --live --provider deepseek --model deepseek-flash --json`, `2026-12-20T11:13:35Z`): **`4/5 passed` (`passed: false`, exit `1`)**.
+   - Offline 4/4 passed (`steering_cancel_latency=10.77 ms`, `semantic_ax_zero_vlm=23.52 ms`, `verified_anchor_zero_vlm=165.33 ms`, `safety_guards_end_to_end=199.67 ms`).
+   - `live_chart_peak_trough` (uniform `2.0` wicks, `<= 35.0` grid units, `<= 4` marks): **FAIL** (`2306.19 ms`, `ttft=1252.39 ms`, `first_action=1365.62 ms`, `annotations=4`, `spurious=0`) — **`peak=(342.0, 190.0) err=5.4 grid / 4.4 px` (PASS)**, **`trough=(731.0, 550.0) err=225.3 grid / 162.6 px` (FAIL — missed bottom wick tip)**.
+3. **Live Speed Benchmark** (`zeus benchmark-speed --live --trials 5 --provider deepseek --model deepseek-flash --json`, `2026-12-20T11:14:28Z`, `Calculator.app` frontmost):
+   - **Local Microbench (`1280px`, `LiveScreenStream`, `screenRecordingGranted=true`)**:
+     - `coordNorm10kMs`: `0.0417 ms` | `actionParser2kMs`: `13.62 ms`
+     - `lumaFingerprintExtractMs`: `0.0395 ms` | `lumaDiff160x100Ms` (perturbed): `0.0303 ms`
+     - `lazyJPEGEncodeMs` (`q=0.72`): `2.42 ms`
+     - `visionOCRMs` (`5` samples, `8` tokens): `p50=9.99 ms` | `p95=379.23 ms`
+     - `axSnapshotMs` (`5` samples, `22` elements): `p50=7.82 ms` | `p95=56.44 ms`
+     - `coldCaptureMs`: `4315.32 ms` (`1280x540`, `196,674` bytes)
+     - `warmStreamCachedMs`: `p50=87.22 ms` (`min=19.02`, `p95=91.60`, `max=91.94`)
+     - `warmStreamCaptureMs`: `p50=97.08 ms` (`min=93.01`, `p95=104.07`, `max=105.21`)
+   - **Fast-Path Router (`5/5` effective trials)**: `firstActionMs p50=1.38 ms | p95=2.66 ms` | `totalStepMs p50=2.09 ms | p95=4.88 ms`.
+   - **Live Cold Turn (`deepseek-flash`)**: `ttft=1315.96 ms | firstAction=1780.99 ms | total=1822.61 ms` (`in=1184 cached=768 [65%] out=5`).
+   - **Live Warm Trials (`5/5 completed`, `errors=[]`)**:
+     - `ttftMs`: `p50=861.53 ms | p95=1900.21 ms` (`min=661.93`, `max=1984.15`, `mean=1172.54`)
+     - `firstActionMs`: `p50=1246.92 ms | p95=2162.79 ms` (`min=1109.35`, `max=2226.47`, `mean=1539.49`)
+     - `totalStepMs`: `p50=1262.09 ms | p95=2182.03 ms` (`min=1127.33`, `max=2245.03`, `mean=1556.25`)
+     - `tokens mean`: `in=1245 cached=972.8 (78%) out=5`
+   - **Multi-Turn KV-Cache Probe (`4` turns)**: `step 1` `69%`, `step 2` `60%`, `step 3` `70%`, `step 4` `75%` cached.
+   - **Real PTT STT (`5/5`, `emptyOrErrorCount=0`, synthesized `/usr/bin/say` clips)**:
+     - **Parakeet E2E (`Parakeet-TDT-0.6B-v2` 8-bit MLX)**: **`p50=18.73 ms | p95=18.99 ms`** (`min=18.39`, `max=19.01`, `parakeetTranscriptMatchRate=1.0`).
+     - **Whisper Warm (`10` samples)**: **`p50=118.72 ms | p95=120.89 ms`** (`min=113.84`, `max=121.90`, `transcriptMatchRate=1.0`).
+     - **Fast-Path PTT**: `p50=119.85 ms | p95=119.92 ms`.
+     - **Live VLM PTT (`deepseek-flash`)**: `p50=1072.48 ms | p95=1492.79 ms` (`min=1055.89`, `max=1575.40`).
+   - **Speculative Partial Probe (`synthetic_guard_probe_mock_planner`, `10` cases)**: `preFinalInputCalls=0`, `compatibleReuseHits=7/7 (100%, liveParkedDispatchMs=237.45 ms)`, `negatedDiscards=2/3`.
+4. **Real 10-Task Live macOS Desktop Suite** (`live_10task_eval.json`, `2026-12-20T11:15:58Z`): **`9/10 passed`**.
+   1. **PASS (`67.8 ms`)** — Live Overlay IPC (`circle` + `--clear`, both `deliveredToOverlay=true`).
+   2. **PASS (`3484.9 ms`)** — Decision 2 Real Guide Annotation on `Calculator.app`: emitted real `annotate[circle] box[218, 620, 262, 664]: "AC button"` (no false dry-run preview; note target label resolved to `[Delete]` at `(614, 693)`).
+   3. **FAIL (`3731.8 ms`)** — Real Multi-Step Physical Act `Calculator 7 + 5 = 12` (AX verified): `rc=0`, `has_12=false`, `display=[]`. *Real bug caught in `AgentSession.swift:2084`: Step 1 clicked `7`, Step 2 clicked `Add`, Step 3 hit `Gemini Decision 2 fast judge (227 ms, clarity 1.77) -> click #12 [5]`, which set `isContextualFastPath = true` and triggered early session termination (`Done: Fast-path: click #12`) before clicking `=`.*
+   4. **PASS (`139.6 ms`)** — Live Act Fast-Path Launch (`Open Calculator`, `pgrep -x Calculator` confirmed).
+   5. **PASS (`2659.1 ms`)** — Live Voice-Intent Decision Probes (`"okay we are done stop there" --running` → `done=true, conf=0.85`).
+   6. **PASS (`115.6 ms`)** — Live 22-Tool Stdio MCP JSON-RPC Round-Trip (`tool_count=22`, `responses=4`).
+   7. **PASS (`29081.1 ms`)** — Live 7-Provider Sweep (`inference_ok=4, cli_ready=2, failed=1`): `deepseek=inference_ping(1166 ms)`, `freellmapi=inference_ping(2963 ms)`, `venice=inference_ping(1728 ms)`, `chatgpt=cli_readiness(318 ms)`, `claudecode=cli_readiness(149.1 ms)`, `ollama=inference_ping(16997 ms)`, `openrouter=failed(415.7 ms, HTTP 401)`.
+   8. **PASS (`35.8 ms`)** — Helper XPC & Loopback Remote Status (`helperVersion="2.5.2"`, `http://127.0.0.1:8790/`).
+   9. **PASS (`65.7 ms`)** — Notes/Memory/Tasks/History Persistence Round-Trip (`lessons=3, playbooks=12, totalSessionsLearned=40, uiAnchors=8`).
+   10. **PASS (`9952.5 ms`)** — Installed Notarized App Smoke + Voice E2E Self-Test (`version="2.5.2"`, **`helperVersion="2.5.2"`**, `smoke_ok=true`, `voice_ok=true`, `whisperModeMs=120.3`, `whisperCmdMs=168.2`; caveat: `appleSpeechAuthorized=false [notDetermined]`).
+- **Process Hygiene**: 0 orphaned workers after suite exit (the single active `zeus_parakeet_worker.py` child is owned by the running `Zeus.app` instance).
+
+### New Real Bugs Surfaced by v2.5.2 Live Testing (Next Candidates for `v2.5.3`)
+1. **`AgentSession` premature termination on Decision 2 mid-task step**: `AgentSession.swift` sets `isContextualFastPath = true` for Decision 2 verdicts, causing the early `if isContextualFastPath` exit to stop multi-step Act tasks (`7 + 5 = 12`) after a single Decision 2 click (`click #12 [5]`) without finishing remaining steps (`click =`).
+2. **`gemini-live:gemini-4-live` WebSocket handshake failure**: `zeus eval --live-duplex` opened the socket (`connect_ms=324 ms`) but closed with `"Socket is not connected"` at `693 ms` (`connected=false`). Needs model ID / header / endpoint verification against the live Google `BidiGenerateContent` API.
+3. **Strict chart trough grounding (`deepseek-flash`)** (`err=225.3 grid / 162.6 px`), **`OpenRouter` key rotation (`HTTP 401`)**, and **`AppleSpeech` permission (`notDetermined`)**.
