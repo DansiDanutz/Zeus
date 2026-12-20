@@ -616,7 +616,7 @@ func frameText(for request: PlannerRequest) -> String {
 
 public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Sendable {
     private let provider: ProviderKind
-    private let baseURL: String
+    let baseURL: String
     private let model: String
     private let apiKey: String?
     let session: URLSession
@@ -1432,7 +1432,8 @@ public enum ProviderFactory {
             let client = buildSingleClient(
                 provider: entry.provider,
                 model: entry.model,
-                baseURL: entry.provider.defaultBaseURL,
+                // Another model on the configured provider lives on the configured server.
+                baseURL: entry.provider == config.provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL,
                 apiKey: credential?.apiKey,
                 session: WarmHTTPTransport.shared,
                 useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,

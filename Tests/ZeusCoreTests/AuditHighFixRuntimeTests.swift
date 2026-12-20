@@ -138,6 +138,66 @@ struct AuditHighFixRuntimeTests {
         #expect(driver.heldPointerButtonForTesting == nil)
     }
 
+    @Test("A drawn path cut short is released at the last point it reached, not where the segment began")
+    func cancelledDrawPathReleasesWhereItStopped() async {
+        struct Posted { let type: CGEventType; let location: CGPoint }
+        let posted = OSAllocatedUnfairLock(initialState: [Posted]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                let entry = Posted(type: event.type, location: event.location)
+                let dragged = posted.withLock { all -> Int in
+                    all.append(entry)
+                    return all.filter { $0.type == .leftMouseDragged }.count
+                }
+                // Cancel on the second dragged event, part-way along the first segment.
+                if entry.type == .leftMouseDragged, dragged == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        )
+        let path = [CGPoint(x: 10, y: 10), CGPoint(x: 80, y: 40), CGPoint(x: 160, y: 90)]
+        let result = await Task { try await driver.drawPath(path) }.result
+        #expect(throws: CancellationError.self) { try result.get() }
+
+        let seen = posted.withLock { $0 }
+        let lastDragged = seen.last { $0.type == .leftMouseDragged }?.location
+        #expect(seen.last?.type == .leftMouseUp)
+        #expect(lastDragged != nil && lastDragged != path[0])
+        #expect(seen.last?.location == lastDragged)
+    }
+
+    @Test("A click, drag or drawn path keeps its button to itself instead of publishing a hold")
+    func gesturesNeverPublishTheirButtonAsAHold() async throws {
+        let heldDuringEvents = OSAllocatedUnfairLock(initialState: [MouseButton?]())
+        let eventCount = OSAllocatedUnfairLock(initialState: 0)
+        let driverBox = OSAllocatedUnfairLock<CoreGraphicsInputDriver?>(initialState: nil)
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false },
+            accessibilityTrustChecker: { true },
+            eventPoster: { _ in
+                eventCount.withLock { $0 += 1 }
+                // What `move` and `releaseAllHeld()` would see if they ran at this instant.
+                let held = driverBox.withLock { $0 }?.heldPointerButtonForTesting
+                heldDuringEvents.withLock { $0.append(held) }
+            }
+        )
+        driverBox.withLock { $0 = driver }
+        defer { driverBox.withLock { $0 = nil } }
+
+        try await driver.click(at: CGPoint(x: 40, y: 40), button: .left, clicks: 2)
+        try await driver.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 120, y: 80))
+        try await driver.drawPath([CGPoint(x: 10, y: 10), CGPoint(x: 80, y: 40)])
+
+        let held = heldDuringEvents.withLock { $0 }
+        #expect(!held.isEmpty)
+        #expect(held.allSatisfy { $0 == nil })
+
+        // Nothing is left for an emergency release to send a second button-up for.
+        let before = eventCount.withLock { $0 }
+        await driver.releaseAllHeld()
+        #expect(eventCount.withLock { $0 } == before)
+    }
+
     @Test("An uninterrupted click and drag post balanced events and leave nothing held")
     func completedGesturesStayBalanced() async throws {
         let events = OSAllocatedUnfairLock(initialState: [CGEventType]())

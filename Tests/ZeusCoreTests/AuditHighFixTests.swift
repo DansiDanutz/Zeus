@@ -209,6 +209,27 @@ struct AuditHighFixTests {
         #expect(escalated?.label == "\(otherLocal.displayName) · local-b")
     }
 
+    @Test("Escalating to another model on the same provider keeps the configured server address")
+    func sameProviderEscalationKeepsConfiguredEndpoint() throws {
+        let keychain = KeychainStore(service: "dev.danslab.zeus.tests-\(UUID().uuidString)")
+        var config = ZeusConfig()
+        config.provider = .ollama
+        config.model = "local-a"
+        config.customBaseURL = "http://127.0.0.1:11999/"
+        config.fallbackChain = [ModelFallbackTarget(provider: .ollama, model: "local-b")]
+        let sameProvider = try #require(
+            ProviderFactory.buildEscalatedClient(from: config, keychain: keychain)?.client as? OpenAICompatibleClient
+        )
+        #expect(sameProvider.baseURL == "http://127.0.0.1:11999")
+
+        // Another provider has its own server: the custom address does not carry over.
+        config.fallbackChain = [ModelFallbackTarget(provider: .lmstudio, model: "local-b")]
+        let otherProvider = try #require(
+            ProviderFactory.buildEscalatedClient(from: config, keychain: keychain)?.client as? OpenAICompatibleClient
+        )
+        #expect(otherProvider.baseURL == ProviderKind.lmstudio.defaultBaseURL)
+    }
+
     @Test("A cloud provider still escalates through its fallback chain")
     func cloudEscalationUnchanged() {
         let keychain = KeychainStore(service: "dev.danslab.zeus.tests-\(UUID().uuidString)")

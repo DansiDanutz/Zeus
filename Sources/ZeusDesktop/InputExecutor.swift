@@ -464,9 +464,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
         tagAndPost(down)
 
-        // A stroke that is cut short ends at the last point it reached.
+        // A stroke that is cut short ends at the last waypoint that was posted.
         var prev = points[0]
-        try await whileButtonDown(.left, source: source, releasePoint: { prev }) {
+        try await whileButtonDown(.left, source: source, releasePoint: { readPointerState().last ?? points[0] }) {
             try await Task.sleep(for: .milliseconds(18))
             for next in points.dropFirst() {
                 try await interpolateDrag(
@@ -520,6 +520,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             evt.setIntegerValueField(.mouseEventDeltaY, value: Int64((pt.y - prev.y).rounded()))
             tagAndPost(evt)
             prev = pt
+            // Recorded per waypoint, so a drag cut short is released where the pointer really is.
+            writePointerState(last: pt)
             if delayMs > 0 {
                 try await Task.sleep(for: .milliseconds(delayMs))
             }
@@ -754,27 +756,32 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         eventPoster(event)
     }
 
-    /// Posts the button-up for `button` and clears the held state. Synchronous on purpose: it
+    /// Posts the button-up that ends a click, drag or drawn path. Synchronous on purpose: it
     /// has to run from a `catch` after the task was cancelled, where nothing may suspend.
-    /// Returns `false`, leaving the button recorded as held so `releaseAllHeld()` can still
-    /// release it, when the event could not be created.
+    /// Returns `false` when the event could not be created; only then is the button recorded
+    /// as held, so `releaseAllHeld()` can still release it.
     @discardableResult
     private func postButtonUp(_ button: MouseButton, at point: CGPoint, clickState: Int64 = 1, source: CGEventSource) -> Bool {
         let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
         let cgButton: CGMouseButton = (button == .right) ? .right : .left
         guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
+            writePointerState(held: .some(button))
             return false
         }
         up.setIntegerValueField(.mouseEventClickState, value: clickState)
         up.setIntegerValueField(.mouseEventButtonNumber, value: button == .right ? 1 : 0)
         tagAndPost(up)
-        writePointerState(held: .some(nil), last: point)
+        writePointerState(last: point)
         return true
     }
 
     /// Runs `body` while `button` is down. If `body` throws — in practice because the task was
     /// cancelled during one of its waits — the button is released at `releasePoint()` before
     /// the error continues, so a stopped task can never leave a mouse button pressed.
+    ///
+    /// The button stays the gesture's own: it is not recorded as a hold. A `move` from another
+    /// caller is therefore not turned into a drag, and `releaseAllHeld()` has nothing to release
+    /// a second time; the gesture sends exactly one button-up, here or when it completes.
     private func whileButtonDown(
         _ button: MouseButton,
         clickState: Int64 = 1,
@@ -782,14 +789,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         releasePoint: () -> CGPoint,
         _ body: () async throws -> Void
     ) async throws {
-        writePointerState(held: .some(button))
         do {
             try await body()
         } catch {
-            // An emergency stop may already have released the button through `releaseAllHeld()`.
-            if readPointerState().held != nil {
-                postButtonUp(button, at: releasePoint(), clickState: clickState, source: source)
-            }
+            postButtonUp(button, at: releasePoint(), clickState: clickState, source: source)
             throw error
         }
     }
