@@ -156,7 +156,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private let stateLock = NSLock()
     private var heldButton: MouseButton?
     private var lastPointerLocation: CGPoint?
-    private var activeGesture: ActiveGestureState?
+    /// Every click, drag or drawn path that is between its button-down and button-up, by id.
+    /// One driver can serve several callers at once (all Remote Desktop clients share one), so
+    /// each gesture keeps its own entry and sends its own button-up.
+    private var activeGestures: [UUID: ActiveGestureState] = [:]
     private var _onBeforeGestureTaskStartForTesting: (@Sendable () async -> Void)?
 
     var onBeforeGestureTaskStartForTesting: (@Sendable () async -> Void)? {
@@ -417,43 +420,22 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     public func releaseAllHeld() async {
-        let pendingGesture: (id: UUID, downPosted: Bool, task: Task<Void, Error>?)? = stateLock.withLock {
-            guard var gesture = activeGesture, !gesture.released else { return nil }
-            gesture.cancelRequested = true
-            activeGesture = gesture
-            return (gesture.id, gesture.downPosted, gesture.task)
-        }
-        if let pendingGesture {
-            if let task = pendingGesture.task {
-                task.cancel()
-                _ = await task.result
-                if let claimed = claimGestureRelease(id: pendingGesture.id) {
-                    if let source = CGEventSource(stateID: .hidSystemState) {
-                        postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
-                    } else {
-                        writePointerState(held: .some(claimed.button))
-                    }
-                    completeGestureRelease(id: pendingGesture.id)
-                } else {
-                    await waitForGestureRelease(id: pendingGesture.id)
-                }
-            } else if pendingGesture.downPosted {
-                if let claimed = claimGestureRelease(id: pendingGesture.id) {
-                    if let source = CGEventSource(stateID: .hidSystemState) {
-                        postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
-                    } else {
-                        writePointerState(held: .some(claimed.button))
-                    }
-                    completeGestureRelease(id: pendingGesture.id)
-                } else {
-                    await waitForGestureRelease(id: pendingGesture.id)
-                }
-            } else {
-                // Emergency release arrived while mouse-down was being posted; whileButtonDown
-                // observes cancelRequested immediately after tagAndPost returns, skips body(),
-                // posts the matching button-up, and completes release.
-                await waitForGestureRelease(id: pendingGesture.id)
+        let pendingGestures: [(id: UUID, downPosted: Bool, task: Task<Void, Error>?)] = stateLock.withLock {
+            let pending = activeGestures.values.filter { !$0.released }
+            activeGestures = activeGestures.mapValues { gesture in
+                guard !gesture.released else { return gesture }
+                var cancelled = gesture
+                cancelled.cancelRequested = true
+                return cancelled
             }
+            return pending.map { (id: $0.id, downPosted: $0.downPosted, task: $0.task) }
+        }
+        // Stop every running gesture first, then release them one by one.
+        for gesture in pendingGestures {
+            gesture.task?.cancel()
+        }
+        for gesture in pendingGestures {
+            await releaseCancelledGesture(id: gesture.id, downPosted: gesture.downPosted, task: gesture.task)
         }
         guard let held = readPointerState().held else { return }
         do {
@@ -844,24 +826,48 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         return true
     }
 
+    /// Ends one gesture for `releaseAllHeld()`, which has already asked it to stop: waits for its
+    /// body to finish, then posts the button-up unless the gesture has posted it itself.
+    private func releaseCancelledGesture(id: UUID, downPosted: Bool, task: Task<Void, Error>?) async {
+        if let task {
+            _ = await task.result
+        } else if !downPosted {
+            // The release arrived while the mouse-down was being posted: whileButtonDown sees
+            // cancelRequested right after tagAndPost returns, skips body() and posts the
+            // matching button-up itself.
+            await waitForGestureRelease(id: id)
+            return
+        }
+        guard let claimed = claimGestureRelease(id: id) else {
+            await waitForGestureRelease(id: id)
+            return
+        }
+        if let source = CGEventSource(stateID: .hidSystemState) {
+            postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
+        } else {
+            writePointerState(held: .some(claimed.button))
+        }
+        completeGestureRelease(id: id)
+    }
+
     private func claimGestureRelease(id: UUID) -> (button: MouseButton, clickState: Int64, abortPoint: @Sendable () -> CGPoint)? {
         stateLock.withLock {
-            guard var gesture = activeGesture, gesture.id == id, !gesture.released else {
+            guard var gesture = activeGestures[id], !gesture.released else {
                 return nil
             }
             gesture.released = true
-            activeGesture = gesture
+            activeGestures[id] = gesture
             return (gesture.button, gesture.clickState, gesture.abortPoint)
         }
     }
 
     private func completeGestureRelease(id: UUID) {
         let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
-            guard var gesture = activeGesture, gesture.id == id else { return [] }
+            guard var gesture = activeGestures[id] else { return [] }
             gesture.releaseFinished = true
             let pending = gesture.releaseWaiters
             gesture.releaseWaiters.removeAll()
-            activeGesture = gesture
+            activeGestures[id] = gesture
             return pending
         }
         for waiter in waiters {
@@ -872,11 +878,11 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private func waitForGestureRelease(id: UUID) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let resumeImmediately: Bool = stateLock.withLock {
-                guard var gesture = activeGesture, gesture.id == id, !gesture.releaseFinished else {
+                guard var gesture = activeGestures[id], !gesture.releaseFinished else {
                     return true
                 }
                 gesture.releaseWaiters.append(continuation)
-                activeGesture = gesture
+                activeGestures[id] = gesture
                 return false
             }
             if resumeImmediately {
@@ -887,8 +893,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     private func beginGestureBody(id: UUID) -> Bool {
         stateLock.withLock {
-            guard let gesture = activeGesture,
-                  gesture.id == id,
+            guard let gesture = activeGestures[id],
                   !gesture.cancelRequested,
                   !gesture.released else {
                 return false
@@ -899,10 +904,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     private func finishGesture(id: UUID) {
         let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
-            guard let gesture = activeGesture, gesture.id == id else { return [] }
-            let pending = gesture.releaseWaiters
-            activeGesture = nil
-            return pending
+            activeGestures.removeValue(forKey: id)?.releaseWaiters ?? []
         }
         for waiter in waiters {
             waiter.resume()
@@ -915,6 +917,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     ///
     /// The button stays the gesture's own: it is not recorded as a hold, so a concurrent `move`
     /// is never turned into a drag; only if the up event cannot be created is it marked held.
+    /// Each gesture has its own entry in `activeGestures`, so a second caller on the same driver
+    /// neither takes over this gesture's release nor loses its own.
     private func whileButtonDown(
         _ button: MouseButton,
         clickState: Int64 = 1,
@@ -929,7 +933,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         let gestureID = UUID()
         stateLock.withLock {
-            activeGesture = ActiveGestureState(
+            activeGestures[gestureID] = ActiveGestureState(
                 id: gestureID,
                 button: button,
                 clickState: clickState,
@@ -945,9 +949,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         // state or trigger releaseAllHeld() without deadlocking.
         tagAndPost(downEvent)
         let alreadyCancelled: Bool = stateLock.withLock {
-            guard var gesture = activeGesture, gesture.id == gestureID else { return true }
+            guard var gesture = activeGestures[gestureID] else { return true }
             gesture.downPosted = true
-            activeGesture = gesture
+            activeGestures[gestureID] = gesture
             return gesture.cancelRequested
         }
         if alreadyCancelled || Task.isCancelled {
@@ -963,8 +967,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             await hook()
         }
         let startedTask: Task<Void, Error>? = stateLock.withLock {
-            guard var gesture = activeGesture,
-                  gesture.id == gestureID,
+            guard var gesture = activeGestures[gestureID],
                   !gesture.cancelRequested,
                   !gesture.released else {
                 return nil
@@ -976,7 +979,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 try await body()
             }
             gesture.task = task
-            activeGesture = gesture
+            activeGestures[gestureID] = gesture
             return task
         }
         guard let gestureTask = startedTask else {
