@@ -1262,6 +1262,8 @@ public final class MCPServer: @unchecked Sendable {
         let useDecision2 = args["use_decision2"] as? Bool ?? (config.decision2Enabled && config.decision2ForVoiceIntent)
         var resolvedDecision: SpeechDecision?
         if useDecision2,
+           !config.provider.isLocalOnly,
+           config.provider != .demo,
            let googleKey = KeychainStore().resolveCredential(for: .gemini, allowKeychain: false).apiKey,
            !googleKey.isEmpty {
             let judge = GeminiDecision2Client(apiKey: googleKey, dailyBudgetUSD: config.decision2DailyBudgetUSD)

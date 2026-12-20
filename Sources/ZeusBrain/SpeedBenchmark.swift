@@ -772,14 +772,14 @@ public enum SpeedBenchmark {
         }
 
         return FastPathBenchSummary(
-            trials: firstActionSamples.count,
+            trials: trials,
             effectiveTrials: firstActionSamples.count,
             firstActionMs: LatencyStats.summarize(firstActionSamples),
             totalStepMs: LatencyStats.summarize(totalStepSamples)
         )
     }
 
-    private static func transcriptMatchesExpectedFastCommand(
+    static func transcriptMatchesExpectedFastCommand(
         _ transcript: String,
         expectedPhrase: String
     ) -> Bool {
@@ -790,7 +790,8 @@ public enum SpeedBenchmark {
             return true
         }
         if expectedPhrase.lowercased() == "scroll down",
-           case .scroll = FastCommandRouter.match(goal: transcript, interactionMode: .act) {
+           case let .scroll(_, _, deltaY) = FastCommandRouter.match(goal: transcript, interactionMode: .act),
+           deltaY < 0 {
             return true
         }
         return false
@@ -981,9 +982,12 @@ public enum SpeedBenchmark {
                 prefetchedFrame: prefetched
             )
             _ = await session.run()
-            let trace = await session.lastTranscript?.latencyTraces.first
-            let sessionFirst = trace?.firstActionMs ?? trace?.totalStepMs ?? 0
-            fastSamples.append(preMs + sessionFirst)
+            if let trace = await session.lastTranscript?.latencyTraces.first,
+               let sessionFirst = trace.firstActionMs {
+                fastSamples.append(preMs + sessionFirst)
+            } else {
+                emptyOrErrorCount += 1
+            }
         }
 
         var liveSamples: [Double] = []
@@ -1293,7 +1297,7 @@ public enum SpeedBenchmark {
         }
 
         lines.append("")
-        lines.append(String(format: "Fast-Path Router (%d/%d effective trials):", report.fastPath.trials, report.fastPath.effectiveTrials))
+        lines.append(String(format: "Fast-Path Router (%d/%d effective trials):", report.fastPath.effectiveTrials, report.fastPath.trials))
         lines.append(String(format: "  first_action: p50=%.2f ms | p95=%.2f ms | max=%.2f ms",
                             report.fastPath.firstActionMs.p50, report.fastPath.firstActionMs.p95, report.fastPath.firstActionMs.max))
         lines.append(String(format: "  total_step:   p50=%.2f ms | p95=%.2f ms | max=%.2f ms",

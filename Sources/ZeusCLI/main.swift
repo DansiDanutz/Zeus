@@ -1832,7 +1832,10 @@ struct ZeusCLI {
         let useDecision2 = hasFlag("--decision2", in: args)
         let useOllama = hasFlag("--ollama", in: args) || config.decisionModelUseOllama
         let decision: SpeechDecision
-        if useDecision2, let googleKey = KeychainStore().resolveGoogleDecisionKey(allowKeychain: false).apiKey {
+        if useDecision2,
+           !config.provider.isLocalOnly,
+           config.provider != .demo,
+           let googleKey = KeychainStore().resolveGoogleDecisionKey(allowKeychain: false).apiKey {
             let judge = GeminiDecision2Client(apiKey: googleKey, dailyBudgetUSD: config.decision2DailyBudgetUSD)
             if let verdict = try? await judge.classifySpeech(
                 transcript: transcript,

@@ -1,10 +1,10 @@
 <div align="center">
 
-# ⚡ Zeus v2.5.1 (Skydive Edition)
+# ⚡ Zeus v2.5.2 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
-Unified parity with **OpenAI Skydive** (*top-center Blossom Metal liquid-glass morphing pill with magnetic top-corner snapping, 60fps arcing companion pointer with Blossom cursor orb & click ripples, living screen-edge aura, line-by-line SSE command streaming, live on-device speech streaming + opt-in local Parakeet MLX STT with "I talk, Zeus acts" silent audio cues, live ScreenCaptureKit video feed, Guide annotations & Act mode, live Ink DSL drawing overlay with pen1–7/eraser/bg/selection, History Replay Console, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU + AX App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, **Fail-Closed DeepSeek Safety**, and **Multi-Model Fallback Chains**.
+Skydive-inspired native macOS voice & vision agent (*top-center Blossom Metal liquid-glass morphing pill with magnetic top-corner snapping, 60fps arcing companion pointer with Blossom cursor orb & click ripples, living screen-edge aura, line-by-line SSE command streaming, live on-device speech streaming + opt-in local Parakeet MLX STT with "I talk, Zeus acts" silent audio cues, live ScreenCaptureKit video feed, Guide annotations & Act mode, live Ink DSL drawing overlay with pen1–7/eraser/bg/selection, History Replay Console, live mid-task steering, double-Esc stop, mouse takeover pause*) plus **GPU + AX App-Level Privacy Blackouts**, **Self-Learning Memory (`memory.json`)**, **Set-of-Marks (`#1`, `#2`) grounding**, **Fail-Closed DeepSeek Safety**, and **Multi-Model Fallback Chains**.
 
 > **Honest capability boundary:** Zeus does not have OpenAI's proprietary continuous live-video + raw audio-token foundation model. Its live duplex socket path uses motion-gated screenshots (`2.0 fps` max on Gemini Live, `1.0 fps` max with 3-frame retention on OpenAI Realtime) while local `LiveScreenStream` captures at up to `20 fps` on-device.
 
@@ -16,7 +16,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.1** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.2** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -40,9 +40,9 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 | **Session Movie Export** | Movie writer with audio + instructions | No | No | No | No | **Yes (real captured step screenshots when recorded, replay-card fallback, optional AAC narration, embedded instructions metadata)** |
 | **Voice Decision Model (“is this for me? done? risky?”)** | Audio-token decision model | No | Partial | No | No | **Yes (deterministic rules + optional Ollama first-token logprobs)** |
 | **Queryable History** | SQLite history DB | Session logs | Session logs | Task history | Task history | **Yes (JSONL + optional SQLite backend, reindex, transcript replay Console)** |
-| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Signed Mac | Binary | **22-Tool MCP + Notarized Developer ID `.app`** |
+| **Stdio MCP Server + Signed macOS `.app`** | No | Signed DMG | Unsigned Mac | Unsigned Mac | Binary | **22-Tool MCP + Notarized Developer ID `.app`** |
 | **Warm CLI Pools, HTTP/2 Pool & Multi-Lane Arbiter** | Proprietary | No | No | No | Single-lane | **Warm Codex/Claude JSON-RPC (streaming deltas) + `WarmHTTPTransport.shared` + 3-lane `ConcurrentTaskArbiter`** |
-| **Opt-in Local Parakeet MLX STT & Safety Hardening** | Native audio tokens | No | No | Local STT | Optional | **Readiness-waited `ParakeetTranscriber` (8s timeout, `20.4 ms` E2E p50 warm, off by default) + live-socket safety/cancel/audit parity + local-only socket privacy guard** |
+| **Opt-in Local Parakeet MLX STT & Safety Hardening** | Native audio tokens | No | No | Local STT | Optional | **Readiness-waited `ParakeetTranscriber` (8s timeout, `19.9 ms` E2E p50 warm, off by default) + live-socket safety/cancel/audit parity + local-only socket & Decision 2 privacy guards** |
 
 ---
 

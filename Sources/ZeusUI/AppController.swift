@@ -123,6 +123,7 @@ public final class AppController: ObservableObject {
         reachable: false
     )
     @Published public var helperHotkeysActive: Bool = false
+    private var helperStatusGeneration: UInt64 = 0
     @Published public var remoteDesktopInfo: RemoteDesktopConnectionInfo?
     @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
     @Published public var remoteDesktopError: String?
@@ -630,13 +631,18 @@ public final class AppController: ObservableObject {
             baseURL: ProviderKind.freellmapi.defaultBaseURL,
             apiKey: freeLLMKey
         )
-        let (ollama, lmStudio, freeLLM) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery)
+        let helperGen = nextHelperStatusGeneration()
+        async let helperStatusTask = Task.detached(priority: .utility) {
+            HelperAgentManager.status()
+        }.value
+        let (ollama, lmStudio, freeLLM, helperStatus) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery, helperStatusTask)
         ollamaReachable = ollama.reachable
         ollamaModels = ollama.models
         lmStudioReachable = lmStudio.reachable
         lmStudioModels = lmStudio.models
         freeLLMReachable = freeLLM.reachable
         freeLLMModels = freeLLM.models
+        applyHelperAgentStatus(helperStatus, generation: helperGen)
         var problems: [String] = []
         if permissions.screenRecording != .granted {
             problems.append("Grant \(permissions.screenRecordingSettingsLabel)")
@@ -961,12 +967,24 @@ public final class AppController: ObservableObject {
         }
     }
 
+    private func nextHelperStatusGeneration() -> UInt64 {
+        helperStatusGeneration &+= 1
+        return helperStatusGeneration
+    }
+
+    private func applyHelperAgentStatus(_ status: HelperAgentStatus, generation: UInt64) {
+        guard generation == helperStatusGeneration else { return }
+        helperAgentStatus = status
+        helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+    }
+
     /// Syncs configured shortcuts with the XPC helper and borrows conflicting
     /// Spotlight/input-source shortcuts when enabled in config.
     public func syncHelperAgent() {
         let voice = config.voiceHotkey
         let command = config.commandHotkey
         let borrow = config.borrowSystemShortcuts
+        let helperGen = nextHelperStatusGeneration()
         Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 HelperAgentManager.syncShortcuts(
@@ -976,19 +994,18 @@ public final class AppController: ObservableObject {
                 )
             }.value
             guard let self else { return }
-            self.helperAgentStatus = status
-            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+            self.applyHelperAgentStatus(status, generation: helperGen)
         }
     }
 
     public func refreshHelperAgentStatus() {
+        let helperGen = nextHelperStatusGeneration()
         Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 HelperAgentManager.status()
             }.value
             guard let self else { return }
-            self.helperAgentStatus = status
-            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+            self.applyHelperAgentStatus(status, generation: helperGen)
         }
     }
 
@@ -996,6 +1013,7 @@ public final class AppController: ObservableObject {
         let voice = config.voiceHotkey
         let command = config.commandHotkey
         let borrow = config.borrowSystemShortcuts
+        let helperGen = nextHelperStatusGeneration()
         Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 HelperAgentManager.restartHelper(
@@ -1005,8 +1023,7 @@ public final class AppController: ObservableObject {
                 )
             }.value
             guard let self else { return }
-            self.helperAgentStatus = status
-            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+            self.applyHelperAgentStatus(status, generation: helperGen)
         }
     }
 
@@ -1015,13 +1032,13 @@ public final class AppController: ObservableObject {
     public func restoreBorrowedShortcuts() {
         config.borrowSystemShortcuts = false
         saveConfig()
+        let helperGen = nextHelperStatusGeneration()
         Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 HelperAgentManager.restoreBorrowed()
             }.value
             guard let self else { return }
-            self.helperAgentStatus = status
-            self.helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
+            self.applyHelperAgentStatus(status, generation: helperGen)
         }
     }
 
@@ -2269,9 +2286,11 @@ public final class AppController: ObservableObject {
             let isAmbiguous = !rules.isDone
                 && rules.addressedConfidence > 0.25
                 && rules.addressedConfidence < 0.80
-            let googleKey = keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
+            let isLocalOrDemo = config.provider.isLocalOnly || config.provider == .demo
+            let googleKey = isLocalOrDemo ? nil : keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
             let injectedDecision2 = decision2SpeechClassifier
-            let canUseDecision2 = config.decision2Enabled
+            let canUseDecision2 = !isLocalOrDemo
+                && config.decision2Enabled
                 && config.decision2ForVoiceIntent
                 && (injectedDecision2 != nil || (googleKey?.isEmpty == false))
             if isAmbiguous && (canUseDecision2 || config.decisionModelUseOllama) {

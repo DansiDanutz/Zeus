@@ -155,6 +155,10 @@ public enum SafetyGate {
                 if candidate == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
                     return .destructive
                 }
+                if candidate == "cmd+v",
+                   context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
+                    return .destructive
+                }
             }
             return .low
 

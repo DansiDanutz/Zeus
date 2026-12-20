@@ -6,4 +6,4 @@ Zeus is an independent native macOS Swift 6 desktop and voice agent. Several arc
 - **Freefall** (MIT License) — Inspired local instant-command routing, safety gate heuristics, and 1280px JPEG capture bounds.
 - **OpenSky** (MIT License) — Inspired fast deterministic desktop command parsing.
 
-Zeus includes zero telemetry/analytics and keeps all audio, camera frames, and local automation strictly on-device.
+Zeus includes zero telemetry/analytics and keeps camera frames strictly on-device. When a local-only provider (`ollama`, `lmstudio`, or `demo`) is selected, all audio, automation, live-socket, Decision 2, and `zeus eval --live-duplex` paths stay strictly on-device. For non-local providers (such as DeepSeek, Anthropic, Venice, or CLI subscriptions), enabling Live Multimodal Socket routes live microphone audio and motion-gated screen frames to **Google Gemini Live** (preferred when a Gemini key is present) or **OpenAI Realtime** (fallback when an OpenAI key is present), and enabling Gemini Decision 2 sends accessibility summaries or ambiguous voice transcripts to **Google Gemini (`/v1beta/decisions`)**.
