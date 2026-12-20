@@ -20,6 +20,11 @@ public actor ConcurrentTaskArbiter {
         activeLanes.count
     }
 
+    /// Number of lanes parked on `targetApp`. Tests use it to know a waiter is really waiting.
+    func waiterCountForTesting(targetApp: String) -> Int {
+        appWaiters[Self.normalizeApp(targetApp)]?.count ?? 0
+    }
+
     /// Registers a new planning lane when capacity allows; returns `false` if all slots are busy.
     public func tryAcquireLane(id: String, targetApp: String = "") -> Bool {
         if activeLanes[id] != nil {
@@ -41,7 +46,12 @@ public actor ConcurrentTaskArbiter {
                 appWaiters[key, default: []].append(continuation)
             }
         }
-        activeLanes[laneID] = key
+        let previousKey = activeLanes.updateValue(key, forKey: laneID)
+        if let previousKey, previousKey != key {
+            // The lane left its old app without releasing: that app is free now, and the lanes
+            // parked on it would otherwise sleep until some unrelated lane released it.
+            resumeAppWaiters(for: previousKey)
+        }
     }
 
     /// Serializes physical mouse/keyboard actions across concurrent lanes.
@@ -75,10 +85,14 @@ public actor ConcurrentTaskArbiter {
                 next.resume()
             }
         }
-        if !appKey.isEmpty, let waiters = appWaiters.removeValue(forKey: appKey) {
-            for waiter in waiters {
-                waiter.resume()
-            }
+        resumeAppWaiters(for: appKey)
+    }
+
+    /// Wakes every lane parked on `appKey`; each re-checks ownership and parks again if needed.
+    private func resumeAppWaiters(for appKey: String) {
+        guard !appKey.isEmpty, let waiters = appWaiters.removeValue(forKey: appKey) else { return }
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 

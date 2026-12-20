@@ -1420,7 +1420,11 @@ public enum ProviderFactory {
                 ChatGPTCodexCLIClient(model: "gpt-6.1-terra", useWarmSession: config.useWarmCLISessions)
             )
         }
+        // A local-only setup promises that nothing leaves this Mac (SECURITY.md). Getting stuck
+        // may move it to another local model, never to a cloud one or a subscription CLI.
+        let mustStayLocal = config.provider.isLocalOnly
         for entry in config.fallbackChain where entry.enabled && (entry.provider != config.provider || entry.model != config.model) {
+            if mustStayLocal && !entry.provider.isLocalOnly { continue }
             let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
                 ? nil
                 : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)

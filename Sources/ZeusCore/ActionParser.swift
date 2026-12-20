@@ -6,6 +6,7 @@ public enum ActionParseError: Error, LocalizedError, Sendable, Equatable {
     case unknownAction(String)
     case invalidTarget(String)
     case missingRequiredArgument(String)
+    case argumentOutOfRange(String)
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +15,7 @@ public enum ActionParseError: Error, LocalizedError, Sendable, Equatable {
         case let .unknownAction(name): "Unsupported desktop action: \(name)"
         case let .invalidTarget(reason): "Invalid target specification: \(reason)"
         case let .missingRequiredArgument(arg): "Missing required argument: \(arg)"
+        case let .argumentOutOfRange(detail): "Argument out of range: \(detail)"
         }
     }
 }
@@ -42,6 +44,11 @@ public struct ParsedPlannerTurn: Sendable, Equatable {
 /// Fixes DeskDive PR #103 by normalizing flattened `{"x":..., "y":...}` targets alongside
 /// nested `point`, arrays, `box_2d`, Set-of-Marks `element_id`, and semantic `query` targets.
 public enum ActionParser {
+    /// Largest magnitude accepted for any number in an action. Real coordinates, scroll amounts,
+    /// radii and durations are orders of magnitude smaller; anything beyond this is a malformed
+    /// or hostile payload that would overflow integer conversions further down the pipeline.
+    public static let maxNumericMagnitude: Double = 1_000_000
+
     public static func parse(
         toolCalls: [ToolCallPayload],
         assistantText: String?
@@ -89,6 +96,7 @@ public enum ActionParser {
     }
 
     public static func parseAction(name rawName: String, args: [String: Any]) throws -> DesktopAction {
+        try validateNumericRange(args, path: "arguments")
         let name = normalizeActionName(rawName)
         switch name {
         case "click", "left_click":
@@ -579,6 +587,25 @@ public enum ActionParser {
         return nil
     }
 
+    /// Rejects NaN, infinity and absurdly large numbers anywhere in the arguments, before any
+    /// of them reaches an `Int` conversion (which traps) or the input driver.
+    private static func validateNumericRange(_ value: Any, path: String) throws {
+        if let dict = value as? [String: Any] {
+            for (key, nested) in dict {
+                try validateNumericRange(nested, path: "\(path).\(key)")
+            }
+        } else if let array = value as? [Any] {
+            for (index, nested) in array.enumerated() {
+                try validateNumericRange(nested, path: "\(path)[\(index)]")
+            }
+        } else if let number = doubleValue(value), !(number.magnitude <= maxNumericMagnitude) {
+            // `!(x <= limit)` is also true for NaN, which every ordered comparison rejects.
+            throw ActionParseError.argumentOutOfRange(
+                "\(path) must be a finite number within ±\(Int(maxNumericMagnitude))."
+            )
+        }
+    }
+
     private static func doubleValue(_ any: Any?) -> Double? {
         switch any {
         case let d as Double: return d
@@ -594,7 +621,7 @@ public enum ActionParser {
     private static func intValue(_ any: Any?) -> Int? {
         switch any {
         case let i as Int: return i
-        case let d as Double: return d.rounded() == d ? Int(d) : nil
+        case let d as Double: return Int(exactly: d)
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
             return n.intValue

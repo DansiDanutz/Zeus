@@ -138,16 +138,26 @@ public extension DesktopInputDriver {
 public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Sendable {
     public let mouseSpeed: MouseSpeed
     private let screenLockChecker: @Sendable () -> Bool
+    private let accessibilityTrustChecker: @Sendable () -> Bool
+    private let eventPoster: @Sendable (CGEvent) -> Void
     private let stateLock = NSLock()
     private var heldButton: MouseButton?
     private var lastPointerLocation: CGPoint?
 
+    /// - Parameters:
+    ///   - accessibilityTrustChecker: whether this process may post input events.
+    ///   - eventPoster: where tagged events go. Tests replace it to record events instead of
+    ///     moving the real pointer.
     public init(
         mouseSpeed: MouseSpeed = .instant,
-        screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() }
+        screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
+        accessibilityTrustChecker: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+        eventPoster: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     ) {
         self.mouseSpeed = mouseSpeed
         self.screenLockChecker = screenLockChecker
+        self.accessibilityTrustChecker = accessibilityTrustChecker
+        self.eventPoster = eventPoster
     }
 
     var heldPointerButtonForTesting: MouseButton? {
@@ -308,19 +318,21 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         try await Task.sleep(for: .milliseconds(8))
 
         let downType: CGEventType = (button == .right) ? .rightMouseDown : .leftMouseDown
-        let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
         let cgButton: CGMouseButton = (button == .right) ? .right : .left
 
         for clickIndex in 1...max(1, min(3, clicks)) {
-            guard let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: point, mouseButton: cgButton),
-                  let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
+            guard let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: point, mouseButton: cgButton) else {
                 throw InputExecutionError.eventCreationFailed("click")
             }
-            down.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
-            up.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
+            let clickState = Int64(clickIndex)
+            down.setIntegerValueField(.mouseEventClickState, value: clickState)
             tagAndPost(down)
-            try await Task.sleep(for: .milliseconds(12))
-            tagAndPost(up)
+            try await whileButtonDown(button, clickState: clickState, source: source, releasePoint: { point }) {
+                try await Task.sleep(for: .milliseconds(12))
+            }
+            guard postButtonUp(button, at: point, clickState: clickState, source: source) else {
+                throw InputExecutionError.eventCreationFailed("click up")
+            }
             if clickIndex < clicks {
                 try await Task.sleep(for: .milliseconds(25))
             }
@@ -409,26 +421,23 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
         tagAndPost(down)
-        try await Task.sleep(for: .milliseconds(22))
-
-        try await interpolateDrag(
-            from: start,
-            to: end,
-            button: .left,
-            stepDistance: 14.0,
-            minSteps: 6,
-            maxSteps: 16,
-            delayMs: mouseSpeed == .natural ? 6 : 3,
-            source: source
-        )
-
-        guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) else {
+        // A drag that is cut short is released where it began, so nothing is dropped halfway.
+        try await whileButtonDown(.left, source: source, releasePoint: { start }) {
+            try await Task.sleep(for: .milliseconds(22))
+            try await interpolateDrag(
+                from: start,
+                to: end,
+                button: .left,
+                stepDistance: 14.0,
+                minSteps: 6,
+                maxSteps: 16,
+                delayMs: mouseSpeed == .natural ? 6 : 3,
+                source: source
+            )
+        }
+        guard postButtonUp(.left, at: end, source: source) else {
             throw InputExecutionError.eventCreationFailed("drag up")
         }
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-        tagAndPost(up)
-        writePointerState(last: end)
         try await Task.sleep(for: .milliseconds(14))
     }
 
@@ -454,31 +463,28 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
         tagAndPost(down)
-        try await Task.sleep(for: .milliseconds(18))
 
+        // A stroke that is cut short ends at the last point it reached.
         var prev = points[0]
-        for next in points.dropFirst() {
-            try await interpolateDrag(
-                from: prev,
-                to: next,
-                button: .left,
-                stepDistance: 10.0,
-                minSteps: 1,
-                maxSteps: 6,
-                delayMs: 2,
-                source: source
-            )
-            prev = next
+        try await whileButtonDown(.left, source: source, releasePoint: { prev }) {
+            try await Task.sleep(for: .milliseconds(18))
+            for next in points.dropFirst() {
+                try await interpolateDrag(
+                    from: prev,
+                    to: next,
+                    button: .left,
+                    stepDistance: 10.0,
+                    minSteps: 1,
+                    maxSteps: 6,
+                    delayMs: 2,
+                    source: source
+                )
+                prev = next
+            }
         }
-
-        let end = points[points.count - 1]
-        guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) else {
+        guard postButtonUp(.left, at: points[points.count - 1], source: source) else {
             throw InputExecutionError.eventCreationFailed("drawPath up")
         }
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-        tagAndPost(up)
-        writePointerState(held: .some(nil), last: end)
         try await Task.sleep(for: .milliseconds(14))
     }
 
@@ -738,14 +744,54 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if screenLockChecker() {
             throw InputExecutionError.screenLocked
         }
-        guard AXIsProcessTrusted() else {
+        guard accessibilityTrustChecker() else {
             throw InputExecutionError.accessibilityDenied
         }
     }
 
     private func tagAndPost(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: zeusEventMagic)
-        event.post(tap: .cghidEventTap)
+        eventPoster(event)
+    }
+
+    /// Posts the button-up for `button` and clears the held state. Synchronous on purpose: it
+    /// has to run from a `catch` after the task was cancelled, where nothing may suspend.
+    /// Returns `false`, leaving the button recorded as held so `releaseAllHeld()` can still
+    /// release it, when the event could not be created.
+    @discardableResult
+    private func postButtonUp(_ button: MouseButton, at point: CGPoint, clickState: Int64 = 1, source: CGEventSource) -> Bool {
+        let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
+        let cgButton: CGMouseButton = (button == .right) ? .right : .left
+        guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
+            return false
+        }
+        up.setIntegerValueField(.mouseEventClickState, value: clickState)
+        up.setIntegerValueField(.mouseEventButtonNumber, value: button == .right ? 1 : 0)
+        tagAndPost(up)
+        writePointerState(held: .some(nil), last: point)
+        return true
+    }
+
+    /// Runs `body` while `button` is down. If `body` throws — in practice because the task was
+    /// cancelled during one of its waits — the button is released at `releasePoint()` before
+    /// the error continues, so a stopped task can never leave a mouse button pressed.
+    private func whileButtonDown(
+        _ button: MouseButton,
+        clickState: Int64 = 1,
+        source: CGEventSource,
+        releasePoint: () -> CGPoint,
+        _ body: () async throws -> Void
+    ) async throws {
+        writePointerState(held: .some(button))
+        do {
+            try await body()
+        } catch {
+            // An emergency stop may already have released the button through `releaseAllHeld()`.
+            if readPointerState().held != nil {
+                postButtonUp(button, at: releasePoint(), clickState: clickState, source: source)
+            }
+            throw error
+        }
     }
 
     private func pressVirtualKey(_ keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource) async throws {
@@ -756,7 +802,13 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         down.flags = flags
         up.flags = flags
         tagAndPost(down)
-        try await Task.sleep(for: .milliseconds(16))
+        do {
+            try await Task.sleep(for: .milliseconds(16))
+        } catch {
+            // Cancelled mid-press: release the key first, or it stays down system-wide.
+            tagAndPost(up)
+            throw error
+        }
         tagAndPost(up)
         if !flags.isEmpty {
             try await Task.sleep(for: .milliseconds(25))

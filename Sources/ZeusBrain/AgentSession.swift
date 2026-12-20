@@ -2809,13 +2809,7 @@ public actor AgentSession {
     }
 
     private func nearestElementLabel(x: Double, y: Double, in elements: [UIElementSummary]) -> String? {
-        for el in elements {
-            if x >= el.frameX && x <= el.frameX + el.frameWidth &&
-                y >= el.frameY && y <= el.frameY + el.frameHeight {
-                return el.bestLabel
-            }
-        }
-        return nil
+        elements.bestLabel(at: CGPoint(x: x, y: y))
     }
 
     private func observeAXSnapshot(geometry: DisplayGeometry) -> AccessibilitySnapshot {

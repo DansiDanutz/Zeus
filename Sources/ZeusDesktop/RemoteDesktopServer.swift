@@ -388,9 +388,13 @@ public final class RemoteDesktopServer: @unchecked Sendable {
 
             """
             client.upgraded = true
+            let mustPair = Self.pairingRequired(
+                configuredRequirePairing: configuration.requirePairing,
+                headers: headers
+            )
             client.sendRaw(Data(response.utf8)) { [weak self, weak client] in
                 guard let self, let client else { return }
-                if !self.configuration.requirePairing {
+                if !mustPair {
                     client.isAuthenticated = true
                     self.send(message: RemoteServerMessage(kind: .paired, sessionName: self.sessionName), to: client)
                     self.sendCurrentState(to: client)
@@ -689,6 +693,31 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         }
         let loopback = originHost == "127.0.0.1" || originHost == "localhost" || originHost == "::1"
         return loopback && originPort == Int(boundPort)
+    }
+
+    /// Host names under which this Mac reaches its own listener.
+    private static let loopbackHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
+
+    /// Whether a new connection must enter the pairing code before it may see or control the Mac.
+    ///
+    /// "Pairing off" means "trust clients on this Mac", and the only evidence of that in the
+    /// request is a loopback `Host` that no proxy has touched. A page that points its own domain
+    /// at 127.0.0.1 (DNS rebinding) passes the same-origin check in `originMatches`, but its
+    /// `Host` header still carries that domain, so it is sent to the pairing prompt like any
+    /// remote client. So is a request relayed by a tunnel or reverse proxy on this Mac, which
+    /// can rewrite `Host` to loopback but announces itself in its forwarding headers.
+    /// - Parameter headers: request headers with lower-cased names.
+    static func pairingRequired(configuredRequirePairing: Bool, headers: [String: String]) -> Bool {
+        if configuredRequirePairing { return true }
+        if headers.keys.contains(where: isProxyHeader) { return true }
+        guard let host = headers["host"], let parsed = parseHostHeader(host) else { return true }
+        return !loopbackHosts.contains(parsed.host)
+    }
+
+    private static let proxyHeaders: Set<String> = ["forwarded", "via", "x-real-ip"]
+
+    private static func isProxyHeader(_ name: String) -> Bool {
+        proxyHeaders.contains(name) || name.hasPrefix("x-forwarded-") || name.hasPrefix("tailscale-")
     }
 
     static func parseHostHeader(_ raw: String) -> (host: String, port: Int)? {
