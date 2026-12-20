@@ -2,6 +2,14 @@
 
 All notable changes to Zeus are documented in this file.
 
+## [2.5.3] — Decision 2 Multi-Step Act Continuation & Gemini Live Handshake Fix
+- **Decision 2 Multi-Step Act Continuation (`Sources/ZeusBrain/AgentSession.swift`)**: Split Decision 2 telemetry (`usedDecision2FastJudge`) from single-step early termination (`isContextualFastPath`), so Decision 2 `.act` steps no longer abort multi-step tasks (e.g. `Calculator 7 + 5 = 12`) after a single mid-task click. Early termination remains active only for `.guide` mode annotations (or explicit `step_complete` `.done` actions). Also passed compact recent history (`history.suffix(6)`) to `judgeStep` and appended resolved non-sensitive control labels (e.g. `Step 3: click #12 [5]`) to step history.
+- **Gemini Live `BidiGenerateContent` Native-Audio Setup & Close-Reason Reporting (`Sources/ZeusBrain/LiveMultimodalSession.swift`)**:
+  - Updated `buildSetupPayload` to always request `"responseModalities": ["AUDIO"]` with `"outputAudioTranscription": [:]` even when `speakAudio == false` (Google's native-audio Live models reject `["TEXT"]` and drop the WebSocket immediately; `LiveMultimodalCoordinator` already ignores audio chunks when `voiceSpeakBackEnabled` is false).
+  - Parsed `serverContent.outputTranscription.text` into `.outputText` events inside `parseServerMessage`.
+  - Added `formatCloseReason(code:reasonData:fallbackError:)` and wired it into both `GeminiLiveMultimodalClient.receiveLoop` and `OpenAIRealtimeMultimodalClient.receiveLoop` so server close codes and UTF-8 close reasons are never swallowed by `"Socket is not connected"`.
+- **Tests (`Tests/ZeusCoreTests/LiveAndMultiStepV253Tests.swift`)**: Added regression tests covering multi-step Decision 2 `.act` execution + history propagation, silent-mode Gemini Live setup payload (`["AUDIO"]` + `outputAudioTranscription`), `outputTranscription` parsing, and WebSocket close-code/reason formatting.
+
 ## [2.5.2] — 4-Auditor Blind Panel Closure & Live Duplex Eval Probe
 - **Local-Only Decision 2 Privacy Guard (`AgentSession.swift`, `AppController.swift`, `MCPServer.swift`, `Sources/ZeusCLI/main.swift`)**: Enforced `!config.provider.isLocalOnly && config.provider != .demo` across all 4 Gemini Decision 2 initialization/call sites so `ollama`, `lmstudio`, and `demo` configs never invoke `/v1beta/decisions` even if `decision2Enabled` is toggled on and a Google key exists.
 - **Decision 2 Guide-Mode Annotations (`AgentSession.swift`)**: Mapped `el_<id>` verdicts to visual `.callout` annotations in `.guide` mode instead of mutating `.click` (eliminating false dry-run previews/refusal increments), and escalated non-element mutating verdicts to the Guide planner.

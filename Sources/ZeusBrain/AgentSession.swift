@@ -877,6 +877,7 @@ public actor AgentSession {
             var turnThought = ""
             var firstAttempt = 0
             var isContextualFastPath = false
+            var usedDecision2FastJudge = false
             let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
                 ? Array(appendOnlyTurns.suffix(3))
                 : []
@@ -975,7 +976,7 @@ public actor AgentSession {
                     promptTokens: usage?.inputTokens ?? 0,
                     cachedTokens: usage?.cachedTokens ?? 0,
                     outputTokens: usage?.outputTokens ?? 0,
-                    usedFastPath: usedFastPathOverride ?? isContextualFastPath,
+                    usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge),
                     modelUsed: resolvedModel
                 ))
                 let budget = SessionBudget(maxSteps: config.maxSteps, maxCostUSD: config.costBudgetUSD)
@@ -1054,7 +1055,8 @@ public actor AgentSession {
                       let judge = decision2Judge,
                       !axSnapshot.elements.isEmpty {
                 let d2Start = ContinuousClock.now
-                let previousActionNote = history.last
+                let recentHistory = history.suffix(6).joined(separator: " | ")
+                let previousActionNote: String? = recentHistory.isEmpty ? nil : recentHistory
                 do {
                     let verdict = try await judge.judgeStep(
                         goal: goal,
@@ -1112,7 +1114,12 @@ public actor AgentSession {
                             firstActionMs = stepStart.elapsedMilliseconds
                             stepTTFTMs = verdict.latencyMs
                             stepModelUsed = GeminiDecision2Client.modelID
-                            isContextualFastPath = true
+                            usedDecision2FastJudge = true
+                            // Only terminate early in Guide mode (a single annotation answers the turn).
+                            // In Act mode, multi-step goals (e.g. Calculator 7 + 5 =) must settle, verify,
+                            // record history, and continue to the next step; `step_complete` (.done) already
+                            // completes inside the action execution switch.
+                            isContextualFastPath = (interactionMode == .guide)
                             decision2FlaggedDestructive = verdict.isDestructiveOrExternal >= 0.50
                         }
                     }
@@ -2060,7 +2067,16 @@ public actor AgentSession {
                 if let blockedZoomReason {
                     pendingOverrideHint = PlannerPrompt.zoomBlockedHint(reason: blockedZoomReason)
                 } else if !skippedRedundantExecution {
-                    history.append("Step \(step): \(action.summary)")
+                    let isSensitive = safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"
+                    let cleanLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let baseSummary = action.summary
+                    if !isSensitive,
+                       !cleanLabel.isEmpty,
+                       !baseSummary.localizedCaseInsensitiveContains(cleanLabel) {
+                        history.append("Step \(step): \(baseSummary) [\(cleanLabel)]")
+                    } else {
+                        history.append("Step \(step): \(baseSummary)")
+                    }
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
