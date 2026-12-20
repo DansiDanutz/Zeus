@@ -8,6 +8,18 @@ import ZeusVoice
 
 import AVFoundation
 
+public struct ZeroKeyBackendSuggestion: Sendable, Equatable {
+    public let provider: ProviderKind
+    public let model: String
+    public let displayLabel: String
+
+    public init(provider: ProviderKind, model: String, displayLabel: String) {
+        self.provider = provider
+        self.model = model
+        self.displayLabel = displayLabel
+    }
+}
+
 public struct ReticleHighlight: Identifiable, Sendable {
     public let id = UUID()
     public let logicalX: Double
@@ -119,6 +131,7 @@ public final class AppController: ObservableObject {
     @Published public var isSettingUpFishAgent: Bool = false
     @Published public var fishAgentStatusMessage: String? = nil
     @Published public var pendingWorkflowSuggestions: [WorkflowSuggestion] = []
+    @Published public var readyFallbackSuggestion: ZeroKeyBackendSuggestion? = nil
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
     public let buddy = ZeusBuddyModel()
@@ -499,6 +512,22 @@ public final class AppController: ObservableObject {
             problems.append("Start FreeLLMAPI locally on port 31415")
         }
 
+        if config.provider.requiresAPIKey && !cred.isPresent {
+            async let claudeReady = ClaudeCodeCLIClient.isAuthenticatedReady()
+            async let codexReady = ChatGPTCodexCLIClient.isAuthenticatedReady()
+            let (isClaudeReady, isCodexReady) = await (claudeReady, codexReady)
+            readyFallbackSuggestion = Self.selectZeroKeyBackend(
+                freeLLMReachable: freeLLM.reachable,
+                freeLLMModels: freeLLM.models,
+                claudeCLIReady: isClaudeReady,
+                codexCLIReady: isCodexReady,
+                ollamaReachable: ollama.reachable,
+                ollamaModels: ollama.models
+            )
+        } else {
+            readyFallbackSuggestion = nil
+        }
+
         let report = ReadinessReport(
             generatedAtISO8601: ISO8601DateFormatter().string(from: Date()),
             provider: config.provider,
@@ -513,7 +542,8 @@ public final class AppController: ObservableObject {
             ollamaModels: ollama.models,
             whisper: whisperStatus,
             problems: problems,
-            ready: problems.isEmpty
+            ready: problems.isEmpty,
+            readyFallbackBackend: readyFallbackSuggestion?.displayLabel
         )
         readiness = report
         try? ReadinessStore.write(report)
@@ -521,6 +551,54 @@ public final class AppController: ObservableObject {
         refreshWorkflowSuggestions()
         if ollama.reachable {
             prewarmLocalGrounderIfEnabled()
+        }
+    }
+
+    public static func selectZeroKeyBackend(
+        freeLLMReachable: Bool,
+        freeLLMModels: [String],
+        claudeCLIReady: Bool,
+        codexCLIReady: Bool,
+        ollamaReachable: Bool,
+        ollamaModels: [OllamaModelInfo]
+    ) -> ZeroKeyBackendSuggestion? {
+        if freeLLMReachable && !freeLLMModels.isEmpty {
+            let preferred = freeLLMModels.contains("auto:free-first") ? "auto:free-first" : freeLLMModels[0]
+            return ZeroKeyBackendSuggestion(provider: .freellmapi, model: preferred, displayLabel: "FreeLLMAPI")
+        }
+        if claudeCLIReady {
+            return ZeroKeyBackendSuggestion(
+                provider: .claudeCodeCLI,
+                model: ProviderKind.claudeCodeCLI.defaultModel,
+                displayLabel: "Claude Code CLI"
+            )
+        }
+        if codexCLIReady {
+            return ZeroKeyBackendSuggestion(
+                provider: .chatgptCLI,
+                model: ProviderKind.chatgptCLI.defaultModel,
+                displayLabel: "Codex CLI"
+            )
+        }
+        if ollamaReachable, let visionModel = ollamaModels.first(where: \.supportsVision) {
+            return ZeroKeyBackendSuggestion(
+                provider: .ollama,
+                model: visionModel.name,
+                displayLabel: "Ollama (\(visionModel.name))"
+            )
+        }
+        return nil
+    }
+
+    public func switchToReadyFallbackBackend() {
+        guard let suggestion = readyFallbackSuggestion else { return }
+        config.provider = suggestion.provider
+        config.model = suggestion.model
+        config.customBaseURL = ""
+        saveConfig()
+        appendLog("Switched to ready zero-key backend: \(suggestion.displayLabel) (\(suggestion.model))")
+        Task { [weak self] in
+            await self?.refreshReadiness()
         }
     }
 
@@ -2523,6 +2601,7 @@ public final class AppController: ObservableObject {
             "fishAgentConfigured": !config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "pendingWorkflowSuggestionCount": pendingWorkflowSuggestions.count,
             "helperVersion": helperAgentStatus.helperVersion ?? "",
+            "readyFallbackBackend": readyFallbackSuggestion?.displayLabel ?? "",
         ]
     }
 

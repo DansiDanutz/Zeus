@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.1 (Skydive Edition)
+# ⚡ Zeus v2.2 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -14,7 +14,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md) for details.
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.1.2** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.2.0** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -75,7 +75,7 @@ swift test --enable-swift-testing --disable-xctest
 ~/Applications/Zeus.app/Contents/MacOS/Zeus --voice-e2e-test
 ~/Applications/Zeus.app/Contents/Helpers/zeus demo
 ~/Applications/Zeus.app/Contents/Helpers/zeus demo --mode guide
-~/Applications/Zeus.app/Contents/Helpers/zeus audit
+~/Applications/Zeus.app/Contents/Helpers/zeus audit --prune --keep 500
 ~/Applications/Zeus.app/Contents/Helpers/zeus update --check
 ~/Applications/Zeus.app/Contents/Helpers/zeus helper status
 ~/Applications/Zeus.app/Contents/Helpers/zeus voice fish-status

@@ -188,6 +188,26 @@ struct ZeusCLI {
             problems.append(contentsOf: bundleProblems)
         }
 
+        let readyFallback: String?
+        if config.provider.requiresAPIKey && !cred.isPresent {
+            async let claudeReady = ClaudeCodeCLIClient.isAuthenticatedReady()
+            async let codexReady = ChatGPTCodexCLIClient.isAuthenticatedReady()
+            let (isClaudeReady, isCodexReady) = await (claudeReady, codexReady)
+            if freeLLM.reachable && !freeLLM.models.isEmpty {
+                readyFallback = "FreeLLMAPI"
+            } else if isClaudeReady {
+                readyFallback = "Claude Code CLI"
+            } else if isCodexReady {
+                readyFallback = "Codex CLI"
+            } else if ollama.reachable, let visionModel = ollama.models.first(where: \.supportsVision) {
+                readyFallback = "Ollama (\(visionModel.name))"
+            } else {
+                readyFallback = nil
+            }
+        } else {
+            readyFallback = nil
+        }
+
         let report = ReadinessReport(
             generatedAtISO8601: ISO8601DateFormatter().string(from: Date()),
             provider: config.provider,
@@ -202,7 +222,8 @@ struct ZeusCLI {
             ollamaModels: ollama.models,
             whisper: whisper,
             problems: problems,
-            ready: problems.isEmpty
+            ready: problems.isEmpty,
+            readyFallbackBackend: readyFallback
         )
 
         try? ReadinessStore.write(report)
@@ -234,6 +255,9 @@ struct ZeusCLI {
         print("Zeus Doctor v\(zeusVersion) — macOS \(perms.macOSVersion)")
         print("  Provider:          \(config.provider.displayName) (\(config.model))")
         print("  Credential:        \(cred.isPresent ? "present (\(cred.source))" : "missing")")
+        if let readyFallback {
+            print("  Zero-Key Ready:    \(readyFallback) (switch in Settings or pass --provider)")
+        }
         print("  Mode / Safety:     \(config.interactionMode.displayName) / \(config.reviewMode.rawValue)")
         print("  Self-Learning:     \(config.selfLearningEnabled ? "enabled" : "disabled") (\(memSummary.playbooks.count) playbooks, \(memSummary.uiAnchors.count) anchors, \(memSummary.lessons.count) rules)")
         print("  Privacy Shield:    \(config.privacyBlackoutBundleIDs.count) blackout apps configured")
@@ -531,6 +555,32 @@ struct ZeusCLI {
 
     private static func runAudit(args: [String]) async {
         let jsonOutput = args.contains("--json")
+        if args.contains("--prune") {
+            let keep: Int
+            if hasFlag("--keep", in: args) {
+                guard let rawKeep = flagValue("--keep", in: args),
+                      let parsed = Int(rawKeep),
+                      parsed > 0 else {
+                    fputs("Invalid --keep value. Expected a positive integer.\n", stderr)
+                    exit(2)
+                }
+                keep = parsed
+            } else {
+                keep = 500
+            }
+            do {
+                let result = try await AuditLogger().prune(keepLast: keep)
+                if jsonOutput {
+                    printUpdateJSON(["ok": true, "pruned": true, "before": result.before, "after": result.after])
+                } else {
+                    print("Pruned audit log: \(result.before) -> \(result.after) lines (kept newest \(keep)).")
+                }
+                return
+            } catch {
+                fputs("Failed to prune audit log: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
         let limit: Int
         if hasFlag("--limit", in: args) {
             guard let rawLimit = flagValue("--limit", in: args),
@@ -1501,7 +1551,7 @@ struct ZeusCLI {
           zeus demo [--mode act|guide]
           zeus mcp [--print-config] [--dry-run]
           zeus setup-mcp [--client claude|codex|cursor|opencode|generic] [--binary <path>]
-          zeus audit [--limit N] [--json]
+          zeus audit [--limit N] [--prune [--keep N]] [--json]
           zeus memory [stats|list|suggestions|teach "<rule>" [--app <bundleID>]|reset] [--json]
           zeus notes [list|read [path]|write [path] <text>|append [path] <text>|delete <path>] [--json]
           zeus tasks [list|add "<title>" [--priority N]|next|activate <id>|done <id>|remove <id>|priority <id> <n>] [--json]

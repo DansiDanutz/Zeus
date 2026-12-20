@@ -685,6 +685,16 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
         return Self.locateBinary()
     }
 
+    public static func isAuthenticatedReady() async -> Bool {
+        guard let bin = locateBinary() else { return false }
+        let probe = await CLISubscriptionHelpers.runQuickProbe(
+            executable: bin,
+            arguments: ["login", "status"],
+            timeoutSeconds: 4.0
+        )
+        return probe.status == 0
+    }
+
     public func ping() async throws -> PingResult {
         let start = ContinuousClock.now
         guard let bin = resolveBinary() else {
@@ -934,6 +944,21 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
             return CLISubscriptionHelpers.isSafeExecutable(override) ? override : nil
         }
         return Self.locateBinary()
+    }
+
+    public static func isAuthenticatedReady() async -> Bool {
+        guard let bin = locateBinary() else { return false }
+        let probe = await CLISubscriptionHelpers.runQuickProbe(
+            executable: bin,
+            arguments: ["auth", "status"],
+            timeoutSeconds: 4.0
+        )
+        guard probe.status == 0,
+              let data = probe.output.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return (json["loggedIn"] as? Bool) == true
     }
 
     public func ping() async throws -> PingResult {

@@ -222,6 +222,14 @@ public struct SettingsView: View {
             Spacer()
 
             if let readiness = controller.readiness {
+                if !readiness.ready, let suggestion = controller.readyFallbackSuggestion {
+                    Button("Use \(suggestion.displayLabel)") {
+                        controller.switchToReadyFallbackBackend()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZeusTheme.electricGold)
+                    .controlSize(.small)
+                }
                 HStack(spacing: 5) {
                     Circle()
                         .fill(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
@@ -562,6 +570,20 @@ public struct SettingsView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(ZeusTheme.dryRun)
                         .lineLimit(2)
+                }
+
+                if !controller.helperAgentStatus.conflicts.isEmpty && !controller.config.borrowSystemShortcuts {
+                    HStack {
+                        Button("Borrow Conflicting Shortcuts") {
+                            controller.config.borrowSystemShortcuts = true
+                            controller.saveConfig()
+                            controller.syncHelperAgent()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZeusTheme.electricGold)
+                        .controlSize(.small)
+                        Spacer()
+                    }
                 }
 
                 Divider().overlay(Color.white.opacity(0.08))
@@ -1010,6 +1032,33 @@ public struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { controller.saveConfig() }
                         .onChange(of: controller.config.customBaseURL) { _, _ in controller.saveConfig() }
+                }
+
+                if controller.readiness?.ready == false, let suggestion = controller.readyFallbackSuggestion {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.circle.fill")
+                            .foregroundStyle(ZeusTheme.electricGold)
+                        Text("No \(controller.config.provider.displayName) key yet — \(suggestion.displayLabel) is ready now.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ZeusTheme.textPrimary)
+                        Spacer()
+                        Button("Switch to \(suggestion.displayLabel)") {
+                            controller.switchToReadyFallbackBackend()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZeusTheme.electricGold)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(ZeusTheme.electricGold.opacity(0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(ZeusTheme.electricGold.opacity(0.30), lineWidth: 1)
+                            )
+                    )
                 }
 
                 if controller.config.provider.requiresAPIKey {
