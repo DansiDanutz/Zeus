@@ -84,7 +84,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 
 ## 2. Capability Comparison (Honest Tradeoffs)
 
-| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.6** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
+| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.7** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
 |---|---|---|---|---|---|---|
 | **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 15 fps live / 20 fps default SCK | Preview live mode (~1 fps WS) | Periodic realtime frames / Gemini Live voice+screen | No live video | 20 fps capture prototype |
 | **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench + single-chart/single-app probes)** | Published fixture benchmarks (`BENCHMARKS.md`) | Partial | No | Roadmap |
@@ -105,7 +105,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 - **Parakeet reliability**: bounded readiness wait (`waitUntilReady` / `warmUp`), deferred `prewakeGPU`, per-request timeout + wedged-worker recovery, and `VoiceTranscriber.transcribeWithOutcome`.
 - **Benchmark honesty**: removed `fpB = fpA` self-diff, `fastDispatchMs` subtraction, `preDriver` tautology, silent Whisper `"scroll down"` fallback, and chart `2.8`-pt wick giveaway; tightened cancel gate to `250 ms` and chart tolerance to `35.0` grid units (max `4` marks).
 
-## 4. What `v2.5.1–v2.5.6` Closed From Audits & Live E2E Testing
+## 4. What `v2.5.1–v2.5.7` Closed From Audits & Live E2E Testing
 - **Gemini Decision 2 polarity & veto (`v2.5.1`)**: read official `/v1beta/decisions` `"noul"` probability first, dropped inverted `"confidence"` fallback, and preserved `>= 0.70` `prompt_injection_detected` vetoes on malformed responses.
 - **Local-only Decision 2 privacy guard (`v2.5.2`)**: enforced `!config.provider.isLocalOnly && config.provider != .demo` across `AgentSession`, `AppController` speech routing, `MCPServer`, and `zeus decide`.
 - **Guide-mode Decision 2 annotations (`v2.5.2`)**: mapped `el_<id>` to visual `.callout` annotations in `.guide` mode instead of mutating `.click` dry-run previews, and escalated non-element mutating actions to the Guide planner.
