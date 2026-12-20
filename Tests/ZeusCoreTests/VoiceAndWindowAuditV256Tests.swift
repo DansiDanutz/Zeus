@@ -60,6 +60,15 @@ struct VoiceAndWindowAuditV256Tests {
         #expect(OtherMicMonitor.isExternalRecordingApp(bundleID: "us.zoom.xos", ownBundleID: "dev.danslab.zeus") == true)
     }
 
+    @Test func externalMicYieldTrackerExpiresBaselineAfterRelease() {
+        var tracker = ExternalMicYieldTracker(initialActive: ["us.zoom.xos"])
+        #expect(tracker.poll(currentActive: ["us.zoom.xos"]) == nil)
+        #expect(tracker.poll(currentActive: []) == nil)
+        #expect(tracker.baseline.isEmpty)
+        #expect(tracker.poll(currentActive: ["us.zoom.xos"]) == "us.zoom.xos")
+        #expect(tracker.poll(currentActive: ["com.apple.FaceTime"]) == "com.apple.FaceTime")
+    }
+
     @Test func geminiResolvedLiveModelMapsNonLiveModelsToGemini4Live() {
         #expect(GeminiLiveMultimodalClient.resolvedLiveModel(for: "gemini-2.5-flash") == "gemini-4-live")
         #expect(GeminiLiveMultimodalClient.resolvedLiveModel(for: "gemini-4-live") == "gemini-4-live")

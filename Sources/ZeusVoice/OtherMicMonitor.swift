@@ -115,3 +115,19 @@ public enum OtherMicMonitor {
         activeExternalRecordingBundleIDs(ownBundleID: ownBundleID).sorted().first
     }
 }
+
+/// Tracks external recording apps across successive polls so pre-existing
+/// processes do not immediately cancel voice, while any app that releases
+/// the microphone and later starts a new call triggers auto-yield.
+public struct ExternalMicYieldTracker: Sendable, Equatable {
+    public private(set) var baseline: Set<String>
+
+    public init(initialActive: Set<String>) {
+        self.baseline = initialActive
+    }
+
+    public mutating func poll(currentActive: Set<String>) -> String? {
+        baseline.formIntersection(currentActive)
+        return currentActive.subtracting(baseline).sorted().first
+    }
+}

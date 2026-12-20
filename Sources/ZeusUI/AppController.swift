@@ -1746,26 +1746,7 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        otherMicMonitorTask?.cancel()
-        if config.autoYieldMicToOtherApps {
-            let baselineExternal = OtherMicMonitor.activeExternalRecordingBundleIDs()
-            otherMicMonitorTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { break }
-                    let newlyActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
-                        .subtracting(baselineExternal)
-                        .sorted()
-                        .first
-                    if let externalApp = newlyActive {
-                        await MainActor.run {
-                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
-                        }
-                        break
-                    }
-                }
-            }
-        }
+        startOtherMicMonitor()
 
         if config.useLiveMultimodalSocket, let liveBackend = makeLiveMultimodalBackend() {
             startLiveMultimodalSocket(backend: liveBackend)
@@ -1811,6 +1792,28 @@ public final class AppController: ObservableObject {
         }
 
         startLocalContinuousVAD()
+    }
+
+    private func startOtherMicMonitor() {
+        otherMicMonitorTask?.cancel()
+        otherMicMonitorTask = nil
+        guard config.autoYieldMicToOtherApps else { return }
+        let initialActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
+        otherMicMonitorTask = Task { [weak self] in
+            var tracker = ExternalMicYieldTracker(initialActive: initialActive)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { break }
+                if let externalApp = tracker.poll(
+                    currentActive: OtherMicMonitor.activeExternalRecordingBundleIDs()
+                ) {
+                    await MainActor.run {
+                        self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
+                    }
+                    break
+                }
+            }
+        }
     }
 
     public func stopLiveVoiceMode() {
@@ -2317,26 +2320,7 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        otherMicMonitorTask?.cancel()
-        if config.autoYieldMicToOtherApps {
-            let baselineExternal = OtherMicMonitor.activeExternalRecordingBundleIDs()
-            otherMicMonitorTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { break }
-                    let newlyActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
-                        .subtracting(baselineExternal)
-                        .sorted()
-                        .first
-                    if let externalApp = newlyActive {
-                        await MainActor.run {
-                            self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
-                        }
-                        break
-                    }
-                }
-            }
-        }
+        startOtherMicMonitor()
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
         }
