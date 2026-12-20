@@ -1297,7 +1297,7 @@ public enum SpeedBenchmark {
         }
 
         lines.append("")
-        lines.append(String(format: "Fast-Path Router (%d/%d effective trials):", report.fastPath.trials, report.fastPath.effectiveTrials))
+        lines.append(String(format: "Fast-Path Router (%d/%d effective trials):", report.fastPath.effectiveTrials, report.fastPath.trials))
         lines.append(String(format: "  first_action: p50=%.2f ms | p95=%.2f ms | max=%.2f ms",
                             report.fastPath.firstActionMs.p50, report.fastPath.firstActionMs.p95, report.fastPath.firstActionMs.max))
         lines.append(String(format: "  total_step:   p50=%.2f ms | p95=%.2f ms | max=%.2f ms",

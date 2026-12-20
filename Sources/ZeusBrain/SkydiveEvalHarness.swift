@@ -1708,8 +1708,16 @@ public enum SkydiveEvalHarness {
         ctx.restoreGState()
     }
 
-    private static func runLiveDuplexSocketEval(config: ZeusConfig) async -> EvalCaseResult {
+    static func runLiveDuplexSocketEval(config: ZeusConfig) async -> EvalCaseResult {
         let start = ContinuousClock.now
+        if config.provider.isLocalOnly || config.provider == .demo {
+            return EvalCaseResult(
+                name: "live_duplex_socket",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Local-only provider (\(config.provider.rawValue)) blocks cloud live duplex sockets; pass --provider gemini or --provider openai explicitly."
+            )
+        }
         let store = KeychainStore()
         let geminiKey = store.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
         let openAIKey = store.resolveCredential(for: .openai, allowInteractiveUI: false).apiKey
@@ -1830,7 +1838,6 @@ public enum SkydiveEvalHarness {
                 try? await Task.sleep(for: .seconds(fallbackDelay))
                 guard !Task.isCancelled else { return }
                 if await state.tryClaimProbeSend() {
-                    await state.markConnected()
                     await backend.sendVideoFrame(jpegData)
                     await backend.sendText(promptText)
                 }
@@ -1862,7 +1869,13 @@ public enum SkydiveEvalHarness {
                         await state.setError(reason.isEmpty ? "disconnected before response" : reason)
                     }
                     return
-                case .inputTranscript, .toolCancelled, .audioChunk, .reconnecting:
+                case let .reconnecting(reason):
+                    let lower = reason.lowercased()
+                    if !lower.contains("goaway") && !lower.contains("rotating") {
+                        await state.setError("server error: \(reason)")
+                        return
+                    }
+                case .inputTranscript, .toolCancelled, .audioChunk:
                     break
                 }
             }

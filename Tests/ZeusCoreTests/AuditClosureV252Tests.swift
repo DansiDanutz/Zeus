@@ -263,6 +263,48 @@ struct AuditClosureV252Tests {
         #expect(backend.disconnects.withLock { $0 } >= 1)
         #expect(result.details.contains("timed out") || result.details.contains("connect failed"))
     }
+
+    @Test(arguments: [ProviderKind.ollama, ProviderKind.lmstudio, ProviderKind.demo])
+    func liveDuplexEvalRefusesLocalOnlyProviders(_ provider: ProviderKind) async {
+        var cfg = ZeusConfig()
+        cfg.provider = provider
+        let result = await SkydiveEvalHarness.runLiveDuplexSocketEval(config: cfg)
+        #expect(!result.passed)
+        #expect(result.details.contains("Local-only provider"))
+    }
+
+    @Test func liveDuplexProbeFailsOnOpenAIServerError() async {
+        final class ServerErrorBackend: LiveMultimodalBackend, @unchecked Sendable {
+            let backendName = "openai-realtime:test"
+            let maxVideoFPS = 1.0
+            let audioSampleRate = 24_000
+            let stream = AsyncStream<LiveMultimodalEvent>.makeStream()
+            var events: AsyncStream<LiveMultimodalEvent> { stream.stream }
+
+            func connect(interactionMode: InteractionMode, speakAudio: Bool) async throws {
+                stream.continuation.yield(.connected(backend: "openai-realtime"))
+                stream.continuation.yield(.reconnecting(reason: "Invalid image payload"))
+                stream.continuation.yield(.outputText("READY"))
+                stream.continuation.finish()
+            }
+            func sendAudioPCM16(_ pcmData: Data, sampleRate: Int) async {}
+            func sendVideoFrame(_ jpegData: Data) async {}
+            func sendText(_ text: String) async {}
+            func sendToolResponse(callID: String, name: String, responseJSON: String) async {}
+            func disconnect() async {
+                stream.continuation.finish()
+            }
+        }
+
+        let result = await SkydiveEvalHarness.runLiveDuplexProbe(
+            backend: ServerErrorBackend(),
+            jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            promptText: "READY",
+            timeoutSeconds: 2.0
+        )
+        #expect(!result.passed)
+        #expect(result.details.contains("Invalid image payload"))
+    }
 }
 
 private func makeTempDir() -> URL {
