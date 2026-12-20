@@ -73,6 +73,8 @@ public final class AppController: ObservableObject {
     @Published public var liveReplyText: String = ""
     private var liveReplyTurnSealed: Bool = true
     private var liveInputTurnSealed: Bool = true
+    private var hasPendingLiveReplyTurn: Bool = false
+    private var hasPendingLiveInputTurn: Bool = false
     @Published public var micLevel: Float = 0.0
     @Published public var micLevelSamples: [Float] = Array(repeating: 0.0, count: 28)
     @Published public var livePartialTranscript: String = ""
@@ -337,29 +339,22 @@ public final class AppController: ObservableObject {
             || isHistoryDrawerOpen
     }
 
-    /// Accumulates streaming speech/caption fragments across a single turn without duplicating
-    /// complete `say(text)` banners or losing spacing between word chunks.
+    /// Accumulates verbatim streaming speech/caption deltas across a single turn without
+    /// corrupting subword token boundaries or legitimate repeated tokens.
     public static func mergeStreamingText(current: String, incoming: String, turnSealed: Bool) -> String {
         guard !incoming.isEmpty else { return current }
-        let trimmedIncoming = incoming.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedIncoming.isEmpty else { return current }
         if turnSealed || current.isEmpty {
-            return String(trimmedIncoming.prefix(1_200))
+            let trimmedLeading = String(incoming.drop(while: { $0.isWhitespace || $0.isNewline }))
+            guard !trimmedLeading.isEmpty else { return current }
+            return String(trimmedLeading.prefix(1_200))
         }
-        if current == trimmedIncoming || current.hasSuffix(trimmedIncoming) {
-            return current
-        }
-        let needsSpace: Bool = {
-            guard let last = current.last, let first = incoming.first else { return false }
-            if last.isWhitespace || first.isWhitespace { return false }
-            if ",.!?;:’'\")]}".contains(first) { return false }
-            return true
-        }()
-        let combined = needsSpace ? (current + " " + trimmedIncoming) : (current + incoming)
-        return String(combined.prefix(1_200))
+        return String((current + incoming).prefix(1_200))
     }
 
     public func receiveLiveInputTranscript(_ chunk: String) {
+        if liveInputTurnSealed && chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         let merged = Self.mergeStreamingText(
             current: livePartialTranscript,
             incoming: chunk,
@@ -367,12 +362,16 @@ public final class AppController: ObservableObject {
         )
         guard !merged.isEmpty else { return }
         liveInputTurnSealed = false
+        hasPendingLiveInputTurn = true
         liveReplyTurnSealed = true
         livePartialTranscript = merged
-        lastHeardTranscript = merged
+        lastHeardTranscript = merged.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func receiveLiveCaptionChunk(_ chunk: String) {
+        if liveReplyTurnSealed && chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         let merged = Self.mergeStreamingText(
             current: liveReplyText,
             incoming: chunk,
@@ -380,19 +379,49 @@ public final class AppController: ObservableObject {
         )
         guard !merged.isEmpty else { return }
         liveReplyTurnSealed = false
+        hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
         liveReplyText = merged
         lastSpokenText = merged
     }
 
+    /// Displays a complete `say(text)` banner without deduplicating streaming caption deltas.
+    public func receiveLiveBanner(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let banner = String(trimmed.prefix(1_200))
+        let updated: String
+        if liveReplyTurnSealed || liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updated = banner
+        } else if liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines) == banner || liveReplyText.hasSuffix(banner) {
+            updated = liveReplyText
+        } else {
+            let sep = (liveReplyText.last?.isWhitespace == true) ? "" : "\n"
+            updated = String((liveReplyText + sep + banner).prefix(1_200))
+        }
+        liveReplyTurnSealed = false
+        hasPendingLiveReplyTurn = true
+        liveInputTurnSealed = true
+        liveReplyText = updated
+        lastSpokenText = updated
+    }
+
     public func finishLiveReplyTurn() {
-        let sealedText = liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hadPendingReply = hasPendingLiveReplyTurn
+        let hadPendingInput = hasPendingLiveInputTurn
         liveReplyTurnSealed = true
         liveInputTurnSealed = true
+        hasPendingLiveReplyTurn = false
+        guard hadPendingReply else { return }
+        let sealedText = liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sealedText.isEmpty else { return }
         appendLog("🗣 \"\(sealedText)\"")
-        if !lastHeardTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            appendConversationTurn(ConversationTurn(role: .user, text: lastHeardTranscript))
+        if hadPendingInput {
+            hasPendingLiveInputTurn = false
+            let heard = lastHeardTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !heard.isEmpty {
+                appendConversationTurn(ConversationTurn(role: .user, text: heard))
+            }
         }
         appendConversationTurn(ConversationTurn(role: .assistant, text: sealedText))
     }
@@ -400,6 +429,7 @@ public final class AppController: ObservableObject {
     public func dismissLiveReply() {
         liveReplyText = ""
         liveReplyTurnSealed = true
+        hasPendingLiveReplyTurn = false
     }
 
     public var isPillExpandedIdle: Bool {
@@ -1232,6 +1262,8 @@ public final class AppController: ObservableObject {
         liveReplyText = ""
         liveReplyTurnSealed = true
         liveInputTurnSealed = true
+        hasPendingLiveReplyTurn = false
+        hasPendingLiveInputTurn = false
         lastHeardTranscript = ""
         activeFallbackNotice = nil
         conversationTurns.removeAll()
@@ -1876,6 +1908,11 @@ public final class AppController: ObservableObject {
             onCaption: { [weak self] text in
                 Task { @MainActor [weak self] in
                     self?.receiveLiveCaptionChunk(text)
+                }
+            },
+            onBanner: { [weak self] text in
+                Task { @MainActor [weak self] in
+                    self?.receiveLiveBanner(text)
                 }
             },
             onAnnotate: { [weak self] annotation in
@@ -2597,6 +2634,7 @@ public final class AppController: ObservableObject {
             if !config.voiceSpeakBackEnabled {
                 liveReplyText = sanitized
                 liveReplyTurnSealed = true
+                hasPendingLiveReplyTurn = false
             }
         }
         guard config.voiceSpeakBackEnabled else { return }

@@ -906,6 +906,7 @@ public actor LiveMultimodalCoordinator {
     private var config: ZeusConfig
     private let onTranscript: @Sendable (String) -> Void
     private let onCaption: @Sendable (String) -> Void
+    private let onBanner: (@Sendable (String) -> Void)?
     private let onAnnotate: @Sendable (ScreenAnnotation) -> Void
     private let onClearAnnotations: @Sendable () -> Void
     private let onInkCommand: @Sendable (InkCommand) -> Void
@@ -941,6 +942,7 @@ public actor LiveMultimodalCoordinator {
         config: ZeusConfig,
         onTranscript: @escaping @Sendable (String) -> Void = { _ in },
         onCaption: @escaping @Sendable (String) -> Void = { _ in },
+        onBanner: (@Sendable (String) -> Void)? = nil,
         onAnnotate: @escaping @Sendable (ScreenAnnotation) -> Void = { _ in },
         onClearAnnotations: @escaping @Sendable () -> Void = {},
         onInkCommand: @escaping @Sendable (InkCommand) -> Void = { _ in },
@@ -965,6 +967,7 @@ public actor LiveMultimodalCoordinator {
         self.config = config
         self.onTranscript = onTranscript
         self.onCaption = onCaption
+        self.onBanner = onBanner
         self.onAnnotate = onAnnotate
         self.onClearAnnotations = onClearAnnotations
         self.onInkCommand = onInkCommand
@@ -1145,7 +1148,11 @@ public actor LiveMultimodalCoordinator {
         switch toolName {
         case "say":
             if let txt = call.text, !txt.isEmpty {
-                onCaption(txt)
+                if let onBanner {
+                    onBanner(txt)
+                } else {
+                    onCaption(txt)
+                }
             }
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
             return

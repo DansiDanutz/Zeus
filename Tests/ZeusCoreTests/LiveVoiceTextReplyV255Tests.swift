@@ -22,23 +22,25 @@ struct LiveVoiceTextReplyV255Tests {
     }
 
     @MainActor
-    @Test func mergeStreamingTextAccumulatesDedupesAndResetsOnTurn() {
-        let t1 = AppController.mergeStreamingText(current: "", incoming: "Four", turnSealed: true)
-        #expect(t1 == "Four")
+    @Test func mergeStreamingTextPreservesTokenBoundariesAndResetsOnTurn() {
+        let subword = AppController.mergeStreamingText(current: "multi", incoming: "modal", turnSealed: false)
+        #expect(subword == "multimodal")
 
-        let t2 = AppController.mergeStreamingText(current: t1, incoming: " is the answer.", turnSealed: false)
-        #expect(t2 == "Four is the answer.")
+        let s1 = AppController.mergeStreamingText(current: "Hello", incoming: " ", turnSealed: false)
+        let s2 = AppController.mergeStreamingText(current: s1, incoming: "world", turnSealed: false)
+        #expect(s2 == "Hello world")
 
-        let spaced = AppController.mergeStreamingText(current: "Hello", incoming: "world", turnSealed: false)
-        #expect(spaced == "Hello world")
+        let repeatToken = AppController.mergeStreamingText(current: "ha", incoming: " ha", turnSealed: false)
+        #expect(repeatToken == "ha ha")
 
-        let punct = AppController.mergeStreamingText(current: "Hello", incoming: "!", turnSealed: false)
-        #expect(punct == "Hello!")
+        let fresh = AppController.mergeStreamingText(current: "", incoming: " Four ", turnSealed: true)
+        let cont = AppController.mergeStreamingText(current: fresh, incoming: "is the answer.", turnSealed: false)
+        #expect(cont == "Four is the answer.")
 
-        let deduped = AppController.mergeStreamingText(current: "READY", incoming: "READY", turnSealed: false)
-        #expect(deduped == "READY")
+        let wsWhileSealed = AppController.mergeStreamingText(current: cont, incoming: "   \n ", turnSealed: true)
+        #expect(wsWhileSealed == cont)
 
-        let nextTurn = AppController.mergeStreamingText(current: t2, incoming: "Fresh reply", turnSealed: true)
+        let nextTurn = AppController.mergeStreamingText(current: cont, incoming: "Fresh reply", turnSealed: true)
         #expect(nextTurn == "Fresh reply")
     }
 
@@ -56,7 +58,7 @@ struct LiveVoiceTextReplyV255Tests {
         controller.config.voiceSpeakBackEnabled = false
         #expect(controller.hasExpandedSheet == false)
 
-        controller.receiveLiveInputTranscript("What is two")
+        controller.receiveLiveInputTranscript("What is two ")
         controller.receiveLiveInputTranscript("plus two?")
         #expect(controller.livePartialTranscript == "What is two plus two?")
 
@@ -78,6 +80,100 @@ struct LiveVoiceTextReplyV255Tests {
         controller.dismissLiveReply()
         #expect(controller.liveReplyText.isEmpty)
         #expect(controller.hasExpandedSheet == false)
+    }
+
+    @MainActor
+    @Test func liveBannerDeduplicatesWithoutCorruptingStreamingDeltas() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v255-banner-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        controller.receiveLiveBanner("READY")
+        controller.receiveLiveBanner("READY")
+        #expect(controller.liveReplyText == "READY")
+
+        controller.receiveLiveCaptionChunk(" ok")
+        #expect(controller.liveReplyText == "READY ok")
+        controller.receiveLiveBanner("Done")
+        #expect(controller.liveReplyText == "READY ok\nDone")
+
+        let backend = MockV255LiveBackend()
+        let captions = OSAllocatedUnfairLock(initialState: [String]())
+        let banners = OSAllocatedUnfairLock(initialState: [String]())
+
+        var cfg = ZeusConfig()
+        cfg.interactionMode = .guide
+        cfg.voiceSpeakBackEnabled = false
+
+        let coordinator = LiveMultimodalCoordinator(
+            backend: backend,
+            capturer: MockV255Capturer(),
+            inputDriver: DryRunInputDriver(),
+            config: cfg,
+            onCaption: { txt in captions.withLock { $0.append(txt) } },
+            onBanner: { txt in banners.withLock { $0.append(txt) } },
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            closeButtonInspector: { _ in nil }
+        )
+
+        try await coordinator.start()
+        backend.emit(.toolCall(LiveToolCallPayload(
+            id: "say-1",
+            name: "say",
+            lines: [],
+            target: nil,
+            question: nil,
+            text: "Working on it",
+            argumentsJSON: #"{"text":"Working on it"}"#
+        )))
+
+        for _ in 0..<40 {
+            if banners.withLock({ !$0.isEmpty }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await coordinator.stop()
+
+        #expect(banners.withLock { $0 } == ["Working on it"])
+        #expect(captions.withLock { $0 }.isEmpty)
+    }
+
+    @MainActor
+    @Test func toolOnlyTurnCompleteDoesNotDuplicatePriorReplyHistory() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v255-turn-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        controller.receiveLiveInputTranscript("What is 2 + 2?")
+        controller.receiveLiveCaptionChunk("Four.")
+        controller.finishLiveReplyTurn()
+        #expect(controller.conversationTurns.count == 2)
+        #expect(controller.conversationTurns[0].role == .user)
+        #expect(controller.conversationTurns[0].text == "What is 2 + 2?")
+        #expect(controller.conversationTurns[1].role == .assistant)
+        #expect(controller.conversationTurns[1].text == "Four.")
+
+        controller.receiveLiveInputTranscript("Open Calculator")
+        controller.finishLiveReplyTurn()
+        #expect(controller.conversationTurns.count == 2)
+        #expect(controller.liveReplyText == "Four.")
+
+        controller.receiveLiveCaptionChunk("Opened Calculator.")
+        controller.finishLiveReplyTurn()
+        #expect(controller.conversationTurns.count == 4)
+        #expect(controller.conversationTurns[2].role == .user)
+        #expect(controller.conversationTurns[2].text == "Open Calculator")
+        #expect(controller.conversationTurns[3].role == .assistant)
+        #expect(controller.conversationTurns[3].text == "Opened Calculator.")
     }
 
     @Test func liveCoordinatorInvokesTurnCompleteAndDisconnectCallbacks() async throws {
