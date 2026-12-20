@@ -396,6 +396,152 @@ struct AuditHighFixTests {
         #expect(fallbackReasons.contains { $0.contains("restored original planner") })
     }
 
+    @Test("Repeated truncation on an escalated planner restores the original planner", arguments: [false, true])
+    func failedEscalationByTruncationRestoresOriginalPlanner(_ useStreaming: Bool) async throws {
+        let escalatedAttempts = OSAllocatedUnfairLock(initialState: 0)
+        let failedStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let recoveredStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let primary = StuckThenRecoverPlanner(
+            didEscalateFail: { escalatedAttempts.withLock { $0 > 0 } },
+            onRecover: { step in recoveredStep.withLock { $0 = step } }
+        )
+        let truncating = TruncatingEscalatedPlanner(onTruncate: { step in
+            escalatedAttempts.withLock { $0 += 1 }
+            failedStep.withLock { $0 = step }
+        })
+
+        var config = ZeusConfig()
+        config.provider = .lmstudio
+        config.model = "local-primary"
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.maxSteps = 4
+        config.useStreamingCommands = useStreaming
+        config.escalateModelOnStuck = true
+        config.preferAXFirstOnDemandVision = false
+        config.selfLearningEnabled = false
+        config.decision2Enabled = false
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-escalation-truncate-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = AgentSession(
+            goal: "Click until the view updates",
+            config: config,
+            planner: primary,
+            capturer: StaticAuditCapturer(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Notes",
+                        frontmostBundleID: "com.apple.Notes",
+                        windowTitle: "Doc"
+                    ),
+                    elements: []
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: dir.appendingPathComponent("sessions", isDirectory: true),
+            screenLockChecker: { false },
+            escalationPlannerProvider: { ("Ollama · truncating-model", truncating) }
+        )
+
+        let eventTask = Task { () -> [String] in
+            var reasons: [String] = []
+            for await event in session.events {
+                if case let .fallbackActivated(_, _, reason) = event {
+                    reasons.append(reason)
+                }
+            }
+            return reasons
+        }
+        let result = await session.run()
+        let fallbackReasons = await eventTask.value
+
+        let summary = try result.get()
+        #expect(summary == "Recovered after escalation failure")
+        #expect(escalatedAttempts.withLock { $0 } >= 3)
+        #expect(failedStep.withLock { $0 } != nil)
+        #expect(failedStep.withLock { $0 } == recoveredStep.withLock { $0 })
+        #expect(fallbackReasons.contains { $0.contains("incomplete response: length") && $0.contains("restored original planner") })
+    }
+
+    @Test("A streaming transport failure on an escalated planner restores the original planner")
+    func failedEscalationDuringStreamingRestoresOriginalPlanner() async throws {
+        let escalatedFailures = OSAllocatedUnfairLock(initialState: 0)
+        let failedStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let recoveredStep = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let primary = StuckThenRecoverPlanner(
+            didEscalateFail: { escalatedFailures.withLock { $0 > 0 } },
+            onRecover: { step in recoveredStep.withLock { $0 = step } }
+        )
+        let failing = FailingEscalatedPlanner(onFail: { step in
+            escalatedFailures.withLock { $0 += 1 }
+            failedStep.withLock { $0 = step }
+        })
+
+        var config = ZeusConfig()
+        config.provider = .lmstudio
+        config.model = "local-primary"
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.maxSteps = 4
+        config.useStreamingCommands = true
+        config.escalateModelOnStuck = true
+        config.preferAXFirstOnDemandVision = false
+        config.selfLearningEnabled = false
+        config.decision2Enabled = false
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-escalation-stream-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = AgentSession(
+            goal: "Click until the view updates",
+            config: config,
+            planner: primary,
+            capturer: StaticAuditCapturer(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Notes",
+                        frontmostBundleID: "com.apple.Notes",
+                        windowTitle: "Doc"
+                    ),
+                    elements: []
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: dir.appendingPathComponent("sessions", isDirectory: true),
+            screenLockChecker: { false },
+            escalationPlannerProvider: { ("Ollama · failing-stream", failing) }
+        )
+
+        let eventTask = Task { () -> [String] in
+            var reasons: [String] = []
+            for await event in session.events {
+                if case let .fallbackActivated(_, _, reason) = event {
+                    reasons.append(reason)
+                }
+            }
+            return reasons
+        }
+        let result = await session.run()
+        let fallbackReasons = await eventTask.value
+
+        let summary = try result.get()
+        #expect(summary == "Recovered after escalation failure")
+        #expect(escalatedFailures.withLock { $0 } == 1)
+        #expect(failedStep.withLock { $0 } != nil)
+        #expect(failedStep.withLock { $0 } == recoveredStep.withLock { $0 })
+        #expect(fallbackReasons.contains { $0.contains("restored original planner") })
+    }
+
     @Test("OpenRouter defaults to deepseek/deepseek-chat and includes openrouter/auto")
     func openRouterDefaultsToDeepSeekChat() {
         #expect(ProviderKind.openrouter.defaultModel == "deepseek/deepseek-chat")
@@ -532,6 +678,38 @@ private actor FailingEscalatedPlanner: VisionPlannerClient {
 
     func ping() async throws -> PingResult {
         PingResult(ok: false, provider: .ollama, model: "failing-model", latencyMs: 1, message: "unreachable")
+    }
+}
+
+private actor TruncatingEscalatedPlanner: VisionPlannerClient {
+    let onTruncate: @Sendable (Int) -> Void
+
+    init(onTruncate: @escaping @Sendable (Int) -> Void) {
+        self.onTruncate = onTruncate
+    }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        onTruncate(request.step)
+        return PlannerResponse(
+            toolCalls: [],
+            assistantText: "click 500 3",
+            modelUsed: "truncating-model",
+            latencyMs: 1,
+            finishReason: "length"
+        )
+    }
+
+    nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        let onTruncate = self.onTruncate
+        let step = request.step
+        return AsyncThrowingStream { continuation in
+            onTruncate(step)
+            continuation.finish(throwing: AgentSessionError.incompleteResponse("length"))
+        }
+    }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .ollama, model: "truncating-model", latencyMs: 1, message: "ok")
     }
 }
 

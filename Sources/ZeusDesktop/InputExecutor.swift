@@ -145,6 +145,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         let button: MouseButton
         let clickState: Int64
         let abortPoint: @Sendable () -> CGPoint
+        var cancelRequested: Bool = false
+        var downPosted: Bool = false
         var released: Bool = false
         var releaseFinished: Bool = false
         var releaseWaiters: [CheckedContinuation<Void, Never>] = []
@@ -338,10 +340,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
             let clickState = Int64(clickIndex)
             down.setIntegerValueField(.mouseEventClickState, value: clickState)
-            tagAndPost(down)
             try await whileButtonDown(
                 button,
                 clickState: clickState,
+                downEvent: down,
                 source: source,
                 completePoint: point,
                 abortPoint: { point }
@@ -409,20 +411,42 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     public func releaseAllHeld() async {
-        let pendingGesture: (id: UUID, task: Task<Void, Error>?)? = stateLock.withLock {
-            guard let gesture = activeGesture, !gesture.released else { return nil }
-            return (gesture.id, gesture.task)
+        let pendingGesture: (id: UUID, downPosted: Bool, task: Task<Void, Error>?)? = stateLock.withLock {
+            guard var gesture = activeGesture, !gesture.released else { return nil }
+            gesture.cancelRequested = true
+            activeGesture = gesture
+            return (gesture.id, gesture.downPosted, gesture.task)
         }
         if let pendingGesture {
-            pendingGesture.task?.cancel()
-            _ = await pendingGesture.task?.result
-            if let claimed = claimGestureRelease(id: pendingGesture.id) {
-                if let source = CGEventSource(stateID: .hidSystemState) {
-                    postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
+            if let task = pendingGesture.task {
+                task.cancel()
+                _ = await task.result
+                if let claimed = claimGestureRelease(id: pendingGesture.id) {
+                    if let source = CGEventSource(stateID: .hidSystemState) {
+                        postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
+                    } else {
+                        writePointerState(held: .some(claimed.button))
+                    }
+                    completeGestureRelease(id: pendingGesture.id)
                 } else {
-                    writePointerState(held: .some(claimed.button))
+                    await waitForGestureRelease(id: pendingGesture.id)
                 }
-                completeGestureRelease(id: pendingGesture.id)
+            } else if pendingGesture.downPosted {
+                if let claimed = claimGestureRelease(id: pendingGesture.id) {
+                    if let source = CGEventSource(stateID: .hidSystemState) {
+                        postButtonUp(claimed.button, at: claimed.abortPoint(), clickState: claimed.clickState, source: source)
+                    } else {
+                        writePointerState(held: .some(claimed.button))
+                    }
+                    completeGestureRelease(id: pendingGesture.id)
+                } else {
+                    await waitForGestureRelease(id: pendingGesture.id)
+                }
+            } else {
+                // Emergency release arrived while mouse-down was being posted; whileButtonDown
+                // observes cancelRequested immediately after tagAndPost returns, skips body(),
+                // posts the matching button-up, and completes release.
+                await waitForGestureRelease(id: pendingGesture.id)
             }
         }
         guard let held = readPointerState().held else { return }
@@ -451,12 +475,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-        tagAndPost(down)
         // A drag that is cut short is released where it began, so nothing is dropped halfway.
         let naturalSpeed = mouseSpeed == .natural
         nonisolated(unsafe) let gestureSource = source
         try await whileButtonDown(
             .left,
+            downEvent: down,
             source: source,
             completePoint: end,
             abortPoint: { start }
@@ -497,12 +521,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         down.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-        tagAndPost(down)
 
         // A stroke that is cut short ends at the last waypoint that was posted.
         nonisolated(unsafe) let gestureSource = source
         try await whileButtonDown(
             .left,
+            downEvent: down,
             source: source,
             completePoint: points[points.count - 1],
             abortPoint: { self.readPointerState().last ?? points[0] }
@@ -876,30 +900,59 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private func whileButtonDown(
         _ button: MouseButton,
         clickState: Int64 = 1,
+        downEvent: CGEvent,
         source: CGEventSource,
         completePoint: CGPoint,
         abortPoint: @escaping @Sendable () -> CGPoint,
         _ body: @escaping @Sendable () async throws -> Void
     ) async throws {
         if Task.isCancelled {
-            postButtonUp(button, at: abortPoint(), clickState: clickState, source: source)
             throw CancellationError()
         }
         let gestureID = UUID()
-        let gestureTask = Task {
-            try await body()
-        }
         stateLock.withLock {
             activeGesture = ActiveGestureState(
                 id: gestureID,
                 button: button,
                 clickState: clickState,
                 abortPoint: abortPoint,
+                cancelRequested: false,
+                downPosted: false,
                 released: false,
-                task: gestureTask
+                task: nil
             )
         }
         defer { finishGesture(id: gestureID) }
+        // Post mouse-down outside stateLock so eventPoster callbacks may safely inspect driver
+        // state or trigger releaseAllHeld() without deadlocking.
+        tagAndPost(downEvent)
+        let alreadyCancelled: Bool = stateLock.withLock {
+            guard var gesture = activeGesture, gesture.id == gestureID else { return true }
+            gesture.downPosted = true
+            activeGesture = gesture
+            return gesture.cancelRequested
+        }
+        if alreadyCancelled || Task.isCancelled {
+            if claimGestureRelease(id: gestureID) != nil {
+                postButtonUp(button, at: abortPoint(), clickState: clickState, source: source)
+                completeGestureRelease(id: gestureID)
+            } else {
+                await waitForGestureRelease(id: gestureID)
+            }
+            throw CancellationError()
+        }
+        let gestureTask = Task {
+            try await body()
+        }
+        let cancelNow: Bool = stateLock.withLock {
+            guard var gesture = activeGesture, gesture.id == gestureID else { return true }
+            gesture.task = gestureTask
+            activeGesture = gesture
+            return gesture.cancelRequested
+        }
+        if cancelNow {
+            gestureTask.cancel()
+        }
         do {
             try await withTaskCancellationHandler {
                 try await gestureTask.value
