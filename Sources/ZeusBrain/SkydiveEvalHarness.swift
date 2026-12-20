@@ -1762,28 +1762,36 @@ public enum SkydiveEvalHarness {
         let jpegData = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
         let promptText = "Call the say tool right now with text \"READY\". Do not call any other tool."
 
-        do {
-            try await backend.connect(interactionMode: .guide, speakAudio: false)
-        } catch {
-            return EvalCaseResult(
-                name: "live_duplex_socket",
-                passed: false,
-                durationMs: start.elapsedMilliseconds,
-                details: "backend=\(backend.backendName) connect failed: \(error.localizedDescription)"
-            )
-        }
-        let connectMs = start.elapsedMilliseconds
+        return await runLiveDuplexProbe(
+            backend: backend,
+            jpegData: jpegData,
+            promptText: promptText,
+            timeoutSeconds: 15.0
+        )
+    }
+
+    static func runLiveDuplexProbe(
+        backend: any LiveMultimodalBackend,
+        jpegData: Data,
+        promptText: String,
+        timeoutSeconds: Double = 15.0
+    ) async -> EvalCaseResult {
+        let start = ContinuousClock.now
 
         actor ProbeState {
             var connected = false
             var sentProbe = false
+            var timedOut = false
             var eventsReceived = 0
             var toolCallsReceived = 0
+            var connectMs: Double?
             var firstEventMs: Double?
             var toolCallMs: Double?
             var collectedText = ""
             var lastError: String?
 
+            func setConnectMs(_ ms: Double) { connectMs = ms }
+            func markTimedOut() { timedOut = true }
             func markEvent(elapsed: Double) {
                 eventsReceived += 1
                 if firstEventMs == nil { firstEventMs = elapsed }
@@ -1800,15 +1808,37 @@ public enum SkydiveEvalHarness {
             }
             func appendText(_ txt: String) { collectedText += txt }
             func setError(_ err: String) { lastError = err }
-            func snapshot() -> (connected: Bool, events: Int, toolCalls: Int, firstEventMs: Double?, toolCallMs: Double?, text: String, error: String?) {
-                (connected, eventsReceived, toolCallsReceived, firstEventMs, toolCallMs, collectedText, lastError)
+            func snapshot() -> (connected: Bool, timedOut: Bool, events: Int, toolCalls: Int, connectMs: Double?, firstEventMs: Double?, toolCallMs: Double?, text: String, error: String?) {
+                (connected, timedOut, eventsReceived, toolCallsReceived, connectMs, firstEventMs, toolCallMs, collectedText, lastError)
             }
         }
 
         let state = ProbeState()
         let eventStream = backend.events
-        let consumeTask = Task {
+        let probeTask = Task {
+            do {
+                try await backend.connect(interactionMode: .guide, speakAudio: false)
+            } catch {
+                await state.setError("connect failed: \(error.localizedDescription)")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await state.setConnectMs(start.elapsedMilliseconds)
+
+            let fallbackDelay = min(3.0, timeoutSeconds / 2.0)
+            let fallbackTask = Task {
+                try? await Task.sleep(for: .seconds(fallbackDelay))
+                guard !Task.isCancelled else { return }
+                if await state.tryClaimProbeSend() {
+                    await state.markConnected()
+                    await backend.sendVideoFrame(jpegData)
+                    await backend.sendText(promptText)
+                }
+            }
+            defer { fallbackTask.cancel() }
+
             for await event in eventStream {
+                if Task.isCancelled { break }
                 await state.markEvent(elapsed: start.elapsedMilliseconds)
                 switch event {
                 case .connected:
@@ -1838,41 +1868,38 @@ public enum SkydiveEvalHarness {
             }
         }
 
-        let fallbackTask = Task {
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled, await state.tryClaimProbeSend() {
-                await state.markConnected()
-                await backend.sendVideoFrame(jpegData)
-                await backend.sendText(promptText)
-            }
-        }
-
         let timeoutTask = Task {
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
             guard !Task.isCancelled else { return }
+            await state.markTimedOut()
+            probeTask.cancel()
             await backend.disconnect()
-            consumeTask.cancel()
         }
 
-        await consumeTask.value
-        fallbackTask.cancel()
+        await probeTask.value
         timeoutTask.cancel()
         await backend.disconnect()
 
         let snap = await state.snapshot()
-        let passed = snap.connected && snap.error == nil && (snap.toolCalls >= 1 || !snap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        var effectiveError = snap.error
+        if snap.timedOut && effectiveError == nil && snap.toolCalls == 0 && snap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            effectiveError = "timed out after \(String(format: "%.1f", timeoutSeconds))s"
+        }
+        let passed = snap.connected && !snap.timedOut && effectiveError == nil && (snap.toolCalls >= 1 || !snap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         var metrics: [String: Double] = [
-            "connect_ms": connectMs,
             "events_received": Double(snap.events),
             "tool_calls_received": Double(snap.toolCalls),
         ]
+        if let connectMs = snap.connectMs {
+            metrics["connect_ms"] = connectMs
+        }
         if let firstEventMs = snap.firstEventMs {
             metrics["first_event_ms"] = firstEventMs
         }
         if let toolCallMs = snap.toolCallMs {
             metrics["tool_call_ms"] = toolCallMs
         }
-        let errNote = snap.error.map { " error=\($0)" } ?? ""
+        let errNote = effectiveError.map { " error=\($0)" } ?? ""
         let textPreview = snap.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)
         return EvalCaseResult(
             name: "live_duplex_socket",

@@ -228,6 +228,41 @@ struct AuditClosureV252Tests {
         #expect(EvalOptions.parse(["--live-duplex", "--json"]).liveDuplex == true)
         #expect(EvalOptions.parse(["--live-duplex", "--json"]).json == true)
     }
+
+    @Test func liveDuplexProbeEnforcesTimeoutDuringConnect() async {
+        final class HangingConnectBackend: LiveMultimodalBackend, @unchecked Sendable {
+            let backendName = "hanging-connect-test"
+            let maxVideoFPS = 1.0
+            let audioSampleRate = 16_000
+            let stream = AsyncStream<LiveMultimodalEvent>.makeStream()
+            var events: AsyncStream<LiveMultimodalEvent> { stream.stream }
+            let disconnects = OSAllocatedUnfairLock(initialState: 0)
+
+            func connect(interactionMode: InteractionMode, speakAudio: Bool) async throws {
+                try await Task.sleep(for: .seconds(60))
+            }
+            func sendAudioPCM16(_ pcmData: Data, sampleRate: Int) async {}
+            func sendVideoFrame(_ jpegData: Data) async {}
+            func sendText(_ text: String) async {}
+            func sendToolResponse(callID: String, name: String, responseJSON: String) async {}
+            func disconnect() async {
+                disconnects.withLock { $0 += 1 }
+                stream.continuation.finish()
+            }
+        }
+
+        let backend = HangingConnectBackend()
+        let result = await SkydiveEvalHarness.runLiveDuplexProbe(
+            backend: backend,
+            jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            promptText: "READY",
+            timeoutSeconds: 0.25
+        )
+        #expect(!result.passed)
+        #expect(result.durationMs < 2000)
+        #expect(backend.disconnects.withLock { $0 } >= 1)
+        #expect(result.details.contains("timed out") || result.details.contains("connect failed"))
+    }
 }
 
 private func makeTempDir() -> URL {

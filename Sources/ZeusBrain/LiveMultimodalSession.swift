@@ -329,7 +329,19 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
 
         let setup = Self.buildSetupPayload(model: model, interactionMode: interactionMode, speakAudio: speakAudio)
         let data = try JSONSerialization.data(withJSONObject: setup)
-        try await task.send(.string(String(decoding: data, as: UTF8.self)))
+        do {
+            try await withTaskCancellationHandler {
+                try await task.send(.string(String(decoding: data, as: UTF8.self)))
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+                urlSession.invalidateAndCancel()
+            }
+            try Task.checkCancellation()
+        } catch {
+            task.cancel(with: .goingAway, reason: nil)
+            urlSession.invalidateAndCancel()
+            throw error
+        }
 
         stateLock.withLock {
             self.session = urlSession
@@ -663,7 +675,19 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
 
         let update = Self.buildSessionUpdatePayload(interactionMode: interactionMode, speakAudio: speakAudio)
         let data = try JSONSerialization.data(withJSONObject: update)
-        try await task.send(.string(String(decoding: data, as: UTF8.self)))
+        do {
+            try await withTaskCancellationHandler {
+                try await task.send(.string(String(decoding: data, as: UTF8.self)))
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+                urlSession.invalidateAndCancel()
+            }
+            try Task.checkCancellation()
+        } catch {
+            task.cancel(with: .goingAway, reason: nil)
+            urlSession.invalidateAndCancel()
+            throw error
+        }
 
         stateLock.withLock {
             self.session = urlSession
