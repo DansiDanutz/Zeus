@@ -180,20 +180,39 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
         return tools
     }
 
+    public static func formatCloseReason(
+        code: URLSessionWebSocketTask.CloseCode,
+        reasonData: Data?,
+        fallbackError: Error
+    ) -> String {
+        if code != .invalid && code.rawValue > 0 {
+            if let reasonData,
+               let decoded = String(data: reasonData, encoding: .utf8)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !decoded.isEmpty {
+                return "WebSocket closed (code=\(code.rawValue)): \(decoded)"
+            }
+            return "WebSocket closed (code=\(code.rawValue)): \(fallbackError.localizedDescription)"
+        }
+        return fallbackError.localizedDescription
+    }
+
     public static func buildSetupPayload(
         model: String,
         interactionMode: InteractionMode,
         speakAudio: Bool
     ) -> [String: Any] {
+        let _ = speakAudio
         let clean = model.hasPrefix("models/") ? String(model.dropFirst(7)) : model
         return [
             "setup": [
                 "model": "models/\(clean)",
                 "generationConfig": [
-                    "responseModalities": speakAudio ? ["AUDIO"] : ["TEXT"],
+                    "responseModalities": ["AUDIO"],
                     "mediaResolution": "MEDIA_RESOLUTION_LOW",
                 ],
                 "inputAudioTranscription": [:],
+                "outputAudioTranscription": [:],
                 "contextWindowCompression": [
                     "slidingWindow": [:],
                 ],
@@ -296,6 +315,10 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
             if let trans = content["inputTranscription"] as? [String: Any],
                let txt = trans["text"] as? String, !txt.isEmpty {
                 out.append(.inputTranscript(txt))
+            }
+            if let outTrans = content["outputTranscription"] as? [String: Any],
+               let txt = outTrans["text"] as? String, !txt.isEmpty {
+                out.append(.outputText(txt))
             }
             if let modelTurn = content["modelTurn"] as? [String: Any],
                let parts = modelTurn["parts"] as? [[String: Any]] {
@@ -428,7 +451,11 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
                 }
             } catch {
                 if !Task.isCancelled {
-                    continuation.yield(.disconnected(reason: error.localizedDescription))
+                    continuation.yield(.disconnected(reason: Self.formatCloseReason(
+                        code: task.closeCode,
+                        reasonData: task.closeReason,
+                        fallbackError: error
+                    )))
                 }
                 break
             }
@@ -792,7 +819,11 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
                 }
             } catch {
                 if !Task.isCancelled {
-                    continuation.yield(.disconnected(reason: error.localizedDescription))
+                    continuation.yield(.disconnected(reason: GeminiLiveMultimodalClient.formatCloseReason(
+                        code: task.closeCode,
+                        reasonData: task.closeReason,
+                        fallbackError: error
+                    )))
                 }
                 break
             }
