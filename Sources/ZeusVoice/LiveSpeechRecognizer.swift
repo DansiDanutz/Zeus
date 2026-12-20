@@ -327,9 +327,22 @@ public final class LiveSpeechRecognizer: ObservableObject {
         guard format.channelCount > 0, format.sampleRate > 0 else {
             return fallback("No microphone input available.")
         }
+        let monoSpeechFormat: AVAudioFormat? = format.channelCount > 1
+            ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
+            : nil
         beginRequest()
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self, input] buffer, _ in
-            input.append(buffer)
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self, input, monoSpeechFormat] buffer, _ in
+            if let monoSpeechFormat,
+               let src = buffer.floatChannelData?[0],
+               buffer.frameLength > 0,
+               let mono = AVAudioPCMBuffer(pcmFormat: monoSpeechFormat, frameCapacity: buffer.frameLength),
+               let dst = mono.floatChannelData?[0] {
+                mono.frameLength = buffer.frameLength
+                dst.update(from: src, count: Int(buffer.frameLength))
+                input.append(mono)
+            } else {
+                input.append(buffer)
+            }
             guard let channel = buffer.floatChannelData?[0] else { return }
             let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
             let level = LiveSpeechMath.perceptualLoudness(samples: samples)

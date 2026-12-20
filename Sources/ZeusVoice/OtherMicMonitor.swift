@@ -15,6 +15,20 @@ public enum OtherMicMonitor {
         "com.apple.WebKit.GPU",
     ]
 
+    /// Non-call background audio helpers / virtual taps that hold CoreAudio input
+    /// continuously without representing an active user microphone call.
+    public static let ignoredSystemAudioTokens: [String] = [
+        "system-audio",
+        "audio-spectrum",
+        "audiotap",
+        "blackhole",
+        "soundflower",
+        "loopback",
+        "backgroundmusic",
+        "krisp.audio",
+        "coreaudiod",
+    ]
+
     /// Pure classification helper for deterministic testing.
     public static func isExternalRecordingApp(
         bundleID: String,
@@ -27,7 +41,11 @@ public enum OtherMicMonitor {
            trimmed.caseInsensitiveCompare(own) == .orderedSame {
             return false
         }
-        if trimmed.lowercased() == "dev.danslab.zeus" {
+        let lower = trimmed.lowercased()
+        if lower == "dev.danslab.zeus" {
+            return false
+        }
+        if ignoredSystemAudioTokens.contains(where: { lower.contains($0) }) {
             return false
         }
         if trimmed.hasPrefix("com.apple.") {
@@ -36,10 +54,10 @@ public enum OtherMicMonitor {
         return true
     }
 
-    /// Returns the bundle identifier of another process actively using microphone input, or `nil`.
-    public static func activeExternalRecordingBundleID(
+    /// Returns all bundle identifiers of other processes actively using microphone input.
+    public static func activeExternalRecordingBundleIDs(
         ownBundleID: String? = Bundle.main.bundleIdentifier
-    ) -> String? {
+    ) -> Set<String> {
         var listAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -49,15 +67,16 @@ public enum OtherMicMonitor {
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(system, &listAddr, 0, nil, &size) == noErr,
               size > 0 else {
-            return nil
+            return []
         }
 
         let count = Int(size) / MemoryLayout<AudioObjectID>.size
         var processIDs = [AudioObjectID](repeating: 0, count: count)
         guard AudioObjectGetPropertyData(system, &listAddr, 0, nil, &size, &processIDs) == noErr else {
-            return nil
+            return []
         }
 
+        var result: Set<String> = []
         for objectID in processIDs {
             var runningAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioProcessPropertyIsRunningInput,
@@ -83,9 +102,32 @@ public enum OtherMicMonitor {
                 continue
             }
             if isExternalRecordingApp(bundleID: bundleID, ownBundleID: ownBundleID) {
-                return bundleID
+                result.insert(bundleID)
             }
         }
-        return nil
+        return result
+    }
+
+    /// Returns the bundle identifier of another process actively using microphone input, or `nil`.
+    public static func activeExternalRecordingBundleID(
+        ownBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String? {
+        activeExternalRecordingBundleIDs(ownBundleID: ownBundleID).sorted().first
+    }
+}
+
+/// Tracks external recording apps across successive polls so pre-existing
+/// processes do not immediately cancel voice, while any app that releases
+/// the microphone and later starts a new call triggers auto-yield.
+public struct ExternalMicYieldTracker: Sendable, Equatable {
+    public private(set) var baseline: Set<String>
+
+    public init(initialActive: Set<String>) {
+        self.baseline = initialActive
+    }
+
+    public mutating func poll(currentActive: Set<String>) -> String? {
+        baseline.formIntersection(currentActive)
+        return currentActive.subtracting(baseline).sorted().first
     }
 }

@@ -215,6 +215,11 @@ public enum VoiceTranscriber {
         return found
     }
 
+    static func whisperLanguageCode(forModelPath modelPath: String) -> String {
+        let filename = URL(fileURLWithPath: modelPath).lastPathComponent.lowercased()
+        return filename.contains(".en.") ? "en" : "auto"
+    }
+
     private static func runWhisperCLI(
         executablePath: String,
         modelPath: String,
@@ -227,7 +232,7 @@ public enum VoiceTranscriber {
             process.arguments = [
                 "-m", modelPath,
                 "-f", audioPath,
-                "-l", "en",
+                "-l", whisperLanguageCode(forModelPath: modelPath),
                 "-bs", "1",
                 "-bo", "1",
                 "-ac", "512",
@@ -350,7 +355,7 @@ private actor WhisperServerPool {
             "--port", "\(freePort)",
             "-m", preferredModel,
             "-t", "6",
-            "-l", "en",
+            "-l", VoiceTranscriber.whisperLanguageCode(forModelPath: preferredModel),
             "-bs", "1",
             "-bo", "1",
             "-ac", "512",

@@ -441,6 +441,13 @@ public actor ParakeetTranscriber {
               let converter = AVAudioConverter(from: audioFile.processingFormat, to: targetFormat) else {
             return nil
         }
+        if let fixedMap = PCMResampler.sanitizedChannelMap(
+            existing: converter.channelMap,
+            inputChannels: Int(audioFile.processingFormat.channelCount),
+            outputChannels: 1
+        ) {
+            converter.channelMap = fixedMap
+        }
         let ratio = sampleRate / max(1.0, audioFile.processingFormat.sampleRate)
         let outFrames = AVAudioFrameCount(max(1, Int(ceil(Double(audioFile.length) * ratio))))
         guard let inputBuffer = AVAudioPCMBuffer(
