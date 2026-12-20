@@ -47,11 +47,19 @@ public enum VoiceTranscriber {
         return WhisperStatus(
             cliPath: cliPath,
             modelPaths: models,
-            appleSpeechAvailable: appleSpeech
+            appleSpeechAvailable: appleSpeech,
+            parakeetAvailable: ParakeetTranscriber.isInstalled()
         )
     }
 
-    public static func transcribe(audioFileURL: URL) async throws -> String {
+    public static func transcribe(audioFileURL: URL, preferParakeet: Bool = false) async throws -> String {
+        if preferParakeet,
+           let parakeetText = await ParakeetTranscriber.shared.transcribe(audioFileURL: audioFileURL) {
+            let cleaned = normalizeRecognizedTranscript(parakeetText)
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
         if let warmText = await WhisperServerPool.shared.transcribe(audioFileURL: audioFileURL) {
             let cleaned = normalizeRecognizedTranscript(warmText)
             if !cleaned.isEmpty {

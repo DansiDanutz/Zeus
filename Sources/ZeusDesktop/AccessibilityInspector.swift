@@ -575,4 +575,159 @@ public enum AccessibilityInspector {
         }
         return CGRect(origin: point, size: size)
     }
+
+    /// Queries Notification Center (`com.apple.notificationcenterui`) even though macOS never sets it frontmost.
+    public static func captureNotificationCenterSnapshot(
+        geometry: DisplayGeometry,
+        maxElements: Int = 25
+    ) -> AccessibilitySnapshot? {
+        guard AXIsProcessTrusted(),
+              let ncApp = NSRunningApplication.runningApplications(
+                  withBundleIdentifier: "com.apple.notificationcenterui"
+              ).first else {
+            return nil
+        }
+        let appElement = AXUIElementCreateApplication(ncApp.processIdentifier)
+        let windowCtx = WindowContextSnapshot(
+            frontmostAppName: "Notification Center",
+            frontmostBundleID: "com.apple.notificationcenterui",
+            windowTitle: "Notification Center"
+        )
+        let collected = traverseInteractiveElements(
+            root: appElement,
+            geometry: geometry,
+            maxElements: maxElements
+        )
+        guard !collected.isEmpty else { return nil }
+        return AccessibilitySnapshot(windowContext: windowCtx, elements: collected)
+    }
+
+    /// Opens macOS Notification Center via the menu bar Clock/Notification Center control (zero AppleScript).
+    public static func openNotificationCenter() -> Bool {
+        guard AXIsProcessTrusted(),
+              let controlCenter = NSRunningApplication.runningApplications(
+                  withBundleIdentifier: "com.apple.controlcenter"
+              ).first else {
+            return false
+        }
+        let ccElement = AXUIElementCreateApplication(controlCenter.processIdentifier)
+        guard let extras = copyElementArray(ccElement, attribute: "AXExtrasMenuBar")
+                ?? copyElement(ccElement, attribute: "AXMenuBar").flatMap({ copyElementArray($0, attribute: "AXChildren") }) else {
+            return false
+        }
+        for item in extras {
+            let desc = (copyString(item, attribute: "AXDescription") ?? "").lowercased()
+            let title = (copyString(item, attribute: "AXTitle") ?? "").lowercased()
+            if desc.contains("clock") || desc.contains("notification") || title.contains("notification") {
+                if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
+public struct WindowGeometryEntry: Sendable, Equatable {
+    public let appName: String
+    public let bundleID: String
+    public let windowTitle: String
+    public let bounds: CGRect
+    public let pid: Int32
+    public let windowID: Int
+
+    public init(appName: String, bundleID: String, windowTitle: String, bounds: CGRect, pid: Int32, windowID: Int) {
+        self.appName = appName
+        self.bundleID = bundleID
+        self.windowTitle = windowTitle
+        self.bounds = bounds
+        self.pid = pid
+        self.windowID = windowID
+    }
+}
+
+/// Token-frugal spatial window-layout context inspired by OsmoDive `Glimpse.swift` `Place` (MIT).
+/// Only injected into prompts when the user uses spatial/window words (e.g. "left", "behind", "which apps").
+public enum WindowGeometryContext {
+    public static func shouldInjectWindowList(forGoal goal: String) -> Bool {
+        goal.range(
+            of: #"(?i)\b(windows?|above|below|beneath|underneath|behind|beside|next to|on top|(top|bottom|left|right|upper|lower|other)[ -]?(hand )?(side|corner|half|one|app|window|screen)|on the (left|right)|to the (left|right)|(which|what) apps?|(apps?|everything|all) (that are |that is )?(open|running|visible)|open apps|on (my|the) screen|monitor|desktop)\b"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    public static func enumerateVisibleWindows(
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool = true,
+        limit: Int = 18
+    ) -> [WindowGeometryEntry] {
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        let blocked = Set(blackoutBundleIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let runningByPID = Dictionary(
+            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }
+        )
+
+        var results: [WindowGeometryEntry] = []
+        for row in infoList {
+            if results.count >= limit { break }
+            let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            guard layer == 0 else { continue }
+            let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            guard pid > 0, pid != ownPID else { continue }
+            guard let boundsDict = row[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                  rect.width >= 40, rect.height >= 40 else {
+                continue
+            }
+
+            let appName = (row[kCGWindowOwnerName as String] as? String) ?? ""
+            let windowTitle = (row[kCGWindowName as String] as? String) ?? ""
+            let bundleID = runningByPID[pid]?.bundleIdentifier ?? ""
+            let lowerBundle = bundleID.lowercased()
+
+            if blocked.contains(lowerBundle) || lowerBundle == zeusBundleIdentifier.lowercased() {
+                continue
+            }
+            if SafetyGate.isVaultWindow(windowTitle: windowTitle, appName: appName, bundleID: bundleID) {
+                continue
+            }
+            if incognitoShieldEnabled, SafetyGate.isPrivateBrowserWindow(windowTitle: windowTitle, bundleID: bundleID) {
+                continue
+            }
+
+            let windowID = (row[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            results.append(WindowGeometryEntry(
+                appName: appName,
+                bundleID: bundleID,
+                windowTitle: windowTitle,
+                bounds: rect,
+                pid: pid,
+                windowID: windowID
+            ))
+        }
+        return results
+    }
+
+    public static func formatPromptLines(
+        _ entries: [WindowGeometryEntry],
+        screenBounds: CGRect
+    ) -> String {
+        func px(_ v: CGFloat) -> String { String(Int(v.rounded())) }
+        let rows = entries.enumerated().map { idx, entry in
+            let name = entry.appName.replacingOccurrences(of: "\"", with: "'").prefix(40)
+            return "\(idx + 1). \(name) [x:\(px(entry.bounds.minX)) y:\(px(entry.bounds.minY)) w:\(px(entry.bounds.width)) h:\(px(entry.bounds.height))]"
+        }
+        let screenStr = "x:\(px(screenBounds.minX)) y:\(px(screenBounds.minY)) w:\(px(screenBounds.width)) h:\(px(screenBounds.height))"
+        if rows.isEmpty {
+            return "Open windows (front-to-back, screen \(screenStr)): (none)"
+        }
+        return "Open windows (front-to-back, screen \(screenStr)):\n" + rows.joined(separator: "\n")
+    }
 }

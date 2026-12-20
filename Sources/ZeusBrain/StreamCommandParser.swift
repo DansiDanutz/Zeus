@@ -64,6 +64,16 @@ public enum StreamCommandParser {
             return command.rest.isEmpty ? .inspect(reason: "screenshot") : nil
         case "hangup":
             return command.rest.isEmpty ? .hangup : nil
+        case "glide", "glide_scroll":
+            let parts = args.head.map { $0.lowercased() }
+            guard args.isUnquoted else { return nil }
+            if parts == ["stop"] { return .glideScroll(direction: "down", speed: "stop") }
+            let dir = parts.first.flatMap { $0 == "up" || $0 == "down" ? $0 : nil } ?? "down"
+            let speedCandidate = parts.count >= 2 ? parts[1] : (parts.first == "slow" || parts.first == "medium" || parts.first == "fast" ? parts[0] : "slow")
+            guard ["slow", "medium", "fast", "stop"].contains(speedCandidate) else { return nil }
+            return .glideScroll(direction: dir, speed: speedCandidate)
+        case "notifications", "notification_center", "open_notification_center":
+            return command.rest.isEmpty ? .openNotificationCenter : nil
         case "wait", "sleep":
             return waitAction(args)
         case "zoom":
@@ -97,7 +107,7 @@ public enum StreamCommandParser {
         "click", "double", "right", "move", "drag", "draw_path", "draw_circle", "draw_arc",
         "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
-        "hangup", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
+        "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
         "pen7", "eraser", "bg", "selection", "up", "text1",
     ]
 

@@ -152,6 +152,9 @@ public struct PlannerRequest: Sendable {
     public let preEncodedFrameMimeType: String?
     public let omitImageBecauseUnchanged: Bool
     public let customInstructions: String?
+    public let includeImage: Bool
+    public let windowGeometryText: String?
+    public let gazeHintGridPoint: PointSpec?
 
     public init(
         goal: String,
@@ -178,7 +181,10 @@ public struct PlannerRequest: Sendable {
         preEncodedFrameData: Data? = nil,
         preEncodedFrameMimeType: String? = nil,
         omitImageBecauseUnchanged: Bool = false,
-        customInstructions: String? = nil
+        customInstructions: String? = nil,
+        includeImage: Bool = true,
+        windowGeometryText: String? = nil,
+        gazeHintGridPoint: PointSpec? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -205,6 +211,9 @@ public struct PlannerRequest: Sendable {
         self.preEncodedFrameMimeType = preEncodedFrameMimeType
         self.omitImageBecauseUnchanged = omitImageBecauseUnchanged
         self.customInstructions = customInstructions
+        self.includeImage = includeImage
+        self.windowGeometryText = windowGeometryText
+        self.gazeHintGridPoint = gazeHintGridPoint
     }
 
     public func formattedUserText() -> String {
@@ -591,7 +600,15 @@ func frameText(for request: PlannerRequest) -> String {
         reviewMode: request.reviewMode,
         conversationContext: request.conversationContext
     )
-    if request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+    if let windowGeo = request.windowGeometryText, !windowGeo.isEmpty {
+        userMessage += "\n\n\(windowGeo)"
+    }
+    if let gaze = request.gazeHintGridPoint {
+        userMessage += "\n[USER GAZE HINT: approximately (\(Int(gaze.x.rounded())), \(Int(gaze.y.rounded()))) on 0..1000 grid — rough hint only, verify target before clicking]"
+    }
+    if !request.includeImage && request.zoomedCropImageData == nil {
+        userMessage += "\n[AX-FIRST MODE: No screenshot attached yet. Use Accessibility element IDs/labels first, or call `inspect` / `screenshot` if you need to see the screen.]"
+    } else if request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
         userMessage += "\n[SCREEN UNCHANGED — same frame as previous turn]"
     }
     return userMessage
@@ -641,6 +658,12 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         }
     }
 
+    public static func shouldOmitTemperature(provider: ProviderKind, model: String) -> Bool {
+        if provider == .kimi { return true }
+        let lower = model.lowercased()
+        return lower.contains("kimi") || lower.contains("k3")
+    }
+
     public func ping() async throws -> PingResult {
         if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
             throw ProviderClientError.missingAPIKey(provider)
@@ -659,14 +682,16 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "max_tokens": 16,
-            "temperature": 0,
             "messages": [
                 ["role": "user", "content": "Reply with exactly OK"],
             ],
         ]
+        if !Self.shouldOmitTemperature(provider: provider, model: model) {
+            body["temperature"] = 0
+        }
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         _ = try await HTTPTransportHelper.sendWithRetry(
@@ -808,7 +833,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         }
 
         var userText = frameText(for: request)
-        if request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+        if (!request.includeImage && request.zoomedCropImageData == nil)
+            || (request.omitImageBecauseUnchanged && request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil) {
             messages.append([
                 "role": "user",
                 "content": [["type": "text", "text": userText]],
@@ -834,9 +860,11 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
     private func chatPayload(request: PlannerRequest, systemPrompt: String) -> [String: Any] {
         var payload: [String: Any] = [
             "model": model,
-            "temperature": 0.1,
             "messages": Self.buildOpenAIMessages(request: request, systemPrompt: systemPrompt),
         ]
+        if !Self.shouldOmitTemperature(provider: provider, model: model) {
+            payload["temperature"] = 0.1
+        }
         if provider == .openai {
             payload["prompt_cache_key"] = "zeus-\(request.interactionMode.rawValue)"
         }
@@ -1124,7 +1152,8 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         }
 
         var userText = frameText(for: request)
-        if request.omitImageBecauseUnchanged && prior.contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil {
+        if (!request.includeImage && request.zoomedCropImageData == nil)
+            || (request.omitImageBecauseUnchanged && prior.contains(where: { $0.frameJPEGData != nil }) && request.zoomedCropImageData == nil) {
             messages.append(["role": "user", "content": [["type": "text", "text": userText]]])
             return [
                 "model": model,
@@ -1359,19 +1388,54 @@ public enum ProviderFactory {
         baseURL: String,
         apiKey: String?,
         session: URLSession = .shared,
-        useOpenAIResponsesAPI: Bool = false
+        useOpenAIResponsesAPI: Bool = false,
+        useWarmCLISessions: Bool = true
     ) -> VisionPlannerClient {
         switch provider {
         case .demo: return DemoScriptedClient()
         case .anthropic: return AnthropicClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
-        case .chatgptCLI: return ChatGPTCodexCLIClient(model: model)
-        case .claudeCodeCLI: return ClaudeCodeCLIClient(model: model)
+        case .chatgptCLI: return ChatGPTCodexCLIClient(model: model, useWarmSession: useWarmCLISessions)
+        case .claudeCodeCLI: return ClaudeCodeCLIClient(model: model, useWarmSession: useWarmCLISessions)
         case .openai where useOpenAIResponsesAPI:
             return OpenAIResponsesClient(baseURL: baseURL, model: model, apiKey: apiKey, session: session)
         default:
             return OpenAICompatibleClient(provider: provider, baseURL: baseURL, model: model,
                                           apiKey: provider.isLocalOnly ? nil : apiKey, session: session)
         }
+    }
+
+    public static func buildEscalatedClient(
+        from config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> (label: String, client: VisionPlannerClient)? {
+        if config.provider == .claudeCodeCLI && config.model.lowercased() != "opus" {
+            return (
+                "Claude Opus (CLI)",
+                ClaudeCodeCLIClient(model: "opus", useWarmSession: config.useWarmCLISessions)
+            )
+        }
+        if config.provider == .chatgptCLI && config.model.lowercased() != "gpt-6.1-terra" {
+            return (
+                "GPT-6.1 Terra (Codex CLI)",
+                ChatGPTCodexCLIClient(model: "gpt-6.1-terra", useWarmSession: config.useWarmCLISessions)
+            )
+        }
+        for entry in config.fallbackChain where entry.enabled && (entry.provider != config.provider || entry.model != config.model) {
+            let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
+                ? nil
+                : keychain.resolveCredential(for: entry.provider)
+            if entry.provider.requiresAPIKey && credential?.isPresent != true { continue }
+            let client = buildSingleClient(
+                provider: entry.provider,
+                model: entry.model,
+                baseURL: entry.provider.defaultBaseURL,
+                apiKey: credential?.apiKey,
+                useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
+                useWarmCLISessions: config.useWarmCLISessions
+            )
+            return ("\(entry.provider.displayName) · \(entry.model)", client)
+        }
+        return nil
     }
 
     public static func makeClient(
@@ -1385,7 +1449,8 @@ public enum ProviderFactory {
             model: config.model,
             baseURL: config.resolvedBaseURL(),
             apiKey: key,
-            useOpenAIResponsesAPI: config.useOpenAIResponsesAPI
+            useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
+            useWarmCLISessions: config.useWarmCLISessions
         )
         guard config.autoFallbackEnabled, provider != .demo, !provider.isLocalOnly,
               !config.fallbackChain.isEmpty else { return primary }
@@ -1401,7 +1466,8 @@ public enum ProviderFactory {
                 model: entry.model,
                 baseURL: url,
                 apiKey: credential?.apiKey,
-                useOpenAIResponsesAPI: config.useOpenAIResponsesAPI
+                useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
+                useWarmCLISessions: config.useWarmCLISessions
             )
             clients.append((entry.provider, entry.model, client))
         }
@@ -1470,6 +1536,29 @@ public enum OllamaDiscovery {
                 )
             }
             return (true, models)
+        } catch {
+            return (false, [])
+        }
+    }
+}
+
+public enum LMStudioDiscovery {
+    public static func discover(baseURL: String = ProviderKind.lmstudio.defaultBaseURL) async -> (reachable: Bool, models: [String]) {
+        let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        guard let url = URL(string: "\(trimmed)/models") else {
+            return (false, [])
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.5
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = json["data"] as? [[String: Any]] else {
+                return (false, [])
+            }
+            return (true, rows.compactMap { $0["id"] as? String }.sorted())
         } catch {
             return (false, [])
         }

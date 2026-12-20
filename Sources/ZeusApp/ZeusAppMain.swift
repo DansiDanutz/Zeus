@@ -209,6 +209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalHotkeyMonitor: Any?
     private var localHotkeyMonitor: Any?
     private var helperNotificationObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var resignObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
     private var lastHelperAction: (action: String, date: Date)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -234,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         installGlobalHotkeys()
         installHelperNotificationObserver()
+        installSystemLifecycleObservers()
         controller.syncHelperAgent()
 
         Task {
@@ -254,13 +258,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         controller.stopOverlayIPC()
+        controller.stopGlideScroll()
         controller.shutdownVoice()
+        GazeTracker.shared.stop()
+        CLISubscriptionPools.shutdownAll()
+        ParakeetTranscriber.shutdownSync()
         VoiceTranscriber.shutdownServerSync()
         takeoverGuard.stop()
         if let globalHotkeyMonitor { NSEvent.removeMonitor(globalHotkeyMonitor) }
         if let localHotkeyMonitor { NSEvent.removeMonitor(localHotkeyMonitor) }
         if let helperNotificationObserver {
             DistributedNotificationCenter.default().removeObserver(helperNotificationObserver)
+        }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let resignObserver { NSWorkspace.shared.notificationCenter.removeObserver(resignObserver) }
+        if let screenLockObserver { DistributedNotificationCenter.default().removeObserver(screenLockObserver) }
+    }
+
+    private func installSystemLifecycleObservers() {
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.controller.pauseVoiceForSystemEvent(reason: "Paused hands-free voice (display sleep)")
+            }
+        }
+        resignObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.controller.pauseVoiceForSystemEvent(reason: "Paused hands-free voice (user session inactive)")
+            }
+        }
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.controller.pauseVoiceForSystemEvent(reason: "Paused hands-free voice (screen locked)")
+            }
         }
     }
 

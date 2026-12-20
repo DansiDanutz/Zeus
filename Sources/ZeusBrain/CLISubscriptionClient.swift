@@ -659,12 +659,16 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
     public init(
         model: String = "gpt-6-luna",
         turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
-        executablePathOverride: String? = nil
+        executablePathOverride: String? = nil,
+        useWarmSession: Bool = true
     ) {
         self.model = model
         self.turnTimeoutSeconds = turnTimeoutSeconds
         self.executablePathOverride = executablePathOverride
+        self.useWarmSession = useWarmSession
     }
+
+    public let useWarmSession: Bool
 
     public static func locateBinary() -> String? {
         let home = NSHomeDirectory()
@@ -920,12 +924,16 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
     public init(
         model: String = "sonnet",
         turnTimeoutSeconds: TimeInterval = CLISubscriptionHelpers.defaultTurnTimeoutSeconds,
-        executablePathOverride: String? = nil
+        executablePathOverride: String? = nil,
+        useWarmSession: Bool = true
     ) {
         self.model = model
         self.turnTimeoutSeconds = turnTimeoutSeconds
         self.executablePathOverride = executablePathOverride
+        self.useWarmSession = useWarmSession
     }
+
+    public let useWarmSession: Bool
 
     public static func locateBinary() -> String? {
         let home = NSHomeDirectory()
@@ -987,6 +995,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
         let resolvedModel = model
         let timeoutSeconds = turnTimeoutSeconds
         let binPath = resolveBinary()
+        let preferWarm = useWarmSession
         return AsyncThrowingStream { continuation in
             let guardController = CLISubprocessGuard()
             let task = Task {
@@ -997,34 +1006,31 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     ))
                     return
                 }
-                guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
-                    continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
-                    return
+                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                var contentBlocks: [[String: Any]] = []
+                if request.includeImage {
+                    let frameData = request.preEncodedFrameData
+                        ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
+                    let frameMime = request.preEncodedFrameMimeType
+                        ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
+                    contentBlocks.append([
+                        "type": "image",
+                        "source": [
+                            "type": "base64",
+                            "media_type": frameMime,
+                            "data": frameData.base64EncodedString(),
+                        ],
+                    ])
                 }
-                defer { try? FileManager.default.removeItem(at: tempDir) }
-
-                let frameData = request.preEncodedFrameData
-                    ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-                let frameMime = request.preEncodedFrameMimeType
-                    ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
+                contentBlocks.append([
+                    "type": "text",
+                    "text": request.formattedUserText(),
+                ])
                 let userPayload: [String: Any] = [
                     "type": "user",
                     "message": [
                         "role": "user",
-                        "content": [
-                            [
-                                "type": "image",
-                                "source": [
-                                    "type": "base64",
-                                    "media_type": frameMime,
-                                    "data": frameData.base64EncodedString(),
-                                ],
-                            ],
-                            [
-                                "type": "text",
-                                "text": request.formattedUserText(),
-                            ],
-                        ],
+                        "content": contentBlocks,
                     ],
                 ]
                 guard let jsonInputData = try? JSONSerialization.data(withJSONObject: userPayload) else {
@@ -1032,7 +1038,47 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
+                if preferWarm && executablePathOverride == nil {
+                    let start = ContinuousClock.now
+                    let key = WarmClaudeSessionPool.SessionKey(
+                        binaryPath: bin,
+                        model: resolvedModel,
+                        systemPrompt: systemPrompt
+                    )
+                    if let warm = await WarmClaudeSessionPool.shared.runTurn(
+                        key: key,
+                        systemPrompt: systemPrompt,
+                        inputJSONLine: jsonInputData,
+                        timeoutSeconds: timeoutSeconds,
+                        onDelta: { _ in }
+                    ) {
+                        var warmDecoder = StreamCommandDecoder()
+                        if request.useStreamingCommands {
+                            for action in warmDecoder.ingest(warm.text + "\n") {
+                                continuation.yield(.action(action))
+                            }
+                            for action in warmDecoder.finish() {
+                                continuation.yield(.action(action))
+                            }
+                        }
+                        continuation.yield(.completed(
+                            modelUsed: resolvedModel,
+                            latencyMs: Int(start.elapsedMilliseconds.rounded()),
+                            ttftMs: warm.ttftMs,
+                            usage: nil,
+                            rawAssistantText: warm.text
+                        ))
+                        continuation.finish()
+                        return
+                    }
+                }
+
+                guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
+                    continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
+                    return
+                }
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
                 proc.arguments = CLISubscriptionHelpers.claudeArguments(systemPrompt: systemPrompt, model: resolvedModel)

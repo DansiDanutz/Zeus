@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.2.0"
+public let zeusVersion = "2.3.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -18,6 +18,7 @@ public let defaultPrivacyBlackoutBundleIDs: [String] = [
 public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case deepseek
     case ollama
+    case lmstudio
     case openai
     case anthropic
     case gemini
@@ -37,6 +38,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "DeepSeek"
         case .ollama: "Ollama (Local)"
+        case .lmstudio: "LM Studio (Local :1234)"
         case .openai: "OpenAI"
         case .anthropic: "Anthropic"
         case .gemini: "Gemini"
@@ -56,6 +58,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "https://api.deepseek.com/v1"
         case .ollama: "http://127.0.0.1:11434/v1"
+        case .lmstudio: "http://127.0.0.1:1234/v1"
         case .openai: "https://api.openai.com/v1"
         case .anthropic: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -75,6 +78,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         switch self {
         case .deepseek: "deepseek-flash"
         case .ollama: "qwen3-vl:8b-instruct"
+        case .lmstudio: "local-model"
         case .openai: "gpt-6-luna"
         case .anthropic: "claude-sonnet-5-5"
         case .gemini: "gemini-2.5-flash"
@@ -93,7 +97,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
     public var envVarName: String? {
         switch self {
         case .deepseek: "DEEPSEEK_API_KEY"
-        case .ollama: nil
+        case .ollama, .lmstudio: nil
         case .openai: "OPENAI_API_KEY"
         case .anthropic: "ANTHROPIC_API_KEY"
         case .gemini: "GEMINI_API_KEY"
@@ -110,14 +114,14 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .ollama, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
+        case .ollama, .lmstudio, .demo, .freellmapi, .chatgptCLI, .claudeCodeCLI: false
         case .deepseek, .openai, .anthropic, .gemini, .kimi, .openrouter, .openuncensored, .venice, .custom: true
         }
     }
 
     public var isLocalOnly: Bool {
         switch self {
-        case .ollama, .demo: true
+        case .ollama, .lmstudio, .demo: true
         default: false
         }
     }
@@ -128,6 +132,8 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
             "Screenshots, prompts, and UI metadata are sent to api.deepseek.com (DeepSeek). Privacy-blackout apps are excluded before capture."
         case .ollama:
             "100% Local on this Mac via Ollama (127.0.0.1:11434). Nothing leaves your computer."
+        case .lmstudio:
+            "100% Local on this Mac via LM Studio (127.0.0.1:1234). Nothing leaves your computer."
         case .openai:
             "Screenshots, prompts, and UI metadata are sent to api.openai.com. Privacy-blackout apps are excluded before capture."
         case .anthropic:
@@ -678,9 +684,26 @@ public enum ModelCatalog {
         for provider: ProviderKind,
         includeNonVision: Bool = false,
         discoveredOllamaModels: [OllamaModelInfo] = [],
-        discoveredFreeLLMModels: [String] = []
+        discoveredFreeLLMModels: [String] = [],
+        discoveredLMStudioModels: [String] = []
     ) -> [ModelDescriptor] {
         var list = allBuiltIn.filter { $0.provider == provider }
+
+        if provider == .lmstudio && !discoveredLMStudioModels.isEmpty {
+            let existingIDs = Set(list.map(\.id))
+            for modelID in discoveredLMStudioModels where !existingIDs.contains(modelID) {
+                list.append(
+                    ModelDescriptor(
+                        id: modelID,
+                        displayName: "\(modelID) (LM Studio Live)",
+                        provider: .lmstudio,
+                        supportsVision: isLikelyVisionModel(name: modelID) || includeNonVision,
+                        isDefault: list.isEmpty,
+                        notes: "Auto-discovered from local LM Studio (127.0.0.1:1234)."
+                    )
+                )
+            }
+        }
 
         if provider == .ollama && !discoveredOllamaModels.isEmpty {
             let existingIDs = Set(list.map(\.id))
@@ -1029,6 +1052,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case typeText(text: String, submit: Bool)
     case hotkey(keys: [String])
     case scroll(target: ActionTarget?, deltaX: Double, deltaY: Double)
+    case glideScroll(direction: String, speed: String)
+    case openNotificationCenter
     case openApp(name: String)
     case openURL(url: String)
     case spotlight(query: String)
@@ -1086,8 +1111,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             false
         case .confirmPause, .hangup, .ink:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
             true
+        case let .glideScroll(_, speed):
+            speed.lowercased() != "stop"
         }
     }
 
@@ -1106,6 +1133,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .typeText: "type_text"
         case .hotkey: "hotkey"
         case .scroll: "scroll"
+        case .glideScroll: "glide_scroll"
+        case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
@@ -1182,6 +1211,10 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "hotkey \(keys.joined(separator: "+"))"
         case let .scroll(_, dx, dy):
             return "scroll (dx: \(Int(dx)), dy: \(Int(dy)))"
+        case let .glideScroll(direction, speed):
+            return speed.lowercased() == "stop" ? "stop scrolling" : "glide scroll \(direction) (\(speed))"
+        case .openNotificationCenter:
+            return "open Notification Center"
         case let .openApp(name):
             return "open app \"\(name)\""
         case let .openURL(url):
@@ -1496,15 +1529,34 @@ public struct WhisperStatus: Codable, Sendable, Equatable {
     public let cliPath: String?
     public let modelPaths: [String]
     public let appleSpeechAvailable: Bool
+    public let parakeetAvailable: Bool
 
-    public init(cliPath: String?, modelPaths: [String], appleSpeechAvailable: Bool) {
+    public init(
+        cliPath: String?,
+        modelPaths: [String],
+        appleSpeechAvailable: Bool,
+        parakeetAvailable: Bool = false
+    ) {
         self.cliPath = cliPath
         self.modelPaths = modelPaths
         self.appleSpeechAvailable = appleSpeechAvailable
+        self.parakeetAvailable = parakeetAvailable
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cliPath, modelPaths, appleSpeechAvailable, parakeetAvailable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cliPath = try c.decodeIfPresent(String.self, forKey: .cliPath)
+        modelPaths = try c.decodeIfPresent([String].self, forKey: .modelPaths) ?? []
+        appleSpeechAvailable = try c.decodeIfPresent(Bool.self, forKey: .appleSpeechAvailable) ?? false
+        parakeetAvailable = try c.decodeIfPresent(Bool.self, forKey: .parakeetAvailable) ?? false
     }
 
     public var isReady: Bool {
-        (cliPath != nil && !modelPaths.isEmpty) || appleSpeechAvailable
+        parakeetAvailable || (cliPath != nil && !modelPaths.isEmpty) || appleSpeechAvailable
     }
 }
 
@@ -1829,6 +1881,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var decision2DailyBudgetUSD: Double
     public var decision2ForVoiceIntent: Bool
     public var incognitoShieldEnabled: Bool
+    public var autoYieldMicToOtherApps: Bool
+    public var adaptiveNoiseFloorVAD: Bool
+    public var preferParakeetSTT: Bool
+    public var useWarmCLISessions: Bool
+    public var preferAXFirstOnDemandVision: Bool
+    public var escalateModelOnStuck: Bool
+    public var gazeTrackingEnabled: Bool
+    public var allowConcurrentLanes: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -1896,7 +1956,15 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decision2Enabled: Bool = false,
         decision2DailyBudgetUSD: Double = 0.50,
         decision2ForVoiceIntent: Bool = true,
-        incognitoShieldEnabled: Bool = true
+        incognitoShieldEnabled: Bool = true,
+        autoYieldMicToOtherApps: Bool = true,
+        adaptiveNoiseFloorVAD: Bool = true,
+        preferParakeetSTT: Bool = false,
+        useWarmCLISessions: Bool = true,
+        preferAXFirstOnDemandVision: Bool = false,
+        escalateModelOnStuck: Bool = true,
+        gazeTrackingEnabled: Bool = false,
+        allowConcurrentLanes: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -1962,6 +2030,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.decision2DailyBudgetUSD = max(0, decision2DailyBudgetUSD)
         self.decision2ForVoiceIntent = decision2ForVoiceIntent
         self.incognitoShieldEnabled = incognitoShieldEnabled
+        self.autoYieldMicToOtherApps = autoYieldMicToOtherApps
+        self.adaptiveNoiseFloorVAD = adaptiveNoiseFloorVAD
+        self.preferParakeetSTT = preferParakeetSTT
+        self.useWarmCLISessions = useWarmCLISessions
+        self.preferAXFirstOnDemandVision = preferAXFirstOnDemandVision
+        self.escalateModelOnStuck = escalateModelOnStuck
+        self.gazeTrackingEnabled = gazeTrackingEnabled
+        self.allowConcurrentLanes = allowConcurrentLanes
     }
 
     public init(from decoder: Decoder) throws {
@@ -2030,6 +2106,14 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         decision2DailyBudgetUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .decision2DailyBudgetUSD) ?? 0.50)
         decision2ForVoiceIntent = try container.decodeIfPresent(Bool.self, forKey: .decision2ForVoiceIntent) ?? true
         incognitoShieldEnabled = try container.decodeIfPresent(Bool.self, forKey: .incognitoShieldEnabled) ?? true
+        autoYieldMicToOtherApps = try container.decodeIfPresent(Bool.self, forKey: .autoYieldMicToOtherApps) ?? true
+        adaptiveNoiseFloorVAD = try container.decodeIfPresent(Bool.self, forKey: .adaptiveNoiseFloorVAD) ?? true
+        preferParakeetSTT = try container.decodeIfPresent(Bool.self, forKey: .preferParakeetSTT) ?? false
+        useWarmCLISessions = try container.decodeIfPresent(Bool.self, forKey: .useWarmCLISessions) ?? true
+        preferAXFirstOnDemandVision = try container.decodeIfPresent(Bool.self, forKey: .preferAXFirstOnDemandVision) ?? false
+        escalateModelOnStuck = try container.decodeIfPresent(Bool.self, forKey: .escalateModelOnStuck) ?? true
+        gazeTrackingEnabled = try container.decodeIfPresent(Bool.self, forKey: .gazeTrackingEnabled) ?? false
+        allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

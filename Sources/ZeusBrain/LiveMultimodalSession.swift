@@ -1120,6 +1120,12 @@ public actor LiveMultimodalCoordinator {
                             await inputDriver.releaseAllHeld()
                         case .hangup:
                             onActionLog("Live hangup requested")
+                        case let .glideScroll(direction, speed):
+                            onActionLog("Glide scroll \(direction) (\(speed))")
+                        case .openNotificationCenter:
+                            if config.reviewMode != .dryRun {
+                                _ = AccessibilityInspector.openNotificationCenter()
+                            }
                         case let .ink(command):
                             onInkCommand(command)
                         default:

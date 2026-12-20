@@ -26,6 +26,7 @@ public struct VADConfig: Sendable, Equatable {
     public var endSilenceDurationMs: Int
     public var maxUtteranceDurationMs: Int
     public var echoCooldownMs: Int
+    public var adaptiveNoiseFloor: Bool
 
     public init(
         speechStartThreshold: Float = 0.045,
@@ -35,7 +36,8 @@ public struct VADConfig: Sendable, Equatable {
         maxOnsetGapMs: Int = 0,
         endSilenceDurationMs: Int = 1350,
         maxUtteranceDurationMs: Int = 25_000,
-        echoCooldownMs: Int = 500
+        echoCooldownMs: Int = 500,
+        adaptiveNoiseFloor: Bool = false
     ) {
         self.speechStartThreshold = speechStartThreshold
         self.speechContinueThreshold = speechContinueThreshold
@@ -45,16 +47,17 @@ public struct VADConfig: Sendable, Equatable {
         self.endSilenceDurationMs = endSilenceDurationMs
         self.maxUtteranceDurationMs = maxUtteranceDurationMs
         self.echoCooldownMs = echoCooldownMs
+        self.adaptiveNoiseFloor = adaptiveNoiseFloor
     }
 
-    public static func forSpeedProfile(_ profile: SpeedProfile) -> VADConfig {
+    public static func forSpeedProfile(_ profile: SpeedProfile, adaptiveNoiseFloor: Bool = true) -> VADConfig {
         switch profile {
         case .fastest:
-            return VADConfig(speechMinDurationMs: 100, maxOnsetGapMs: 100, endSilenceDurationMs: 520)
+            return VADConfig(speechMinDurationMs: 100, maxOnsetGapMs: 100, endSilenceDurationMs: 520, adaptiveNoiseFloor: adaptiveNoiseFloor)
         case .balanced:
-            return VADConfig(speechMinDurationMs: 120, maxOnsetGapMs: 90, endSilenceDurationMs: 720)
+            return VADConfig(speechMinDurationMs: 120, maxOnsetGapMs: 90, endSilenceDurationMs: 720, adaptiveNoiseFloor: adaptiveNoiseFloor)
         case .careful:
-            return VADConfig(speechMinDurationMs: 180, maxOnsetGapMs: 60, endSilenceDurationMs: 1200)
+            return VADConfig(speechMinDurationMs: 180, maxOnsetGapMs: 60, endSilenceDurationMs: 1200, adaptiveNoiseFloor: adaptiveNoiseFloor)
         }
     }
 }
@@ -86,6 +89,7 @@ public struct VADStateMachine: Sendable {
     private var onsetGapMs = 0
     private var silenceMs = 0
     private var utteranceMs = 0
+    private var noiseFloor = AdaptiveRoomNoiseFloor()
 
     public var isSpeaking: Bool {
         phase == .activeSpeech || phase == .trailingSilence
@@ -106,7 +110,10 @@ public struct VADStateMachine: Sendable {
     }
 
     public mutating func processFrame(rms: Float, durationMs: Int, totalElapsedMs: Int) -> VADAction {
-        isSpeaking
+        if config.adaptiveNoiseFloor && phase == .idle {
+            noiseFloor.observe(rms: rms, durationMs: durationMs)
+        }
+        return isSpeaking
             ? continueUtterance(rms: rms, durationMs: durationMs)
             : detectOnset(rms: rms, durationMs: durationMs, totalElapsedMs: totalElapsedMs)
     }
@@ -123,7 +130,10 @@ public struct VADStateMachine: Sendable {
     private mutating func detectOnset(rms: Float, durationMs: Int, totalElapsedMs: Int) -> VADAction {
         let inCooldown = !speakerActive
             && lastSpeakerEndedMs.map { totalElapsedMs - $0 < config.echoCooldownMs } == true
-        let threshold = speakerActive || inCooldown ? config.bargeInThreshold : config.speechStartThreshold
+        let baseStart = config.adaptiveNoiseFloor
+            ? noiseFloor.effectiveStartThreshold(base: config.speechStartThreshold)
+            : config.speechStartThreshold
+        let threshold = speakerActive || inCooldown ? config.bargeInThreshold : baseStart
         guard rms >= threshold else {
             if phase == .pendingSpeech && config.maxOnsetGapMs > 0 {
                 onsetGapMs += durationMs
@@ -151,7 +161,10 @@ public struct VADStateMachine: Sendable {
 
     private mutating func continueUtterance(rms: Float, durationMs: Int) -> VADAction {
         utteranceMs += durationMs
-        let isSilent = rms < config.speechContinueThreshold
+        let contThreshold = config.adaptiveNoiseFloor
+            ? noiseFloor.effectiveContinueThreshold(base: config.speechContinueThreshold)
+            : config.speechContinueThreshold
+        let isSilent = rms < contThreshold
         silenceMs = isSilent ? silenceMs + durationMs : 0
         phase = isSilent ? .trailingSilence : .activeSpeech
 

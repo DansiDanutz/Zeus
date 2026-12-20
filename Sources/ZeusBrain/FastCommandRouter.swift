@@ -30,6 +30,11 @@ public enum FastCommandRouter {
             return instant
         }
 
+        // Zero-AI direct site & search URLs (e.g. "search YouTube for lo-fi", "open GitHub").
+        if let siteAction = DirectSiteRouter.match(phrase) {
+            return siteAction
+        }
+
         // Skydive `spotlight "query"` parity: deterministic global search.
         for prefix in ["spotlight ", "search spotlight for ", "open spotlight and search for "] where normalized.hasPrefix(prefix) {
             let query = extractSuffix(preservingCaseFrom: phrase, prefixWordCount: prefix.split(separator: " ").count)
@@ -287,6 +292,20 @@ public enum FastCommandRouter {
             (["release all", "release keys", "release everything"], .releaseAll),
             (["clear", "clear screen", "clear drawings", "clear annotations", "clear highlights", "clear overlay"],
              .clearAnnotations),
+            (["keep scrolling", "start scrolling", "scroll slowly", "scroll down slowly", "slowly scroll down",
+              "auto scroll", "autoscroll", "scroll continuously", "keep scrolling down", "start scrolling down",
+              "scroll through this", "scroll through the page"],
+             .glideScroll(direction: "down", speed: "slow")),
+            (["scroll up slowly", "slowly scroll up", "keep scrolling up", "start scrolling up"],
+             .glideScroll(direction: "up", speed: "slow")),
+            (["scroll faster", "glide faster"],
+             .glideScroll(direction: "down", speed: "fast")),
+            (["scroll slower", "glide slower"],
+             .glideScroll(direction: "down", speed: "slow")),
+            (["stop scrolling", "pause scrolling", "stop auto scroll"],
+             .glideScroll(direction: "down", speed: "stop")),
+            (["open notification center", "show notifications", "show notification center", "open notifications"],
+             .openNotificationCenter),
         ]
         return Dictionary(uniqueKeysWithValues: table.flatMap { phrases, action in
             phrases.map { ($0, action) }
@@ -460,5 +479,71 @@ public enum FastCommandRouter {
         let tokens = original.split(whereSeparator: \.isWhitespace)
         guard tokens.count > prefixWordCount else { return "" }
         return tokens.dropFirst(prefixWordCount).joined(separator: " ")
+    }
+
+    /// Extracts an app name from an in-progress partial transcript (e.g. "open Safari and...")
+    /// so Zeus can pre-launch the app while the user finishes speaking (OsmoDive parity).
+    public static func extractEarlyAppLaunch(
+        fromPartialTranscript transcript: String,
+        appExists: (String) -> Bool = Self.defaultAppExists
+    ) -> String? {
+        let cleaned = stripTerminalPunctuation(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
+        let lower = normalize(cleaned)
+        guard !lower.isEmpty else { return nil }
+        for prefix in ["open ", "launch ", "switch to "] where lower.hasPrefix(prefix) {
+            let afterPrefix = extractSuffix(preservingCaseFrom: cleaned, prefixWordCount: prefix.split(separator: " ").count)
+            let clauseEnders = [" and ", " then ", " to ", " search ", " find ", " look ", " check ", ","]
+            var head = afterPrefix
+            for ender in clauseEnders {
+                if let range = head.lowercased().range(of: ender) {
+                    head = String(head[..<range.lowerBound])
+                }
+            }
+            for trailing in [" and", " then", " to", " search", " find", " look", " check"] {
+                if head.lowercased().hasSuffix(trailing) {
+                    head = String(head.dropLast(trailing.count))
+                }
+            }
+            head = head.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            let words = head.split(whereSeparator: \.isWhitespace)
+            guard (1...2).contains(words.count) else { return nil }
+            if let alias = appAliases[normalize(head)], appExists(alias) {
+                return alias
+            }
+            if appExists(head) {
+                return head
+            }
+        }
+        return nil
+    }
+}
+
+/// Remembers the most recent scroll command for 15 seconds so follow-ups like
+/// "a little more" (half delta) and "again" / "more" (full delta) run with 0 AI calls.
+public struct RelativeScrollMemory: Sendable {
+    public var windowSeconds: TimeInterval
+    private var lastScroll: (at: TimeInterval, deltaX: Double, deltaY: Double)?
+
+    public init(windowSeconds: TimeInterval = 15.0) {
+        self.windowSeconds = windowSeconds
+    }
+
+    public mutating func record(deltaX: Double, deltaY: Double, now: TimeInterval) {
+        lastScroll = (at: now, deltaX: deltaX, deltaY: deltaY)
+    }
+
+    public mutating func matchFollowUp(_ phrase: String, now: TimeInterval) -> DesktopAction? {
+        guard let last = lastScroll, now - last.at <= windowSeconds else {
+            return nil
+        }
+        let cleaned = phrase
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        let isHalf = ["a little more", "a bit more", "little more", "bit more"].contains(cleaned)
+        let isFull = ["again", "more", "scroll more", "keep going"].contains(cleaned)
+        guard isHalf || isFull else { return nil }
+        let factor = isHalf ? 0.5 : 1.0
+        lastScroll = (at: now, deltaX: last.deltaX, deltaY: last.deltaY)
+        return .scroll(target: nil, deltaX: last.deltaX * factor, deltaY: last.deltaY * factor)
     }
 }

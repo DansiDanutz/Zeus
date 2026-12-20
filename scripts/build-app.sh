@@ -136,7 +136,7 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>26</string>
+	<string>27</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -171,7 +171,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>26</string>
+	<string>27</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -180,6 +180,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Zeus uses your microphone when you hold or press the voice shortcut to dictate desktop commands.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Zeus uses the camera only if you opt into local eye-tracking gaze hints. Frames stay in memory and are never saved or sent.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Zeus uses on-device Apple Speech recognition to stream your spoken commands live while you talk.</string>
 	<key>NSScreenCaptureUsageDescription</key>

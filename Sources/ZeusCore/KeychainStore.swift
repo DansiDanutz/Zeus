@@ -133,10 +133,16 @@ public final class KeychainStore: @unchecked Sendable {
             let source: String
             switch provider {
             case .ollama: source = "local-ollama"
+            case .lmstudio: source = "local-lmstudio"
             case .chatgptCLI, .claudeCodeCLI: source = "cli-subscription"
             default: source = "offline-demo"
             }
-            return ResolvedCredential(apiKey: provider == .ollama ? "ollama" : nil, source: source)
+            let localKey: String? = switch provider {
+            case .ollama: "ollama"
+            case .lmstudio: "lm-studio"
+            default: nil
+            }
+            return ResolvedCredential(apiKey: localKey, source: source)
         }
         if allowKeychain, let keychainVal = loadKey(for: provider) {
             return ResolvedCredential(apiKey: keychainVal, source: "keychain")

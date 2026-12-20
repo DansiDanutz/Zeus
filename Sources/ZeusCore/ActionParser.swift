@@ -215,6 +215,16 @@ public enum ActionParser {
         case "hangup", "hang_up":
             return .hangup
 
+        case "glide", "glide_scroll":
+            let dir = ((args["direction"] as? String) ?? "down").lowercased()
+            let speed = ((args["speed"] as? String) ?? "slow").lowercased()
+            let validDir = dir == "up" ? "up" : "down"
+            let validSpeed = ["slow", "medium", "fast", "stop"].contains(speed) ? speed : "slow"
+            return .glideScroll(direction: validDir, speed: validSpeed)
+
+        case "open_notification_center", "notification_center", "notifications":
+            return .openNotificationCenter
+
         case "ink", "draw_ink", "canvas":
             guard let raw = (args["command"] as? String) ?? (args["text"] as? String),
                   let command = InkDSLParser.parse(line: raw) else {
