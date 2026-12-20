@@ -1,0 +1,65 @@
+{
+  "cases" : [
+    {
+      "details" : "cancel_to_reobserve=6.37ms calls=2 ops=1 ok=true",
+      "durationMs" : 62.646041,
+      "metrics" : {
+        "cancel_to_reobserve_ms" : 6.372041,
+        "planner_calls" : 2
+      },
+      "name" : "steering_cancel_latency",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(620, 400, left, x1)",
+      "durationMs" : 14.594791,
+      "metrics" : {
+        "duration_ms" : 14.597458,
+        "planner_calls" : 0
+      },
+      "name" : "semantic_ax_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(760, 140, left, x1)",
+      "durationMs" : 204.851125,
+      "metrics" : {
+        "duration_ms" : 204.854417,
+        "planner_calls" : 0
+      },
+      "name" : "verified_anchor_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "close_blocked=true refuse_stop_calls=3 batch_abort=true",
+      "durationMs" : 174.024416,
+      "metrics" : {
+        "batch_abort" : 1,
+        "close_blocked" : 1,
+        "refuse_stop_calls" : 3
+      },
+      "name" : "safety_guards_end_to_end",
+      "passed" : true
+    },
+    {
+      "details" : "backend=gemini-live:gemini-4-live connected=true events=2 tool_calls=1 text=\"\"",
+      "durationMs" : 889.8275,
+      "metrics" : {
+        "connect_ms" : 171.620459,
+        "events_received" : 2,
+        "first_event_ms" : 391.498875,
+        "tool_call_ms" : 888.500917,
+        "tool_calls_received" : 1
+      },
+      "name" : "live_duplex_socket",
+      "passed" : true
+    }
+  ],
+  "executionMode" : "live_hybrid",
+  "live" : true,
+  "model" : "deepseek-flash",
+  "passed" : true,
+  "provider" : "deepseek",
+  "timestampISO8601" : "2026-12-20T14:16:18Z",
+  "version" : "2.5.3"
+}

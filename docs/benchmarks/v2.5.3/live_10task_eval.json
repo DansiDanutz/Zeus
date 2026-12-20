@@ -1,0 +1,350 @@
+{
+  "version": "2.5.3",
+  "timestamp_utc": "2026-12-20T14:18:16.605327+00:00",
+  "passed": 10,
+  "total": 10,
+  "all_passed": true,
+  "tasks": [
+    {
+      "task": 1,
+      "name": "Live Overlay IPC (draw circle + clear)",
+      "ok": true,
+      "duration_ms": 175.3,
+      "details": "send_delivered=True clear_delivered=True",
+      "raw": {
+        "send": {
+          "activeInkItems": 1,
+          "commands": [
+            "ink circle (500,350) r45"
+          ],
+          "deliveredToOverlay": true,
+          "ok": true,
+          "parsed": 1,
+          "sent": true
+        },
+        "clear": {
+          "activeInkItems": 0,
+          "commands": [
+            "ink clear"
+          ],
+          "deliveredToOverlay": true,
+          "ok": true,
+          "parsed": 1,
+          "sent": true
+        }
+      }
+    },
+    {
+      "task": 2,
+      "name": "Decision 2 Real Guide .callout Annotation on Calculator",
+      "ok": true,
+      "duration_ms": 5032.1,
+      "details": "\u2713 Done: Highlighted the AC (All Clear) button on Calculator without clicking.",
+      "raw": {
+        "rc": 0,
+        "stdout_tail": "\u26a1 Zeus started [Guide]: Highlight the AC or Clear button on Calculator without clicking\n  [step 1] captured 1280x540 (logical 2560x1080)\n  [step 1] planned: annotate[circle] box[224, 547, 260, 583]: \"AC button\"\n  [step 1] target: (619, 610) [annotate[circle] box[224, 547, 260, 583]: \"AC button\"]\n  [annotate] circle @(619, 610): AC button\n  [step 2] captured 1280x540 (logical 2560x1080)\n  [step 2] planned: done: Highlighted the AC (All Clear) button on Calculator without clicking.\n\u2713 Done: Highlighted the AC (All Clear) button on Calculator without clicking.\n",
+        "stderr_tail": ""
+      }
+    },
+    {
+      "task": 3,
+      "name": "Live Multi-Step Physical Act: Calculator 7 + 5 = 12 (AX Verified)",
+      "ok": true,
+      "duration_ms": 3608.6,
+      "details": "rc=0 has_12=True pre=['0', '0'] post=['12', '12']",
+      "raw": {
+        "rc": 0,
+        "has_12": true,
+        "pre_display_texts": [
+          "0",
+          "0"
+        ],
+        "calculator_display_texts": [
+          "12",
+          "12"
+        ],
+        "stdout_tail": "\u26a1 Zeus started [Act]: In Calculator, click 7, then click +, then click 5, then click = to compute 7 plus 5\n  [step 1] captured 960x405 (logical 2560x1080)\n  [step 1] planned: click #7\n  [step 1] target: (606, 747) [7]\n  [step 1] planned: click #18\n  [step 1] target: (768, 855) [Add]\n  [step 1] planned: click #12\n  [step 1] target: (660, 801) [5]\n  [step 1] planned: click #22\n  [step 1] target: (768, 909) [Equals]\n  [step 2] captured 960x405 (logical 2560x1080)\n  [step 2] planned: done: Calculator shows 7 + 5 = 12.\n\u2713 Done: Calculator shows 7 + 5 = 12.\n",
+        "stderr_tail": ""
+      }
+    },
+    {
+      "task": 4,
+      "name": "Live Act Fast-Path Launch (Calculator.app)",
+      "ok": true,
+      "duration_ms": 169.6,
+      "details": "rc=0 calc_running=True tail=\u2713 Done: Fast-path: open app \"Calculator\"",
+      "raw": {
+        "rc": 0,
+        "calc_running": true,
+        "stdout_tail": "\u26a1 Zeus started [Act]: Open Calculator\n  [step 1] planned: open app \"Calculator\" \u2014 Fast-path local command routing (0ms VLM overhead)\n\u2713 Done: Fast-path: open app \"Calculator\"\n"
+      }
+    },
+    {
+      "task": 5,
+      "name": "Live Voice-Intent Decision Probes",
+      "ok": true,
+      "duration_ms": 2166.8,
+      "details": "stop_done=True stop_kind=done (0.85) | click_kind=addressed (0.5800000000000001)",
+      "raw": {
+        "stop_probe": {
+          "addressed": true,
+          "confidence": 0.85,
+          "done": true,
+          "kind": "done",
+          "reasons": [
+            "short",
+            "done-phrase"
+          ],
+          "riskTerms": [],
+          "risky": false,
+          "source": "rules"
+        },
+        "click_probe": {
+          "addressed": true,
+          "confidence": 0.5800000000000001,
+          "done": false,
+          "kind": "addressed",
+          "reasons": [
+            "imperative:click",
+            "short"
+          ],
+          "riskTerms": [],
+          "risky": false,
+          "source": "rules"
+        }
+      }
+    },
+    {
+      "task": 6,
+      "name": "Live 22-Tool Stdio MCP JSON-RPC Round-Trip",
+      "ok": true,
+      "duration_ms": 124.0,
+      "details": "tool_count=22 responses=4",
+      "raw": {
+        "tool_count": 22,
+        "response_ids": [
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "task": 7,
+      "name": "Live Multi-Provider Sweep (7 providers)",
+      "ok": true,
+      "duration_ms": 28245.0,
+      "details": "inference_ok=4 cli_ready=2 failed=1 \u2014 deepseek=inference_ping(482.0ms), freellmapi=inference_ping(1697.0ms), venice=inference_ping(2245.0ms), chatgpt=cli_readiness(184.9ms), claudecode=cli_readiness(145.4ms), ollama=inference_ping(17793.0ms), openrouter=failed(541.6ms)",
+      "raw": {
+        "inference_ok": 4,
+        "cli_ready": 2,
+        "failed": 1,
+        "providers": {
+          "deepseek": {
+            "model": "deepseek-flash",
+            "probe_type": "inference_ping",
+            "ok": true,
+            "latency_ms": 482.0,
+            "returncode": 0,
+            "stderr": "DeepSeek (deepseek-flash) responded in 482 ms."
+          },
+          "freellmapi": {
+            "model": "kimi-subscription-k3-256k",
+            "probe_type": "inference_ping",
+            "ok": true,
+            "latency_ms": 1697.0,
+            "returncode": 0,
+            "stderr": "FreeLLMAPI (Local :31415) (kimi-subscription-k3-256k) responded in 1697 ms."
+          },
+          "venice": {
+            "model": "deepseek-v4-1-flash-uncensored",
+            "probe_type": "inference_ping",
+            "ok": true,
+            "latency_ms": 2245.0,
+            "returncode": 0,
+            "stderr": "Venice AI (Uncensored / Abliterated) (deepseek-v4-1-flash-uncensored) responded in 2245 ms."
+          },
+          "chatgpt": {
+            "model": "gpt-6-luna",
+            "probe_type": "cli_readiness",
+            "ok": true,
+            "latency_ms": 184.9,
+            "returncode": 0,
+            "stderr": "Codex CLI ready (gpt-6-luna)"
+          },
+          "claudecode": {
+            "model": "sonnet",
+            "probe_type": "cli_readiness",
+            "ok": true,
+            "latency_ms": 145.4,
+            "returncode": 0,
+            "stderr": "Claude CLI ready (2.1.353 (Claude Code))"
+          },
+          "ollama": {
+            "model": "qwen3-vl:8b-instruct",
+            "probe_type": "inference_ping",
+            "ok": true,
+            "latency_ms": 17793.0,
+            "returncode": 0,
+            "stderr": "Ollama (Local) (qwen3-vl:8b-instruct) responded in 17793 ms."
+          },
+          "openrouter": {
+            "model": "deepseek/deepseek-flash",
+            "probe_type": "failed",
+            "ok": false,
+            "latency_ms": 541.6,
+            "returncode": 0,
+            "stderr": "PING FAILED: OpenRouter rejected your API key (HTTP 401). Check it in Zeus Settings."
+          }
+        }
+      }
+    },
+    {
+      "task": 8,
+      "name": "Helper XPC v2.5.3 & Loopback Remote Status",
+      "ok": true,
+      "duration_ms": 49.0,
+      "details": "helper=2.5.3 remote_url=http://127.0.0.1:8790/",
+      "raw": {
+        "helper": {
+          "borrowedShortcuts": [
+            {
+              "shortcut": "ctrl+space",
+              "borrowedAt": 819421852.470311,
+              "symbolID": 60,
+              "name": "Select the previous input source"
+            }
+          ],
+          "registeredCommandHotkey": "opt+space",
+          "conflicts": [
+            {
+              "symbolID": 60,
+              "shortcut": "ctrl+space",
+              "zeusAction": "Voice",
+              "systemOwner": "Select the previous input source"
+            }
+          ],
+          "registeredVoiceHotkey": "ctrl+space",
+          "helperVersion": "2.5.3",
+          "ok": true
+        },
+        "remote": {
+          "allowLAN": false,
+          "allowRemoteInput": true,
+          "codec": "jpeg",
+          "enabled": true,
+          "fps": 12,
+          "playerURL": "http://127.0.0.1:8790/",
+          "port": 8790,
+          "remoteScale": 1280,
+          "requirePairing": true,
+          "tailscaleHint": "tailscale serve --bg http://127.0.0.1:8790"
+        }
+      }
+    },
+    {
+      "task": 9,
+      "name": "Notes/Memory/Tasks/History Persistence Round-Trip",
+      "ok": true,
+      "duration_ms": 65.9,
+      "details": "note_rw_del=ok mem_rc=0 tasks_rc=0 hist_rc=0",
+      "raw": {
+        "memory": {
+          "lessons": 3,
+          "playbooks": 13,
+          "totalSessionsLearned": 42,
+          "uiAnchors": 9,
+          "updatedAtISO8601": "2026-12-20T14:17:33Z"
+        },
+        "tasks_rc": 0,
+        "history_rc": 0
+      }
+    },
+    {
+      "task": 10,
+      "name": "Installed Notarized App Smoke + Voice E2E Self-Test",
+      "ok": true,
+      "duration_ms": 9671.3,
+      "details": "version=2.5.3 helperVersion=2.5.3 smoke_ok=True voice_ok=True backend=whisper-server-primed mode_ms=149",
+      "raw": {
+        "smoke": {
+          "activeLaneCount": 0,
+          "adaptiveNoiseFloorVAD": true,
+          "allowConcurrentLanes": true,
+          "autoCheckUpdates": true,
+          "autoFallbackEnabled": true,
+          "autoYieldMicToOtherApps": true,
+          "chatgptCLIInstalled": true,
+          "claudeCodeCLIInstalled": true,
+          "decision2DailyBudgetUSD": 0.5,
+          "decision2Enabled": true,
+          "decision2ForVoiceIntent": true,
+          "deepSeekFastMode": true,
+          "dexterConfigured": false,
+          "enableHardwareAEC": true,
+          "enableLocalROIGrounder": true,
+          "enableVisualActionVerifier": true,
+          "escalateModelOnStuck": true,
+          "fishAgentConfigured": false,
+          "fishS2Cached": true,
+          "freeLLMReachable": true,
+          "gazeTrackingEnabled": false,
+          "helperVersion": "2.5.3",
+          "incognitoShieldEnabled": true,
+          "interactionMode": "act",
+          "kokoroCached": true,
+          "lmStudioReachable": false,
+          "model": "deepseek-flash",
+          "mouseSpeed": "instant",
+          "neuralVoiceReady": true,
+          "ok": true,
+          "ollamaReachable": true,
+          "ollamaVisionModels": [
+            "qwen3-vl:8b-instruct",
+            "huihui-qwen3.8-27b-abliterated:latest"
+          ],
+          "parakeetAvailable": true,
+          "pendingWorkflowSuggestionCount": 4,
+          "playSoundCues": true,
+          "preferAXFirstOnDemandVision": false,
+          "preferParakeetSTT": true,
+          "privacyBlackoutCount": 6,
+          "provider": "deepseek",
+          "readyFallbackBackend": "",
+          "showScreenEdgeGlow": true,
+          "showVLMCoordinateGrid": false,
+          "useLiveMultimodalSocket": true,
+          "useLiveOnDeviceSpeech": true,
+          "useOpenAIResponsesAPI": true,
+          "useStreamingCommands": true,
+          "useWarmCLISessions": true,
+          "version": "2.5.3",
+          "voiceEngine": "fish_s2_local",
+          "voiceSpeakBackEnabled": false,
+          "whisperReady": true
+        },
+        "voice_e2e": {
+          "annotationsCount": 1,
+          "appleSpeechAuthorized": false,
+          "appleSpeechError": "Speech recognition status is notDetermined",
+          "appleSpeechHeard": "",
+          "appleSpeechPartials": 0,
+          "appleSpeechStatus": "notDetermined",
+          "conversationTurns": 2,
+          "modeSwitchOK": true,
+          "ok": true,
+          "partialCheckOK": true,
+          "sessionCompletedOK": true,
+          "speechBackendUsed": "whisper-server-primed",
+          "stepLogsCount": 6,
+          "visualOutputOK": true,
+          "whisperCmdHeard": "Preview the target area",
+          "whisperCmdMs": 148.3,
+          "whisperModeHeard": "Switch to Guide Mode",
+          "whisperModeMs": 149
+        }
+      }
+    }
+  ]
+}

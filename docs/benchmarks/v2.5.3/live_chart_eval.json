@@ -1,0 +1,68 @@
+{
+  "cases" : [
+    {
+      "details" : "cancel_to_reobserve=6.88ms calls=2 ops=1 ok=true",
+      "durationMs" : 40.625125,
+      "metrics" : {
+        "cancel_to_reobserve_ms" : 6.875416,
+        "planner_calls" : 2
+      },
+      "name" : "steering_cancel_latency",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(620, 400, left, x1)",
+      "durationMs" : 56.427667,
+      "metrics" : {
+        "duration_ms" : 56.431458,
+        "planner_calls" : 0
+      },
+      "name" : "semantic_ax_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(760, 140, left, x1)",
+      "durationMs" : 238.122417,
+      "metrics" : {
+        "duration_ms" : 238.131209,
+        "planner_calls" : 0
+      },
+      "name" : "verified_anchor_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "close_blocked=true refuse_stop_calls=3 batch_abort=true",
+      "durationMs" : 235.825583,
+      "metrics" : {
+        "batch_abort" : 1,
+        "close_blocked" : 1,
+        "refuse_stop_calls" : 3
+      },
+      "name" : "safety_guards_end_to_end",
+      "passed" : true
+    },
+    {
+      "details" : "model=deepseek-flash ttft=2375ms peak=(342.0,190.0) err=5.4 grid\/4.4px | trough=(730.0,520.0) err=255.2 grid\/184.0px | annotations=3",
+      "durationMs" : 12292.005125,
+      "metrics" : {
+        "annotation_count" : 3,
+        "first_action_ms" : 2477.605125,
+        "peak_err_grid" : 5.385164807134483,
+        "peak_err_px" : 4.417420061529085,
+        "spurious_annotations" : 0,
+        "trough_err_grid" : 255.1960031034969,
+        "trough_err_px" : 184.0456465119455,
+        "ttft_ms" : 2375.33275
+      },
+      "name" : "live_chart_peak_trough",
+      "passed" : false
+    }
+  ],
+  "executionMode" : "live_hybrid",
+  "live" : true,
+  "model" : "deepseek-flash",
+  "passed" : false,
+  "provider" : "deepseek",
+  "timestampISO8601" : "2026-12-20T14:16:30Z",
+  "version" : "2.5.3"
+}

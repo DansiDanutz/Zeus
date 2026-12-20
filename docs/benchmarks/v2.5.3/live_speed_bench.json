@@ -1,0 +1,283 @@
+{
+  "captureMaxDimension" : 1280,
+  "captureMode" : "LiveScreenStream",
+  "coordinateGridEnabled" : false,
+  "fastPath" : {
+    "effectiveTrials" : 5,
+    "firstActionMs" : {
+      "count" : 5,
+      "max" : 2.694583,
+      "mean" : 1.8337417999999999,
+      "min" : 0.448709,
+      "p50" : 1.968583,
+      "p95" : 2.5913582
+    },
+    "totalStepMs" : {
+      "count" : 5,
+      "max" : 3.5935,
+      "mean" : 2.7172252,
+      "min" : 1.206417,
+      "p50" : 3.019792,
+      "p95" : 3.48365
+    },
+    "trials" : 5
+  },
+  "liveColdTurn" : {
+    "cachedTokens" : 512,
+    "captureMs" : 84.576583,
+    "diffMs" : 9.751583,
+    "dispatchMs" : 3.267291,
+    "encodeMs" : 2.034208,
+    "firstActionMs" : 1356.53075,
+    "frameEpoch" : 4,
+    "modelUsed" : "deepseek-flash",
+    "outputTokens" : 5,
+    "promptTokens" : 926,
+    "requestBuildMs" : 73.607126,
+    "safetyMs" : 53.07575,
+    "settledChangeMs" : 0,
+    "step" : 1,
+    "totalStepMs" : 1440.165834,
+    "ttftMs" : 609.626292,
+    "usedFastPath" : false
+  },
+  "liveWarmSummary" : {
+    "captureMs" : {
+      "count" : 5,
+      "max" : 15.378166,
+      "mean" : 9.335491600000001,
+      "min" : 6.60175,
+      "p50" : 7.31675,
+      "p95" : 14.3460162
+    },
+    "diffMs" : {
+      "count" : 5,
+      "max" : 9.751583,
+      "mean" : 9.751583,
+      "min" : 9.751583,
+      "p50" : 9.751583,
+      "p95" : 9.751583
+    },
+    "dispatchMs" : {
+      "count" : 5,
+      "max" : 15.534958,
+      "mean" : 7.7463918000000005,
+      "min" : 3.566875,
+      "p50" : 5.956917,
+      "p95" : 14.204383199999999
+    },
+    "encodeMs" : {
+      "count" : 5,
+      "max" : 1.324917,
+      "mean" : 1.1503084,
+      "min" : 1.005,
+      "p50" : 1.163875,
+      "p95" : 1.2968001999999998
+    },
+    "errors" : [
+
+    ],
+    "firstActionMs" : {
+      "count" : 5,
+      "max" : 1135.671083,
+      "mean" : 1015.2173834000001,
+      "min" : 932.06375,
+      "p50" : 1027.554,
+      "p95" : 1115.9770747999999
+    },
+    "meanCachedTokens" : 870.4,
+    "meanOutputTokens" : 5,
+    "meanPromptTokens" : 1218,
+    "overallCacheHitPercent" : 71,
+    "requestBuildMs" : {
+      "count" : 5,
+      "max" : 23.093583,
+      "mean" : 22.245233,
+      "min" : 21.477708,
+      "p50" : 22.037540999999997,
+      "p95" : 23.0685164
+    },
+    "safetyMs" : {
+      "count" : 5,
+      "max" : 12.186458,
+      "mean" : 7.5307417999999995,
+      "min" : 1.556042,
+      "p50" : 7.2905,
+      "p95" : 11.8534832
+    },
+    "settledChangeMs" : {
+      "count" : 5,
+      "max" : 0,
+      "mean" : 0,
+      "min" : 0,
+      "p50" : 0,
+      "p95" : 0
+    },
+    "totalStepMs" : {
+      "count" : 5,
+      "max" : 1171.600291,
+      "mean" : 1056.1230666,
+      "min" : 972.014292,
+      "p50" : 1073.617916,
+      "p95" : 1153.0119912
+    },
+    "trialsCompleted" : 5,
+    "trialsRequested" : 5,
+    "ttftMs" : {
+      "count" : 5,
+      "max" : 688.355625,
+      "mean" : 674.5762916000001,
+      "min" : 650.271958,
+      "p50" : 680.560833,
+      "p95" : 688.1947
+    }
+  },
+  "localMicrobench" : {
+    "actionParser2kMs" : 9.875584,
+    "axElementCount" : 22,
+    "axSnapshotMs" : 8.848,
+    "axSnapshotP95Ms" : 246.8220251999999,
+    "coldCaptureHeight" : 540,
+    "coldCaptureJPEGBytes" : 101116,
+    "coldCaptureMs" : 602.562292,
+    "coldCaptureWidth" : 1280,
+    "coordNorm10kMs" : 0.067708,
+    "lazyJPEGEncodeMs" : 1.8714625000000003,
+    "lumaDiff160x100Ms" : 0.010124580000000001,
+    "lumaFingerprintExtractMs" : 1.3820334,
+    "ocrTokenCount" : 1,
+    "screenRecordingGranted" : true,
+    "skippedForCI" : false,
+    "visionOCRMs" : 12.745292,
+    "visionOCRP95Ms" : 206.86705019999997,
+    "warmStreamCachedMs" : {
+      "count" : 5,
+      "max" : 90.319459,
+      "mean" : 74.14360020000001,
+      "min" : 23.347875,
+      "p50" : 85.15925,
+      "p95" : 89.9662172
+    },
+    "warmStreamCaptureMs" : {
+      "count" : 5,
+      "max" : 97.855417,
+      "mean" : 94.11305,
+      "min" : 89.678916,
+      "p50" : 95.279334,
+      "p95" : 97.4503002
+    }
+  },
+  "model" : "deepseek-flash",
+  "multiTurnCacheProbe" : [
+    {
+      "cacheHitPercent" : 42,
+      "cachedTokens" : 512,
+      "firstActionMs" : 1047.473625,
+      "modelUsed" : "deepseek-flash",
+      "outputTokens" : 5,
+      "promptTokens" : 1231,
+      "settledChangeMs" : 104.468166,
+      "step" : 1,
+      "totalStepMs" : 1180.012583,
+      "ttftMs" : 722.589958
+    },
+    {
+      "cacheHitPercent" : 56,
+      "cachedTokens" : 1152,
+      "firstActionMs" : 1358.299417,
+      "modelUsed" : "deepseek-flash",
+      "outputTokens" : 5,
+      "promptTokens" : 2049,
+      "settledChangeMs" : 93.689667,
+      "step" : 2,
+      "totalStepMs" : 1484.665667,
+      "ttftMs" : 1018.778625
+    },
+    {
+      "cacheHitPercent" : 73,
+      "cachedTokens" : 2048,
+      "firstActionMs" : 1265.665166,
+      "modelUsed" : "deepseek-flash",
+      "outputTokens" : 5,
+      "promptTokens" : 2802,
+      "settledChangeMs" : 105.323542,
+      "step" : 3,
+      "totalStepMs" : 1401.405291,
+      "ttftMs" : 902.638875
+    },
+    {
+      "cacheHitPercent" : 74,
+      "cachedTokens" : 2688,
+      "firstActionMs" : 1334.173875,
+      "modelUsed" : "deepseek-flash",
+      "outputTokens" : 29,
+      "promptTokens" : 3620,
+      "settledChangeMs" : 0,
+      "step" : 4,
+      "totalStepMs" : 1334.356208,
+      "ttftMs" : 907.686875
+    }
+  ],
+  "notes" : [
+
+  ],
+  "provider" : "deepseek",
+  "realPTT" : {
+    "effectiveTrials" : 5,
+    "emptyOrErrorCount" : 0,
+    "fastPathPTTMs" : {
+      "count" : 5,
+      "max" : 167.58095899999998,
+      "mean" : 154.57940860000002,
+      "min" : 149.638916,
+      "p50" : 151.802625,
+      "p95" : 164.52805059999997
+    },
+    "liveVLMPTTMs" : {
+      "count" : 5,
+      "max" : 2842.872707,
+      "mean" : 2080.7667998,
+      "min" : 1259.512833,
+      "p50" : 1975.1818329999999,
+      "p95" : 2756.447499
+    },
+    "modelName" : "ggml-large-v3-turbo-q5_0.bin",
+    "parakeetE2EMs" : {
+      "count" : 5,
+      "max" : 24.407542,
+      "mean" : 22.6893668,
+      "min" : 21.11925,
+      "p50" : 22.762459,
+      "p95" : 24.1284336
+    },
+    "parakeetTranscriptMatchRate" : 1,
+    "serverAvailable" : true,
+    "transcribedFastSample" : "Scroll down.",
+    "transcribedLiveSample" : "Click near the center of the top menu bar",
+    "transcriptMatchRate" : 1,
+    "trials" : 5,
+    "whisperWarmMs" : {
+      "count" : 10,
+      "max" : 169.573625,
+      "mean" : 152.77627909999995,
+      "min" : 143.390958,
+      "p50" : 149.0662495,
+      "p95" : 167.47553735
+    }
+  },
+  "speculativeVoice" : {
+    "avgReuseFirstActionMs" : 264.20306571428574,
+    "casesTested" : 10,
+    "compatibleCases" : 7,
+    "compatibleReuseHits" : 7,
+    "liveParkedDispatchMs" : 353.477625,
+    "methodologyNote" : "synthetic_guard_probe_mock_planner",
+    "negatedCases" : 3,
+    "negatedDiscards" : 3,
+    "preFinalInputCalls" : 0,
+    "reuseHitPercent" : 100
+  },
+  "timestampISO8601" : "2026-12-20T14:17:19.911Z",
+  "useStreamingCommands" : true,
+  "version" : "2.5.3"
+}
