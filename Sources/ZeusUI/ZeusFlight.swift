@@ -439,16 +439,25 @@ public final class ZeusBuddyModel: ObservableObject {
 
     // MARK: - 60fps Timer Lifecycle (0% Idle CPU)
 
+    private var currentTimerInterval: TimeInterval = 0
+
     private var needsAnimationTimer: Bool {
         if activeFlight != nil || rippleStartTime != nil {
             return true
         }
-        switch state {
-        case .listening, .thinking, .acting, .waiting:
-            return true
-        case .hidden, .done, .error:
+        if ZeusTheme.shouldReduceMotion {
             return false
         }
+        switch state {
+        case .listening, .thinking, .acting:
+            return true
+        case .waiting, .hidden, .done, .error:
+            return false
+        }
+    }
+
+    private var desiredTimerInterval: TimeInterval {
+        (activeFlight != nil || rippleStartTime != nil) ? (1.0 / 60.0) : (1.0 / 20.0)
     }
 
     private func syncTimerState() {
@@ -460,9 +469,14 @@ public final class ZeusBuddyModel: ObservableObject {
     }
 
     private func startTimerIfNeeded() {
-        guard frameTimer == nil else { return }
+        let interval = desiredTimerInterval
+        if frameTimer != nil, abs(currentTimerInterval - interval) < 0.001 {
+            return
+        }
+        stopTimer()
+        currentTimerInterval = interval
         lastTickTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tick()
             }
@@ -474,6 +488,7 @@ public final class ZeusBuddyModel: ObservableObject {
     private func stopTimer() {
         frameTimer?.invalidate()
         frameTimer = nil
+        currentTimerInterval = 0
     }
 
     private func tick() {
@@ -514,9 +529,7 @@ public final class ZeusBuddyModel: ObservableObject {
             }
         }
 
-        if !needsAnimationTimer {
-            stopTimer()
-        }
+        syncTimerState()
     }
 
     private func defaultTopCenterAnchor() -> CGPoint {
