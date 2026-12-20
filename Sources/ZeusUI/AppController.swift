@@ -630,13 +630,18 @@ public final class AppController: ObservableObject {
             baseURL: ProviderKind.freellmapi.defaultBaseURL,
             apiKey: freeLLMKey
         )
-        let (ollama, lmStudio, freeLLM) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery)
+        async let helperStatusTask = Task.detached(priority: .utility) {
+            HelperAgentManager.status()
+        }.value
+        let (ollama, lmStudio, freeLLM, helperStatus) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery, helperStatusTask)
         ollamaReachable = ollama.reachable
         ollamaModels = ollama.models
         lmStudioReachable = lmStudio.reachable
         lmStudioModels = lmStudio.models
         freeLLMReachable = freeLLM.reachable
         freeLLMModels = freeLLM.models
+        helperAgentStatus = helperStatus
+        helperHotkeysActive = helperStatus.reachable && helperStatus.hasRegisteredHotkeys
         var problems: [String] = []
         if permissions.screenRecording != .granted {
             problems.append("Grant \(permissions.screenRecordingSettingsLabel)")
@@ -2269,9 +2274,11 @@ public final class AppController: ObservableObject {
             let isAmbiguous = !rules.isDone
                 && rules.addressedConfidence > 0.25
                 && rules.addressedConfidence < 0.80
-            let googleKey = keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
+            let isLocalOrDemo = config.provider.isLocalOnly || config.provider == .demo
+            let googleKey = isLocalOrDemo ? nil : keychainStore.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
             let injectedDecision2 = decision2SpeechClassifier
-            let canUseDecision2 = config.decision2Enabled
+            let canUseDecision2 = !isLocalOrDemo
+                && config.decision2Enabled
                 && config.decision2ForVoiceIntent
                 && (injectedDecision2 != nil || (googleKey?.isEmpty == false))
             if isAmbiguous && (canUseDecision2 || config.decisionModelUseOllama) {

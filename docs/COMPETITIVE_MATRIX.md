@@ -21,21 +21,36 @@ Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.
 
 *All 4 auditors flagged synthetic benchmark inflation in Zeus's earlier self-score (`92.0` overall / `89.1` core), placing **Official Skydive** unanimously **#1 on Core live multimodal parity (`87.0` vs Zeus `75.1`)**, while ranking **Zeus #1 overall consensus** on model freedom, local privacy tooling, and ecosystem breadth.*
 
+### 1b. 4-Auditor Blind Re-Score (`v2.5.1`, post-hardening @ `f4f0528`)
+
+A second strictly blind round (no prior `v2.4.0` scores or expected lift shared) audited notarized `v2.5.1` using identical weights (`[15, 12, 10, 10, 10, 12, 10, 8, 7, 6]` = 100%; Core Skydive Parity = Categories 1–4 + 8 = 55%, refined to place Safety in Core Cat 3 and Packaging in Cat 10):
+
+| Product | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon | **4-Model Mean** | Core Parity Mean | Δ Mean vs `v2.4.0` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Zeus `v2.5.1`** | **74.0** | **77.9** | **84.0** | **80.7** | **79.1** | 74.3 | +1.6 |
+| **Official Skydive** | 73.3 | 74.9 | 77.6 | 77.5 | **75.8** | **86.6** | +4.0 |
+| **Freefall** | 70.9 | 75.4 | 70.7 | 69.3 | **71.5** | 70.4 | +2.3 |
+| **DeskDive** | 68.5 | 71.8 | 66.1 | 67.1 | **68.4** | 62.7 | +3.4 |
+| **OsmoDive** | 55.6 | 64.0 | 64.9 | 62.0 | **61.6** | 59.6 | -3.0 |
+| **Doppio** | 41.3 | 58.9 | 45.9 | 50.7 | **49.2** | 49.5 | -6.6 |
+
+*Zeus ranked **4/4 unanimous #1 overall** (`79.1` vs Official Skydive `75.8`, tighter `10.0`-pt spread vs `12.8`-pt in `v2.4.0`), while **Official Skydive** remained **4/4 #1 on Core Parity (`86.6` vs Zeus `74.3`)**.*
+
 ---
 
 ## 2. Capability Comparison (Honest Tradeoffs)
 
-| Capability | Official Skydive (macOS & Windows) | ⚡ **Zeus v2.5.0** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
+| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.5.2** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
 |---|---|---|---|---|---|---|
-| **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 20 fps SCK | Preview live mode (~1 fps WS) | On-demand captures | No live video | 20 fps capture prototype |
-| **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench only)** | Community live demos | Partial | No | Roadmap |
-| **Local / Offline Voice & Latency** | Native cloud audio tokens | Whisper warm (`143 ms`) + opt-in Parakeet MLX (`20.4 ms` E2E warm on clean clip) + adaptive VAD | Local STT + Live preview | Optional voice | Strong local STT + mic handoff | Duplex prototype |
-| **Zero-AI Reflexes & Local Speed** | Native fast loop | `FastCommandRouter`, `DirectSiteRouter`, semantic AX, verified anchors (`2.0 ms` DryRun p50) | Good deterministic commands | Fast Rust capture | Deterministic commands | Prototype |
+| **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 15 fps live / 20 fps default SCK | Preview live mode (~1 fps WS) | Periodic realtime frames / Gemini Live voice+screen | No live video | 20 fps capture prototype |
+| **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench + single-chart/single-app probes)** | Published fixture benchmarks (`BENCHMARKS.md`) | Partial | No | Roadmap |
+| **Local / Offline Voice & Latency** | Native cloud audio tokens | Whisper warm (`140.6 ms`) + opt-in Parakeet MLX (`19.9 ms` E2E warm on clean clip) + adaptive VAD | Local STT + Live preview | Optional voice | Strong local STT + mic handoff | Duplex prototype |
+| **Zero-AI Reflexes & Local Speed** | Native fast loop | `FastCommandRouter`, `DirectSiteRouter`, semantic AX, verified anchors (`0.98 ms` DryRun p50) | Good deterministic commands | Fast Rust capture | Deterministic commands | Prototype |
 | **Model Freedom & Uncensored** | **OpenAI-only, plan-gated** | **15 providers** (DeepSeek, OpenAI, Anthropic, Gemini, Venice, OpenRouter, FreeLLMAPI, Ollama/LM Studio, warm Codex/Claude CLIs) | Multi-provider | 5-role routing | Multi-provider | Multi-key API |
-| **Privacy & Telemetry** | Cloud audio/video (no retention policy) | **0 telemetry**, `SCContentFilter` + AX blackouts, incognito/vault shield, local-only socket guard | Strong privacy + Background mode | Local confirmation | Default-on anonymous PostHog telemetry | Local prototype |
+| **Privacy & Telemetry** | Cloud audio/video (vendor states no audio/screen retention) | **0 telemetry**, `SCContentFilter` + AX blackouts, incognito/vault shield, local-only socket & Decision 2 guards | Strong privacy + Background mode | Local confirmation | Default-on anonymous PostHog telemetry | Local prototype |
 | **Concurrency & Warm CLIs** | Single primary loop | 3-lane `ConcurrentTaskArbiter` (enforced admission + locked AX/CGEvent) + warm Codex/Claude pools (streaming Claude deltas) | Single lane | Single lane | Pioneered warm CLIs & 3-lane arbiter | Single lane |
 | **Guide Mode, Ink Overlay & Ecosystem** | Native Ink & spatial UI | Metal Blossom pill, InkDSL, 22-tool MCP, CLI, RemoteDesktop, `.mov` export, SQLite/JSONL replay | Click-through ink, Background mode | MCP/ACP cross-OS | Minimal overlay | Prototype |
-| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **444/444 tests in 74 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
+| **Distribution & Testing** | Signed/notarized first-party app | Notarized Developer ID `.app`, **454/454 tests in 75 suites**, CI guards | Unsigned macOS app | Cross-OS binary | Source/dev build | Early repo |
 
 ---
 
@@ -46,7 +61,14 @@ Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.
 - **Parakeet reliability**: bounded readiness wait (`waitUntilReady` / `warmUp`), deferred `prewakeGPU`, per-request timeout + wedged-worker recovery, and `VoiceTranscriber.transcribeWithOutcome`.
 - **Benchmark honesty**: removed `fpB = fpA` self-diff, `fastDispatchMs` subtraction, `preDriver` tautology, silent Whisper `"scroll down"` fallback, and chart `2.8`-pt wick giveaway; tightened cancel gate to `250 ms` and chart tolerance to `35.0` grid units (max `4` marks).
 
-## 4. Remaining Honest Gaps vs Official Skydive
+## 4. What `v2.5.1–v2.5.2` Closed From the Blind Re-Score Panel
+- **Gemini Decision 2 polarity & veto (`v2.5.1`)**: read official `/v1beta/decisions` `"noul"` probability first, dropped inverted `"confidence"` fallback, and preserved `>= 0.70` `prompt_injection_detected` vetoes on malformed responses.
+- **Local-only Decision 2 privacy guard (`v2.5.2`)**: enforced `!config.provider.isLocalOnly && config.provider != .demo` across `AgentSession`, `AppController` speech routing, `MCPServer`, and `zeus decide`.
+- **Guide-mode Decision 2 annotations (`v2.5.2`)**: mapped `el_<id>` to visual `.callout` annotations in `.guide` mode instead of mutating `.click` dry-run previews, and escalated non-element mutating actions to the Guide planner.
+- **Fast-path secure-field safety (`v2.5.2`)**: classified `cmd+v` into `AXSecureTextField` as `.destructive` and fetched live window context for fast-path text/paste/destructive chords without slowing non-text fast commands.
+- **Benchmark, prompt & smoke integrity (`v2.5.2`)**: reported requested vs effective fast-path trials separately, dropped silent `0` fallback in PTT timing, tightened `"scroll down"` match verification, aligned `compactLivePrompt` FPS (`2 fps` Gemini / `1 fps` OpenAI), populated `helperVersion` in `refreshReadiness()`, and added opt-in `zeus eval --live-duplex`.
+
+## 5. Remaining Honest Gaps vs Official Skydive
 1. **No proprietary continuous live-video + raw audio-token foundation model** — third-party Live WebSockets remain gated at `1–2 fps` motion-gated JPEGs rather than native continuous video tokens.
 2. **No matched cross-product OSWorld-macOS / multi-step live task-success benchmark** — current `zeus eval` (`4/4`) is explicitly labeled `offline_mock_deterministic`, and PTT STT timings still use clean synthesized `/usr/bin/say` clips rather than noisy-room human speech / WER.
 3. **Single cursor/focus across concurrent lanes** — input mutations are serialized safely, and UI state shares one primary session window.

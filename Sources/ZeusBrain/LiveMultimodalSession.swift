@@ -105,12 +105,13 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
         self.continuation = cont
     }
 
-    public static func compactLivePrompt(interactionMode: InteractionMode) -> String {
+    public static func compactLivePrompt(interactionMode: InteractionMode, maxVideoFPS: Double = 1.0) -> String {
         let modeNote = interactionMode == .guide
             ? "MODE GUIDE: NEVER click, type, drag or open apps; use draw/say only."
             : "MODE ACT: execute immediately with `act` as soon as the user's goal is clear."
+        let fpsLabel = maxVideoFPS >= 2.0 ? "2" : "1"
         return """
-        You are Zeus, a fast macOS voice & screen agent seeing live 1 fps video and hearing the user live.
+        You are Zeus, a fast macOS voice & screen agent seeing live motion-gated video (up to \(fpsLabel) fps) and hearing the user live.
         \(modeNote)
         Act fast with tools instead of talking unless the user asks a question. Never read coordinates aloud.
         Tools: act(lines) using semantic targets @"description" (e.g. click @"Search", type "text", press enter), find(target), draw(lines) with circle/box/ellipse/arrow/step/label/pen/marker/answer/erase/clear, check(question), say(text), clear().
@@ -203,7 +204,7 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
                     ],
                 ],
                 "systemInstruction": [
-                    "parts": [["text": compactLivePrompt(interactionMode: interactionMode)]],
+                    "parts": [["text": compactLivePrompt(interactionMode: interactionMode, maxVideoFPS: 2.0)]],
                 ],
                 "tools": [
                     ["functionDeclarations": toolDeclarations(interactionMode: interactionMode)],
@@ -541,7 +542,7 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
             "type": "session.update",
             "session": [
                 "type": "realtime",
-                "instructions": GeminiLiveMultimodalClient.compactLivePrompt(interactionMode: interactionMode),
+                "instructions": GeminiLiveMultimodalClient.compactLivePrompt(interactionMode: interactionMode, maxVideoFPS: 1.0),
                 "output_modalities": speakAudio ? ["audio", "text"] : ["text"],
                 "audio": [
                     "input": [

@@ -8,6 +8,7 @@ import ZeusVoice
 
 public struct EvalOptions: Sendable, Equatable {
     public var live: Bool
+    public var liveDuplex: Bool
     public var audioHardware: Bool
     public var localGrounder: Bool
     public var speakerToMic: Bool
@@ -17,6 +18,7 @@ public struct EvalOptions: Sendable, Equatable {
 
     public init(
         live: Bool = false,
+        liveDuplex: Bool = false,
         audioHardware: Bool = false,
         localGrounder: Bool = false,
         speakerToMic: Bool = false,
@@ -25,6 +27,7 @@ public struct EvalOptions: Sendable, Equatable {
         json: Bool = false
     ) {
         self.live = live
+        self.liveDuplex = liveDuplex
         self.audioHardware = audioHardware
         self.localGrounder = localGrounder
         self.speakerToMic = speakerToMic
@@ -41,6 +44,8 @@ public struct EvalOptions: Sendable, Equatable {
             switch arg {
             case "--live":
                 options.live = true
+            case "--live-duplex":
+                options.liveDuplex = true
             case "--audio-hw":
                 options.audioHardware = true
             case "--local-grounder":
@@ -251,8 +256,12 @@ public enum SkydiveEvalHarness {
             cases.append(await runLiveChartPeakTroughEval(config: config, tempDir: tempDir))
         }
 
+        if options.liveDuplex {
+            cases.append(await runLiveDuplexSocketEval(config: config))
+        }
+
         let allPassed = cases.allSatisfy(\.passed)
-        let isLiveRun = options.live || options.audioHardware || options.localGrounder || options.speakerToMic
+        let isLiveRun = options.live || options.liveDuplex || options.audioHardware || options.localGrounder || options.speakerToMic
         let report = EvalReport(
             live: isLiveRun,
             executionMode: isLiveRun ? "live_hybrid" : "offline_mock_deterministic",
@@ -1697,6 +1706,181 @@ public enum SkydiveEvalHarness {
         ctx.textPosition = origin
         CTLineDraw(line, ctx)
         ctx.restoreGState()
+    }
+
+    private static func runLiveDuplexSocketEval(config: ZeusConfig) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let store = KeychainStore()
+        let geminiKey = store.resolveCredential(for: .gemini, allowInteractiveUI: false).apiKey
+        let openAIKey = store.resolveCredential(for: .openai, allowInteractiveUI: false).apiKey
+
+        let backend: (any LiveMultimodalBackend)?
+        do {
+            switch config.provider {
+            case .openai:
+                if let openAIKey, !openAIKey.isEmpty {
+                    let model = config.model.contains("realtime") ? config.model : "gpt-realtime-2.1"
+                    backend = try OpenAIRealtimeMultimodalClient(apiKey: openAIKey, model: model)
+                } else {
+                    backend = nil
+                }
+            case .gemini:
+                if let geminiKey, !geminiKey.isEmpty {
+                    backend = try GeminiLiveMultimodalClient(apiKey: geminiKey, model: config.model)
+                } else {
+                    backend = nil
+                }
+            default:
+                if let geminiKey, !geminiKey.isEmpty {
+                    backend = try GeminiLiveMultimodalClient(apiKey: geminiKey, model: "gemini-4-live")
+                } else if let openAIKey, !openAIKey.isEmpty {
+                    backend = try OpenAIRealtimeMultimodalClient(apiKey: openAIKey, model: "gpt-realtime-2.1")
+                } else {
+                    backend = nil
+                }
+            }
+        } catch {
+            return EvalCaseResult(
+                name: "live_duplex_socket",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "Failed to construct live duplex client: \(error.localizedDescription)"
+            )
+        }
+
+        guard let backend else {
+            return EvalCaseResult(
+                name: "live_duplex_socket",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "No Gemini or OpenAI API key configured for live duplex socket eval"
+            )
+        }
+
+        let fixture = renderBenchmarkCandlestickChart(width: 1280, height: 720)
+        let frame = makeFixtureFrame(fixture: fixture)
+        let jpegData = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
+        let promptText = "Call the say tool right now with text \"READY\". Do not call any other tool."
+
+        do {
+            try await backend.connect(interactionMode: .guide, speakAudio: false)
+        } catch {
+            return EvalCaseResult(
+                name: "live_duplex_socket",
+                passed: false,
+                durationMs: start.elapsedMilliseconds,
+                details: "backend=\(backend.backendName) connect failed: \(error.localizedDescription)"
+            )
+        }
+        let connectMs = start.elapsedMilliseconds
+
+        actor ProbeState {
+            var connected = false
+            var sentProbe = false
+            var eventsReceived = 0
+            var toolCallsReceived = 0
+            var firstEventMs: Double?
+            var toolCallMs: Double?
+            var collectedText = ""
+            var lastError: String?
+
+            func markEvent(elapsed: Double) {
+                eventsReceived += 1
+                if firstEventMs == nil { firstEventMs = elapsed }
+            }
+            func markConnected() { connected = true }
+            func tryClaimProbeSend() -> Bool {
+                guard !sentProbe else { return false }
+                sentProbe = true
+                return true
+            }
+            func recordToolCall(elapsed: Double) {
+                toolCallsReceived += 1
+                if toolCallMs == nil { toolCallMs = elapsed }
+            }
+            func appendText(_ txt: String) { collectedText += txt }
+            func setError(_ err: String) { lastError = err }
+            func snapshot() -> (connected: Bool, events: Int, toolCalls: Int, firstEventMs: Double?, toolCallMs: Double?, text: String, error: String?) {
+                (connected, eventsReceived, toolCallsReceived, firstEventMs, toolCallMs, collectedText, lastError)
+            }
+        }
+
+        let state = ProbeState()
+        let eventStream = backend.events
+        let consumeTask = Task {
+            for await event in eventStream {
+                await state.markEvent(elapsed: start.elapsedMilliseconds)
+                switch event {
+                case .connected:
+                    await state.markConnected()
+                    if await state.tryClaimProbeSend() {
+                        await backend.sendVideoFrame(jpegData)
+                        await backend.sendText(promptText)
+                    }
+                case let .toolCall(call):
+                    await state.recordToolCall(elapsed: start.elapsedMilliseconds)
+                    await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
+                    return
+                case let .outputText(text):
+                    await state.appendText(text)
+                    if await state.snapshot().text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 5 {
+                        return
+                    }
+                case let .disconnected(reason):
+                    let snap = await state.snapshot()
+                    if snap.toolCalls == 0 && snap.text.isEmpty {
+                        await state.setError(reason.isEmpty ? "disconnected before response" : reason)
+                    }
+                    return
+                case .inputTranscript, .toolCancelled, .audioChunk, .reconnecting:
+                    break
+                }
+            }
+        }
+
+        let fallbackTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled, await state.tryClaimProbeSend() {
+                await state.markConnected()
+                await backend.sendVideoFrame(jpegData)
+                await backend.sendText(promptText)
+            }
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            await backend.disconnect()
+            consumeTask.cancel()
+        }
+
+        await consumeTask.value
+        fallbackTask.cancel()
+        timeoutTask.cancel()
+        await backend.disconnect()
+
+        let snap = await state.snapshot()
+        let passed = snap.connected && snap.error == nil && (snap.toolCalls >= 1 || !snap.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        var metrics: [String: Double] = [
+            "connect_ms": connectMs,
+            "events_received": Double(snap.events),
+            "tool_calls_received": Double(snap.toolCalls),
+        ]
+        if let firstEventMs = snap.firstEventMs {
+            metrics["first_event_ms"] = firstEventMs
+        }
+        if let toolCallMs = snap.toolCallMs {
+            metrics["tool_call_ms"] = toolCallMs
+        }
+        let errNote = snap.error.map { " error=\($0)" } ?? ""
+        let textPreview = snap.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)
+        return EvalCaseResult(
+            name: "live_duplex_socket",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "backend=\(backend.backendName) connected=\(snap.connected) events=\(snap.events) tool_calls=\(snap.toolCalls) text=\"\(textPreview)\"\(errNote)",
+            metrics: metrics
+        )
     }
 
     private static func formatReport(_ report: EvalReport) -> String {

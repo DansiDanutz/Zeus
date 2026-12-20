@@ -202,6 +202,8 @@ public actor AgentSession {
         if let decision2Judge {
             self.decision2Judge = decision2Judge
         } else if config.decision2Enabled,
+                  !config.provider.isLocalOnly,
+                  config.provider != .demo,
                   let googleKey = KeychainStore().resolveGoogleDecisionKey().apiKey {
             self.decision2Judge = GeminiDecision2Client(
                 apiKey: googleKey,
@@ -221,8 +223,25 @@ public actor AgentSession {
         self.eventContinuation = continuation
     }
 
+    var hasDecision2Judge: Bool {
+        decision2Judge != nil
+    }
+
     public func currentInteractionMode() -> InteractionMode {
         interactionMode
+    }
+
+    static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .typeText, .paste:
+            return true
+        case let .hotkey(keys):
+            let lowered = Set(keys.map { $0.lowercased() })
+            let hasCmd = lowered.contains("cmd") || lowered.contains("command")
+            return hasCmd && (lowered.contains("v") || lowered.contains("backspace") || lowered.contains("delete"))
+        default:
+            return false
+        }
     }
 
     public func steer(_ directive: String) {
@@ -484,13 +503,15 @@ public actor AgentSession {
                 interactionMode: interactionMode,
                 appExists: appExistsProvider
             ) {
-            let emptyContext = WindowContextSnapshot()
+            let fastContext: WindowContextSnapshot = Self.requiresLiveWindowContextOnFastPath(fastAction)
+                ? contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                : WindowContextSnapshot()
             eventContinuation.yield(.planned(step: 1, action: fastAction, thought: "Fast-path local command routing (0ms VLM overhead)"))
             let safetyStart = ContinuousClock.now
-            let risk = SafetyGate.classifyRisk(action: fastAction, context: emptyContext, resolvedTargetLabel: nil)
+            let risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
             let verdict = SafetyGate.evaluate(
                 action: fastAction,
-                context: emptyContext,
+                context: fastContext,
                 interactionMode: interactionMode,
                 reviewMode: reviewMode,
                 resolvedTargetLabel: nil,
@@ -1054,8 +1075,25 @@ public actor AgentSession {
                        verdict.targetAction != "escalate_planner",
                        verdict.targetAction != "wait_loading" {
                         let mappedAction: DesktopAction?
-                        if verdict.targetAction.hasPrefix("el_"),
-                           let id = Int(verdict.targetAction.dropFirst(3)) {
+                        if interactionMode == .guide {
+                            if verdict.targetAction.hasPrefix("el_"),
+                               let id = Int(verdict.targetAction.dropFirst(3)) {
+                                let rawLabel = axSnapshot.elements.first(where: { $0.elementID == id })?.bestLabel
+                                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                let label = rawLabel.isEmpty ? "Target #\(id)" : rawLabel
+                                mappedAction = .annotate(
+                                    target: .elementID(id),
+                                    style: .callout,
+                                    label: label,
+                                    durationSeconds: 5.0
+                                )
+                            } else if verdict.targetAction == "step_complete" {
+                                mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
+                            } else {
+                                mappedAction = nil
+                            }
+                        } else if verdict.targetAction.hasPrefix("el_"),
+                                  let id = Int(verdict.targetAction.dropFirst(3)) {
                             mappedAction = .click(target: .elementID(id), button: .left, clicks: 1)
                         } else if verdict.targetAction == "scroll_down" {
                             mappedAction = .scroll(target: nil, deltaX: 0, deltaY: -360)
