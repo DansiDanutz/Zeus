@@ -212,6 +212,9 @@ public final class AppController: ObservableObject {
         return URLSession(configuration: configuration)
     }()
 
+    private(set) var confirmationOwner: AgentSession?
+    private var reviewOwner: AgentSession?
+    private var queuedConfirmations: [(session: AgentSession, event: SessionEvent)] = []
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
     private var reticleClearTask: Task<Void, Never>?
@@ -1366,16 +1369,39 @@ public final class AppController: ObservableObject {
 
     // MARK: - Sessions & Workflows
 
+    @Published var parallelPrompt = ""
+    @Published var showingParallelPrompt = false
+
+    var canStartParallelTask: Bool {
+        config.allowConcurrentLanes && config.provider != .demo && isRunning && pendingQuestion == nil
+            && (1..<3).contains(activeLaneCount)
+    }
+
+    func submitParallelTask() {
+        let goal = parallelPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canStartParallelTask, !goal.isEmpty else { return }
+        showingParallelPrompt = false
+        parallelPrompt = ""
+        if isPaused { setLanesPaused(false) }
+        startSession(goal: goal)
+    }
+
     public func submitOrSteer(text overrideText: String? = nil) {
         let prompt = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
+        // The asking lane ends when it emits the question. Its reply starts a
+        // new session with the conversation context, never a steer of a sibling.
+        if pendingQuestion != nil && isRunning && (!config.allowConcurrentLanes || activeLanes.count >= 3) {
+            inputText = prompt
+            return
+        }
         if overrideText == nil {
             inputText = ""
         }
         isInputFocused = false
         onResignHUDFocus?()
 
-        if let session = activeSession, isRunning {
+        if pendingQuestion == nil, let session = activeSession, isRunning {
             Task {
                 await session.steer(prompt)
             }
@@ -1494,6 +1520,10 @@ public final class AppController: ObservableObject {
         forcedMode: InteractionMode? = nil,
         forcedReview: ReviewMode? = nil
     ) {
+        if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= 3 {
+            appendLog("Task refused: concurrent lane capacity reached.")
+            return
+        }
         if let turnTimestamp = lastTurnTimestamp,
            Date().timeIntervalSince(turnTimestamp) > 600,
            pendingQuestion == nil {
@@ -1522,7 +1552,7 @@ public final class AppController: ObservableObject {
             : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
 
         // Exact half-delta / full-delta RelativeScrollMemory fast path (0 AI calls, 0 capture).
-        if !useFakeDemo && runConfig.fastCommandRoutingEnabled,
+        if activeLanes.isEmpty && !useFakeDemo && runConfig.fastCommandRoutingEnabled,
            let followUp = relativeScrollMemory.matchFollowUp(goal, now: Date().timeIntervalSince1970),
            case let .scroll(_, dx, dy) = followUp {
             stopGlideScroll()
@@ -1564,7 +1594,7 @@ public final class AppController: ObservableObject {
 
         companionClearTask?.cancel()
         stopGlideScroll()
-        clearPendingConfirmationState()
+        if !canAddConcurrentLane { resetLanePrompts() }
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
@@ -1634,10 +1664,12 @@ public final class AppController: ObservableObject {
         let useLiveStream = !useFakeDemo && !isInstantFastPath
         let task = Task { [weak self] in
             guard let self else { return }
+            guard !Task.isCancelled else { return }
             if runConfig.allowConcurrentLanes {
                 // Defer target-app ownership until AgentSession.dispatch calls waitForAppAvailability
                 // so two concurrent lanes targeting the same app never deadlock on admission.
                 guard await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID) else {
+                    guard self.activeLanes[laneID] != nil else { return }
                     self.appendLog("Task refused: concurrent lane capacity reached.")
                     self.activeLanes.removeValue(forKey: laneID)
                     self.activeLaneCount = self.activeLanes.count
@@ -1653,6 +1685,10 @@ public final class AppController: ObservableObject {
                     return
                 }
             }
+            guard !Task.isCancelled else {
+                if runConfig.allowConcurrentLanes { await ConcurrentTaskArbiter.shared.releaseLane(id: laneID) }
+                return
+            }
             if useLiveStream {
                 try? await self.liveScreenStream.start(
                     maxDimension: 1280,
@@ -1664,7 +1700,8 @@ public final class AppController: ObservableObject {
             let consumer = Task {
                 for await event in session.events {
                     await MainActor.run {
-                        self.handle(event: event)
+                        guard self.activeLanes[laneID]?.session === session else { return }
+                        self.handle(event: event, from: session)
                     }
                 }
             }
@@ -1674,7 +1711,8 @@ public final class AppController: ObservableObject {
                 await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
             }
             let shouldStopStream = await MainActor.run { () -> Bool in
-                self.activeLanes.removeValue(forKey: laneID)
+                guard self.activeLanes.removeValue(forKey: laneID) != nil else { return false }
+                self.discardPrompts(for: session)
                 self.activeLaneCount = self.activeLanes.count
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
@@ -1683,7 +1721,7 @@ public final class AppController: ObservableObject {
                 } else {
                     self.isRunning = false
                     self.isPaused = false
-                    self.clearPendingConfirmationState()
+                    self.showingParallelPrompt = false
                     self.activeSession = nil
                     self.liveActionVerb = ""
                     self.scheduleCompanionClear()
@@ -1824,6 +1862,7 @@ public final class AppController: ObservableObject {
     }
 
     public func stopLiveVoiceMode() {
+        liveSocketGeneration &+= 1
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
@@ -1906,6 +1945,29 @@ public final class AppController: ObservableObject {
         return nil
     }
 
+    func ownsLiveSocket(_ coordinator: LiveMultimodalCoordinator) -> Bool {
+        isLiveVoiceMode && liveCoordinator === coordinator
+    }
+
+    // Only the current socket may tear down shared recording or select the fallback.
+    func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
+        guard ownsLiveSocket(coordinator) else { return }
+        liveCoordinator = nil
+        coordinator.requestStop()
+        audioRecorder.stopPCMStream()
+        livePCMContinuation?.finish()
+        livePCMContinuation = nil
+        liveSocketTask?.cancel()
+        liveSocketTask = nil
+        Task {
+            await coordinator.stop()
+            if activeLanes.isEmpty && liveCoordinator == nil { await liveScreenStream.stop() }
+        }
+        appendLog("Live multimodal socket unavailable (\(reason)) — falling back to local VAD.")
+        if !isRunning { statusLabel = "Live Voice · Local" }
+        startLocalContinuousVAD()
+    }
+
     private func startLiveMultimodalSocket(backend: any LiveMultimodalBackend) {
         liveSocketGeneration &+= 1
         let socketGen = liveSocketGeneration
@@ -1970,7 +2032,8 @@ public final class AppController: ObservableObject {
             },
             onHangup: { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.stopLiveVoiceMode()
+                    guard let self, self.liveSocketGeneration == socketGen, self.liveCoordinator != nil else { return }
+                    self.stopLiveVoiceMode()
                 }
             },
             onGlideScroll: { [weak self] direction, magnitude in
@@ -1986,26 +2049,9 @@ public final class AppController: ObservableObject {
             },
             onDisconnect: { [weak self] reason in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isLiveVoiceMode, self.liveSocketGeneration == socketGen else { return }
-                    self.audioRecorder.stopPCMStream()
-                    self.livePCMContinuation?.finish()
-                    self.livePCMContinuation = nil
-                    self.liveSocketTask?.cancel()
-                    self.liveSocketTask = nil
-                    let staleCoord = self.liveCoordinator
-                    self.liveCoordinator = nil
-                    if let staleCoord {
-                        Task {
-                            await staleCoord.stop()
-                            if self.activeLanes.isEmpty && self.liveCoordinator == nil {
-                                await self.liveScreenStream.stop()
-                            }
-                        }
-                    } else if self.activeLanes.isEmpty {
-                        Task { await self.liveScreenStream.stop() }
-                    }
-                    self.appendLog("Live multimodal socket disconnected (\(reason)) — falling back to local VAD.")
-                    self.startLocalContinuousVAD()
+                    guard let self, self.liveSocketGeneration == socketGen,
+                          let current = self.liveCoordinator else { return }
+                    self.handleSocketFailure(current, reason: reason)
                 }
             }
         )
@@ -2046,21 +2092,9 @@ public final class AppController: ObservableObject {
                     maxDimension: 960, blackoutBundleIDs: self.config.privacyBlackoutBundleIDs,
                     frameRate: 15, incognitoShieldEnabled: self.config.incognitoShieldEnabled
                 )
+                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
                 try await coordinator.start()
-                let stillLive = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
-                guard stillLive else {
-                    capturedCont?.finish()
-                    pumpTask.cancel()
-                    await coordinator.stop()
-                    await MainActor.run {
-                        if self.liveCoordinator === coordinator {
-                            self.livePCMContinuation = nil
-                            self.liveSocketTask = nil
-                        }
-                    }
-                    if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
-                    return
-                }
+                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
                 try await self.audioRecorder.startPCMStream(
                     sampleRate: backend.audioSampleRate,
                     inputDeviceUID: deviceUID,
@@ -2074,24 +2108,8 @@ public final class AppController: ObservableObject {
                         capturedCont?.yield(chunk)
                     }
                 )
-                let activeAfterAudio = await MainActor.run { self.isLiveVoiceMode && self.liveCoordinator === coordinator }
-                if !activeAfterAudio {
-                    capturedCont?.finish()
-                    pumpTask.cancel()
-                    self.audioRecorder.stopPCMStream()
-                    await coordinator.stop()
-                    await MainActor.run {
-                        if self.liveCoordinator === coordinator {
-                            self.livePCMContinuation = nil
-                            self.liveSocketTask = nil
-                        }
-                    }
-                    if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
-                    return
-                }
-                await MainActor.run {
-                    self.statusLabel = "Live \(backend.backendName)"
-                }
+                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
+                self.statusLabel = "Live \(backend.backendName)"
                 _ = await pumpTask.value
                 await MainActor.run {
                     if self.liveCoordinator === coordinator {
@@ -2105,20 +2123,11 @@ public final class AppController: ObservableObject {
             } catch {
                 capturedCont?.finish()
                 pumpTask.cancel()
-                self.audioRecorder.stopPCMStream()
-                await coordinator.stop()
-                if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) { await self.liveScreenStream.stop() }
-                await MainActor.run {
-                    if self.liveCoordinator === coordinator {
-                        self.livePCMContinuation = nil
-                        self.liveSocketTask = nil
-                    }
-                    guard self.isLiveVoiceMode else { return }
-                    if self.liveCoordinator === coordinator {
-                        self.liveCoordinator = nil
-                    }
-                    self.appendLog("Live multimodal socket unavailable (\(error.localizedDescription)) — falling back to local VAD.")
-                    self.startLocalContinuousVAD()
+                if self.ownsLiveSocket(coordinator) {
+                    self.handleSocketFailure(coordinator, reason: error.localizedDescription)
+                } else {
+                    await coordinator.stop()
+                    if self.activeLanes.isEmpty && self.liveCoordinator == nil { await self.liveScreenStream.stop() }
                 }
             }
         }
@@ -2240,8 +2249,10 @@ public final class AppController: ObservableObject {
     }
 
     private func startLocalContinuousVAD() {
+        let generation = liveSocketGeneration
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.isLiveVoiceMode, self.liveCoordinator == nil else { return }
+            guard self.liveSocketGeneration == generation else { return }
             do {
                 try await self.audioRecorder.startContinuousVAD(
                     config: VADConfig.forSpeedProfile(
@@ -2252,12 +2263,13 @@ public final class AppController: ObservableObject {
                     enableHardwareAEC: self.config.enableHardwareAEC,
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
-                            self?.handleLiveAudioLevel(level)
+                            guard let self, self.liveSocketGeneration == generation else { return }
+                            self.handleLiveAudioLevel(level)
                         }
                     },
                     onSpeechStart: { [weak self] bargeIn in
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
+                            guard let self, self.liveSocketGeneration == generation else { return }
                             self.turnFlushTask?.cancel()
                             self.turnFlushTask = nil
                             self.voiceSpeaker.stop()
@@ -2270,7 +2282,7 @@ public final class AppController: ObservableObject {
                     onUtteranceReady: { [weak self] url in
                         Task { [weak self] in
                             defer { try? FileManager.default.removeItem(at: url) }
-                            guard let self else { return }
+                            guard let self, await self.liveSocketGeneration == generation else { return }
                             let (stream, blackout) = await MainActor.run {
                                 self.statusLabel = "Transcribing…"
                                 return (self.liveScreenStream, self.config.privacyBlackoutBundleIDs)
@@ -2284,6 +2296,7 @@ public final class AppController: ObservableObject {
                                 async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url, preferParakeet: preferParakeet)
                                 let (text, preFrame) = try await (transcriptText, parallelFrame)
                                 await MainActor.run {
+                                    guard self.liveSocketGeneration == generation else { return }
                                     if preFrame != nil {
                                         self.parkedPrefetchedFrame = preFrame
                                     }
@@ -2291,6 +2304,7 @@ public final class AppController: ObservableObject {
                                 }
                             } catch {
                                 await MainActor.run {
+                                    guard self.liveSocketGeneration == generation else { return }
                                     self.appendLog("Transcription error: \(error.localizedDescription)")
                                     if self.isLiveVoiceMode && !self.isRunning {
                                         self.statusLabel = "Live Voice…"
@@ -2302,6 +2316,7 @@ public final class AppController: ObservableObject {
                 )
             } catch {
                 await MainActor.run {
+                    guard self.liveSocketGeneration == generation else { return }
                     self.isLiveVoiceMode = false
                     self.isListeningVoice = false
                     self.resetMicMeters()
@@ -2539,20 +2554,12 @@ public final class AppController: ObservableObject {
 
         case .pause:
             resetTurnAssembly()
-            if let session = activeSession, isRunning, !isPaused {
-                Task {
-                    await session.pause(reason: "Paused by voice")
-                }
-            }
+            if isRunning && !isPaused { setLanesPaused(true, reason: "Paused by voice") }
             speakUpdate("Paused.")
 
         case .resume:
             resetTurnAssembly()
-            if let session = activeSession, isRunning, isPaused {
-                Task {
-                    await session.resume()
-                }
-            }
+            if isRunning && isPaused { setLanesPaused(false) }
             speakUpdate("Resumed.")
 
         case .approveOnce:
@@ -2688,7 +2695,7 @@ public final class AppController: ObservableObject {
 
     func requestLiveConfirmation(action: DesktopAction, reason: String) async -> Bool {
         finishLiveConfirmation(false)
-        guard pendingConfirmation == nil, !Task.isCancelled else { return false }
+        guard pendingConfirmation == nil, pendingReview == nil, !Task.isCancelled else { return false }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -2709,6 +2716,7 @@ public final class AppController: ObservableObject {
         liveConfirmation = nil
         clearPendingConfirmationState()
         pending.continuation.resume(returning: allowed)
+        presentNextConfirmation()
     }
 
     public func presentConfirmation(
@@ -2737,7 +2745,33 @@ public final class AppController: ObservableObject {
         }
     }
 
+    private func resetLanePrompts() {
+        queuedConfirmations.removeAll()
+        reviewClearTask?.cancel()
+        reviewOwner = nil
+        pendingReview = nil
+        clearPendingConfirmationState()
+    }
+
+    private func discardPrompts(for session: AgentSession) {
+        queuedConfirmations.removeAll { $0.session === session }
+        if confirmationOwner === session { clearPendingConfirmationState() }
+        if reviewOwner === session {
+            reviewClearTask?.cancel()
+            pendingReview = nil
+            reviewOwner = nil
+        }
+        presentNextConfirmation()
+    }
+
+    private func presentNextConfirmation() {
+        guard pendingConfirmation == nil, pendingReview == nil, !queuedConfirmations.isEmpty else { return }
+        let next = queuedConfirmations.removeFirst()
+        handle(event: next.event, from: next.session)
+    }
+
     private func clearPendingConfirmationState() {
+        confirmationOwner = nil
         let pendingLive = liveConfirmation
         liveConfirmation = nil
         pendingLive?.continuation.resume(returning: false)
@@ -2769,11 +2803,13 @@ public final class AppController: ObservableObject {
         let restored = restoreFocusAfterConfirmation()
         if liveConfirmation != nil { finishLiveConfirmation(true); return }
         stopGlideScroll()
+        let owner = confirmationOwner
         clearPendingConfirmationState()
+        presentNextConfirmation()
         if config.showCompanionPointer {
             buddy.setThinking(verb: "Continuing…")
         }
-        guard let session = activeSession else { return }
+        guard let session = owner else { return }
         Task {
             if restored {
                 try? await Task.sleep(for: .milliseconds(40))
@@ -2790,8 +2826,10 @@ public final class AppController: ObservableObject {
         _ = restoreFocusAfterConfirmation()
         if liveConfirmation != nil { finishLiveConfirmation(false); return }
         stopGlideScroll()
+        let owner = confirmationOwner
         clearPendingConfirmationState()
-        guard let session = activeSession else { return }
+        presentNextConfirmation()
+        guard let session = owner else { return }
         Task {
             await session.resolveConfirmation(.deny)
         }
@@ -2802,8 +2840,11 @@ public final class AppController: ObservableObject {
         guard pendingReview != nil else { return }
         reviewClearTask?.cancel()
         reviewClearTask = nil
+        let owner = reviewOwner
+        reviewOwner = nil
         pendingReview = nil
-        guard let session = activeSession else { return }
+        presentNextConfirmation()
+        guard let session = owner else { return }
         Task { await session.resolveConfirmation(.allowOnce) }
     }
 
@@ -2812,22 +2853,26 @@ public final class AppController: ObservableObject {
         guard pendingReview != nil else { return }
         reviewClearTask?.cancel()
         reviewClearTask = nil
+        let owner = reviewOwner
+        reviewOwner = nil
         pendingReview = nil
-        guard let session = activeSession else { return }
+        presentNextConfirmation()
+        guard let session = owner else { return }
         Task { await session.resolveConfirmation(.deny) }
     }
 
     public func pauseOrResume() {
-        guard let session = activeSession else { return }
-        let pausing = !isPaused
-        if pausing {
-            cancelSpeculativePreplan()
-        }
+        setLanesPaused(!isPaused)
+    }
+
+    private func setLanesPaused(_ paused: Bool, reason: String = "Paused by user") {
+        let sessions = activeLanes.values.map(\.session)
+        guard !sessions.isEmpty else { return }
+        if paused { cancelSpeculativePreplan() }
         Task {
-            if pausing {
-                await session.pause(reason: "Paused by user")
-            } else {
-                await session.resume()
+            for session in sessions {
+                if paused { await session.pause(reason: reason) }
+                else { await session.resume() }
             }
         }
     }
@@ -2844,7 +2889,8 @@ public final class AppController: ObservableObject {
             stopLiveVoiceMode()
         }
         stopGlideScroll()
-        clearPendingConfirmationState()
+        resetLanePrompts()
+        showingParallelPrompt = false
         cancelSpeculativePreplan()
         parkedPrefetchedFrame = nil
         let lanesToStop = activeLanes
@@ -2896,10 +2942,8 @@ public final class AppController: ObservableObject {
     }
 
     public func handleHumanTakeover() {
-        guard isRunning, !isPaused, let session = activeSession else { return }
-        Task {
-            await session.pause(reason: "Paused — manual mouse/keyboard takeover")
-        }
+        guard isRunning, !isPaused else { return }
+        setLanesPaused(true, reason: "Paused — manual mouse/keyboard takeover")
     }
 
     public func handleTakeoverGuardDegraded(_ reason: String) {
@@ -3423,7 +3467,37 @@ public final class AppController: ObservableObject {
 
     // MARK: - Private Event Handling & Buddy Sync
 
-    func handle(event: SessionEvent) {
+    func handle(event: SessionEvent, from session: AgentSession? = nil) {
+        if let session {
+            switch event {
+            case .awaitingConfirmation:
+                if pendingConfirmation != nil || pendingReview != nil {
+                    queuedConfirmations.append((session, event))
+                    return
+                }
+                confirmationOwner = session
+            case .confirmReview:
+                // A timed review must never expire unseen behind another prompt.
+                guard pendingConfirmation == nil, pendingReview == nil else {
+                    Task { await session.resolveConfirmation(.deny) }
+                    return
+                }
+                reviewOwner = session
+            case .askedUser:
+                discardPrompts(for: session)
+            case .stopped, .completed, .failed:
+                discardPrompts(for: session)
+                if activeLanes.count > 1 {
+                    appendLog("Lane finished: \(event)")
+                    if pendingConfirmation == nil && pendingReview == nil {
+                        liveActionVerb = ""
+                        statusLabel = "Running…"
+                    }
+                    return
+                }
+            default: break
+            }
+        }
         switch event {
         case let .started(_, _, mode):
             activeRunMode = mode
@@ -3541,6 +3615,8 @@ public final class AppController: ObservableObject {
                 await MainActor.run {
                     guard let self, self.pendingReview?.step == step else { return }
                     self.pendingReview = nil
+                    self.reviewOwner = nil
+                    self.presentNextConfirmation()
                     if !self.isRunning && !self.isLiveVoiceMode {
                         self.liveActionVerb = ""
                         self.statusLabel = "Ready"
@@ -3650,19 +3726,22 @@ public final class AppController: ObservableObject {
             speakUpdate(utterance)
 
         case let .askedUser(question):
-            isRunning = false
-            isPaused = false
-            liveActionVerb = ""
+            let hasOtherLanes = activeLanes.count > 1
+            if !hasOtherLanes {
+                isRunning = false
+                isPaused = false
+                liveActionVerb = ""
+                statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
+            }
             pendingQuestion = question
-            statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
             appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
             appendLog("? \(question)")
             playCueKind("confirm")
-            if config.showCompanionPointer {
+            if !hasOtherLanes && config.showCompanionPointer {
                 buddy.setWaiting(verb: "Waiting for reply")
             }
             speakUpdate(question)
-            scheduleCompanionClear()
+            if !hasOtherLanes { scheduleCompanionClear() }
 
         case .hangupRequested:
             appendLog("Hang up requested by model")

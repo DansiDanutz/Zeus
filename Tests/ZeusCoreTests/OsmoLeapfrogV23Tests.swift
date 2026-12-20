@@ -241,7 +241,7 @@ struct OsmoLeapfrogV23Tests {
     // MARK: - 12. ConcurrentTaskArbiter
 
     @Test("ConcurrentTaskArbiter caps lanes at 3, releases slots, and serializes input locks")
-    func concurrentTaskArbiter() async {
+    func concurrentTaskArbiter() async throws {
         let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 3)
         #expect(await arbiter.tryAcquireLane(id: "lane-1", targetApp: "Safari") == true)
         #expect(await arbiter.tryAcquireLane(id: "lane-2", targetApp: "Finder") == true)
@@ -265,17 +265,18 @@ struct OsmoLeapfrogV23Tests {
             }
         }
         let counter = Counter()
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             for idx in 1...3 {
                 let lane = "lane-\(idx == 2 ? 4 : idx)"
                 group.addTask {
-                    await arbiter.withInputLock(laneID: lane) {
+                    try await arbiter.withInputLock(laneID: lane) {
                         await counter.enter()
                         try? await Task.sleep(for: .milliseconds(15))
                         await counter.leave()
                     }
                 }
             }
+            try await group.waitForAll()
         }
         #expect(await counter.maxActive == 1)
     }

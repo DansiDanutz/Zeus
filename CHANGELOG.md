@@ -5,8 +5,15 @@ All notable changes to Zeus are documented in this file.
 ## [Unreleased]
 - **Two Callers On One Input Driver (`Sources/ZeusDesktop/InputExecutor.swift`)**: The driver tracked one click, drag or drawn path at a time, so a second caller on the same driver (all Remote Desktop clients share one) made the first gesture skip its button-up and report `CancellationError`, leaving a mouse button down that `releaseAllHeld()` could not see. Each gesture now has its own entry (`activeGestures`) and sends its own button-up, and `releaseAllHeld()` ends every running gesture instead of only the newest.
 - **Clearing A Held Button Before A Gesture (`Sources/ZeusDesktop/InputExecutor.swift`)**: `click`, `drag`, `drawPath` and `holdMouse` cleared a recorded hold through the driver-wide `releaseAllHeld()`, which also cut short every other caller's running gesture. They now release only the recorded hold (`releaseRecordedHold()`); `releaseAllHeld()` still ends every gesture for pause and emergency stop.
-- **Tests (`Tests/ZeusCoreTests/AuditHighFixRuntimeTests.swift`)**: Added `concurrentGesturesEachSendTheirOwnButtonUp` (left and right button), `emergencyReleaseEndsEveryRunningGesture`, `emergencyReleaseCutsShortTwoRunningStrokes` and `startingAGestureWithAHeldButtonLeavesOtherGesturesRunning` (suite: 527 → 531 tests).
+- **Tests (`Tests/ZeusCoreTests/AuditHighFixRuntimeTests.swift`)**: Added `concurrentGesturesEachSendTheirOwnButtonUp` (left and right button), `emergencyReleaseEndsEveryRunningGesture`, `emergencyReleaseCutsShortTwoRunningStrokes` and `startingAGestureWithAHeldButtonLeavesOtherGesturesRunning` (4 new tests, 5 cases).
 - **CI Stability (`Tests/ZeusCoreTests/LiveHardeningV25Tests.swift`)**: The shared `waitUntil` helper waited at most 5 seconds, so a CI runner that stalled for about 6 seconds failed 27 checks on `main` with no product code at fault. It now waits up to 30 seconds; only a failing test waits that long.
+
+## [2.5.9] — Parallel tasks and live voice recovery
+
+- Use **+** on the running command bar to start up to three tasks. Regular submissions still steer the active task. Pause, resume and manual takeover apply to all lanes.
+- Each confirmation stays with its requesting session. Simultaneous requests wait their turn, and conflicting timed reviews are denied.
+- Cancelled tasks leave the input queue without executing. Tasks release the previous app before waiting for another so two lanes can swap apps.
+- A late socket failure can no longer stop a replacement microphone stream. The command bar shows **Live Voice · Local** during fallback and ignores stale local voice callbacks.
 
 ## [2.5.8] — Audit High-Severity Safety Fixes, PR #19 Hardening & OpenRouter Default Fix
 - **Password Fields Detected Through The Subrole (`Sources/ZeusDesktop/AccessibilityInspector.swift`)**: macOS reports a password field as role `AXTextField` with subrole `AXSecureTextField`; the inspector compared the role only, so the secure-field guards never fired. Added `secureAwareRole(role:subrole:)` and `windowContext(…)`, used by the focused-field context, the quick context and the element traversal. A password field is now reported as `AXSecureTextField` everywhere and its value is never read.

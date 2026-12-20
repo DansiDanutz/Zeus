@@ -446,6 +446,34 @@ public struct CommandBarView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if controller.canStartParallelTask {
+                Button {
+                    controller.showingParallelPrompt = true
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .foregroundStyle(ZeusTheme.auraCyan)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Start parallel task")
+                .help("Start a separate task alongside the current one")
+                .popover(isPresented: $controller.showingParallelPrompt) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("New parallel task").font(.headline)
+                        TextField("What should Zeus do?", text: $controller.parallelPrompt)
+                            .onSubmit { controller.submitParallelTask() }
+                        HStack {
+                            Spacer()
+                            Button("Cancel") { controller.showingParallelPrompt = false }
+                            Button(controller.isPaused ? "Resume All & Start" : "Start") { controller.submitParallelTask() }
+                                .disabled(controller.parallelPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .padding()
+                    .frame(width: 300)
+                }
+            }
+
             if controller.isPillHovered || controller.isPaused {
                 Button {
                     controller.pauseOrResume()
