@@ -936,6 +936,7 @@ public enum SpeedBenchmark {
         singleConfig.reviewMode = .safe
         singleConfig.fastCommandRoutingEnabled = true
         singleConfig.selfLearningEnabled = false
+        if liveClient == nil { singleConfig.decision2Enabled = false }
         singleConfig.maxSteps = 1
 
         let dummyPlanner = DemoScriptedClient()
