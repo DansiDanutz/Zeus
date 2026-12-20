@@ -36,6 +36,7 @@ public enum LiveMultimodalEvent: Sendable, Equatable {
     case connected(backend: String)
     case inputTranscript(String)
     case outputText(String)
+    case turnComplete
     case toolCall(LiveToolCallPayload)
     case toolCancelled(ids: [String])
     case audioChunk(Data, sampleRate: Int)
@@ -319,6 +320,9 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
             if let outTrans = content["outputTranscription"] as? [String: Any],
                let txt = outTrans["text"] as? String, !txt.isEmpty {
                 out.append(.outputText(txt))
+            }
+            if (content["turnComplete"] as? Bool) == true {
+                out.append(.turnComplete)
             }
             if let modelTurn = content["modelTurn"] as? [String: Any],
                let parts = modelTurn["parts"] as? [[String: Any]] {
@@ -680,6 +684,8 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
                 ]
             }
             return []
+        case "response.done":
+            return [.turnComplete]
         case "error":
             let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "Realtime error"
             return [.reconnecting(reason: msg)]
@@ -900,6 +906,7 @@ public actor LiveMultimodalCoordinator {
     private var config: ZeusConfig
     private let onTranscript: @Sendable (String) -> Void
     private let onCaption: @Sendable (String) -> Void
+    private let onBanner: (@Sendable (String) -> Void)?
     private let onAnnotate: @Sendable (ScreenAnnotation) -> Void
     private let onClearAnnotations: @Sendable () -> Void
     private let onInkCommand: @Sendable (InkCommand) -> Void
@@ -914,6 +921,8 @@ public actor LiveMultimodalCoordinator {
     private let onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)?
     private let onHangup: (@Sendable () -> Void)?
     private let onGlideScroll: (@Sendable (String, Double) -> Void)?
+    private let onTurnComplete: (@Sendable () -> Void)?
+    private let onDisconnect: (@Sendable (String) -> Void)?
     private let sessionID = UUID().uuidString
     private var pendingTools: [LiveToolCallPayload] = []
     private var activeToolTask: Task<Void, Never>?
@@ -933,6 +942,7 @@ public actor LiveMultimodalCoordinator {
         config: ZeusConfig,
         onTranscript: @escaping @Sendable (String) -> Void = { _ in },
         onCaption: @escaping @Sendable (String) -> Void = { _ in },
+        onBanner: (@Sendable (String) -> Void)? = nil,
         onAnnotate: @escaping @Sendable (ScreenAnnotation) -> Void = { _ in },
         onClearAnnotations: @escaping @Sendable () -> Void = {},
         onInkCommand: @escaping @Sendable (InkCommand) -> Void = { _ in },
@@ -947,7 +957,9 @@ public actor LiveMultimodalCoordinator {
         auditLogger: AuditLogger? = nil,
         onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)? = nil,
         onHangup: (@Sendable () -> Void)? = nil,
-        onGlideScroll: (@Sendable (String, Double) -> Void)? = nil
+        onGlideScroll: (@Sendable (String, Double) -> Void)? = nil,
+        onTurnComplete: (@Sendable () -> Void)? = nil,
+        onDisconnect: (@Sendable (String) -> Void)? = nil
     ) {
         self.backend = backend
         self.capturer = capturer
@@ -955,6 +967,7 @@ public actor LiveMultimodalCoordinator {
         self.config = config
         self.onTranscript = onTranscript
         self.onCaption = onCaption
+        self.onBanner = onBanner
         self.onAnnotate = onAnnotate
         self.onClearAnnotations = onClearAnnotations
         self.onInkCommand = onInkCommand
@@ -968,6 +981,8 @@ public actor LiveMultimodalCoordinator {
         self.onConfirmationRequest = onConfirmationRequest
         self.onHangup = onHangup
         self.onGlideScroll = onGlideScroll
+        self.onTurnComplete = onTurnComplete
+        self.onDisconnect = onDisconnect
     }
 
     public func start() async throws {
@@ -1038,7 +1053,9 @@ public actor LiveMultimodalCoordinator {
         case let .connected(name):
             onActionLog("Live socket ready: \(name)")
         case let .inputTranscript(text):
-            onBargeIn()
+            if config.voiceSpeakBackEnabled || activeToolTask != nil {
+                onBargeIn()
+            }
             onTranscript(text)
             let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if ["stop", "cancel", "halt", "abort", "stop it", "never mind"].contains(norm) {
@@ -1047,6 +1064,8 @@ public actor LiveMultimodalCoordinator {
             }
         case let .outputText(text):
             onCaption(text)
+        case .turnComplete:
+            onTurnComplete?()
         case let .toolCancelled(ids):
             let interrupted = ids.contains("barge-in")
             if interrupted { onBargeIn() }
@@ -1066,8 +1085,11 @@ public actor LiveMultimodalCoordinator {
             if config.voiceSpeakBackEnabled {
                 onAudioChunk(data, sampleRate)
             }
-        case let .reconnecting(reason), let .disconnected(reason):
+        case let .reconnecting(reason):
             onActionLog(reason)
+        case let .disconnected(reason):
+            onActionLog(reason)
+            onDisconnect?(reason)
         }
     }
 
@@ -1126,7 +1148,11 @@ public actor LiveMultimodalCoordinator {
         switch toolName {
         case "say":
             if let txt = call.text, !txt.isEmpty {
-                onCaption(txt)
+                if let onBanner {
+                    onBanner(txt)
+                } else {
+                    onCaption(txt)
+                }
             }
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":true}"#)
             return
