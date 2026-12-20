@@ -1748,12 +1748,16 @@ public final class AppController: ObservableObject {
         }
         otherMicMonitorTask?.cancel()
         if config.autoYieldMicToOtherApps {
+            let baselineExternal = OtherMicMonitor.activeExternalRecordingBundleIDs()
             otherMicMonitorTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled else { break }
-                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
-                    if let externalApp {
+                    let newlyActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
+                        .subtracting(baselineExternal)
+                        .sorted()
+                        .first
+                    if let externalApp = newlyActive {
                         await MainActor.run {
                             self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
                         }
@@ -1879,7 +1883,9 @@ public final class AppController: ObservableObject {
         )
         guard let chosen else { return nil }
         if chosen == .gemini, let key = geminiKey {
-            let model = config.provider == .gemini ? config.model : "gemini-4-live"
+            let model = config.provider == .gemini
+                ? GeminiLiveMultimodalClient.resolvedLiveModel(for: config.model)
+                : "gemini-4-live"
             return try? GeminiLiveMultimodalClient(apiKey: key, model: model)
         } else if let key = openAIKey {
             let model = (config.provider == .openai && config.model.contains("realtime")) ? config.model : "gpt-realtime-2.1"
@@ -2313,12 +2319,16 @@ public final class AppController: ObservableObject {
         }
         otherMicMonitorTask?.cancel()
         if config.autoYieldMicToOtherApps {
+            let baselineExternal = OtherMicMonitor.activeExternalRecordingBundleIDs()
             otherMicMonitorTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled else { break }
-                    let externalApp = OtherMicMonitor.activeExternalRecordingBundleID()
-                    if let externalApp {
+                    let newlyActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
+                        .subtracting(baselineExternal)
+                        .sorted()
+                        .first
+                    if let externalApp = newlyActive {
                         await MainActor.run {
                             self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
                         }
@@ -3221,6 +3231,8 @@ public final class AppController: ObservableObject {
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "activeLaneCount": activeLaneCount,
+            "liveMultimodalBackendReady": makeLiveMultimodalBackend() != nil,
+            "liveMultimodalBackendName": makeLiveMultimodalBackend()?.backendName ?? "",
         ]
     }
 

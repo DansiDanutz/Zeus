@@ -81,6 +81,13 @@ public final class GeminiLiveMultimodalClient: LiveMultimodalBackend, @unchecked
     private var receiveTask: Task<Void, Never>?
     private var session: URLSession?
 
+    /// Gemini Live WebSocket (`BidiGenerateContent`) only accepts live-capable models.
+    /// Non-live model IDs like `gemini-2.5-flash` are rejected with close code 1008.
+    public static func resolvedLiveModel(for configuredModel: String) -> String {
+        let trimmed = configuredModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.lowercased().contains("live") ? trimmed : "gemini-4-live"
+    }
+
     public init(
         apiKey: String,
         model: String = "gemini-4-live",
@@ -1061,6 +1068,7 @@ public actor LiveMultimodalCoordinator {
             if ["stop", "cancel", "halt", "abort", "stop it", "never mind"].contains(norm) {
                 onActionLog("Stopped live duplex session on voice command.")
                 await stop()
+                onHangup?()
             }
         case let .outputText(text):
             onCaption(text)

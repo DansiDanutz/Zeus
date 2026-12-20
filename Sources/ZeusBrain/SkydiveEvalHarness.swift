@@ -826,7 +826,7 @@ public enum SkydiveEvalHarness {
             && probe.errorMessage == nil
         let rmsStr = String(format: "%.4f", probe.peakRMS)
         let errSuffix = probe.errorMessage.map { " err=\($0)" } ?? ""
-        let details = "device=\"\(probe.defaultInputName)\" inputs=\(probe.inputDeviceCount) rate=\(Int(probe.sampleRate))Hz ch=\(probe.channelCount) vpio=\(probe.vpioActive) callbacks=\(probe.callbacksReceived) peak_rms=\(rmsStr) on_device_speech=\(onDeviceSpeechReady)\(errSuffix)"
+        let details = "device=\"\(probe.defaultInputName)\" inputs=\(probe.inputDeviceCount) rate=\(Int(probe.sampleRate))Hz ch=\(probe.channelCount) vpio=\(probe.vpioActive) callbacks=\(probe.callbacksReceived) peak_rms=\(rmsStr) resampled_peak_int16=\(probe.resampledPeakInt16) on_device_speech=\(onDeviceSpeechReady)\(errSuffix)"
         return EvalCaseResult(
             name: "audio_hw_vpio_capture",
             passed: passed,
@@ -839,6 +839,7 @@ public enum SkydiveEvalHarness {
                 "vpio_active": probe.vpioActive ? 1 : 0,
                 "callbacks": Double(probe.callbacksReceived),
                 "peak_rms": Double(probe.peakRMS),
+                "resampled_peak_int16": Double(probe.resampledPeakInt16),
                 "on_device_speech": onDeviceSpeechReady ? 1 : 0,
             ]
         )
@@ -1729,7 +1730,8 @@ public enum SkydiveEvalHarness {
                 }
             case .gemini:
                 if let geminiKey, !geminiKey.isEmpty {
-                    backend = try GeminiLiveMultimodalClient(apiKey: geminiKey, model: config.model)
+                    let model = GeminiLiveMultimodalClient.resolvedLiveModel(for: config.model)
+                    backend = try GeminiLiveMultimodalClient(apiKey: geminiKey, model: model)
                 } else {
                     backend = nil
                 }
