@@ -31,32 +31,51 @@ public actor ParakeetTranscriber {
 
     public init() {}
 
-    public static func inspectStatus() -> ParakeetStatus {
+    public static func inspectStatus(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ParakeetStatus {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let fm = FileManager.default
-        let pythonCandidates = [
-            "/Volumes/XS1000/Models/zeus-voice/.venv-parakeet/bin/python",
+        let voiceHome = environment["ZEUS_VOICE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var pythonCandidates: [String] = []
+        if let explicit = environment["ZEUS_PARAKEET_PYTHON"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            pythonCandidates.append(explicit)
+        }
+        if let voiceHome, !voiceHome.isEmpty {
+            pythonCandidates.append("\(voiceHome)/.venv-parakeet/bin/python")
+            pythonCandidates.append("\(voiceHome)/.venv/bin/python")
+        }
+        pythonCandidates.append(contentsOf: [
             "\(home)/.local/share/zeus-voice/.venv-parakeet/bin/python",
             "\(home)/.local/share/zeus-voice/.venv/bin/python",
-            "/Volumes/XS1000/Models/zeus-voice/.venv/bin/python",
-        ]
+        ])
         let python = pythonCandidates.first { fm.isExecutableFile(atPath: $0) }
 
         var workerCandidates: [String] = []
         if let bundled = Bundle.main.path(forResource: "zeus_parakeet_worker", ofType: "py") {
             workerCandidates.append(bundled)
         }
+        if let voiceHome, !voiceHome.isEmpty {
+            workerCandidates.append("\(voiceHome)/zeus_parakeet_worker.py")
+        }
         workerCandidates.append(contentsOf: [
             "\(home)/.local/share/zeus-voice/zeus_parakeet_worker.py",
-            "/Volumes/XS1000/Models/zeus-voice/zeus_parakeet_worker.py",
             "\(home)/Zeus/scripts/zeus_parakeet_worker.py",
         ])
         let worker = workerCandidates.first { fm.fileExists(atPath: $0) }
 
-        let snapshotsDirs = [
-            "\(home)/.cache/huggingface/hub/\(modelDirName)/snapshots",
-            "/Volumes/XS1000/Cache/huggingface/hub/\(modelDirName)/snapshots",
-        ]
+        var snapshotsDirs: [String] = []
+        if let hfHubCache = environment["HF_HUB_CACHE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hfHubCache.isEmpty {
+            snapshotsDirs.append("\(hfHubCache)/\(modelDirName)/snapshots")
+        }
+        if let hfHome = environment["HF_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hfHome.isEmpty {
+            snapshotsDirs.append("\(hfHome)/hub/\(modelDirName)/snapshots")
+        }
+        snapshotsDirs.append("\(home)/.cache/huggingface/hub/\(modelDirName)/snapshots")
         var snapshot: String?
         for dir in snapshotsDirs {
             if let entries = try? fm.contentsOfDirectory(atPath: dir),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VOICE_DIR="/Volumes/XS1000/Models/zeus-voice"
+VOICE_DIR="${ZEUS_VOICE_HOME:-$HOME/.local/share/zeus-voice}"
 VENV_DIR="${VOICE_DIR}/.venv-parakeet"
 REPO_ID="mlx-community/parakeet-tdt-0.6b-v2"
 
