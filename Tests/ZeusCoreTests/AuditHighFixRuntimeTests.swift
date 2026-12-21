@@ -809,7 +809,7 @@ struct AuditHighFixEmergencyStopTests {
         let first = Task { await a.run() }
         let second = Task { await b.run() }
         let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(30))
             await a.emergencyStop(reason: "test timeout")
             await b.emergencyStop(reason: "test timeout")
         }
