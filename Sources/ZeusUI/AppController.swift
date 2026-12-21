@@ -111,18 +111,24 @@ public final class AppController: ObservableObject {
     @Published public var reticleHighlight: ReticleHighlight?
     @Published public var annotations: [ScreenAnnotation] = []
     @Published public var inkCanvas = InkCanvasState()
-    @Published public var isHistoryConsoleOpen: Bool = false
-    @Published public var historyConsoleSessions: [HistorySessionSummary] = []
-    @Published public var historyConsoleQuery: String = "" {
-        didSet {
-            if isHistoryConsoleOpen && oldValue != historyConsoleQuery {
-                refreshHistoryConsole()
-            }
-        }
+    @Published public var isHistoryConsoleOpen: Bool = false {
+        didSet { historyConsoleController.update(\.isOpen, to: isHistoryConsoleOpen) }
     }
-    @Published public var historyConsoleSelectedID: String?
-    @Published public var historyConsoleTranscript: SessionTranscript?
-    @Published public var historyConsoleReplayIndex: Int?
+    @Published public var historyConsoleSessions: [HistorySessionSummary] = [] {
+        didSet { historyConsoleController.update(\.sessions, to: historyConsoleSessions) }
+    }
+    @Published public var historyConsoleQuery: String = "" {
+        didSet { historyConsoleController.setQuery(historyConsoleQuery) }
+    }
+    @Published public var historyConsoleSelectedID: String? {
+        didSet { historyConsoleController.update(\.selectedID, to: historyConsoleSelectedID) }
+    }
+    @Published public var historyConsoleTranscript: SessionTranscript? {
+        didSet { historyConsoleController.update(\.transcript, to: historyConsoleTranscript) }
+    }
+    @Published public var historyConsoleReplayIndex: Int? {
+        didSet { historyConsoleController.update(\.replayIndex, to: historyConsoleReplayIndex) }
+    }
     @Published public var setOfMarksElements: [UIElementSummary] = []
     @Published public var companionPoint: CGPoint?
     @Published public var activeFallbackNotice: String?
@@ -152,7 +158,9 @@ public final class AppController: ObservableObject {
     @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
     @Published public var remoteDesktopError: String?
     @Published public var configSaveError: String?
-    @Published public var movieExportMessage: String?
+    @Published public var movieExportMessage: String? {
+        didSet { historyConsoleController.update(\.movieExportMessage, to: movieExportMessage) }
+    }
     @Published public var decision2SpentTodayUSD: Double = 0.0
     @Published public var decision2KeyPresent: Bool = false
     @Published public var fishVoiceLibrary: FishVoiceLibrary? = nil
@@ -214,7 +222,7 @@ public final class AppController: ObservableObject {
     public let keychainStore: KeychainStore
     public let learningStore: SelfLearningStore
     private let updater: ZeusUpdater
-    private let historyConsoleModel: HistoryConsoleModel
+    private let historyConsoleController: HistoryConsoleController
     private var overlayIPCReceiver: OverlayIPCReceiver?
     private let audioRecorder = AudioRecorder()
     private let voiceSpeaker = VoiceSpeaker()
@@ -337,7 +345,25 @@ public final class AppController: ObservableObject {
         self.keychainStore = keychainStore
         self.learningStore = learningStore
         self.updater = updater
-        self.historyConsoleModel = HistoryConsoleModel(store: historyStore)
+        let historyModel = HistoryConsoleModel(store: historyStore)
+        let sqliteHistory = HistoryIndex(transcriptDirectory: historyStore.directory, backend: .sqlite)
+        self.historyConsoleController = HistoryConsoleController(
+            sessionsDirectory: { historyStore.directory },
+            moviesDirectory: {
+                FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Movies/Zeus", isDirectory: true)
+            },
+            sessions: { backend, query, limit in
+                guard backend == .sqlite else { return historyModel.sessions(query: query, limit: limit) }
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? sqliteHistory.recent(limit: limit) : sqliteHistory.search(trimmed, limit: limit)
+            },
+            transcript: historyStore.transcript(sessionID:),
+            reindex: { directory in
+                try HistoryIndex(transcriptDirectory: directory, backend: .sqlite).reindex(force: true)
+            },
+            exportMovie: { try await SessionMovieExporter.export($0) }
+        )
         self.config = configStore.load()
         self.permissions = PermissionInspector.currentStatus()
         self.whisperStatus = VoiceTranscriber.inspectStatus()
@@ -346,6 +372,10 @@ public final class AppController: ObservableObject {
         )
         self.readiness = nil
         self.availableAudioInputs = AudioDeviceDiscovery.inputDevices()
+        historyConsoleController.configuration = { [weak self] in self?.config ?? ZeusConfig() }
+        historyConsoleController.onStateChange = { [weak self] state in
+            self?.mirrorHistoryConsoleState(state)
+        }
 
         let recorder = self.audioRecorder
         self.livePCMPlayer.setOnSpeakingChanged { [weak self] speaking in
@@ -1174,8 +1204,7 @@ public final class AppController: ObservableObject {
     // MARK: - History Backend & Movie Export
 
     public func reindexSQLiteHistory() -> Int {
-        let index = HistoryIndex(backend: .sqlite)
-        let count = (try? index.reindex(force: true)) ?? 0
+        let count = historyConsoleController.reindexSQLiteHistory()
         appendLog("Indexed \(count) session(s) into SQLite history.")
         return count
     }
@@ -1183,29 +1212,8 @@ public final class AppController: ObservableObject {
     /// Exports the most recent recorded session as a `.mov` movie (with any
     /// recorded narration audio) into ~/Movies/Zeus.
     public func exportLatestSessionMovie() async {
-        let history = HistoryStore()
-        guard let latest = history.recent(limit: 1).first else {
-            movieExportMessage = "No recorded sessions to export yet."
-            return
-        }
-        do {
-            let transcript = try history.transcript(sessionID: latest.id)
-            let moviesDirectory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Movies/Zeus", isDirectory: true)
-            try? FileManager.default.createDirectory(at: moviesDirectory, withIntermediateDirectories: true)
-            let outputURL = moviesDirectory.appendingPathComponent("zeus-\(latest.id).mov")
-            let result = try await SessionMovieExporter.export(
-                MovieExportRequest(
-                    transcript: transcript,
-                    outputURL: outputURL,
-                    sessionsDirectory: history.directory
-                )
-            )
-            let liveNote = result.liveFrameCount > 0 ? ", \(result.liveFrameCount) live captures" : ""
-            movieExportMessage = "Exported \(result.videoFrameCount) frames (\(String(format: "%.1f", result.durationSeconds))s\(liveNote)) → \(result.outputURL.path)"
-            appendLog("Movie exported: \(result.outputURL.path)")
-        } catch {
-            movieExportMessage = "Movie export failed: \(error.localizedDescription)"
+        if let outputURL = await historyConsoleController.exportLatestSessionMovie() {
+            appendLog("Movie exported: \(outputURL.path)")
         }
     }
 
@@ -3490,61 +3498,46 @@ public final class AppController: ObservableObject {
         inkCanvas = InkCanvasState()
     }
 
-    public func openHistoryConsole() {
-        isHistoryConsoleOpen = true
-        refreshHistoryConsole()
+    private func mirrorHistoryConsoleState(_ state: HistoryConsoleController.State) {
+        if isHistoryConsoleOpen != state.isOpen { isHistoryConsoleOpen = state.isOpen }
+        if historyConsoleSessions != state.sessions { historyConsoleSessions = state.sessions }
+        if historyConsoleQuery != state.query { historyConsoleQuery = state.query }
+        if historyConsoleSelectedID != state.selectedID { historyConsoleSelectedID = state.selectedID }
+        if historyConsoleTranscript != state.transcript { historyConsoleTranscript = state.transcript }
+        if historyConsoleReplayIndex != state.replayIndex { historyConsoleReplayIndex = state.replayIndex }
+        if movieExportMessage != state.movieExportMessage { movieExportMessage = state.movieExportMessage }
     }
 
-    /// Opens the History Console state and asks the UI layer to present its window.
+    public func openHistoryConsole() {
+        historyConsoleController.open()
+    }
+
     public func requestHistoryConsole() {
-        openHistoryConsole()
-        onRequestOpenHistoryConsole?()
+        historyConsoleController.requestOpen { onRequestOpenHistoryConsole?() }
     }
 
     public func closeHistoryConsole() {
-        isHistoryConsoleOpen = false
+        historyConsoleController.close()
     }
 
     public func refreshHistoryConsole() {
-        historyConsoleSessions = historyConsoleModel.sessions(query: historyConsoleQuery)
-        if let selected = historyConsoleSelectedID,
-           !historyConsoleSessions.contains(where: { $0.id == selected }) {
-            historyConsoleSelectedID = nil
-            historyConsoleTranscript = nil
-            historyConsoleReplayIndex = nil
-        }
-        if historyConsoleSelectedID == nil, let first = historyConsoleSessions.first {
-            selectHistorySession(first.id)
-        }
+        historyConsoleController.refresh()
     }
 
     public func selectHistorySession(_ id: String) {
-        historyConsoleSelectedID = id
-        let transcript = historyConsoleModel.transcript(sessionID: id)
-        historyConsoleTranscript = transcript
-        historyConsoleReplayIndex = (transcript?.steps.isEmpty == false) ? 0 : nil
+        historyConsoleController.select(id)
     }
 
     public func setHistoryReplayIndex(_ index: Int?) {
-        guard let transcript = historyConsoleTranscript, !transcript.steps.isEmpty else {
-            historyConsoleReplayIndex = nil
-            return
-        }
-        guard let index else {
-            historyConsoleReplayIndex = nil
-            return
-        }
-        historyConsoleReplayIndex = min(max(index, 0), transcript.steps.count - 1)
+        historyConsoleController.setReplayIndex(index)
     }
 
     public func historyReplayNext() {
-        let count = historyConsoleTranscript?.steps.count ?? 0
-        historyConsoleReplayIndex = HistoryConsoleModel.nextReplayIndex(after: historyConsoleReplayIndex, stepCount: count)
+        historyConsoleController.replayNext()
     }
 
     public func historyReplayPrevious() {
-        let count = historyConsoleTranscript?.steps.count ?? 0
-        historyConsoleReplayIndex = HistoryConsoleModel.previousReplayIndex(before: historyConsoleReplayIndex, stepCount: count)
+        historyConsoleController.replayPrevious()
     }
 
     @discardableResult
