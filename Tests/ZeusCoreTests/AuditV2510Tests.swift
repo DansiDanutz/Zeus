@@ -137,13 +137,13 @@ struct AuditV2510Tests {
                                         context: WindowContextSnapshot()) == .low)
     }
 
-    @Test(arguments: ["allow", "deny", "unattended", "dryRun"])
+    @Test(arguments: ["allow", "deny", "unattended", "dryRun", "guide"])
     func mcpUsesOnlyLocalApproval(_ mode: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ConfigStore(configURL: dir.appendingPathComponent("config.json"))
         var config = ZeusConfig()
-        config.interactionMode = .act
+        config.interactionMode = mode == "guide" ? .guide : .act
         config.provider = .demo
         config.reviewMode = mode == "dryRun" ? .dryRun : .always
         config.fastCommandRoutingEnabled = true
@@ -160,7 +160,7 @@ struct AuditV2510Tests {
                                screenLockChecker: { false },
                                historyStore: HistoryStore(directory: dir),
                                taskConfirmation: mode == "unattended" ? nil : respond)
-        let request = #"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zeus_run_task","arguments":{"goal":"scroll down","dry_run":false,"approved":true}}}"#
+        let request = #"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zeus_run_task","arguments":{"goal":"scroll down","mode":"act","dry_run":false,"approved":true}}}"#
         let response = try #require(await server.handleLine(request))
         let executed = await driver.recordedOperations
         #expect(executed.count == (mode == "allow" ? 1 : 0))

@@ -310,6 +310,24 @@ struct ZeusCLI {
     }
 
     private static func runTask(args: [String]) async {
+        var seen = Set<String>()
+        for (index, flag) in args.enumerated() where flag.hasPrefix("--") {
+            let value = index + 1 < args.count ? args[index + 1] : ""
+            let valid: Bool
+            switch flag {
+            case "--provider": valid = ProviderKind(rawValue: value) != nil
+            case "--model": valid = !value.isEmpty && !value.hasPrefix("--")
+            case "--mode": valid = InteractionMode(rawValue: value) != nil
+            case "--review": valid = ReviewMode(rawValue: value) != nil
+            case "--max-steps": valid = (Int(value) ?? 0) > 0
+            case "--fake", "--dry-run", "--yes": valid = true
+            default: valid = false
+            }
+            guard valid, seen.insert(flag).inserted else {
+                fputs("Invalid or duplicate run option \(flag). No action taken.\n", stderr)
+                exit(2)
+            }
+        }
         let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
         guard let goal = positional.first, !goal.isEmpty else {
             fputs("Usage: zeus run \"<goal>\" [options]\n", stderr)
@@ -467,6 +485,10 @@ struct ZeusCLI {
                 )
                 return status == 0 && response == CFOptionFlags(kCFUserNotificationAlternateResponse)
             }
+        }
+        guard args.allSatisfy({ ["--dry-run", "--interactive"].contains($0) }) else {
+            fputs("Invalid MCP option.\n", stderr)
+            exit(2)
         }
         let server = MCPServer(dryRunByDefault: dryRun, taskConfirmation: confirmation)
         await server.runStdioLoop()
@@ -1233,7 +1255,7 @@ struct ZeusCLI {
         let noPlay = args.contains("--no-play")
 
         let overallStart = ContinuousClock.now
-        if let modelID = engine.hfModelID {
+        if let modelID = (engine == .systemApple ? VoiceEngineKind.kokoroLocal : engine).hfModelID {
             let backend = LocalMLXVoiceBackend()
             var chunkURLs: [URL] = []
             var firstChunkMs: Double?
@@ -1346,14 +1368,8 @@ struct ZeusCLI {
             return
         }
 
-        await MainActor.run {
-            let speaker = VoiceSpeaker()
-            speaker.speak(text, rate: Float(max(0.35, min(0.65, rate * 0.48))))
-        }
-        if !noPlay {
-            try? await Task.sleep(for: .milliseconds(1600))
-        }
-        print("✓ Kokoro Neural Fallback spoken.")
+        fputs("Selected engine does not support CLI synthesis. Select a configured neural voice engine.\n", stderr)
+        exit(2)
     }
 
     private static func parseVoiceEngineFlag(_ raw: String?) -> VoiceEngineKind? {
@@ -1425,12 +1441,16 @@ struct ZeusCLI {
 
     private static func playAudioFileSync(_ url: URL) {
         let playerPath = "/usr/bin/afplay"
-        guard FileManager.default.isExecutableFile(atPath: playerPath) else { return }
+        guard FileManager.default.isExecutableFile(atPath: playerPath) else { exit(1) }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: playerPath)
         proc.arguments = [url.path]
-        try? proc.run()
+        do { try proc.run() } catch {
+            fputs("Playback failed: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
         proc.waitUntilExit()
+        if proc.terminationStatus != 0 { exit(1) }
     }
 
     // MARK: - Helper XPC Agent

@@ -669,8 +669,8 @@ struct SkydiveStreamingSessionTests {
 
     @Test func contextualFastPathNeedsNoModelCall() async throws {
         let planner = ScriptedStreamPlanner(turns: [])
-        let elements = [element(1, "Send")]
-        let outcome = try await runSession(goal: "click Send", planner: planner, context: {
+        let elements = [element(1, "Inbox")]
+        let outcome = try await runSession(goal: "click Inbox", planner: planner, context: {
             AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: elements)
         })
         #expect(outcome.summary.hasPrefix("Fast-path: click #1"))

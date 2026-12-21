@@ -1,5 +1,15 @@
 # Zeus Architecture Decision Records (ADRs)
 
+## Execution boundaries
+
+- **ZeusApp and ZeusUI** own the application lifecycle, SwiftUI settings, overlays, voice state and task lanes. Only the normal app launch starts a configured Remote Desktop listener. Verification commands do not start a listener.
+- **ZeusCore** owns the policy and reporting model. SafetyGate checks review mode, Guide mode, risk and target stability. Approval applies to a single observed action. AgentSession, live voice, MCP and Remote Desktop each recheck relevant targets before dispatch.
+- **ZeusBrain** plans turns, compares pre-action and settled windows, verifies outcomes and records redacted history. ConcurrentTaskArbiter serializes lane input. Pausing cancels in-flight input and waits for release. Interrupted clicks and text require checking the result before retrying.
+- **ZeusDesktop** captures filtered frames, inspects accessibility state and posts input. RemoteDesktopInputDriver serializes transactions from clients of the same session. The updater checks archive integrity, signing identity and Gatekeeper before replacement.
+- **ZeusVoice** owns recording, transcription and speech. The streaming microphone uses a generation counter to reject callbacks from replaced sessions. ZeusBrain routes duplex tools through live review and input arbitration.
+- **ZeusHelper** serializes XPC shortcut registration and Carbon callbacks on the main thread. **ZeusMCP** uses JSON-RPC over standard I/O. Only a local interactive prompt can approve a gated MCP task action.
+- **Distribution** targets Apple silicon. CI uses ad-hoc signing for bundle tests. Published releases require Developer ID signing, notarization, a stapled ticket and verification of the extracted archive.
+
 ## ADR-001: Pure Native Swift 6 (Zero External Dependencies)
 - **Decision**: Build `ZeusCore`, `ZeusDesktop`, `ZeusBrain`, `ZeusVoice`, `ZeusMCP`, `ZeusCLI`, and `ZeusApp` purely on macOS 15+ Apple frameworks (`ScreenCaptureKit`, `Vision`, `ApplicationServices`, `CoreGraphics`, `AVFoundation`, `Speech`, `Security`, `SwiftUI`, `AppKit`).
 - **Why**: Zero npm/node/Electron bloat, sub-20 MB footprint, native `SCContentFilter` exclusion of Zeus HUD & Privacy Blackout apps, native Apple Vision OCR, and direct Developer ID codesigning.

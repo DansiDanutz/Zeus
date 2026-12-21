@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.5.10 (Skydive Edition)
+# ⚡ Zeus v2.6.0 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -28,7 +28,7 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ## Why Zeus Exists
 
-| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.5.10** |
+| Capability / Fix | OpenAI Skydive | Opensky | Open Skydive | Freefall | DeskDive | ⚡ **Zeus v2.6.0** |
 |---|---|---|---|---|---|---|
 | **DeepSeek `deepseek-flash` First-Class Default** | No | Yes | Yes | Partial (#759) | Partial | **Yes (Default #1 + Multi-Model Fallback)** |
 | **Flat `{"x":..,"y":..}` + Nested Target Parser** | N/A | Strict | Strict | Strict | Open PR #103 | **Fixed & Tested** |
@@ -101,19 +101,27 @@ swift test --enable-swift-testing --disable-xctest
 make package
 ```
 
-> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory (automatically symlinking `~/Applications/Zeus.app`). Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
+> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory without replacing an installation elsewhere. Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
 > Live MCP calls to `zeus_annotate`, `zeus_clear_annotations`, and `zeus_ink` render directly on the running `Zeus.app` overlay canvas via a user-private local Overlay IPC mailbox (0700/0600, same-user processes only). The History Replay Console opens from the Menu Bar, Command Bar, or **Control Center → History & Audit**.
 
 ### 2. Build, Notarize & Install Signed `Zeus.app`
 
 ```sh
 ./scripts/build-app.sh
-# Or build + Apple notarize + staple (requires ZEUS_NOTARY_PROFILE or ~/.appstoreconnect/semeos-signing/notary.env):
+# Or build + Apple notarize + staple (requires ZEUS_NOTARY_PROFILE or ZEUS_NOTARY_ENV):
 ./scripts/build-app.sh --notarize   # or: make notarize
 open ~/Applications/Zeus.app
 ```
 
 > Release archives on GitHub (`Zeus-*-macos-arm64.zip`) are Developer ID Application signed, Apple Notarized, and stapled (`xcrun stapler validate Zeus.app` and `spctl -a -vvv -t exec Zeus.app` pass out of the box). `./scripts/build-app.sh` also emits a verified local Developer ID build with zero external network dependencies.
+
+### Stability checks
+
+Run `swift test --disable-xctest --enable-code-coverage` and `python3 scripts/check-coverage.py`. The report separates regression floors from longer-term targets and covers production files instrumented in the test bundle. The CLI, launcher and XPC executable also need packaged checks. Run `scripts/smoke-package.sh` after assembling the app.
+
+The weekly CI run varies `ZEUS_FUZZ_SEED`, exercises 25,000 parser and policy cases, and repeats concurrency tests under ThreadSanitizer. Reproduce a run with the seed from its GitHub run ID. Offline benchmarks require complete routing samples, p95 under 500 ms and correct speculative reuse and cancellation.
+
+Voice probes use recorded 16 kHz mono PCM WAV files. Set `ZEUS_SPEECH_FIXTURE` to a recording of “scroll down” for the speech benchmark, `ZEUS_MENU_FIXTURE` for the live menu task, `ZEUS_DUPLEX_FIXTURE` for “What is two plus two?” and `ZEUS_REMINDER_FIXTURE` for the acoustic reminder correction test. The app self-test also accepts a directory containing mode.wav and cmd.wav. Hardware tests require separate verification.
 
 ### 3. Attach Zeus via 22-Tool Stdio MCP (Claude Code, Codex, Cursor, OpenCode, T3 Code)
 

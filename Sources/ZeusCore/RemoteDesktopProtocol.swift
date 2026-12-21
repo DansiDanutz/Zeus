@@ -207,6 +207,17 @@ public struct RemoteInputEvent: Codable, Sendable, Equatable {
     public let deltaX: Double?
     public let deltaY: Double?
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(kind: c.decode(Kind.self, forKey: .kind),
+                      x: c.decodeIfPresent(Double.self, forKey: .x),
+                      y: c.decodeIfPresent(Double.self, forKey: .y),
+                      text: c.decodeIfPresent(String.self, forKey: .text),
+                      key: c.decodeIfPresent(String.self, forKey: .key),
+                      deltaX: c.decodeIfPresent(Double.self, forKey: .deltaX),
+                      deltaY: c.decodeIfPresent(Double.self, forKey: .deltaY))
+    }
+
     public init(
         kind: Kind,
         x: Double? = nil,

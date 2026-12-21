@@ -58,6 +58,7 @@ public final class TakeoverGuard {
     }
 
     public func setAgentActive(_ active: Bool) {
+        if active && monitoringMode == .fallbackGlobalMonitor { start() }
         currentActivationEpoch &+= 1
         let nextEpoch = currentActivationEpoch
         let activeTapBox = resources.lock.withLock { () -> TapBox? in

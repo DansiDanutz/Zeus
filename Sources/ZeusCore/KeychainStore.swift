@@ -3,11 +3,13 @@ import LocalAuthentication
 import Security
 
 public enum KeychainError: Error, LocalizedError, Sendable {
+    case emptyCredential
     case encodingFailed
     case osStatus(OSStatus)
 
     public var errorDescription: String? {
         switch self {
+        case .emptyCredential: return "Enter a non-empty credential."
         case .encodingFailed:
             return "Unable to encode credential string as UTF-8."
         case let .osStatus(status):
@@ -56,6 +58,7 @@ public final class KeychainStore: @unchecked Sendable {
 
     public func saveKey(_ apiKey: String, for provider: ProviderKind) throws {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw KeychainError.emptyCredential }
         guard let data = trimmed.data(using: .utf8) else {
             throw KeychainError.encodingFailed
         }
@@ -263,6 +266,7 @@ public final class KeychainStore: @unchecked Sendable {
 
     public func saveSecret(_ secret: String, account: String) throws {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw KeychainError.emptyCredential }
         guard let data = trimmed.data(using: .utf8) else {
             throw KeychainError.encodingFailed
         }

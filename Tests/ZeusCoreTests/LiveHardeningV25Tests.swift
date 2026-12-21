@@ -40,6 +40,16 @@ struct LiveHardeningV25Tests {
         #expect(completeOnly.finish(fallback: "hangup") == [.hangup])
     }
 
+    @Test(arguments: ["Stop.", "  CANCEL! ", "Never mind…"])
+    func spokenStopWithPunctuation(_ phrase: String) async throws {
+        let live = Fixture()
+        let coordinator = live.coordinator()
+        try await coordinator.start()
+        live.stream.continuation.yield(.inputTranscript(phrase))
+        try await waitUntil { live.log.withLock { $0.contains("hangup") } }
+        #expect(await live.driver.textInputs == 0)
+    }
+
     @Test func checkFiltersBlackout() async throws {
         let live = Fixture()
         live.context.withLock { $0 = WindowContextSnapshot(

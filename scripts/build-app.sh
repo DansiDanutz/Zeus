@@ -15,25 +15,16 @@ if [[ -z "$VERSION_STR" ]]; then
   exit 1
 fi
 
-resolve_install_root() {
-  if [[ -n "${ZEUS_INSTALL_ROOT:-}" ]]; then
-    printf '%s' "$ZEUS_INSTALL_ROOT"
-    return
-  fi
-  if [[ -d /Volumes ]]; then
-    for candidate in /Volumes/*/Applications(N); do
-      [[ "$candidate" == "/Volumes/Macintosh HD/Applications" ]] && continue
-      [[ -L "$candidate" ]] && continue
-      if [[ -d "$candidate" && -w "$candidate" ]]; then
-        printf '%s' "$candidate"
-        return
-      fi
-    done
-  fi
-  printf '%s' "$HOME/Applications"
-}
-
-INSTALL_ROOT="$(resolve_install_root)"
+# Derive monotonically increasing build numbers from the release version.
+BUILD_NUMBER="$(python3 - "$VERSION_STR" <<'PYVER'
+import sys
+major, minor, patch = map(int, sys.argv[1].split("."))
+if not (0 <= minor < 100 and 0 <= patch < 100):
+    raise SystemExit("minor and patch versions must be between 0 and 99")
+print(major * 10000 + minor * 100 + patch)
+PYVER
+)"
+INSTALL_ROOT="${ZEUS_INSTALL_ROOT:-$HOME/Applications}"
 if [[ "$INSTALL_ROOT" != "/" ]]; then
   INSTALL_ROOT="${INSTALL_ROOT%/}"
 fi
@@ -47,6 +38,7 @@ for arg in "$@"; do
     --no-install) NO_INSTALL=1 ;;
     --notarize) NOTARIZE=1 ;;
     --allow-adhoc) ALLOW_ADHOC=1 ;;
+    *) echo "Unknown build option: $arg" >&2; exit 2 ;;
   esac
 done
 
@@ -140,7 +132,7 @@ cat > "$HELPER_APP/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>28</string>
+	<string>${BUILD_NUMBER}</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -175,7 +167,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${VERSION_STR}</string>
 	<key>CFBundleVersion</key>
-	<string>28</string>
+	<string>${BUILD_NUMBER}</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
@@ -256,7 +248,7 @@ if [[ "$NOTARIZE" -eq 1 ]]; then
     SUBMIT_JSON="$(xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$ZEUS_NOTARY_PROFILE" --wait --output-format json)"
     SUBMISSION_ARGS=(--keychain-profile "$ZEUS_NOTARY_PROFILE")
   else
-    NOTARY_ENV="${ZEUS_NOTARY_ENV:-$HOME/.appstoreconnect/semeos-signing/notary.env}"
+    NOTARY_ENV="${ZEUS_NOTARY_ENV:-}"
     if [[ ! -f "$NOTARY_ENV" ]]; then
       echo "Missing notarization env file at $NOTARY_ENV (set ZEUS_NOTARY_PROFILE or ZEUS_NOTARY_ENV)" >&2
       exit 1
@@ -323,43 +315,36 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
     WORKFLOW_BIN="$(command -v danslab-workflow || echo "$HOME/.local/bin/danslab-workflow")"
     "$WORKFLOW_BIN" check --path "$INSTALL_ROOT" --command "ditto $APP_BUNDLE $INSTALL_APP"
   fi
-  STAGING_APP="$INSTALL_ROOT/.Zeus.app.staging.$$"
-  BACKUP_APP="$INSTALL_ROOT/.Zeus.app.backup.$$"
+  # Stage and rename on the same filesystem. A failed restore must leave
+  # the previous bundle available for manual recovery.
+  TRANSACTION="$(mktemp -d "$INSTALL_ROOT/.Zeus-install.XXXXXX")"
+  STAGING_APP="$TRANSACTION/Zeus.app"
+  BACKUP_APP="$TRANSACTION/previous.app"
   cleanup_staging() {
-    rm -rf "$STAGING_APP" "$BACKUP_APP"
+    rm -rf "$STAGING_APP"
+    if [[ -e "$BACKUP_APP" || -L "$BACKUP_APP" ]]; then
+      if [[ ! -e "$INSTALL_APP" && ! -L "$INSTALL_APP" ]]; then
+        mv "$BACKUP_APP" "$INSTALL_APP" || echo "Previous app retained at $BACKUP_APP" >&2
+      else
+        echo "Previous app retained at $BACKUP_APP" >&2
+      fi
+    fi
+    rmdir "$TRANSACTION" 2>/dev/null || true
   }
   trap cleanup_staging EXIT
-
-  echo "==> Staging verified install at $STAGING_APP..."
-  rm -rf "$STAGING_APP" "$BACKUP_APP"
   ditto "$APP_BUNDLE" "$STAGING_APP"
   codesign --verify --deep --strict --verbose=2 "$STAGING_APP"
-
   if [[ -e "$INSTALL_APP" || -L "$INSTALL_APP" ]]; then
     mv "$INSTALL_APP" "$BACKUP_APP"
   fi
   mv "$STAGING_APP" "$INSTALL_APP"
-  rm -rf "$BACKUP_APP"
-  trap - EXIT
-  codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
-  mkdir -p "$HOME/Applications"
-  HOME_APP="$HOME/Applications/Zeus.app"
-  INSTALL_REAL="$(cd "$(dirname "$INSTALL_APP")" && pwd -P)/$(basename "$INSTALL_APP")"
-  HOME_REAL="$(cd "$(dirname "$HOME_APP")" && pwd -P)/$(basename "$HOME_APP")"
-  if [[ "$INSTALL_REAL" != "$HOME_REAL" && ! "$INSTALL_APP" -ef "$HOME_APP" ]]; then
-    if [[ -d "$HOME_APP" && ! -L "$HOME_APP" ]]; then
-      HOME_BACKUP="$HOME/Applications/.Zeus.app.home-backup.$$"
-      mv "$HOME_APP" "$HOME_BACKUP"
-      if ln -sfn "$INSTALL_APP" "$HOME_APP"; then
-        rm -rf "$HOME_BACKUP"
-      else
-        mv "$HOME_BACKUP" "$HOME_APP" || true
-        exit 1
-      fi
-    else
-      ln -sfn "$INSTALL_APP" "$HOME_APP"
-    fi
+  if ! codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"; then
+    mv "$INSTALL_APP" "$STAGING_APP"
+    exit 1
   fi
+  rm -rf "$BACKUP_APP"
+  rmdir "$TRANSACTION"
+  trap - EXIT
   touch "$INSTALL_APP"
   if [[ "$NOTARIZE" -eq 1 ]]; then
     xcrun stapler validate "$INSTALL_APP"

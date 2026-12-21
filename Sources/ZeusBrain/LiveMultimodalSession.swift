@@ -659,7 +659,11 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
                 return [.inputTranscript(transcript)]
             }
             return []
-        case "response.output_text.delta", "response.text.delta":
+        case "response.output_audio_transcript.done", "response.audio_transcript.done":
+            guard let text = obj["transcript"] as? String, !text.isEmpty else { return [] }
+            return [.outputText(text)]
+        case "response.output_audio_transcript.delta", "response.audio_transcript.delta",
+             "response.output_text.delta", "response.text.delta":
             if let delta = obj["delta"] as? String, !delta.isEmpty {
                 return [.outputText(delta)]
             }
@@ -818,6 +822,7 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
     }
 
     private func receiveLoop(task: URLSessionWebSocketTask) async {
+        var streamedCaptions = Set<String>()
         while !Task.isCancelled {
             do {
                 let message = try await task.receive()
@@ -826,6 +831,16 @@ public final class OpenAIRealtimeMultimodalClient: LiveMultimodalBackend, @unche
                 case let .data(d): data = d
                 case let .string(s): data = Data(s.utf8)
                 @unknown default: continue
+                }
+                // The final event repeats text already delivered by deltas.
+                if let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let type = payload["type"] as? String, type.contains("audio_transcript") {
+                    let id = payload["item_id"] as? String ?? "current"
+                    if type.hasSuffix(".delta"), let delta = payload["delta"] as? String, !delta.isEmpty {
+                        streamedCaptions.insert(id)
+                    } else if type.hasSuffix(".done"), streamedCaptions.remove(id) != nil {
+                        continue
+                    }
                 }
                 for event in Self.parseServerEvent(data: data) {
                     continuation.yield(event)
@@ -986,7 +1001,12 @@ public actor LiveMultimodalCoordinator {
         self.onAudioChunk = onAudioChunk
         self.onBargeIn = onBargeIn
         self.snapshotProvider = snapshotProvider
-        self.closeButtonInspector = closeButtonInspector ?? { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) }
+        let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
+        self.closeButtonInspector = closeButtonInspector ?? { point in
+            guard !synthetic else { return nil }
+            return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
+                ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
+        }
         self.taskArbiter = taskArbiter
         self.auditLogger = auditLogger
         self.onConfirmationRequest = onConfirmationRequest
@@ -1075,7 +1095,7 @@ public actor LiveMultimodalCoordinator {
                 onBargeIn()
             }
             onTranscript(text)
-            let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let norm = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
             if ["stop", "cancel", "halt", "abort", "stop it", "never mind"].contains(norm) {
                 onActionLog("Stopped live duplex session on voice command.")
                 await stop()
@@ -1330,6 +1350,7 @@ public actor LiveMultimodalCoordinator {
                 }
 
                 var context = ax.windowContext
+                var observedHit: String?
                 var label = action.primaryTarget?.queryText
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
@@ -1347,7 +1368,8 @@ public actor LiveMultimodalCoordinator {
                         label = landedOn
                     }
                     // SafetyGate classifies AXCloseButton and other destructive labels.
-                    if let point, let hit = closeButtonInspector(point),
+                    observedHit = point.flatMap(closeButtonInspector)
+                    if let hit = observedHit,
                        SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: hit) == .destructive {
                         label = hit
                     }
@@ -1371,8 +1393,9 @@ public actor LiveMultimodalCoordinator {
                     throw BatchFailure(message: reason, blocked: true)
                 }
 
-                let operation: @Sendable () async throws -> Bool = {
-                    try await self.dispatch(action, at: point, geometry: frame.geometry, approvedVerdict: verdict)
+                let operation: @Sendable () async throws -> Bool = { [context, observedHit] in
+                    try await self.dispatch(action, at: point, geometry: frame.geometry, approvedVerdict: verdict,
+                                            expected: context, observedHit: observedHit)
                 }
                 let performed: Bool
                 if let taskArbiter {
@@ -1417,14 +1440,20 @@ public actor LiveMultimodalCoordinator {
     }
 
     private func dispatch(
-        _ action: DesktopAction, at point: CGPoint?, geometry: DisplayGeometry, approvedVerdict: SafetyVerdict
+        _ action: DesktopAction, at point: CGPoint?, geometry: DisplayGeometry, approvedVerdict: SafetyVerdict,
+        expected: WindowContextSnapshot, observedHit: String?
     ) async throws -> Bool {
         try checkActive()
         // Focus may have changed again while awaiting confirmation or the input lock.
+        let currentContext = filteredSnapshot(geometry).windowContext
+        guard SafetyGate.targetIsStable(action: action, expected: expected, current: currentContext,
+                                        originalLabel: observedHit, currentLabel: point.flatMap(closeButtonInspector)) else {
+            throw BatchFailure(message: "Target changed before dispatch", blocked: true)
+        }
         switch action {
         case .typeText, .paste, .hotkey:
             let current = SafetyGate.evaluate(
-                action: action, context: filteredSnapshot(geometry).windowContext,
+                action: action, context: currentContext,
                 interactionMode: config.interactionMode, reviewMode: config.reviewMode,
                 allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
             )

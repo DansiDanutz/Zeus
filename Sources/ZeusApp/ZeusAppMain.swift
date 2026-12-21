@@ -242,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.takeoverGuard.setAgentActive(active)
         }
         takeoverGuard.start()
+        controller.syncRemoteDesktopWithConfig()
         controller.startOverlayIPC()
 
         installGlobalHotkeys()

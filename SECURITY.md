@@ -1,13 +1,16 @@
 # Zeus Security & Privacy Model
 
 ## 1. Credential Storage
-- Provider API keys are stored exclusively in the **macOS Login Keychain** (`Security.framework`, service `dev.danslab.zeus.api-keys`) with `kSecAttrAccessibleWhenUnlocked`.
-- Environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) are supported as read-only fallbacks.
-- Keys are **never** written to `config.json`, `readiness.json`, or `audit.jsonl`.
+Zeus saves provider keys in the macOS login Keychain. It can also read credentials from the environment. Supported names include `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `MOONSHOT_API_KEY`, `OPENROUTER_API_KEY`, `FREELMAPI_API_KEY`, `FREELLMAPI_API_KEY`, `OPENUNCENSORED_API_KEY`, `VENICE_API_KEY`, `ZEUS_CUSTOM_API_KEY`, `FISH_API_KEY` and `FISH_AUDIO_API_KEY`. FreeLLMAPI can also read the local OpenCode configuration. CLI providers use their own authentication.
 
-## 2. What Leaves Your Mac
-- **Ollama (Local)** and **Demo (Offline)**: Nothing leaves your computer. Zeus never falls back silently from a local provider to a cloud API.
-- **Cloud Vision Providers** (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Custom): Only resized JPEG captures (with HUD and Privacy Blackout apps excluded at the ScreenCaptureKit compositor level), prompt instructions, and compact Accessibility metadata are sent directly to your configured provider endpoint.
+Audit logs and newly saved settings, readiness and learning files use owner-only permissions. Redaction protects known credential patterns and secure-field actions. Avoid entering secrets in goals, notes or prompts. Invalid settings are backed up next to the file when possible. If Zeus cannot recover the selected safety policy, it starts in Guide and dry-run mode.
+
+## 2. What leaves your Mac
+
+- Demo uses scripted actions. Ollama and LM Studio use the configured server, which may be on another computer. Local-only planning blocks cloud speech replies.
+- DeepSeek, OpenAI, Anthropic, Gemini, Kimi, FreeLLMAPI, OpenRouter, OpenUncensored, Venice and custom HTTP endpoints can receive task prompts, images and UI context. ChatGPT CLI and Claude Code use their respective subscription clients. Choose a provider and endpoint you trust.
+- Cloud speech and duplex sessions can transmit audio or text to the selected service. Remote Desktop streams a filtered view to paired clients. Use a private network and keep pairing enabled.
+- Notification Center does not reliably expose the originating app for every banner. When any app is blacked out, Zeus omits the dedicated banner accessibility feed. Avoid displaying sensitive notifications during capture.
 
 ## 3. App-Level Privacy Blackout Shield
 By default, Zeus excludes these bundle IDs before pixels leave the GPU compositor:

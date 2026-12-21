@@ -46,7 +46,9 @@ public struct ReticleHighlight: Identifiable, Sendable {
 
 @MainActor
 public final class AppController: ObservableObject {
-    @Published public var config: ZeusConfig
+    @Published public var config: ZeusConfig {
+        didSet { refreshTakeoverGuardActivation() }
+    }
     @Published public var permissions: PermissionStatus
     @Published public var ollamaReachable: Bool = false
     @Published public var ollamaModels: [OllamaModelInfo] = []
@@ -61,13 +63,15 @@ public final class AppController: ObservableObject {
     @Published public var inputText: String = ""
     @Published public var statusLabel: String = "Ready"
     @Published public var isRunning: Bool = false {
-        didSet { onAgentActiveChanged?(isRunning && !isPaused) }
+        didSet { refreshTakeoverGuardActivation() }
     }
     @Published public var isPaused: Bool = false {
-        didSet { onAgentActiveChanged?(isRunning && !isPaused) }
+        didSet { refreshTakeoverGuardActivation() }
     }
     @Published public var isListeningVoice: Bool = false
-    @Published public var isLiveVoiceMode: Bool = false
+    @Published public var isLiveVoiceMode: Bool = false {
+        didSet { refreshTakeoverGuardActivation() }
+    }
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
     @Published public var liveReplyText: String = ""
@@ -132,6 +136,7 @@ public final class AppController: ObservableObject {
     @Published public var remoteDesktopInfo: RemoteDesktopConnectionInfo?
     @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
     @Published public var remoteDesktopError: String?
+    @Published public var configSaveError: String?
     @Published public var movieExportMessage: String?
     @Published public var decision2SpentTodayUSD: Double = 0.0
     @Published public var decision2KeyPresent: Bool = false
@@ -146,7 +151,8 @@ public final class AppController: ObservableObject {
 
     private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:]
     private var relativeScrollMemory = RelativeScrollMemory()
-    private var glideScrollTask: Task<Void, Never>?
+    private(set) var glideScrollTask: Task<Void, Never>?
+    static let glideScrollMaximumDuration: Duration = .seconds(120)
     private var earlyLaunchedAppInUtterance: String?
     private var otherMicMonitorTask: Task<Void, Never>?
     private var gazeCalibrationWindowController: GazeCalibrationWindowController?
@@ -190,7 +196,9 @@ public final class AppController: ObservableObject {
     private let soundCues = ZeusSoundCues()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
     private var fishRealtimeClient: FishRealtimeClient?
-    private var liveCoordinator: LiveMultimodalCoordinator?
+    private var liveCoordinator: LiveMultimodalCoordinator? {
+        didSet { refreshTakeoverGuardActivation() }
+    }
 
     var hasLiveCoordinatorForTesting: Bool { liveCoordinator != nil }
 
@@ -199,6 +207,7 @@ public final class AppController: ObservableObject {
         liveCoordinator = coordinator
     }
     private var liveSocketGeneration: UInt64 = 0
+    private var liveModeGeneration: UInt64 = 0
     private var livePCMContinuation: AsyncStream<Data>.Continuation?
     private var liveSocketTask: Task<Void, Never>?
     private var remoteDesktopSession: RemoteDesktopSession?
@@ -329,6 +338,7 @@ public final class AppController: ObservableObject {
             default: break
             }
         }
+
         let warmBaseURL = self.config.resolvedBaseURL()
         Task {
             await WarmHTTPTransport.prewarm(baseURL: warmBaseURL)
@@ -695,9 +705,8 @@ public final class AppController: ObservableObject {
     }
 
     public func startGlideScroll(direction: String, speed: String) {
-        stopGlideScroll()
         let lowerSpeed = speed.lowercased()
-        guard lowerSpeed != "stop" else { return }
+        guard lowerSpeed != "stop" else { stopGlideScroll(); return }
         let stepDeltaY: Double = {
             let mag: Double = switch lowerSpeed {
             case "fast": 160
@@ -708,11 +717,23 @@ public final class AppController: ObservableObject {
         }()
         appendLog("Auto-scroll \(direction) (\(lowerSpeed)) — Esc or \"stop scrolling\" to stop")
         let driver = CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
-        glideScrollTask = Task {
-            while !Task.isCancelled {
-                try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
+        beginGlideScroll {
+            try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
+        }
+    }
+
+    func beginGlideScroll(step: @escaping @MainActor () async -> Void) {
+        stopGlideScroll()
+        glideScrollTask = Task { [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: Self.glideScrollMaximumDuration)
+            while !Task.isCancelled && ContinuousClock.now < deadline {
+                await step()
                 try? await Task.sleep(for: .milliseconds(160))
             }
+            // Replacement and stop always cancel the previous owner on this actor.
+            guard !Task.isCancelled else { return }
+            self?.glideScrollTask = nil
+            self?.appendLog("Auto-scroll stopped after the 2-minute safety limit")
         }
     }
 
@@ -933,7 +954,13 @@ public final class AppController: ObservableObject {
     }
 
     public func saveConfig() {
-        try? configStore.save(config)
+        do {
+            try configStore.save(config)
+            configSaveError = nil
+        } catch {
+            configSaveError = "Settings could not be saved: \(error.localizedDescription)"
+            appendLog(configSaveError ?? "Settings could not be saved")
+        }
         onDrawingVisibilityChanged?(config.letModelSeeDrawings)
         if !config.showCompanionPointer {
             companionClearTask?.cancel()
@@ -1772,6 +1799,8 @@ public final class AppController: ObservableObject {
         isShowingDonePill = false
         livePartialTranscript = ""
         isLiveVoiceMode = true
+        liveModeGeneration &+= 1
+        let modeGeneration = liveModeGeneration
         isListeningVoice = true
         statusLabel = "Live Voice…"
         appendLog("🎙 Live Voice Active — speak anytime (Ctrl+Space to mute)")
@@ -1806,7 +1835,7 @@ public final class AppController: ObservableObject {
                     try await externalStart()
                 } catch {
                     await MainActor.run {
-                        guard self.isLiveVoiceMode else { return }
+                        guard self.isLiveVoiceMode, self.liveModeGeneration == modeGeneration else { return }
                         self.externalLiveSpeechActive = false
                         self.appendLog("Live on-device speech unavailable (\(error.localizedDescription)) — falling back to local VAD.")
                         self.startLocalContinuousVAD()
@@ -1816,6 +1845,10 @@ public final class AppController: ObservableObject {
             return
         }
 
+        guard Self.voiceEngineAllowed(for: config.provider, engine: config.voiceEngine) else {
+            startLocalContinuousVAD()
+            return
+        }
         if config.voiceEngine == .fishLive3Agent {
             let cred = keychainStore.resolveFishAudioAPIKey()
             if cred.isPresent, let apiKey = cred.apiKey {
@@ -1862,6 +1895,7 @@ public final class AppController: ObservableObject {
     }
 
     public func stopLiveVoiceMode() {
+        liveModeGeneration &+= 1
         liveSocketGeneration &+= 1
         turnFlushTask?.cancel()
         turnFlushTask = nil
@@ -2104,6 +2138,13 @@ public final class AppController: ObservableObject {
                             self?.handleLiveAudioLevel(level)
                         }
                     },
+                    onRecoveryError: { [weak self] message in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.ownsLiveSocket(coordinator) else { return }
+                            self.statusLabel = "Microphone Error"
+                            self.appendLog(message)
+                        }
+                    },
                     onPCMChunk: { chunk in
                         capturedCont?.yield(chunk)
                     }
@@ -2136,6 +2177,7 @@ public final class AppController: ObservableObject {
 
     private func startFishLive3AgentVoice(apiKey: String) {
         let agentClient = FishAgentClient()
+        let generation = liveModeGeneration
         let savedAgentID = config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines)
         let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
         let speakBack = config.voiceSpeakBackEnabled
@@ -2156,10 +2198,12 @@ public final class AppController: ObservableObject {
                         systemPrompt: systemPrompt
                     )
                     await MainActor.run {
+                        guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
                         self.config.fishAgentID = resolvedAgentID
                         self.saveConfig()
                     }
                 }
+                guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
                 let session = try await agentClient.createSession(
                     apiKey: apiKey,
                     agentID: resolvedAgentID,
@@ -2168,7 +2212,7 @@ public final class AppController: ObservableObject {
                 )
                 let host = URL(string: session.livekitURL)?.host ?? "pinned-host"
                 await MainActor.run {
-                    guard self.isLiveVoiceMode else { return }
+                    guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
                     self.appendLog("Fish Private Agent verified (\(resolvedAgentID) · pinned \(host)) — streaming via Fish Realtime WebSocket.")
                     self.startFishRealtimeVoice(
                         apiKey: apiKey,
@@ -2178,7 +2222,7 @@ public final class AppController: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    guard self.isLiveVoiceMode else { return }
+                    guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
                     self.appendLog("Fish Live 3 unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
                     self.startLocalContinuousVAD()
                 }
@@ -2659,6 +2703,11 @@ public final class AppController: ObservableObject {
         }
         guard config.voiceSpeakBackEnabled else { return }
 
+        guard Self.voiceEngineAllowed(for: config.provider, engine: config.voiceEngine) else {
+            appendLog("Cloud voice disabled because the selected model provider is local-only; captions remain active.")
+            return
+        }
+
         if let realtime = fishRealtimeClient,
            config.voiceEngine == .fishRealtimeCloud || config.voiceEngine == .fishLive3Agent {
             Task {
@@ -2669,6 +2718,14 @@ public final class AppController: ObservableObject {
 
         let fishKey = keychainStore.resolveFishAudioAPIKey().apiKey
         voiceSpeaker.speak(trimmed, config: config, fishAPIKey: fishKey)
+    }
+
+    static func voiceEngineAllowed(for provider: ProviderKind, engine: VoiceEngineKind) -> Bool {
+        guard provider.isLocalOnly else { return true }
+        return switch engine {
+        case .fishRealtimeCloud, .fishLive3Agent, .fishStudioCloud: false
+        default: true
+        }
     }
 
     // MARK: - Controls
@@ -2870,9 +2927,13 @@ public final class AppController: ObservableObject {
         guard !sessions.isEmpty else { return }
         if paused { cancelSpeculativePreplan() }
         Task {
-            for session in sessions {
-                if paused { await session.pause(reason: reason) }
-                else { await session.resume() }
+            await withTaskGroup(of: Void.self) { group in
+                for session in sessions {
+                    group.addTask {
+                        if paused { await session.pause(reason: reason) }
+                        else { await session.resume() }
+                    }
+                }
             }
         }
     }
@@ -2942,8 +3003,36 @@ public final class AppController: ObservableObject {
     }
 
     public func handleHumanTakeover() {
+        if let coordinator = liveCoordinator, Self.shouldActivateTakeoverGuard(
+            isRunning: isRunning, isPaused: isPaused, isLiveVoiceMode: isLiveVoiceMode,
+            hasLiveCoordinator: true, interactionMode: config.interactionMode, reviewMode: config.reviewMode
+        ) {
+            coordinator.requestStop()
+            stopLiveVoiceMode()
+            statusLabel = "Stopped — manual mouse/keyboard takeover"
+        }
         guard isRunning, !isPaused else { return }
         setLanesPaused(true, reason: "Paused — manual mouse/keyboard takeover")
+    }
+
+    static func shouldActivateTakeoverGuard(
+        isRunning: Bool,
+        isPaused: Bool,
+        isLiveVoiceMode: Bool,
+        hasLiveCoordinator: Bool,
+        interactionMode: InteractionMode,
+        reviewMode: ReviewMode
+    ) -> Bool {
+        (isRunning && !isPaused) || (isLiveVoiceMode && hasLiveCoordinator
+            && interactionMode == .act && reviewMode != .dryRun)
+    }
+
+    private func refreshTakeoverGuardActivation() {
+        onAgentActiveChanged?(Self.shouldActivateTakeoverGuard(
+            isRunning: isRunning, isPaused: isPaused, isLiveVoiceMode: isLiveVoiceMode,
+            hasLiveCoordinator: liveCoordinator != nil,
+            interactionMode: config.interactionMode, reviewMode: config.reviewMode
+        ))
     }
 
     public func handleTakeoverGuardDegraded(_ reason: String) {
@@ -3313,14 +3402,9 @@ public final class AppController: ObservableObject {
         config.voiceSpeakBackEnabled = false
         config.showCompanionPointer = true
 
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("zeus-voice-e2e-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        guard let modeWAV = await Self.synthesizeTest16kHzWAV(phrase: "switch to guide mode", name: "mode", in: tempDir),
-              let cmdWAV = await Self.synthesizeTest16kHzWAV(phrase: "preview the target area", name: "cmd", in: tempDir) else {
-            return "{\"ok\":false,\"error\":\"Failed to synthesize 16kHz WAV fixtures via /usr/bin/say + /usr/bin/afconvert\"}"
+        guard let modeWAV = Self.speechFixtureURL(name: "mode"),
+              let cmdWAV = Self.speechFixtureURL(name: "cmd") else {
+            return "{\"ok\":false,\"error\":\"Set ZEUS_SPEECH_FIXTURE to a WAV file or a directory containing mode.wav and cmd.wav\"}"
         }
 
         await VoiceTranscriber.warmupServer()
@@ -3428,41 +3512,18 @@ public final class AppController: ObservableObject {
         return str
     }
 
-    private nonisolated static func synthesizeTest16kHzWAV(phrase: String, name: String, in dir: URL) async -> URL? {
-        await Task.detached { () -> URL? in
-            let aiffURL = dir.appendingPathComponent("voice-e2e-\(name).aiff")
-            let wavURL = dir.appendingPathComponent("voice-e2e-\(name).wav")
-
-            let sayProc = Process()
-            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            sayProc.arguments = ["-o", aiffURL.path, phrase]
-            sayProc.standardOutput = FileHandle.nullDevice
-            sayProc.standardError = FileHandle.nullDevice
-            do {
-                try sayProc.run()
-                sayProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard sayProc.terminationStatus == 0 else { return nil }
-
-            let convProc = Process()
-            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
-            convProc.standardOutput = FileHandle.nullDevice
-            convProc.standardError = FileHandle.nullDevice
-            do {
-                try convProc.run()
-                convProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard convProc.terminationStatus == 0,
-                  FileManager.default.fileExists(atPath: wavURL.path) else {
-                return nil
-            }
-            return wavURL
-        }.value
+    nonisolated static func speechFixtureURL(
+        name: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        guard let raw = environment["ZEUS_SPEECH_FIXTURE"], !raw.isEmpty else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: raw, isDirectory: &isDirectory) else { return nil }
+        if isDirectory.boolValue {
+            let candidate = URL(fileURLWithPath: raw, isDirectory: true).appendingPathComponent("\(name).wav")
+            return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+        }
+        return URL(fileURLWithPath: raw)
     }
 
     // MARK: - Private Event Handling & Buddy Sync

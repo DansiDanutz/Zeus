@@ -448,10 +448,26 @@ public final class AudioRecorder: @unchecked Sendable {
     private var vadGeneration: UInt64 = 0
     private var pcmStreamActive = false
     private var pcmGeneration: UInt64 = 0
+    private var pcmConfigurationObserver: NSObjectProtocol?
+    private var pcmRecoveryRequest: PCMRecoveryRequest?
+    private var recoveringPCMGeneration: UInt64?
+
+    deinit {
+        if let pcmConfigurationObserver { NotificationCenter.default.removeObserver(pcmConfigurationObserver) }
+    }
     private var recordingGeneration: UInt64 = 0
     private var isSpeakerActive = false
     private let lock = NSLock()
     private let requestMicrophoneAccess: @Sendable () async -> Bool
+
+    private struct PCMRecoveryRequest: @unchecked Sendable {
+        let sampleRate: Int
+        let inputDeviceUID: String?
+        let enableHardwareAEC: Bool
+        let onLevel: (@Sendable (Float) -> Void)?
+        let onPCMChunk: @Sendable (Data) -> Void
+        let onRecoveryError: @Sendable (String) -> Void
+    }
 
     /// - Parameter requestMicrophoneAccess: asks macOS for microphone access. Tests replace it;
     ///   the app uses the system prompt.
@@ -592,6 +608,13 @@ public final class AudioRecorder: @unchecked Sendable {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
+            lock.withLock {
+                outputFile?.close()
+                outputFile = nil
+                outputURL = nil
+                levelCallback = nil
+            }
+            try? FileManager.default.removeItem(at: url)
             throw AudioRecorderError.engineStartFailed(error.localizedDescription)
         }
         return url
@@ -793,15 +816,34 @@ public final class AudioRecorder: @unchecked Sendable {
         inputDeviceUID: String? = nil,
         enableHardwareAEC: Bool = true,
         onLevel: (@Sendable (Float) -> Void)? = nil,
+        onRecoveryError: @escaping @Sendable (String) -> Void = { _ in },
         onPCMChunk: @escaping @Sendable (Data) -> Void
     ) async throws {
         let myGen: UInt64 = lock.withLock {
             pcmGeneration &+= 1
             return pcmGeneration
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMicrophoneAccess() else {
             throw AudioRecorderError.permissionDenied
         }
+        let request = PCMRecoveryRequest(
+            sampleRate: sampleRate,
+            inputDeviceUID: inputDeviceUID,
+            enableHardwareAEC: enableHardwareAEC,
+            onLevel: onLevel,
+            onPCMChunk: onPCMChunk,
+            onRecoveryError: onRecoveryError
+        )
+        try startPCMStream(request, generation: myGen)
+        installPCMConfigurationObserver(request: request, generation: myGen)
+    }
+
+    private func startPCMStream(_ request: PCMRecoveryRequest, generation myGen: UInt64) throws {
+        let sampleRate = request.sampleRate
+        let inputDeviceUID = request.inputDeviceUID
+        let enableHardwareAEC = request.enableHardwareAEC
+        let onLevel = request.onLevel
+        let onPCMChunk = request.onPCMChunk
 
         // Strict lock order: pcmEngineLock -> lock (never reversed).
         try pcmEngineLock.withLock {
@@ -839,7 +881,7 @@ public final class AudioRecorder: @unchecked Sendable {
                         guard armed else { return }
 
                         inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
-                            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
+                            guard let self, self.lock.withLock({ self.pcmStreamActive && self.pcmGeneration == myGen }) else { return }
                             let rms = Self.computeRMS(buffer: buffer)
                             onLevel?(rms)
 
@@ -875,7 +917,7 @@ public final class AudioRecorder: @unchecked Sendable {
                         guard armed else { return }
 
                         inputNode.installTap(onBus: 0, bufferSize: 2048, format: fallbackFormat) { [weak self] buffer, _ in
-                            guard let self, self.lock.withLock({ self.pcmStreamActive }) else { return }
+                            guard let self, self.lock.withLock({ self.pcmStreamActive && self.pcmGeneration == myGen }) else { return }
                             let rms = Self.computeRMS(buffer: buffer)
                             onLevel?(rms)
 
@@ -903,13 +945,82 @@ public final class AudioRecorder: @unchecked Sendable {
         }
     }
 
-    public func stopPCMStream() {
-        let stopGen: UInt64 = lock.withLock {
-            pcmGeneration &+= 1
-            return pcmGeneration
+    private func installPCMConfigurationObserver(request: PCMRecoveryRequest, generation: UInt64) {
+        let oldObserver = lock.withLock { () -> NSObjectProtocol? in
+            guard pcmGeneration == generation, pcmStreamActive else { return nil }
+            pcmRecoveryRequest = request
+            let old = pcmConfigurationObserver
+            pcmConfigurationObserver = nil
+            return old
         }
+        if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
+        let token = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: pcmEngine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.schedulePCMRecovery(expectedGeneration: generation)
+        }
+        let shouldKeep = lock.withLock { () -> Bool in
+            guard pcmGeneration == generation, pcmStreamActive else { return false }
+            pcmConfigurationObserver = token
+            return true
+        }
+        if !shouldKeep { NotificationCenter.default.removeObserver(token) }
+    }
+
+    private func schedulePCMRecovery(expectedGeneration: UInt64) {
+        let request = lock.withLock { () -> PCMRecoveryRequest? in
+            guard pcmGeneration == expectedGeneration, pcmStreamActive,
+                  recoveringPCMGeneration != expectedGeneration, let pcmRecoveryRequest else { return nil }
+            recoveringPCMGeneration = expectedGeneration
+            return pcmRecoveryRequest
+        }
+        guard let request else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.lock.withLock {
+                    if self.recoveringPCMGeneration == expectedGeneration { self.recoveringPCMGeneration = nil }
+                }
+            }
+            Self.runGenerationScopedRecovery(
+                isCurrent: {
+                    self.lock.withLock {
+                        self.pcmGeneration == expectedGeneration && self.pcmRecoveryRequest != nil
+                    }
+                },
+                restart: { try self.startPCMStream(request, generation: expectedGeneration) },
+                reportError: request.onRecoveryError
+            )
+        }
+    }
+
+    static func runGenerationScopedRecovery(
+        isCurrent: () -> Bool,
+        restart: () throws -> Void,
+        reportError: (String) -> Void
+    ) {
+        guard isCurrent() else { return }
+        do {
+            try restart()
+        } catch {
+            guard isCurrent() else { return }
+            reportError("Audio input changed, but microphone capture could not restart: \(error.localizedDescription)")
+        }
+    }
+
+    public func stopPCMStream() {
+        let stopped: (UInt64, NSObjectProtocol?) = lock.withLock {
+            pcmGeneration &+= 1
+            let observer = pcmConfigurationObserver
+            pcmConfigurationObserver = nil
+            pcmRecoveryRequest = nil
+            return (pcmGeneration, observer)
+        }
+        if let observer = stopped.1 { NotificationCenter.default.removeObserver(observer) }
         pcmEngineLock.withLock {
-            tearDownPCMStreamLocked(ifGenerationAtMost: stopGen)
+            tearDownPCMStreamLocked(ifGenerationAtMost: stopped.0)
         }
     }
 

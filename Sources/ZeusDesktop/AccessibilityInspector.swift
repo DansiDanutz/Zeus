@@ -147,6 +147,36 @@ public enum AccessibilityInspector {
         return nil
     }
 
+    /// Returns the nearest non-empty control label at the final logical click point.
+    /// Secure-field values are never read.
+    public static func actionLabelAt(logicalPoint: CGPoint) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.25)
+        var hitRef: AXUIElement?
+        let hitStatus = AXUIElementCopyElementAtPosition(systemWide, Float(logicalPoint.x), Float(logicalPoint.y), &hitRef)
+        if hitStatus == .cannotComplete { return SafetyGate.unavailableControlLabel }
+        guard hitStatus == .success,
+              var current = hitRef else { return nil }
+        for _ in 0..<4 {
+            AXUIElementSetMessagingTimeout(current, 0.25)
+            for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                let result = copyStringResult(current, attribute: attribute as String)
+                if result.status == .cannotComplete { return SafetyGate.unavailableControlLabel }
+                if let label = result.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    return label
+                }
+            }
+            // AXValue can contain document text or a password. It is not a control label.
+            let parentResult = copyElementResult(current, attribute: kAXParentAttribute as String)
+            if parentResult.status == .cannotComplete { return SafetyGate.unavailableControlLabel }
+            guard let parent = parentResult.value else { break }
+            current = parent
+        }
+        return nil
+    }
+
     /// Sets text into the currently focused non-secure Accessibility text field without synthesizing
     /// global keyboard events (`kAXSelectedTextAttribute` / `kAXValueAttribute`). Returns `true` only
     /// when `submit == false` and the focused AX element accepted the write cleanly.
@@ -198,6 +228,10 @@ public enum AccessibilityInspector {
     /// snapshot checks the role, so a secure subrole is promoted to the role here, once.
     static func secureAwareRole(role: String, subrole: String) -> String {
         role == secureTextFieldRole || subrole == secureTextFieldRole ? secureTextFieldRole : role
+    }
+
+    static func secureAwareRole(role: String, subrole: String, readTimedOut: Bool) -> String {
+        readTimedOut ? secureTextFieldRole : secureAwareRole(role: role, subrole: subrole)
     }
 
     /// Builds the focused-field context. `focusedValue` is only called for a field that is not
@@ -252,19 +286,24 @@ public enum AccessibilityInspector {
         }
 
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.25)
         // Prompt Chromium/Electron apps (T3 Code, VS Code, Chrome, Slack) to expose DOM accessibility nodes.
         _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         let focusedWindow = copyElement(appElement, attribute: "AXFocusedWindow")
             ?? copyElement(appElement, attribute: "AXMainWindow")
             ?? copyElementArray(appElement, attribute: "AXWindows")?.first
         let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
-        let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
+        let focusedResult = copyElementResult(appElement, attribute: "AXFocusedUIElement")
+        let focusedUI = focusedResult.value
+        let focusedSecurity = focusedResult.status == .cannotComplete
+            ? (secureTextFieldRole, "")
+            : focusedUI.map(focusedRoleForSafety) ?? ("", "")
         let context = windowContext(
             appName: appName,
             bundleID: bundleID,
             windowTitle: windowTitle,
-            focusedRole: focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? "",
-            focusedSubrole: focusedUI.flatMap { copyString($0, attribute: "AXSubrole") } ?? "",
+            focusedRole: focusedSecurity.0,
+            focusedSubrole: focusedSecurity.1,
             focusedValue: { focusedUI.flatMap { copyString($0, attribute: "AXValue") } }
         )
 
@@ -294,13 +333,18 @@ public enum AccessibilityInspector {
             )
         }
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
-        let focusedUI = copyElement(appElement, attribute: "AXFocusedUIElement")
+        AXUIElementSetMessagingTimeout(appElement, 0.25)
+        let focusedResult = copyElementResult(appElement, attribute: "AXFocusedUIElement")
+        let focusedUI = focusedResult.value
+        let focusedSecurity = focusedResult.status == .cannotComplete
+            ? (secureTextFieldRole, "")
+            : focusedUI.map(focusedRoleForSafety) ?? ("", "")
         return windowContext(
             appName: appName,
             bundleID: bundleID,
-            windowTitle: "",
-            focusedRole: focusedUI.flatMap { copyString($0, attribute: "AXRole") } ?? "",
-            focusedSubrole: focusedUI.flatMap { copyString($0, attribute: "AXSubrole") } ?? "",
+            windowTitle: copyElement(appElement, attribute: "AXFocusedWindow").flatMap { copyString($0, attribute: "AXTitle") } ?? "",
+            focusedRole: focusedSecurity.0,
+            focusedSubrole: focusedSecurity.1,
             focusedValue: { nil }
         )
     }
@@ -535,12 +579,16 @@ public enum AccessibilityInspector {
     }
 
     private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+        copyElementResult(element, attribute: attribute).value
+    }
+
+    private static func copyElementResult(_ element: AXUIElement, attribute: String) -> (value: AXUIElement?, status: AXError) {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return nil
+            return (nil, status)
         }
-        return unsafeDowncast(value, to: AXUIElement.self)
+        return (unsafeDowncast(value, to: AXUIElement.self), status)
     }
 
     private static func copyElementArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
@@ -553,10 +601,28 @@ public enum AccessibilityInspector {
     }
 
     private static func copyString(_ element: AXUIElement, attribute: String) -> String? {
+        copyStringResult(element, attribute: attribute).value
+    }
+
+    private static func copyStringResult(_ element: AXUIElement, attribute: String) -> (value: String?, status: AXError) {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard status == .success else { return nil }
-        return value as? String
+        guard status == .success else { return (nil, status) }
+        return (value as? String, status)
+    }
+
+    /// AX `.cannotComplete` commonly means the target app exceeded its messaging timeout.
+    /// Treat an indeterminate focused role as secure so remote input fails closed.
+    private static func focusedRoleForSafety(_ element: AXUIElement) -> (String, String) {
+        func read(_ attribute: String) -> (String, AXError) {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+            return (value as? String ?? "", status)
+        }
+        let role = read(kAXRoleAttribute as String)
+        let subrole = read(kAXSubroleAttribute as String)
+        let timedOut = role.1 == .cannotComplete || subrole.1 == .cannotComplete
+        return (secureAwareRole(role: role.0, subrole: subrole.0, readTimedOut: timedOut), subrole.0)
     }
 
     private static func copyValueState(_ element: AXUIElement, role: String) -> String {

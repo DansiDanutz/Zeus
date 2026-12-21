@@ -44,9 +44,13 @@ public enum SafetyGate {
             || editorWithTerminalBundleIDPrefixes.contains(where: { id.hasPrefix($0) })
     }
 
+    public static let unavailableControlLabel = "[AX lookup timed out]"
+
     private static let destructiveHotkeyChords: Set<String> = [
         "cmd+q",
         "cmd+w",
+        "cmd+opt+w",
+        "cmd+opt+backspace",
         "cmd+shift+w",
         "cmd+opt+esc",
         "cmd+opt+shift+esc",
@@ -91,6 +95,8 @@ public enum SafetyGate {
 
     private static func containsDestructiveUILabel(_ candidate: String) -> Bool {
         let folded = foldForMatching(candidate)
+        let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["pay", "buy", "send", "discard", "sign out", "move to trash"].contains(exact) { return true }
         return foldedDestructiveUILabels.contains { folded.contains($0) }
     }
 
@@ -170,6 +176,10 @@ public enum SafetyGate {
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }),
+               containsDestructiveUILabel(resolvedTargetLabel ?? "") || containsDestructiveUILabel(context.windowTitle) {
+                return .destructive
+            }
             if canSubmitToShell(context.frontmostBundleID) && isTerminalSubmission(keys) {
                 return .destructive
             }
@@ -186,7 +196,7 @@ public enum SafetyGate {
                 if destructiveHotkeyChords.contains(candidate) {
                     return .destructive
                 }
-                if candidate == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
+                if candidate == "cmd+backspace" && (context.frontmostBundleID.isEmpty || context.frontmostBundleID == "com.apple.finder") {
                     return .destructive
                 }
                 if candidate == "cmd+v",
@@ -201,6 +211,7 @@ public enum SafetyGate {
              let .tripleClick(target),
              let .rightClick(target):
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
+            if candidate == unavailableControlLabel.lowercased() { return .destructive }
             if !candidate.isEmpty && (containsDestructiveUILabel(candidate) || isWindowCloseLabel(candidate)) {
                 return .destructive
             }
@@ -240,6 +251,25 @@ public enum SafetyGate {
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
+    /// Approval belongs to the observed target. Never carry it to a new app,
+    /// field, or control after awaiting a prompt or another input transaction.
+    public static func targetIsStable(
+        action: DesktopAction, expected: WindowContextSnapshot, current: WindowContextSnapshot,
+        originalLabel: String? = nil, currentLabel: String? = nil
+    ) -> Bool {
+        guard expected.frontmostBundleID == current.frontmostBundleID,
+              expected.windowTitle == current.windowTitle else { return false }
+        switch action {
+        case .typeText, .paste, .hotkey:
+            return expected.focusedRole == current.focusedRole
+                && expected.isSecureTextFieldFocused == current.isSecureTextFieldFocused
+        case .click, .doubleClick, .tripleClick, .rightClick, .holdMouse:
+            return originalLabel == currentLabel
+        default:
+            return true
+        }
+    }
+
     public static func evaluate(
         action: DesktopAction,
         context: WindowContextSnapshot,
@@ -258,6 +288,9 @@ public enum SafetyGate {
             return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
         }
 
+        if resolvedTargetLabel == unavailableControlLabel && reviewMode != .dryRun {
+            return .block(reason: "The target control did not respond. Retry after the app responds.")
+        }
         let safeDesc = safeActionSummary(action, context: context)
         switch reviewMode {
         case .dryRun:

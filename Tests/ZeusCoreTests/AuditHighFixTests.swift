@@ -628,11 +628,11 @@ struct AuditHighFixTests {
         #expect(!fallbackReasons.contains { $0.contains("restored original planner") })
     }
 
-    @Test("OpenRouter defaults to deepseek/deepseek-chat and includes openrouter/auto")
+    @Test("OpenRouter defaults to a vision-capable router")
     func openRouterDefaultsToDeepSeekChat() {
-        #expect(ProviderKind.openrouter.defaultModel == "deepseek/deepseek-chat")
+        #expect(ProviderKind.openrouter.defaultModel == "openrouter/auto")
         let models = ModelCatalog.models(for: .openrouter)
-        #expect(models.first(where: \.isDefault)?.id == "deepseek/deepseek-chat")
+        #expect(models.first(where: \.isDefault)?.id == "openrouter/auto")
         #expect(models.contains { $0.id == "openrouter/auto" })
     }
 

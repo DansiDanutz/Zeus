@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.5.10"
+public let zeusVersion = "2.6.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -84,7 +84,7 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         case .gemini: "gemini-2.5-flash"
         case .kimi: "kimi-k2.5"
         case .freellmapi: "auto:free-first"
-        case .openrouter: "deepseek/deepseek-chat"
+        case .openrouter: "openrouter/auto"
         case .chatgptCLI: "gpt-6-luna"
         case .claudeCodeCLI: "sonnet"
         case .openuncensored: "deepseek-v4.1-flash-1214-uncensored"
@@ -572,8 +572,8 @@ public enum ModelCatalog {
             id: "deepseek/deepseek-chat",
             displayName: "DeepSeek Chat via OpenRouter",
             provider: .openrouter,
-            supportsVision: true,
-            isDefault: true,
+            supportsVision: false,
+            isDefault: false,
             notes: "DeepSeek Chat routed via OpenRouter."
         ),
         ModelDescriptor(
@@ -581,7 +581,7 @@ public enum ModelCatalog {
             displayName: "OpenRouter Auto Router",
             provider: .openrouter,
             supportsVision: true,
-            isDefault: false,
+            isDefault: true,
             notes: "OpenRouter automatic model routing."
         ),
         ModelDescriptor(
@@ -753,6 +753,7 @@ public enum ModelCatalog {
 
     public static func isLikelyVisionModel(name: String) -> Bool {
         let lower = name.lowercased()
+        if lower == "openrouter/auto" { return true }
         let markers = [
             "-vl", "vl:", "vision", "llava", "minicpm-v", "pixtral", "moondream",
             "gemma3", "flash", "gpt-4o", "gpt-5", "gpt-6", "luna", "terra", "astra",

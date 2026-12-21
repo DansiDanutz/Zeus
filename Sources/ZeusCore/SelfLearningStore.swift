@@ -701,5 +701,6 @@ public final class SelfLearningStore: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(memory)
         try data.write(to: memoryURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: memoryURL.path)
     }
 }

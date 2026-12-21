@@ -251,7 +251,7 @@ struct BrainSwarmTests {
 
         let requests = await planner.requests
         let prompts = await planner.renderedPrompts
-        #expect(requests.count == 4)
+        try #require(requests.count == 4)
         #expect(requests[0].recoveryHint == nil)
         #expect(requests[1].recoveryHint == nil)
         #expect(requests[2].recoveryHint != nil)
@@ -316,7 +316,7 @@ struct BrainSwarmTests {
         #expect((try? result.get()) == "Completed")
 
         let requests = await planner.requests
-        #expect(requests.count == 4)
+        try #require(requests.count == 4)
         #expect(requests[0].recoveryHint == nil)
         #expect(requests[1].recoveryHint == nil)
         // Step 3 only saw 1 unchanged click (since step 1 -> 2 changed the screen), so still nil
@@ -408,7 +408,7 @@ struct BrainSwarmTests {
         #expect(await session.currentInteractionMode() == .guide)
 
         let requests = await planner.requests
-        #expect(requests.count == 4)
+        try #require(requests.count == 4)
         #expect(requests[0].interactionMode == .guide)
         #expect(requests[1].interactionMode == .act)
         #expect(requests[2].interactionMode == .guide)

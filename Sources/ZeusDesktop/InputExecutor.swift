@@ -140,6 +140,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private let screenLockChecker: @Sendable () -> Bool
     private let accessibilityTrustChecker: @Sendable () -> Bool
     private let eventPoster: @Sendable (CGEvent) -> Void
+    private let releaseSourceProvider: @Sendable () -> CGEventSource?
+    private let releaseUpEventProvider: @Sendable (CGEventSource, CGEventType, CGPoint, CGMouseButton) -> CGEvent?
     private struct ActiveGestureState {
         let id: UUID
         let button: MouseButton
@@ -154,7 +156,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     private let stateLock = NSLock()
+    private let typingPostLock = NSLock()
     private var heldButton: MouseButton?
+    private var failedReleaseButtons: Set<MouseButton> = []
+    private var typingGeneration = 0
     private var lastPointerLocation: CGPoint?
     /// Every click, drag or drawn path that is between its button-down and button-up, by id.
     /// One driver can serve several callers at once (all Remote Desktop clients share one), so
@@ -171,16 +176,33 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     ///   - accessibilityTrustChecker: whether this process may post input events.
     ///   - eventPoster: where tagged events go. Tests replace it to record events instead of
     ///     moving the real pointer.
-    public init(
+    public convenience init(
         mouseSpeed: MouseSpeed = .instant,
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         accessibilityTrustChecker: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
         eventPoster: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     ) {
+        self.init(mouseSpeed: mouseSpeed, screenLockChecker: screenLockChecker,
+                  accessibilityTrustChecker: accessibilityTrustChecker, eventPoster: eventPoster,
+                  releaseSourceProvider: { CGEventSource(stateID: .hidSystemState) })
+    }
+
+    init(
+        mouseSpeed: MouseSpeed = .instant,
+        screenLockChecker: @escaping @Sendable () -> Bool,
+        accessibilityTrustChecker: @escaping @Sendable () -> Bool,
+        eventPoster: @escaping @Sendable (CGEvent) -> Void,
+        releaseSourceProvider: @escaping @Sendable () -> CGEventSource?,
+        releaseUpEventProvider: @escaping @Sendable (CGEventSource, CGEventType, CGPoint, CGMouseButton) -> CGEvent? = {
+            CGEvent(mouseEventSource: $0, mouseType: $1, mouseCursorPosition: $2, mouseButton: $3)
+        }
+    ) {
         self.mouseSpeed = mouseSpeed
         self.screenLockChecker = screenLockChecker
         self.accessibilityTrustChecker = accessibilityTrustChecker
         self.eventPoster = eventPoster
+        self.releaseSourceProvider = releaseSourceProvider
+        self.releaseUpEventProvider = releaseUpEventProvider
     }
 
     var heldPointerButtonForTesting: MouseButton? {
@@ -189,6 +211,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     func setHeldPointerButtonForTesting(_ button: MouseButton?) {
         stateLock.withLock { heldButton = button }
+    }
+
+    var failedReleaseButtonsForTesting: Set<MouseButton> {
+        stateLock.withLock { failedReleaseButtons }
+    }
+
+    func setFailedReleaseButtonsForTesting(_ buttons: Set<MouseButton>) {
+        stateLock.withLock { failedReleaseButtons = buttons }
     }
 
     public static func isCalculatorOrShortInput(_ text: String) -> Bool {
@@ -399,34 +429,40 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         let state = readPointerState()
         let releaseBtn = state.held ?? button
-        guard let source = CGEventSource(stateID: .hidSystemState) else {
+        guard let source = releaseSourceProvider() else {
             writePointerState(held: .some(nil))
+            _ = stateLock.withLock { failedReleaseButtons.insert(releaseBtn) }
             throw InputExecutionError.eventCreationFailed("releaseMouse source")
         }
         let point = state.last ?? CGEvent(source: nil)?.location ?? .zero
         let upType: CGEventType = (releaseBtn == .right) ? .rightMouseUp : .leftMouseUp
         let cgButton: CGMouseButton = (releaseBtn == .right) ? .right : .left
-        guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
+        guard let up = releaseUpEventProvider(source, upType, point, cgButton) else {
             writePointerState(held: .some(nil))
+            _ = stateLock.withLock { failedReleaseButtons.insert(releaseBtn) }
             throw InputExecutionError.eventCreationFailed("releaseMouse")
         }
         up.setIntegerValueField(.mouseEventClickState, value: 1)
         up.setIntegerValueField(.mouseEventButtonNumber, value: releaseBtn == .right ? 1 : 0)
         tagAndPost(up)
+        _ = stateLock.withLock { failedReleaseButtons.remove(releaseBtn) }
         writePointerState(held: .some(nil), last: point)
         try await Task.sleep(for: .milliseconds(14))
     }
 
     public func releaseAllHeld() async {
-        let pendingGestures: [(id: UUID, downPosted: Bool, task: Task<Void, Error>?)] = stateLock.withLock {
-            let pending = activeGestures.values.filter { !$0.released }
-            activeGestures = activeGestures.mapValues { gesture in
-                guard !gesture.released else { return gesture }
-                var cancelled = gesture
-                cancelled.cancelRequested = true
-                return cancelled
+        let pendingGestures: [(id: UUID, downPosted: Bool, task: Task<Void, Error>?)] = typingPostLock.withLock {
+            stateLock.withLock {
+                typingGeneration &+= 1
+                let pending = activeGestures.values.filter { !$0.released }
+                activeGestures = activeGestures.mapValues { gesture in
+                    guard !gesture.released else { return gesture }
+                    var cancelled = gesture
+                    cancelled.cancelRequested = true
+                    return cancelled
+                }
+                return pending.map { (id: $0.id, downPosted: $0.downPosted, task: $0.task) }
             }
-            return pending.map { (id: $0.id, downPosted: $0.downPosted, task: $0.task) }
         }
         // Stop every running gesture first, then release them one by one.
         for gesture in pendingGestures {
@@ -436,6 +472,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             await releaseCancelledGesture(id: gesture.id, downPosted: gesture.downPosted, task: gesture.task)
         }
         await releaseRecordedHold()
+        let failedButtons = stateLock.withLock { failedReleaseButtons }
+        for button in failedButtons {
+            guard let source = CGEventSource(stateID: .hidSystemState) else { break }
+            let point = readPointerState().last ?? CGEvent(source: nil)?.location ?? .zero
+            if postButtonUp(button, at: point, source: source) {
+                _ = stateLock.withLock { failedReleaseButtons.remove(button) }
+            }
+        }
     }
 
     /// Releases the one button recorded as held: a `holdMouse` hold, or a button whose button-up
@@ -605,6 +649,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     public func typeText(_ text: String, submit: Bool) async throws {
         try ensureTrusted()
+        let generation = stateLock.withLock { typingGeneration }
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("typeText source")
         }
@@ -626,17 +671,25 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 up.flags = []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                tagAndPost(down)
-                tagAndPost(up)
+                try typingPostLock.withLock {
+                    guard stateLock.withLock({ typingGeneration == generation }) else {
+                        throw CancellationError()
+                    }
+                    tagAndPost(down)
+                    tagAndPost(up)
+                }
                 try await Task.sleep(for: .milliseconds(delayMs))
             }
             if lineIdx < lines.count - 1 {
+                guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
                 try await pressVirtualKey(36, flags: [], source: source)
             }
         }
 
         if submit {
+            guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
             try await Task.sleep(for: .milliseconds(25))
+            guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
             try await pressVirtualKey(36, flags: [], source: source)
         }
     }
@@ -818,12 +871,13 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
         let cgButton: CGMouseButton = (button == .right) ? .right : .left
         guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: cgButton) else {
-            writePointerState(held: .some(button))
+            _ = stateLock.withLock { failedReleaseButtons.insert(button) }
             return false
         }
         up.setIntegerValueField(.mouseEventClickState, value: clickState)
         up.setIntegerValueField(.mouseEventButtonNumber, value: button == .right ? 1 : 0)
         tagAndPost(up)
+        _ = stateLock.withLock { failedReleaseButtons.remove(button) }
         writePointerState(last: point)
         return true
     }

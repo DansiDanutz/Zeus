@@ -3,6 +3,9 @@
 All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
+
+## [2.6.0] — Stability and hardening
+
 - **Two Callers On One Input Driver (`Sources/ZeusDesktop/InputExecutor.swift`)**: The driver tracked one click, drag or drawn path at a time, so a second caller on the same driver (all Remote Desktop clients share one) made the first gesture skip its button-up and report `CancellationError`, leaving a mouse button down that `releaseAllHeld()` could not see. Each gesture now has its own entry (`activeGestures`) and sends its own button-up, and `releaseAllHeld()` ends every running gesture instead of only the newest.
 - **Clearing A Held Button Before A Gesture (`Sources/ZeusDesktop/InputExecutor.swift`)**: `click`, `drag`, `drawPath` and `holdMouse` cleared a recorded hold through the driver-wide `releaseAllHeld()`, which also cut short every other caller's running gesture. They now release only the recorded hold (`releaseRecordedHold()`); `releaseAllHeld()` still ends every gesture for pause and emergency stop.
 - **Tests (`Tests/ZeusCoreTests/AuditHighFixRuntimeTests.swift`)**: Added `concurrentGesturesEachSendTheirOwnButtonUp` (left and right button), `emergencyReleaseEndsEveryRunningGesture`, `emergencyReleaseCutsShortTwoRunningStrokes` and `startingAGestureWithAHeldButtonLeavesOtherGesturesRunning` (4 new tests, 5 cases).
@@ -11,6 +14,12 @@ All notable changes to Zeus are documented in this file.
 - **Submissions In Editors With A Terminal (`Sources/ZeusCore/SafetyGate.swift`)**: v2.5.10 reviews every submitted line in a terminal app, so a command typed in fragments is stopped at Return. Code editors with a built-in terminal were not on that list: in VS Code, Cursor, Zed or a JetBrains IDE the fragments and the Return all passed unreviewed. Return, Ctrl+J, Ctrl+M, Cmd+V, `typeText` with submit, and typed or pasted text containing a line break now need confirmation in VS Code and its forks (Insiders, VSCodium, Cursor, Windsurf, Antigravity, Kiro), Zed, JetBrains IDEs, Android Studio, Nova and Xcode (its debugger console can run shell commands). Zeus cannot tell an editor's terminal pane from its code pane, so it asks in both. Text typed into an editor is still read as code: a `>` there is not treated as an output redirect. The app list is fixed, so other apps with an embedded terminal are not covered.
 - **Ctrl+O And Control Characters (`Sources/ZeusCore/SafetyGate.swift`)**: zsh and bash both run the current line on Ctrl+O, which was not treated as a submission, so fragments followed by Ctrl+O ran unreviewed in every terminal app. Ctrl+O now needs confirmation in terminal apps and in the editors above, and so does typed or pasted text containing a control character other than a tab (Ctrl+O sent as text is U+000F, Escape is U+001B). Not covered: zsh also runs the line on Escape followed by `a` when they arrive as two separate actions, or on Option+A where the terminal treats Option as Meta.
 - **Tests (`Tests/ZeusCoreTests/EditorTerminalSubmissionTests.swift`)**: Added `everySubmissionInAnEditorWithATerminalNeedsReview` (16 editor bundle IDs, 14 kinds of submission each), `terminalAppsReviewTheSameSubmissions`, `aCommandTypedInPiecesIsStoppedWhenTheLineIsSubmitted`, `neverModeStillAsksUnlessDestructiveActionsAreAllowed`, `codeTypedIntoAnEditorIsNotReadAsShellInput`, `theSameCodeIsStillReadAsARedirectInATerminalApp`, `shortcutsThatDoNotSubmitStayLowRiskInAnEditor` and `appsWithoutATerminalAreNotAffected`. The first four fail on the previous `SafetyGate`.
+- Keep Guide and dry-run restrictions in force across settings recovery and MCP requests. Reject invalid run options before dispatch.
+- Recheck focus and control labels before acting, serialize remote input, and stop interrupted typing. Review additional terminal submissions and destructive controls.
+- Restore live microphone capture after device configuration changes and honor spoken stop commands with punctuation. Arm physical takeover for Live Voice.
+- Report step exhaustion and settings failures, protect local records, and avoid sending local-only replies to a cloud voice engine.
+- Check coverage, offline performance, input invariants and the packaged application automatically. Use recorded voice fixtures for speech probes.
+- Default local installs to ~/Applications. Set ZEUS_INSTALL_ROOT explicitly for other destinations. A failed replacement retains the previous bundle.
 
 ## [2.5.10] — Desktop safety and local MCP approval
 
