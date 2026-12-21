@@ -1,5 +1,38 @@
 # Zeus Speed Scoreboard (Skydive Architecture Benchmark Log)
 
+## v2.6.1 release results
+
+[Release v2.6.1](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.1) · [Source at `2561bd0`](https://github.com/DansiDanutz/Zeus/tree/2561bd029ceae24ae1c267a1f7a9b7c249c50d38) · [CI on the tagged commit](https://github.com/DansiDanutz/Zeus/actions/runs/50708521158)
+
+All **4 Medium (`M-01`–`M-04`)** and **8 Low (`L-01`–`L-08`)** findings from the December 21 `v2.6.0` full audit plus both Codex P2 review findings are closed, signed, Apple-notarized (`673b7cfc-5da2-440f-a7b3-bf999b0cb91e`), stapled, Gatekeeper-accepted, and live-verified.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Swift tests | **612/612** across **94 suites** (incl. Codex P2 regressions) | ThreadSanitizer **610/610** (0 races) prior to final 2-test follow-up |
+| Line coverage (all SwiftPM modules) | **71.03% overall** (`61.70%` region) | `ZeusCore` **84.25%** · `ZeusMCP` **77.98%** · `ZeusBrain` **75.16%** · `ZeusDesktop` **70.19%** · `ZeusUI` **70.03%** · `ZeusVoice` **48.36%** |
+| [Packaged offline eval](benchmarks/v2.6.1/offline_eval.json) | **4/4 PASS** (`offline_mock_deterministic`) | `steering_cancel_latency=7.16 ms` · `semantic_ax_zero_vlm` `planner_calls=0` · `verified_anchor_zero_vlm` `planner_calls=0` |
+| [Packaged fast-path bench (5 trials)](benchmarks/v2.6.1/offline_bench.json) | **2.63 ms p50 / 4.17 ms p95** | Total step **4.47 ms p50 / 5.02 ms p95** · speculative voice guard `7/7` reuse, `3/3` discard |
+| Installed notarized bundle (`--smoke-test`) | **`ok: true`**, `ver: 2.6.1`, `helperVer: 2.6.1`, `liveReady: true` | Ad-hoc re-signed copy also passed in `6.14 s` (exit `0`), fixing M-02 |
+| Idle CPU / GPU conic check | **3.6% CPU** (`PID 51284`, 94 MB RSS) | **0** `argb32_shade_conic_RGB` / `atan2f` samples in 3s `sample` |
+| Live doctor (`--provider openrouter --ping`) | **READY** (`2115 ms`) | Fallback `deepseek/deepseek-chat` preserved · Ollama 8 models · FreeLLMAPI 399 models |
+| Live hardware audio (`audio_hw_vpio_capture`) | **PASS** (`Brio 500`, 48 kHz 4ch VPIO) | `audio_hw_whisper_e2e` requires recorded `ZEUS_SPEECH_FIXTURE` WAV (unverified) |
+| Live Gemini duplex socket (`live_duplex_socket`) | **PASS** (`gemini-live:gemini-4-live`) | Connect **`112.9 ms`**, first event **`348.9 ms`**, tool call **`877.0 ms`**; `live_duplex_audio` requires `ZEUS_DUPLEX_FIXTURE` WAV |
+
+### 4-Auditor Blind Re-Score Summary (`v2.6.1` — Each Auditor in Part)
+
+Full 10-category per-auditor tables in [`COMPETITIVE_MATRIX.md`](COMPETITIVE_MATRIX.md#0-current-4-auditor-blind-consensus--per-auditor-breakdown-v261--2561bd0) and raw JSON in [`benchmarks/v2.6.1/four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
+
+| Product | Fable 5.2 (Ov / Core) | Astra 6.3 (Ov / Core) | Kimi 2.8 (Ov / Core) | Neon (Ov / Core) | **4-Model Mean (Ov / Core)** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Zeus `v2.6.1`** | **79.98** / 75.16 | **86.06** / 83.18 | **84.89** / 81.02 | **86.77** / 83.65 | **84.42 / 80.75** |
+| **Official Skydive** | 77.92 / **88.20** | 81.78 / **93.56** | 77.22 / **88.56** | 77.60 / **87.09** | **78.63 / 89.35** |
+| **Freefall** | 70.90 / 71.71 | 76.59 / 75.62 | 72.14 / 71.35 | 73.98 / 73.75 | 73.40 / 73.11 |
+| **DeskDive** | 67.71 / 65.11 | 80.74 / 78.64 | 69.49 / 64.09 | 74.60 / 71.02 | 73.13 / 69.72 |
+| **OsmoDive** | 59.65 / 57.18 | 70.38 / 73.16 | 62.35 / 59.64 | 63.59 / 63.25 | 63.99 / 63.31 |
+| **Doppio** | 47.95 / 47.91 | 73.75 / 73.69 | 48.70 / 49.27 | 67.24 / 70.40 | 59.41 / 60.32 |
+
+---
+
 ## v2.6.0 release results
 
 [Release v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Source at 4c217e4](https://github.com/DansiDanutz/Zeus/tree/4c217e4c3d90d2369096073c4891527e93f3a2a3) · [CI on the tagged commit](https://github.com/DansiDanutz/Zeus/actions/runs/50701321991)
