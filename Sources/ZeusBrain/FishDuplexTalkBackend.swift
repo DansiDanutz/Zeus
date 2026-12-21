@@ -150,8 +150,12 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
     private var outputSampleRate = 16_000
     private var maxTextBytes = 4_096
     private var terminalFailure: String?
-    private var history: [FishTalkMessage] = []
-    private var replyHistoryIndex: [String: Int] = [:]
+    private struct StoredMessage: Sendable {
+        let replyID: String?
+        var message: FishTalkMessage
+    }
+
+    private var history: [StoredMessage] = []
 
     public init(
         apiKey: String,
@@ -309,7 +313,6 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
         }
         transport = nil
         history.removeAll()
-        replyHistoryIndex.removeAll()
         continuation.finish()
     }
 
@@ -358,15 +361,24 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
             // the server's reply.interrupted arrives; it does not perform an action.
             continuation.yield(.toolCancelled(ids: ["barge-in"]))
         case let .replyInterrupted(replyID, heardText):
-            if let index = replyHistoryIndex[replyID], history.indices.contains(index), !heardText.isEmpty {
-                history[index] = FishTalkMessage(role: "assistant", content: heardText)
+            let trimmedHeard = heardText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let index = history.lastIndex(where: { $0.replyID == replyID }) {
+                if trimmedHeard.isEmpty {
+                    history.remove(at: index)
+                } else {
+                    history[index].message = FishTalkMessage(role: "assistant", content: trimmedHeard)
+                }
             }
         case let .replyDone(replyID, _, heardText, _):
-            if let index = replyHistoryIndex.removeValue(forKey: replyID),
-               history.indices.contains(index), !heardText.isEmpty {
-                history[index] = FishTalkMessage(role: "assistant", content: heardText)
+            let trimmedHeard = heardText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let index = history.lastIndex(where: { $0.replyID == replyID }) {
+                if trimmedHeard.isEmpty {
+                    history.remove(at: index)
+                } else {
+                    history[index].message = FishTalkMessage(role: "assistant", content: trimmedHeard)
+                }
             }
-            if !heardText.isEmpty { continuation.yield(.outputText(heardText)) }
+            if !trimmedHeard.isEmpty { continuation.yield(.outputText(trimmedHeard)) }
             continuation.yield(.turnComplete)
         case let .sessionEnding(inSeconds):
             continuation.yield(.reconnecting(reason: "Fish Talk session ends in \(inSeconds)s"))
@@ -394,10 +406,9 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
     }
 
     private func submitUserTurn(_ text: String) async {
-        history.append(FishTalkMessage(role: "user", content: text))
+        history.append(StoredMessage(replyID: nil, message: FishTalkMessage(role: "user", content: text)))
         if history.count > 24 {
             history.removeFirst(history.count - 24)
-            replyHistoryIndex.removeAll()
         }
         replyTask?.cancel()
         let replyGeneration = generation
@@ -408,13 +419,12 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
 
     private func produceReply(generation expected: UInt64) async {
         do {
-            let answer = try await brain.reply(history: history)
+            let answer = try await brain.reply(history: history.map(\.message))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard generation == expected, sessionStarted, !Task.isCancelled else { return }
             guard !answer.isEmpty else { throw FishDuplexTalkError.emptyReply }
             let replyID = "talk-\(UUID().uuidString.lowercased())"
-            history.append(FishTalkMessage(role: "assistant", content: answer))
-            replyHistoryIndex[replyID] = history.count - 1
+            history.append(StoredMessage(replyID: replyID, message: FishTalkMessage(role: "assistant", content: answer)))
             try await sendReplyText(replyID: replyID, text: answer)
         } catch is CancellationError {
             return
@@ -422,8 +432,7 @@ public actor FishDuplexTalkBackend: LiveMultimodalBackend {
             guard generation == expected, sessionStarted, !Task.isCancelled else { return }
             let fallback = "I couldn't reach my reasoning model just now. Please try again."
             if let replyID = try? await sendReplyText(replyID: "talk-error-\(UUID().uuidString)", text: fallback) {
-                history.append(FishTalkMessage(role: "assistant", content: fallback))
-                replyHistoryIndex[replyID] = history.count - 1
+                history.append(StoredMessage(replyID: replyID, message: FishTalkMessage(role: "assistant", content: fallback)))
             }
         }
     }

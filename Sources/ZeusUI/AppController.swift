@@ -2208,7 +2208,12 @@ public final class AppController: ObservableObject {
     // Only the current socket may tear down shared recording or select the fallback.
     func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
         guard ownsLiveSocket(coordinator) else { return }
-        if isFishTalkModeActive { isFishTalkModeActive = false }
+        if isFishTalkModeActive {
+            appendLog("Talk mode disconnected (\(reason)) — stopped without falling back to desktop control.")
+            stopLiveVoiceMode()
+            if !isRunning { statusLabel = "Talk Unavailable" }
+            return
+        }
         liveCoordinator = nil
         isLiveCoordinatorActing = false
         coordinator.requestStop()

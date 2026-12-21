@@ -390,4 +390,139 @@ struct FishTalkModeTests {
         try? await Task.sleep(for: .milliseconds(250))
         #expect(controller.isLiveVoiceMode == false)
     }
+
+    @Test("Fish Talk socket failure stops Talk mode without falling back to desktop-capable VAD")
+    @MainActor
+    func fishTalkSocketFailureStopsInsteadOfActFallback() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v264-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var testConfig = ZeusConfig()
+        testConfig.provider = .demo
+        testConfig.interactionMode = .act
+        testConfig.remoteDesktop.enabled = false
+        let store = ConfigStore(configURL: dir.appendingPathComponent("config.json"))
+        try store.save(testConfig)
+        let controller = AppController(configStore: store)
+
+        let transport = MockFishDuplexTransport()
+        let backend = try FishDuplexTalkBackend(
+            apiKey: "test-key",
+            brain: MockFishTalkBrain(replyText: "ok"),
+            transportFactory: { _ in transport }
+        )
+        let coordinator = LiveMultimodalCoordinator(
+            backend: backend,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            config: testConfig,
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            closeButtonInspector: { _ in nil }
+        )
+        controller.installLiveCoordinatorForTesting(coordinator)
+        controller.isLiveVoiceMode = true
+        controller.isListeningVoice = true
+        controller.setFishTalkModeActiveForTesting(true)
+
+        controller.handleSocketFailure(coordinator, reason: "invalid key")
+        #expect(controller.isFishTalkModeActive == false)
+        #expect(controller.isLiveVoiceMode == false)
+        #expect(controller.isListeningVoice == false)
+        #expect(controller.hasLiveCoordinatorForTesting == false)
+        #expect(controller.statusLabel == "Talk Unavailable")
+        await coordinator.stop()
+    }
+
+    @Test("Unheard interrupted replies are removed from history and partial replies are updated in place")
+    func unheardAndPartialRepliesUpdateHistory() async throws {
+        let transport = MockFishDuplexTransport()
+        let brain = MockFishTalkBrain(replyText: "Unheard answer.")
+        let backend = try FishDuplexTalkBackend(
+            apiKey: "test-key",
+            brain: brain,
+            transportFactory: { _ in transport }
+        )
+
+        transport.enqueue(.map([
+            "type": .string("session.started"),
+            "session_id": .string("sess-hist"),
+            "audio": .map(["output_sample_rate": .int(24_000)]),
+            "limits": .map(["max_text_bytes": .int(1024)]),
+        ]))
+        try await backend.connect(interactionMode: .act, speakAudio: true)
+
+        // Turn 1: interrupted with empty heard_text -> assistant reply must be removed.
+        transport.enqueue(.map([
+            "type": .string("turn.committed"),
+            "turn_id": .string("t-1"),
+            "text": .string("First question"),
+            "kind": .string("turn"),
+        ]))
+        let waitFirst = ContinuousClock.now + .seconds(5)
+        while transport.recordedSent().filter({ $0["type"]?.stringValue == "reply.text" }).count < 1
+                && ContinuousClock.now < waitFirst {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let firstReplyID = try #require(transport.recordedSent().first(where: { $0["type"]?.stringValue == "reply.text" })?["reply_id"]?.stringValue)
+        transport.enqueue(.map([
+            "type": .string("reply.interrupted"),
+            "reply_id": .string(firstReplyID),
+            "heard_text": .string(""),
+        ]))
+        transport.enqueue(.map([
+            "type": .string("reply.done"),
+            "reply_id": .string(firstReplyID),
+            "status": .string("interrupted"),
+            "heard_text": .string(""),
+            "unheard_text": .string("Unheard answer."),
+        ]))
+
+        // Turn 2: history must contain only the two user turns, then reply partially heard.
+        transport.enqueue(.map([
+            "type": .string("turn.committed"),
+            "turn_id": .string("t-2"),
+            "text": .string("Second question"),
+            "kind": .string("turn"),
+        ]))
+        let waitSecond = ContinuousClock.now + .seconds(5)
+        while transport.recordedSent().filter({ $0["type"]?.stringValue == "reply.text" }).count < 2
+                && ContinuousClock.now < waitSecond {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let secondHistory = try #require(await brain.receivedHistories.last)
+        #expect(secondHistory == [
+            FishTalkMessage(role: "user", content: "First question"),
+            FishTalkMessage(role: "user", content: "Second question"),
+        ])
+
+        let secondReplyID = try #require(transport.recordedSent().filter({ $0["type"]?.stringValue == "reply.text" }).last?["reply_id"]?.stringValue)
+        transport.enqueue(.map([
+            "type": .string("reply.done"),
+            "reply_id": .string(secondReplyID),
+            "status": .string("interrupted"),
+            "heard_text": .string("Partial"),
+            "unheard_text": .string("rest"),
+        ]))
+
+        // Turn 3: partial heard_text replaces the assistant entry in place.
+        transport.enqueue(.map([
+            "type": .string("turn.committed"),
+            "turn_id": .string("t-3"),
+            "text": .string("Third question"),
+            "kind": .string("turn"),
+        ]))
+        let waitThird = ContinuousClock.now + .seconds(5)
+        while transport.recordedSent().filter({ $0["type"]?.stringValue == "reply.text" }).count < 3
+                && ContinuousClock.now < waitThird {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let thirdHistory = try #require(await brain.receivedHistories.last)
+        #expect(thirdHistory == [
+            FishTalkMessage(role: "user", content: "First question"),
+            FishTalkMessage(role: "user", content: "Second question"),
+            FishTalkMessage(role: "assistant", content: "Partial"),
+            FishTalkMessage(role: "user", content: "Third question"),
+        ])
+        await backend.disconnect()
+    }
 }
