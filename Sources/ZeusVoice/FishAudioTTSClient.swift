@@ -26,7 +26,15 @@ public enum FishAudioTTSError: Error, LocalizedError, Sendable {
 public struct FishAudioTTSClient: Sendable {
     public static let defaultEndpoint = "https://api.fish.audio/v1/tts"
 
-    public init() {}
+    private let session: URLSession
+
+    public init() {
+        self.init(session: .shared)
+    }
+
+    init(session: URLSession) {
+        self.session = session
+    }
 
     public static func buildRequest(
         text: String,
@@ -83,7 +91,7 @@ public struct FishAudioTTSClient: Sendable {
             referenceID: referenceID,
             format: format
         )
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw FishAudioTTSError.httpError(0, "Non-HTTP response")
         }
