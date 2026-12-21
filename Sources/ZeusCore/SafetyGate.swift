@@ -289,18 +289,187 @@ public enum SafetyGate {
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
+    private static let messagingAppBundleIDs: Set<String> = [
+        "com.apple.mail",
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.discord",
+        "net.whatsapp.whatsapp",
+        "ru.keepcoder.telegram",
+        "com.apple.mobilesms",
+        "org.whispersystems.signal-desktop",
+        "com.microsoft.teams2",
+        "com.readdle.smartemail-macos",
+        "com.mimestream.mimestream",
+        "com.superhuman.electron",
+    ]
+
+    private static let browserBundleIDs: Set<String> = [
+        "com.google.chrome",
+        "com.apple.safari",
+        "company.thebrowser.browser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.edgemac",
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi",
+    ]
+
+    private static let webMessagingBrandWords: Set<String> = [
+        "gmail", "outlook", "fastmail", "protonmail",
+        "slack", "discord", "whatsapp", "telegram", "messenger",
+    ]
+
+    private static let webMessagingBrandPhrases: [[String]] = [
+        ["proton", "mail"],
+        ["hey", "mail"],
+        ["microsoft", "teams"],
+        ["google", "chat"],
+    ]
+
+    private static let unreadBadgeKeywords: Set<String> = [
+        "inbox", "unread", "messages", "notifications", "mentions", "alerts",
+    ]
+
+    private static func containsWordSequence(_ words: [String], _ phrase: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        let limit = words.count - phrase.count
+        for start in 0...limit {
+            if Array(words[start..<(start + phrase.count)]) == phrase {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isEstablishedMessagingSurface(title: String, bundleID: String) -> Bool {
+        let lowerBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if messagingAppBundleIDs.contains(lowerBundle) {
+            return true
+        }
+        guard browserBundleIDs.contains(lowerBundle) else {
+            return false
+        }
+        let words = titleWords(in: title)
+        if words.contains(where: { webMessagingBrandWords.contains($0) }) {
+            return true
+        }
+        return webMessagingBrandPhrases.contains { containsWordSequence(words, $0) }
+    }
+
+    /// Tolerates only benign in-place window title drift (case-insensitive dirty/saving suffixes,
+    /// bullet indicators, and unread badges on established messaging/mail surfaces) while preserving
+    /// base-title capitalization and numeric document identifiers.
+    public static func isBenignWindowTitleDrift(
+        expected: String,
+        current: String,
+        bundleID: String = ""
+    ) -> Bool {
+        if expected == current { return true }
+        let normExpected = normalizeTitleForStability(expected, bundleID: bundleID)
+        let normCurrent = normalizeTitleForStability(current, bundleID: bundleID)
+        return !normExpected.isEmpty && normExpected == normCurrent
+    }
+
+    private static func isShortBadge(_ token: Substring) -> Bool {
+        guard token.count >= 3,
+              let open = token.first,
+              let close = token.last,
+              (open == "(" && close == ")") || (open == "[" && close == "]") else {
+            return false
+        }
+        var inner = token.dropFirst().dropLast()
+        if inner.last == "+" { inner = inner.dropLast() }
+        guard !inner.isEmpty, inner.count <= 3 else { return false }
+        return inner.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func titleWords(in value: String) -> [String] {
+        value.lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+    }
+
+    private static func normalizeTitleForStability(_ title: String, bundleID: String) -> String {
+        var value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leadingMarkers = ["•", "●", "*"]
+        let trailingSuffixes = [
+            "— edited", "- edited", "– edited",
+            "— modified", "- modified", "– modified",
+            "— unsaved", "- unsaved", "– unsaved",
+            "(edited)", "(modified)", "(unsaved)",
+            "— saving...", "— saving…", "- saving...", "- saving…",
+            "•", "●", "*",
+        ]
+
+        var changed = true
+        while changed {
+            changed = false
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            for marker in leadingMarkers where value.hasPrefix(marker) {
+                value.removeFirst(marker.count)
+                changed = true
+            }
+            if let firstSpace = value.firstIndex(where: \.isWhitespace),
+               isShortBadge(value[..<firstSpace]) {
+                let remainder = value[firstSpace...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if isEstablishedMessagingSurface(title: remainder, bundleID: bundleID) {
+                    value = remainder
+                    changed = true
+                }
+            }
+
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            for suffix in trailingSuffixes {
+                if let range = value.range(of: suffix, options: [.anchored, .backwards, .caseInsensitive]) {
+                    value.removeSubrange(range)
+                    changed = true
+                }
+            }
+        }
+
+        let isMessagingSurface = isEstablishedMessagingSurface(title: value, bundleID: bundleID)
+        let tokens = value.split(whereSeparator: \.isWhitespace)
+        guard isMessagingSurface else {
+            return tokens.joined(separator: " ")
+        }
+
+        var filtered: [Substring] = []
+        filtered.reserveCapacity(tokens.count)
+        for token in tokens {
+            if isShortBadge(token),
+               let prev = filtered.last,
+               let prevWord = titleWords(in: String(prev)).last,
+               unreadBadgeKeywords.contains(prevWord) {
+                continue
+            }
+            filtered.append(token)
+        }
+        return filtered.joined(separator: " ")
+    }
+
     /// Approval belongs to the observed target. Never carry it to a new app,
     /// field, or control after awaiting a prompt or another input transaction.
     public static func targetIsStable(
         action: DesktopAction, expected: WindowContextSnapshot, current: WindowContextSnapshot,
         originalLabel: String? = nil, currentLabel: String? = nil
     ) -> Bool {
-        guard expected.frontmostBundleID == current.frontmostBundleID,
-              expected.windowTitle == current.windowTitle else { return false }
+        guard expected.frontmostBundleID == current.frontmostBundleID else { return false }
+        if isDestructiveDialogTitle(current.windowTitle) && !isDestructiveDialogTitle(expected.windowTitle) {
+            return false
+        }
+        guard isBenignWindowTitleDrift(
+            expected: expected.windowTitle,
+            current: current.windowTitle,
+            bundleID: expected.frontmostBundleID
+        ) else {
+            return false
+        }
         switch action {
         case .typeText, .paste, .hotkey:
             return expected.focusedRole == current.focusedRole
                 && expected.isSecureTextFieldFocused == current.isSecureTextFieldFocused
+                && expected.focusedElementLabel == current.focusedElementLabel
         case .click, .doubleClick, .tripleClick, .rightClick, .holdMouse:
             return originalLabel == currentLabel
         default:

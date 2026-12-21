@@ -242,6 +242,38 @@ public actor AgentSession {
         interactionMode
     }
 
+    static func openAppSettleMaxWaitMs(
+        preActionBaseline: (luma: [UInt8], epoch: UInt64)? = nil,
+        preActionCGImage: CGImage?,
+        turnBaselineEpoch: UInt64,
+        preFrontmostBundleID: String = "",
+        postFrontmostBundleID: String = "",
+        capturer: any ScreenCapturing
+    ) async -> Int {
+        let baseline: (luma: [UInt8], epoch: UInt64)? = preActionBaseline
+            ?? preActionCGImage.map { (FrameLumaFingerprint.compute(from: $0), turnBaselineEpoch) }
+        let diff: (delta: Double, changedTileFraction: Double)?
+        if let baseline {
+            if let lumaDiff = await capturer.latestNormalizedDifference(
+                fromLuma: baseline.luma,
+                afterEpoch: baseline.epoch
+            ) {
+                diff = lumaDiff
+            } else {
+                diff = await capturer.latestNormalizedDifference(fromEpoch: baseline.epoch)
+            }
+        } else {
+            diff = await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch)
+        }
+        if let diff {
+            return diff.delta >= 0.008 ? 120 : 1200
+        }
+        if !postFrontmostBundleID.isEmpty && postFrontmostBundleID != preFrontmostBundleID {
+            return 120
+        }
+        return 1200
+    }
+
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
         switch action {
         case .typeText, .paste:
@@ -1575,6 +1607,7 @@ public actor AgentSession {
             var refusedOrBlockedActionsInStep = 0
             var actionIndex = -1
             var openedAppInTurn = false
+            var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
             var containsSecureInput = false
             var nonMoveMutatingInStep = false
@@ -2106,6 +2139,18 @@ public actor AgentSession {
                     } else {
                         nonZoomActionExecuted = true
                         executedEffectiveActionInStep = true
+                        if preOpenAppBaseline == nil {
+                            switch action {
+                            case .openApp, .openURL:
+                                if let beforeCG = frame.cgImage {
+                                    preOpenAppBaseline = (FrameLumaFingerprint.compute(from: beforeCG), turnBaselineEpoch)
+                                } else {
+                                    preOpenAppBaseline = await capturer.latestLumaFingerprint()
+                                }
+                            default:
+                                break
+                            }
+                        }
                         let execStart = ContinuousClock.now
                         let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step, expected: safetyContext, observedHit: observedHit)
                         stepDispatchMs += execStart.elapsedMilliseconds
@@ -2345,8 +2390,19 @@ public actor AgentSession {
                 let settleStart = ContinuousClock.now
                 if sentInputInTurn && postMutatingEpoch > 0 {
                     let movedOnlyInStep = !nonMoveMutatingInStep
+                    // Cold-launched apps can take longer than 400 ms to put a drawn
+                    // window on screen; compare against the preserved pre-action
+                    // fingerprint so ring-buffer eviction does not mistake an
+                    // already-painted window for an unchanged cold launch.
                     let adaptiveMaxWaitMs: Int = openedAppInTurn
-                        ? 400
+                        ? await Self.openAppSettleMaxWaitMs(
+                            preActionBaseline: preOpenAppBaseline,
+                            preActionCGImage: frame.cgImage,
+                            turnBaselineEpoch: turnBaselineEpoch,
+                            preFrontmostBundleID: axSnapshot.windowContext.frontmostBundleID,
+                            postFrontmostBundleID: contextProvider(frame.geometry).windowContext.frontmostBundleID,
+                            capturer: capturer
+                        )
                         : (typedTextInStep ? 180 : (movedOnlyInStep ? 80 : 250))
                     prefetchedNextFrame = try? await capturer.waitForSettledFrame(
                         afterEpoch: postMutatingEpoch,

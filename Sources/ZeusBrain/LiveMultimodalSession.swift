@@ -1381,7 +1381,9 @@ public actor LiveMultimodalCoordinator {
                         throw BatchFailure(message: "Cannot verify mid-batch screen stability")
                     }
                     let currentFP = FrameLumaFingerprint.compute(from: image)
-                    if FrameLumaFingerprint.normalizedMeanAbsoluteDifference(initialFP, currentFP) > 0.15 {
+                    let lumaDelta = FrameLumaFingerprint.effectiveMeanAbsoluteDifference(initialFP, currentFP)
+                    let changedTiles = FrameLumaFingerprint.tileChangeFraction(initialFP, currentFP)
+                    if lumaDelta > 0.15 || (lumaDelta >= 0.08 && changedTiles >= 0.375) {
                         throw BatchFailure(message: "Aborted after mid-batch screen mutation")
                     }
                     try checkActive()
