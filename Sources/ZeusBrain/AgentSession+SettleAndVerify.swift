@@ -122,7 +122,7 @@ extension AgentSession {
         return 1200
     }
 
-    struct ExecutedMutatingRecord {
+    struct ExecutedMutatingRecord: Sendable {
         let action: DesktopAction
         let resolvedPoint: CGPoint?
     }

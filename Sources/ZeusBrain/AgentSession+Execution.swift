@@ -141,9 +141,11 @@ extension AgentSession {
         observed: StepObservation,
         loop: inout SessionLoopState,
         tick: inout StepTick,
+        initialCommandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?,
         transcript: inout SessionTranscript,
         autoDenyConfirmations: Bool
     ) async -> StepSignal {
+        var commandStream = initialCommandStream
         let step = observed.step
         let stepStart = observed.stepStart
         let frame = observed.frame
@@ -154,9 +156,11 @@ extension AgentSession {
             let action: DesktopAction
             if tick.actionIndex + 1 < tick.queuedActions.count {
                 action = tick.queuedActions[tick.actionIndex + 1]
-            } else if tick.commandStream != nil {
+            } else if var stream = commandStream {
                 do {
-                    guard let streamed = try await nextStreamedAction(&tick.commandStream!, meta: &tick.streamMeta) else { break }
+                    let streamed = try await nextStreamedAction(&stream, meta: &tick.streamMeta)
+                    commandStream = stream
+                    guard let streamed else { break }
                     action = streamed
                 } catch let sessionError as AgentSessionError {
                     if case let .incompleteResponse(reason) = sessionError,
@@ -283,7 +287,8 @@ extension AgentSession {
                 break
             }
             // Coordinates streamed after an app switch were chosen on the previous app's screen.
-            if tick.commandStream != nil && tick.openedAppInTurn && action.isMutating {
+            let hasCommandStream = commandStream != nil
+            if hasCommandStream && tick.openedAppInTurn && action.isMutating {
                 history.append("Step \(step): Deferred \(action.toolName) until the newly opened window is visible.")
                 break
             }
@@ -351,9 +356,9 @@ extension AgentSession {
                     steeringDirectives: actionSteering
                 ))
                 eventContinuation.yield(.completed(summary: effectiveSummary))
-                if var stream = tick.commandStream, !tick.streamMeta.completed {
+                if var stream = commandStream, !tick.streamMeta.completed {
                     await drainStreamMeta(&stream, meta: &tick.streamMeta)
-                    tick.commandStream = nil
+                    commandStream = nil
                 }
                 recordStepTrace(observed: observed, tick: tick, transcript: &transcript, settledChangeMs: 0, totalStepMs: traceTotalMs)
                 return .finish(.success(effectiveSummary))
@@ -380,9 +385,9 @@ extension AgentSession {
                     steeringDirectives: actionSteering
                 ))
                 eventContinuation.yield(.askedUser(question: question))
-                if var stream = tick.commandStream, !tick.streamMeta.completed {
+                if var stream = commandStream, !tick.streamMeta.completed {
                     await drainStreamMeta(&stream, meta: &tick.streamMeta)
-                    tick.commandStream = nil
+                    commandStream = nil
                 }
                 recordStepTrace(observed: observed, tick: tick, transcript: &transcript, settledChangeMs: 0, totalStepMs: traceTotalMs)
                 return .finish(.success(question))
@@ -1278,7 +1283,7 @@ extension AgentSession {
 }
 
 /// Per-step planning and execution state.
-struct StepTick {
+struct StepTick: Sendable {
     let steeringNow: [String]
     let planEpoch: UInt64
     let stepUsedZoomCrop: Bool
@@ -1288,7 +1293,6 @@ struct StepTick {
     var correctionFeedback: String?
     var parsedTurn: ParsedPlannerTurn?
     var queuedActions: [DesktopAction] = []
-    var commandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?
     var turnThought = ""
     var firstAttempt = 0
     var isContextualFastPath = false
@@ -1327,8 +1331,15 @@ struct StepTick {
 }
 
 /// How a stage tells the run loop to proceed.
-enum StepSignal {
+enum StepSignal: Sendable {
     case proceed
+    case nextStep
+    case finish(Result<String, Error>)
+}
+
+/// Outcome of the planning stage, carrying any live command stream iterator outside `StepTick`.
+enum PlanOutcome {
+    case proceed(commandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?)
     case nextStep
     case finish(Result<String, Error>)
 }

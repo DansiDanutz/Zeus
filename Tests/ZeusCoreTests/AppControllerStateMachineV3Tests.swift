@@ -108,7 +108,7 @@ struct AppControllerStateMachineV3Tests {
 
     @Suite("v3.0 lane prompt policy")
     struct LanePrompts {
-        private final class Owner {}
+        private final class Owner: Sendable {}
 
         private let ownerA = Owner()
         private let ownerB = Owner()

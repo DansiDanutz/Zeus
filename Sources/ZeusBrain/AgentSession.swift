@@ -452,7 +452,7 @@ public actor AgentSession {
     var completedExplicitly: Bool = false
     var usedFastPathOnly: Bool = false
 
-    struct StreamMeta {
+    struct StreamMeta: Sendable {
         var modelUsed: String = ""
         var ttftMs: Double?
         var usage: TokenUsage?
@@ -522,8 +522,9 @@ public actor AgentSession {
                 stepModelUsed: config.model
             )
 
+            let plannedCommandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?
             switch await planStep(observed: observed, loop: &loop, tick: &tick, transcript: &transcript) {
-            case .proceed: break
+            case let .proceed(commandStream): plannedCommandStream = commandStream
             case .nextStep: continue
             case let .finish(result): return result
             }
@@ -532,6 +533,7 @@ public actor AgentSession {
                 observed: observed,
                 loop: &loop,
                 tick: &tick,
+                initialCommandStream: plannedCommandStream,
                 transcript: &transcript,
                 autoDenyConfirmations: autoDenyConfirmations
             ) {
@@ -638,7 +640,8 @@ public actor AgentSession {
         loop: inout SessionLoopState,
         tick: inout StepTick,
         transcript: inout SessionTranscript
-    ) async -> StepSignal {
+    ) async -> PlanOutcome {
+        var plannedCommandStream: AsyncThrowingStream<PlannerStreamEvent, Error>.Iterator?
         let step = observed.step
         let stepStart = observed.stepStart
         let stepUseGrid = observed.stepUseGrid
@@ -916,7 +919,7 @@ public actor AgentSession {
                     tick.firstActionMs = stepStart.elapsedMilliseconds
                     tick.stepModelUsed = tick.streamMeta.modelUsed
                     tick.queuedActions = [first]
-                    tick.commandStream = iterator
+                    plannedCommandStream = iterator
                     loop.pendingZoomCrop = nil
                 } else {
                     inFlightPlannerCancel = nil
@@ -1253,7 +1256,7 @@ public actor AgentSession {
             tick.queuedActions = turn.actions
             tick.turnThought = turn.thought
         }
-        return .proceed
+        return .proceed(commandStream: plannedCommandStream)
     }
 
     func recordStepTrace(

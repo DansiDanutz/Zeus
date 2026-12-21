@@ -445,7 +445,7 @@ extension AgentSession {
 }
 
 /// Mutable state carried across the steps of one run.
-struct SessionLoopState {
+struct SessionLoopState: Sendable {
     var previousFrame: CapturedFrame?
     var previousFocusedValue: String?
     var previousBundleID: String = ""
@@ -471,7 +471,7 @@ struct SessionLoopState {
 }
 
 /// Immutable result of the observation stage for one step.
-struct StepObservation {
+struct StepObservation: Sendable {
     let step: Int
     let stepStart: ContinuousClock.Instant
     let stepUseGrid: Bool
