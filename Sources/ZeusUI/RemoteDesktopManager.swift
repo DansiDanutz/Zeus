@@ -107,11 +107,11 @@ final class RemoteDesktopManager {
         error = nil
         let generation = remoteDesktopGeneration
         onStateChange(self)
-        return Task { [weak self, dependencies] in
-            guard self?.remoteDesktopGeneration == generation else { return }
-            await dependencies.prepare(settings)
-            guard self?.remoteDesktopGeneration == generation else { return }
-            let session = dependencies.makeSession(settings)
+        return Task { [weak self] in
+            guard let self, self.remoteDesktopGeneration == generation else { return }
+            await self.dependencies.prepare(settings)
+            guard self.remoteDesktopGeneration == generation else { return }
+            let session = self.dependencies.makeSession(settings)
             session.onPairingCodeChanged = { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.remoteDesktopGeneration == generation else { return }
@@ -121,7 +121,7 @@ final class RemoteDesktopManager {
             }
             do {
                 let info = try await session.start()
-                guard let self, self.remoteDesktopGeneration == generation else {
+                guard self.remoteDesktopGeneration == generation else {
                     session.stop()
                     return
                 }
@@ -131,7 +131,7 @@ final class RemoteDesktopManager {
                 self.log("Remote desktop ready at \(info.playerURLString)")
             } catch {
                 session.stop()
-                guard let self, self.remoteDesktopGeneration == generation else { return }
+                guard self.remoteDesktopGeneration == generation else { return }
                 self.remoteDesktopConfigSignature = nil
                 self.error = error.localizedDescription
                 self.onStateChange(self)
