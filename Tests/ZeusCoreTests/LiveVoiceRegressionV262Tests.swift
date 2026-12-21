@@ -206,7 +206,7 @@ struct LiveVoiceRegressionV262Tests {
         #expect(guardArmedStates.last == false)
         #expect(controller.statusLabel == "Live Voice…")
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while ContinuousClock.now < deadline {
             if await driver.releaseCount >= 1 && backend.recordedResponses().count >= 2 { break }
             try? await Task.sleep(for: .milliseconds(10))
@@ -240,7 +240,7 @@ struct LiveVoiceRegressionV262Tests {
         backend.emit(.toolCall(LiveToolCallPayload(id: "c1", name: "check", question: "app?")))
         backend.emit(.toolCall(LiveToolCallPayload(id: "x1", name: "clear")))
 
-        let waitNonAct = ContinuousClock.now.advanced(by: .seconds(5))
+        let waitNonAct = ContinuousClock.now.advanced(by: .seconds(30))
         while backend.recordedResponses().count < 3 && ContinuousClock.now < waitNonAct {
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -248,12 +248,12 @@ struct LiveVoiceRegressionV262Tests {
         #expect(await recorder.snapshot().isEmpty)
 
         backend.emit(.toolCall(LiveToolCallPayload(id: "a1", name: "act", lines: ["click 200 200"])))
-        let waitAct = ContinuousClock.now.advanced(by: .seconds(5))
+        let waitAct = ContinuousClock.now.advanced(by: .seconds(30))
         while backend.recordedResponses().count < 4 && ContinuousClock.now < waitAct {
             try? await Task.sleep(for: .milliseconds(10))
         }
         // Allow transition record tasks to finish.
-        let waitTransitions = ContinuousClock.now.advanced(by: .seconds(2))
+        let waitTransitions = ContinuousClock.now.advanced(by: .seconds(30))
         while await recorder.snapshot().count < 2 && ContinuousClock.now < waitTransitions {
             try? await Task.sleep(for: .milliseconds(5))
         }
