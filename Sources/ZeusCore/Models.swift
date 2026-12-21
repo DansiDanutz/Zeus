@@ -1339,6 +1339,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
     public let isSecureTextFieldFocused: Bool
     public let focusedValuePreview: String
     public let focusedElementLabel: String
+    public let frontmostPID: Int32
+    public let windowNumber: UInt32
 
     public init(
         frontmostAppName: String = "",
@@ -1347,7 +1349,9 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
         focusedRole: String = "",
         isSecureTextFieldFocused: Bool = false,
         focusedValuePreview: String = "",
-        focusedElementLabel: String = ""
+        focusedElementLabel: String = "",
+        frontmostPID: Int32 = 0,
+        windowNumber: UInt32 = 0
     ) {
         self.frontmostAppName = frontmostAppName
         self.frontmostBundleID = frontmostBundleID
@@ -1356,6 +1360,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
         self.isSecureTextFieldFocused = isSecureTextFieldFocused
         self.focusedValuePreview = focusedValuePreview
         self.focusedElementLabel = focusedElementLabel
+        self.frontmostPID = frontmostPID
+        self.windowNumber = windowNumber
     }
 
     public init(from decoder: Decoder) throws {
@@ -1367,6 +1373,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
         isSecureTextFieldFocused = try container.decodeIfPresent(Bool.self, forKey: .isSecureTextFieldFocused) ?? false
         focusedValuePreview = try container.decodeIfPresent(String.self, forKey: .focusedValuePreview) ?? ""
         focusedElementLabel = try container.decodeIfPresent(String.self, forKey: .focusedElementLabel) ?? ""
+        frontmostPID = try container.decodeIfPresent(Int32.self, forKey: .frontmostPID) ?? 0
+        windowNumber = try container.decodeIfPresent(UInt32.self, forKey: .windowNumber) ?? 0
     }
 }
 

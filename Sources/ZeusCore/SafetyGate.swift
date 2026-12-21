@@ -455,6 +455,12 @@ public enum SafetyGate {
         originalLabel: String? = nil, currentLabel: String? = nil
     ) -> Bool {
         guard expected.frontmostBundleID == current.frontmostBundleID else { return false }
+        if expected.frontmostPID > 0, current.frontmostPID > 0, expected.frontmostPID != current.frontmostPID {
+            return false
+        }
+        if expected.windowNumber > 0, current.windowNumber > 0, expected.windowNumber != current.windowNumber {
+            return false
+        }
         if isDestructiveDialogTitle(current.windowTitle) && !isDestructiveDialogTitle(expected.windowTitle) {
             return false
         }
