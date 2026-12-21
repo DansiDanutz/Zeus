@@ -67,11 +67,13 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     public static let maximumClients = 8
     public static let maximumQueuedInputsPerClient = 64
     private static let maximumAuthRateLimitEntries = 256
+    private static let authRateLimitRetentionSeconds: TimeInterval = 3600
 
     private struct AuthRateLimitState {
         var consecutiveFailures = 0
         var lockoutUntil: Date?
         var lockoutStep = 0
+        var lastActivityAt: Date
     }
 
     private let queue = DispatchQueue(label: "com.danslab.zeus.remote.server")
@@ -580,15 +582,16 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         var shouldDisconnect = false
         var errorText = "Wrong pairing code"
         stateLock.withLock {
-            var limit = authRateLimits[peerKey] ?? AuthRateLimitState()
+            var limit = authRateLimits[peerKey] ?? AuthRateLimitState(lastActivityAt: currentDate)
             limit.consecutiveFailures += 1
+            limit.lastActivityAt = currentDate
             let totalFailures = limit.consecutiveFailures
             if attempts >= maxFailedAuthAttempts || totalFailures >= maxFailedAuthAttempts {
                 currentPairingCode = .generate()
-                codeIssuedAt = now()
+                codeIssuedAt = currentDate
                 limit.lockoutStep += 1
                 let backoff = min(60.0, lockoutBaseSeconds * pow(2.0, Double(max(0, limit.lockoutStep - 1))))
-                limit.lockoutUntil = now().addingTimeInterval(backoff)
+                limit.lockoutUntil = currentDate.addingTimeInterval(backoff)
                 limit.consecutiveFailures = 0
                 rotatedCode = currentPairingCode.code
                 shouldDisconnect = true
@@ -596,9 +599,14 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             }
             if authRateLimits.count >= Self.maximumAuthRateLimitEntries, authRateLimits[peerKey] == nil {
                 pruneExpiredAuthLimitsLocked(now: currentDate)
-                if authRateLimits.count >= Self.maximumAuthRateLimitEntries,
-                   let evict = authRateLimits.first(where: { $0.value.lockoutUntil == nil })?.key ?? authRateLimits.keys.first {
-                    authRateLimits.removeValue(forKey: evict)
+                if authRateLimits.count >= Self.maximumAuthRateLimitEntries {
+                    let evict = authRateLimits
+                        .filter { $0.value.lockoutUntil.map { currentDate >= $0 } ?? true }
+                        .min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt })?.key
+                        ?? authRateLimits.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt })?.key
+                    if let evict {
+                        authRateLimits.removeValue(forKey: evict)
+                    }
                 }
             }
             authRateLimits[peerKey] = limit
@@ -622,10 +630,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
 
     private func pruneExpiredAuthLimitsLocked(now currentDate: Date) {
         authRateLimits = authRateLimits.filter { _, state in
-            if let until = state.lockoutUntil {
-                return currentDate < until
+            if let until = state.lockoutUntil, currentDate < until {
+                return true
             }
-            return state.consecutiveFailures > 0
+            return currentDate.timeIntervalSince(state.lastActivityAt) < Self.authRateLimitRetentionSeconds
         }
     }
 

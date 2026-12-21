@@ -392,14 +392,25 @@ public final class KeychainStore: @unchecked Sendable {
                 allowInteractiveUI: false
             )
         }
-        return await Self.runBounded(timeoutSeconds: timeoutSeconds) { [self] in
-            self.resolveCredential(
-                for: provider,
-                environment: environment,
-                allowKeychain: true,
-                allowInteractiveUI: false
-            )
-        }
+        return await Self.runBounded(
+            timeoutSeconds: timeoutSeconds,
+            operation: { [self] in
+                self.resolveCredential(
+                    for: provider,
+                    environment: environment,
+                    allowKeychain: true,
+                    allowInteractiveUI: false
+                )
+            },
+            fallback: { [self] in
+                self.resolveCredential(
+                    for: provider,
+                    environment: environment,
+                    allowKeychain: false,
+                    allowInteractiveUI: false
+                )
+            }
+        )
     }
 
     /// Bounded async Fish Audio API key lookup preventing stalls on `securityd`.
@@ -415,18 +426,29 @@ public final class KeychainStore: @unchecked Sendable {
                 allowInteractiveUI: false
             )
         }
-        return await Self.runBounded(timeoutSeconds: timeoutSeconds) { [self] in
-            self.resolveFishAudioAPIKey(
-                environment: environment,
-                allowKeychain: true,
-                allowInteractiveUI: false
-            )
-        }
+        return await Self.runBounded(
+            timeoutSeconds: timeoutSeconds,
+            operation: { [self] in
+                self.resolveFishAudioAPIKey(
+                    environment: environment,
+                    allowKeychain: true,
+                    allowInteractiveUI: false
+                )
+            },
+            fallback: { [self] in
+                self.resolveFishAudioAPIKey(
+                    environment: environment,
+                    allowKeychain: false,
+                    allowInteractiveUI: false
+                )
+            }
+        )
     }
 
-    private static func runBounded(
+    static func runBounded(
         timeoutSeconds: Double,
-        operation: @escaping @Sendable () -> ResolvedCredential
+        operation: @escaping @Sendable () -> ResolvedCredential,
+        fallback: @escaping @Sendable () -> ResolvedCredential
     ) async -> ResolvedCredential {
         let clampedTimeout = max(0.05, timeoutSeconds)
         return await withCheckedContinuation { continuation in
@@ -449,7 +471,10 @@ public final class KeychainStore: @unchecked Sendable {
                     return true
                 }
                 if shouldResume {
-                    continuation.resume(returning: ResolvedCredential(apiKey: nil, source: "keychain-timeout"))
+                    let fb = fallback()
+                    continuation.resume(
+                        returning: fb.isPresent ? fb : ResolvedCredential(apiKey: nil, source: "keychain-timeout")
+                    )
                 }
             }
         }

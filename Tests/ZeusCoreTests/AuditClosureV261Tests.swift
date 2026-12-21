@@ -90,6 +90,35 @@ struct AuditClosureV261Tests {
         #expect(fish.source == "env:FISH_API_KEY")
     }
 
+    @Test("M-02: runBounded returns fallback credential on timeout and keychain-timeout when absent")
+    func boundedKeychainTimeoutPreservesFallback() async {
+        let withFallback = await KeychainStore.runBounded(
+            timeoutSeconds: 0.05,
+            operation: {
+                Thread.sleep(forTimeInterval: 0.25)
+                return ResolvedCredential(apiKey: "late-key", source: "keychain")
+            },
+            fallback: {
+                ResolvedCredential(apiKey: "env-fallback-key", source: "env:OPENAI_API_KEY")
+            }
+        )
+        #expect(withFallback.apiKey == "env-fallback-key")
+        #expect(withFallback.source == "env:OPENAI_API_KEY")
+
+        let noFallback = await KeychainStore.runBounded(
+            timeoutSeconds: 0.05,
+            operation: {
+                Thread.sleep(forTimeInterval: 0.25)
+                return ResolvedCredential(apiKey: "late-key", source: "keychain")
+            },
+            fallback: {
+                ResolvedCredential(apiKey: nil, source: "missing")
+            }
+        )
+        #expect(noFallback.apiKey == nil)
+        #expect(noFallback.source == "keychain-timeout")
+    }
+
     @Test("M-02: AppController.smokeSummaryJSON succeeds without touching Keychain")
     @MainActor
     func smokeSummaryJSONNoKeychain() async throws {
@@ -225,6 +254,55 @@ struct AuditClosureV261Tests {
         let (htmlData, _) = try await URLSession.shared.data(from: URL(string: endpoint.playerURLString)!)
         let html = String(decoding: htmlData, as: UTF8.self)
         #expect(html.contains("case 'input_ack'"))
+    }
+
+    @Test("L-01: Per-host exponential backoff escalates across sequential expired lockouts")
+    func remoteDesktopRetainsPerHostBackoff() async throws {
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_700_000_000))
+        let server = RemoteDesktopServer(
+            configuration: RemoteDesktopConfiguration(
+                enabled: true, port: 0, remoteScale: 64, fps: 5, codec: .jpeg,
+                requirePairing: true, allowRemoteInput: false
+            ),
+            pairingCode: RemotePairingCode(code: "111111"),
+            maxFailedAuthAttempts: 2,
+            lockoutBaseSeconds: 5,
+            now: { clock.withLock { $0 } }
+        )
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let session = URLSession(configuration: .ephemeral)
+
+        func readJSON(_ ws: URLSessionWebSocketTask) async throws -> [String: Any] {
+            let msg = try await ws.receive()
+            guard case let .string(text) = msg,
+                  let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+                return [:]
+            }
+            return obj
+        }
+
+        let ws1 = session.webSocketTask(with: URL(string: endpoint.streamURLString)!)
+        ws1.resume()
+        defer { ws1.cancel(with: .normalClosure, reason: nil) }
+        _ = try await readJSON(ws1) // auth_required
+        try await ws1.send(.string(#"{"type":"auth","code":"000000"}"#))
+        _ = try await readJSON(ws1)
+        try await ws1.send(.string(#"{"type":"auth","code":"000000"}"#))
+        let firstLock = try await readJSON(ws1)
+        #expect((firstLock["error"] as? String)?.contains("locked for 5s") == true)
+
+        clock.withLock { $0 = $0.addingTimeInterval(6) }
+
+        let ws2 = session.webSocketTask(with: URL(string: endpoint.streamURLString)!)
+        ws2.resume()
+        defer { ws2.cancel(with: .normalClosure, reason: nil) }
+        _ = try await readJSON(ws2) // auth_required
+        try await ws2.send(.string(#"{"type":"auth","code":"000000"}"#))
+        _ = try await readJSON(ws2)
+        try await ws2.send(.string(#"{"type":"auth","code":"000000"}"#))
+        let secondLock = try await readJSON(ws2)
+        #expect((secondLock["error"] as? String)?.contains("locked for 10s") == true)
     }
 
     @Test("L-02: RemoteDesktopSession skips duplicate AX/label lookups on pointer moves")
