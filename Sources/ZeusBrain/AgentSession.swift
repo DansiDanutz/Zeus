@@ -934,9 +934,22 @@ public actor AgentSession {
             let encodedFrameMime = (stepUseGrid && frame.cgImage != nil) ? "image/jpeg" : frame.mimeType
             var sentUserTextForTurn: String?
             var nonStreamingAssistantText: String?
+            var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                PlannerRequest(
+                let ocrLines: [String]
+                if config.includeOCRContext, let stepOCRItems {
+                    ocrLines = stepOCRItems.prefix(40).compactMap { item in
+                        let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return nil }
+                        let gx = Int((item.normalizedCenterX * 1000.0).rounded())
+                        let gy = Int((item.normalizedCenterY * 1000.0).rounded())
+                        return "(\(gx),\(gy)) \(trimmed)"
+                    }
+                } else {
+                    ocrLines = []
+                }
+                return PlannerRequest(
                     goal: goal,
                     step: step,
                     maxSteps: config.maxSteps,
@@ -964,7 +977,8 @@ public actor AgentSession {
                     customInstructions: config.resolvedCustomInstructions,
                     includeImage: includeImageForStep,
                     windowGeometryText: windowGeometryText,
-                    gazeHintGridPoint: gazeHintPoint
+                    gazeHintGridPoint: gazeHintPoint,
+                    ocrContextLines: ocrLines
                 )
             }
 
@@ -1037,6 +1051,7 @@ public actor AgentSession {
                     if let cgImage = frame.cgImage {
                         let ocrStart = ContinuousClock.now
                         ocrItems = (try? await ocrProvider(cgImage, frame.geometry)) ?? []
+                        stepOCRItems = ocrItems
                         requestBuildMs += ocrStart.elapsedMilliseconds
                     } else {
                         ocrItems = []
@@ -1161,6 +1176,15 @@ public actor AgentSession {
                     // Unavailable / budget exhausted falls through to main VLM unless caller enforces fail-closed policy externally.
                     history.append("Step \(step): Decision 2 skipped (\(error.localizedDescription)); escalated to main planner.")
                 }
+            }
+
+            if queuedActions.isEmpty,
+               config.includeOCRContext,
+               stepOCRItems == nil,
+               let cgImage = frame.cgImage {
+                let ocrStart = ContinuousClock.now
+                stepOCRItems = (try? await ocrProvider(cgImage, frame.geometry)) ?? []
+                requestBuildMs += ocrStart.elapsedMilliseconds
             }
 
             if queuedActions.isEmpty, step == 1, let specPlan = validatedStep1Preplan {

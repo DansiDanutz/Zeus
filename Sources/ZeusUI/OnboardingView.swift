@@ -215,7 +215,7 @@ public struct OnboardingView: View {
                 Text("What leaves your Mac")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ZeusTheme.textPrimary)
-                Text(controller.config.provider.privacyDisclosure)
+                Text(controller.config.provider.privacyDisclosure(baseURL: controller.config.resolvedBaseURL()))
                     .font(.system(size: 12))
                     .foregroundStyle(ZeusTheme.textSecondary)
             }

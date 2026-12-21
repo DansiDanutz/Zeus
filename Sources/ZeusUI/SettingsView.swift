@@ -1259,7 +1259,7 @@ public struct SettingsView: View {
                     .controlSize(.small)
                 }
 
-                Text(controller.config.provider.privacyDisclosure)
+                Text(controller.config.provider.privacyDisclosure(baseURL: controller.config.resolvedBaseURL()))
                     .font(.system(size: 11.5))
                     .foregroundStyle(ZeusTheme.textSecondary)
             }

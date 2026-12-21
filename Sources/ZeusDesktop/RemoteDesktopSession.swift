@@ -128,7 +128,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         let geometry = geometryProvider()
         let point = Self.logicalPoint(for: event, geometry: geometry)
         var context = contextProvider()
-        var targetLabel = point.flatMap(actionLabelProvider)
+        var targetLabel = event.kind == .move ? nil : point.flatMap(actionLabelProvider)
         let decision = Self.evaluateSafety(
             event: event,
             point: point,
@@ -164,27 +164,31 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         case .allow:
             break
         }
-        // The focused app/control can change while AX lookup and policy evaluation run.
-        // Re-evaluate immediately before dispatch against the final point and current context.
-        let originalContext = context
-        let originalLabel = targetLabel
-        context = contextProvider()
-        targetLabel = point.flatMap(actionLabelProvider)
-        let finalDecision = Self.evaluateSafety(
-            event: event,
-            point: point,
-            context: context,
-            resolvedTargetLabel: targetLabel,
-            interactionMode: interactionMode,
-            reviewMode: reviewMode,
-            allowDestructiveInNeverMode: allowDestructiveInNeverMode
-        )
-        guard !Task.isCancelled, finalDecision.shouldExecute,
-              SafetyGate.targetIsStable(action: decision.action, expected: originalContext, current: context,
-                                        originalLabel: originalLabel, currentLabel: targetLabel) else {
-            await record(event, action: SafetyGate.reportingAction(finalDecision.action, context: context),
-                         risk: finalDecision.risk, verdict: "blocked", durationMs: elapsedMs(since: start),
-                         note: "Desktop context changed before dispatch")
+        if event.kind != .move {
+            // The focused app/control can change while AX lookup and policy evaluation run.
+            // Re-evaluate immediately before dispatch against the final point and current context.
+            let originalContext = context
+            let originalLabel = targetLabel
+            context = contextProvider()
+            targetLabel = point.flatMap(actionLabelProvider)
+            let finalDecision = Self.evaluateSafety(
+                event: event,
+                point: point,
+                context: context,
+                resolvedTargetLabel: targetLabel,
+                interactionMode: interactionMode,
+                reviewMode: reviewMode,
+                allowDestructiveInNeverMode: allowDestructiveInNeverMode
+            )
+            guard !Task.isCancelled, finalDecision.shouldExecute,
+                  SafetyGate.targetIsStable(action: decision.action, expected: originalContext, current: context,
+                                            originalLabel: originalLabel, currentLabel: targetLabel) else {
+                await record(event, action: SafetyGate.reportingAction(finalDecision.action, context: context),
+                             risk: finalDecision.risk, verdict: "blocked", durationMs: elapsedMs(since: start),
+                             note: "Desktop context changed before dispatch")
+                return false
+            }
+        } else if Task.isCancelled {
             return false
         }
         do {

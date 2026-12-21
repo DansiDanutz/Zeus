@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import os
 import Security
 
 public enum KeychainError: Error, LocalizedError, Sendable {
@@ -374,5 +375,108 @@ public final class KeychainStore: @unchecked Sendable {
             allowKeychain: allowKeychain,
             allowInteractiveUI: allowInteractiveUI
         )
+    }
+
+    /// Bounded async credential resolution preventing ad-hoc builds from stalling on `securityd`.
+    public func resolveCredentialBounded(
+        for provider: ProviderKind,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowKeychain: Bool = true,
+        timeoutSeconds: Double = 1.5
+    ) async -> ResolvedCredential {
+        if !allowKeychain {
+            return resolveCredential(
+                for: provider,
+                environment: environment,
+                allowKeychain: false,
+                allowInteractiveUI: false
+            )
+        }
+        return await Self.runBounded(
+            timeoutSeconds: timeoutSeconds,
+            operation: { [self] in
+                self.resolveCredential(
+                    for: provider,
+                    environment: environment,
+                    allowKeychain: true,
+                    allowInteractiveUI: false
+                )
+            },
+            fallback: { [self] in
+                self.resolveCredential(
+                    for: provider,
+                    environment: environment,
+                    allowKeychain: false,
+                    allowInteractiveUI: false
+                )
+            }
+        )
+    }
+
+    /// Bounded async Fish Audio API key lookup preventing stalls on `securityd`.
+    public func resolveFishAudioAPIKeyBounded(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowKeychain: Bool = true,
+        timeoutSeconds: Double = 1.5
+    ) async -> ResolvedCredential {
+        if !allowKeychain {
+            return resolveFishAudioAPIKey(
+                environment: environment,
+                allowKeychain: false,
+                allowInteractiveUI: false
+            )
+        }
+        return await Self.runBounded(
+            timeoutSeconds: timeoutSeconds,
+            operation: { [self] in
+                self.resolveFishAudioAPIKey(
+                    environment: environment,
+                    allowKeychain: true,
+                    allowInteractiveUI: false
+                )
+            },
+            fallback: { [self] in
+                self.resolveFishAudioAPIKey(
+                    environment: environment,
+                    allowKeychain: false,
+                    allowInteractiveUI: false
+                )
+            }
+        )
+    }
+
+    static func runBounded(
+        timeoutSeconds: Double,
+        operation: @escaping @Sendable () -> ResolvedCredential,
+        fallback: @escaping @Sendable () -> ResolvedCredential
+    ) async -> ResolvedCredential {
+        let clampedTimeout = max(0.05, timeoutSeconds)
+        return await withCheckedContinuation { continuation in
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            DispatchQueue.global(qos: .utility).async {
+                let resolved = operation()
+                let shouldResume = finished.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldResume {
+                    continuation.resume(returning: resolved)
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + clampedTimeout) {
+                let shouldResume = finished.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldResume {
+                    let fb = fallback()
+                    continuation.resume(
+                        returning: fb.isPresent ? fb : ResolvedCredential(apiKey: nil, source: "keychain-timeout")
+                    )
+                }
+            }
+        }
     }
 }

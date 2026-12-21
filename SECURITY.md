@@ -1,7 +1,13 @@
 # Zeus Security & Privacy Model
 
 ## 1. Credential Storage
-Zeus saves provider keys in the macOS login Keychain. It can also read credentials from the environment. Supported names include `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `MOONSHOT_API_KEY`, `OPENROUTER_API_KEY`, `FREELMAPI_API_KEY`, `FREELLMAPI_API_KEY`, `OPENUNCENSORED_API_KEY`, `VENICE_API_KEY`, `ZEUS_CUSTOM_API_KEY`, `FISH_API_KEY` and `FISH_AUDIO_API_KEY`. FreeLLMAPI can also read the local OpenCode configuration. CLI providers use their own authentication.
+Zeus resolves credentials in this order:
+1. **macOS Login Keychain** (non-interactive lookup, no prompt).
+2. **Environment variables**: `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `MOONSHOT_API_KEY`, `OPENROUTER_API_KEY`, `FREELMAPI_API_KEY`, `FREELLMAPI_API_KEY`, `OPENUNCENSORED_API_KEY`, `VENICE_API_KEY`, `ZEUS_CUSTOM_API_KEY`, `FISH_API_KEY`, and `FISH_AUDIO_API_KEY`.
+3. **Local OpenCode configuration** (`~/.config/opencode/opencode.json`) for `freellmapi`, `venice`, and `openrouter`.
+4. **Interactive macOS Login Keychain lookup** (only when `allowInteractiveUI` is enabled).
+
+CLI providers use their own authentication. Bounded async helpers (`resolveCredentialBounded`, `resolveFishAudioAPIKeyBounded`) prevent ad-hoc builds from stalling on `securityd`.
 
 Audit logs and newly saved settings, readiness and learning files use owner-only permissions. Redaction protects known credential patterns and secure-field actions. Avoid entering secrets in goals, notes or prompts. Invalid settings are backed up next to the file when possible. If Zeus cannot recover the selected safety policy, it starts in Guide and dry-run mode.
 
@@ -25,9 +31,9 @@ Users can add or remove bundle identifiers anytime in **Settings → Safety & Sh
 
 ## 4. SafetyGate & Human Override
 - **Review Modes**: `safe` (default — auto-allows ordinary navigation, pauses for confirmation on destructive actions/commands/hotkeys/password fields), `always`, `never`, and `dry-run`.
-- **Terminal review** — In recognized terminal apps, and in code editors with a built-in terminal (VS Code and its forks, Zed, JetBrains IDEs, Android Studio, Nova, Xcode), Safe mode asks before submitting even an ordinary line, since it may complete an earlier command. Zeus cannot tell an editor's terminal pane from its code pane, so it asks in both. Inspect the entire line before approving. The app list is fixed and the keys are the default zsh and bash ones (Return, Ctrl+J, Ctrl+M, Ctrl+O): shell detection is heuristic and may miss other apps with an embedded terminal, custom key bindings, or a key sequence such as Escape followed by `a` in zsh.
+- **Terminal review** — In recognized terminal apps, and in code editors with a built-in terminal (VS Code and its forks, Zed, JetBrains IDEs, Android Studio, Nova, Xcode), Safe mode asks before submitting even an ordinary line when the focused pane is unknown or matches a terminal/console/shell label. When Accessibility clearly identifies a non-terminal editor/search control, ordinary editing stays low risk while destructive shell commands and chords still prompt. Inspect the entire line before approving. The app list is fixed and the keys are the default zsh and bash ones (Return, Ctrl+J, Ctrl+M, Ctrl+O): shell detection is heuristic and may miss other apps with an embedded terminal, custom key bindings, or a key sequence such as Escape followed by `a` in zsh.
 - **Secure fields** — When Accessibility identifies a secure field, Zeus redacts typed and pasted action text in transcripts, audit entries, confirmation previews and planner history. Avoid putting secrets in task goals or steering instructions.
-- **MCP task approval** — Start `zeus mcp --interactive` for a local, single-action prompt. The server denies requests requiring review when unattended, on prompt failure or after 45 seconds. Client arguments cannot grant approval or disable configured dry-run mode for `zeus_run_task`.
+- **MCP task approval** — Start `zeus mcp --interactive` for a local, single-action prompt. The server denies requests requiring review when unattended, on prompt failure or after 45 seconds. Calling `zeus_run_task` with `"mode": "act"` under saved Guide mode or `"dry_run": false` under configured dry-run mode is rejected explicitly (`ok: false`, `policy_clamped: true`), and successful runs return `effective_mode`, `effective_review_mode`, and `dry_run`.
 - **Guide Mode**: Blocks all mutating desktop actions (`click`, `type_text`, `hotkey`, `drag`, `open_app`) while allowing non-destructive visual `annotate` overlays.
 - **Physical Takeover**: Moving your physical mouse or pressing a key pauses Zeus immediately.
 - **Emergency Kill Switch**: Double-tapping `Esc` (< 600ms) stops Zeus immediately.
@@ -40,7 +46,7 @@ Users can add or remove bundle identifiers anytime in **Settings → Safety & Sh
 - **Enforced Runtime Guardrails**:
   - `SafetyGate` evaluates actions against destructive shell/text patterns, dangerous system chords (`Cmd+Q`, `Cmd+W`, Lock Screen `Cmd+Ctrl+Q`, Log Out `Cmd+Shift+Q`, Force Quit, power/eject), secure password fields, and non-`http(s)` URL schemes.
   - `Privacy Blackout Shield` filters configured password manager and private app bundle IDs at the ScreenCaptureKit compositor and Accessibility layers before returning screenshots or UI trees (including `zeus_inspect_ui` and MCP target resolution).
-  - `AuditLogger` redacts bearer tokens and common provider API key prefixes (`sk-...`, `sk-ant-...`, `AIza...`, `gsk_...`, `ghp_...`, `xai_...`) before appending to `audit.jsonl`. Non-interactive `zeus` CLI inspection paths pass `allowKeychain: false` to avoid Keychain UI prompts, while `zeus mcp` resolves configured provider credentials via `KeychainStore` (environment variables first, then Login Keychain) without returning raw secrets in tool responses.
+  - `AuditLogger` redacts bearer tokens and common provider API key prefixes (`sk-...`, `sk-ant-...`, `AIza...`, `gsk_...`, `ghp_...`, `xai_...`) before appending to `audit.jsonl`. Non-interactive `zeus` CLI inspection paths pass `allowKeychain: false` to avoid Keychain UI prompts, while `zeus mcp` resolves configured provider credentials via `KeychainStore` (non-interactive Login Keychain → environment variables → local OpenCode config for supported providers → interactive Login Keychain) without returning raw secrets in tool responses.
   - **Local Overlay IPC Mailbox**: `zeus mcp` (`zeus_annotate`, `zeus_clear_annotations`) communicates with the running `Zeus.app` GUI over a user-private `0700` `overlay-ipc` directory (`0600` command/ack JSON files, 120s TTL pruning, no listening network socket). Same-user processes share filesystem access to that mailbox without per-process peer authentication.
 
 ## 6. Signed & Notarized Auto-Update Verification (`ZeusUpdater`)

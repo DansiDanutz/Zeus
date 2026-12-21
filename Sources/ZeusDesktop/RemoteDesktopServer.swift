@@ -64,6 +64,18 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     public var onClientPaired: (@Sendable () -> Void)?
     public var onPairingCodeChanged: (@Sendable (String) -> Void)?
 
+    public static let maximumClients = 8
+    public static let maximumQueuedInputsPerClient = 64
+    private static let maximumAuthRateLimitEntries = 256
+    private static let authRateLimitRetentionSeconds: TimeInterval = 3600
+
+    private struct AuthRateLimitState {
+        var consecutiveFailures = 0
+        var lockoutUntil: Date?
+        var lockoutStep = 0
+        var lastActivityAt: Date
+    }
+
     private let queue = DispatchQueue(label: "com.danslab.zeus.remote.server")
     private let clientsLock = NSLock()
     private let stateLock = NSLock()
@@ -77,9 +89,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     private var lastKeyframePacket: RemoteVideoFramePacket?
     private var currentPairingCode: RemotePairingCode
     private var codeIssuedAt: Date
-    private var consecutiveAuthFailures = 0
-    private var lockoutUntil: Date?
-    private var lockoutStep = 0
+    private var authRateLimits: [String: AuthRateLimitState] = [:]
 
     static let maximumHTTPHeaderBytes = 16 * 1024
 
@@ -279,9 +289,50 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         clientsLock.withLock { Array(clients.values) }
     }
 
+    static func extractRemoteHost(from endpoint: NWEndpoint) -> (host: String, isLoopback: Bool) {
+        switch endpoint {
+        case let .hostPort(host, _):
+            switch host {
+            case let .ipv4(address):
+                let bytes = Array(address.rawValue)
+                let isLoopback = bytes.count == 4 && bytes[0] == 127
+                let text = address.debugDescription.split(separator: "%").first.map(String.init) ?? address.debugDescription
+                return (text, isLoopback)
+            case let .ipv6(address):
+                let text = address.debugDescription.split(separator: "%").first.map(String.init)?.lowercased() ?? ""
+                let bytes = Array(address.rawValue)
+                let isV6Loopback = address == .loopback || text == "::1"
+                let isMappedV4Loopback = bytes.count == 16
+                    && bytes[0..<10].allSatisfy({ $0 == 0 })
+                    && bytes[10] == 0xFF && bytes[11] == 0xFF
+                    && bytes[12] == 127
+                let normalized = isMappedV4Loopback ? "127.\(bytes[13]).\(bytes[14]).\(bytes[15])" : (text.isEmpty ? "::1" : text)
+                return (normalized, isV6Loopback || isMappedV4Loopback)
+            case let .name(name, _):
+                let lowered = name.lowercased()
+                let isLoopback = lowered == "localhost" || lowered == "127.0.0.1" || lowered == "::1" || lowered == "[::1]"
+                return (lowered, isLoopback)
+            @unknown default:
+                return ("unknown", false)
+            }
+        default:
+            return ("unknown", false)
+        }
+    }
+
     private func accept(_ connection: NWConnection) {
-        let client = RemoteClient(connection: connection)
-        clientsLock.withLock { clients[client.id] = client }
+        let peer = Self.extractRemoteHost(from: connection.endpoint)
+        let client = RemoteClient(connection: connection, remoteHost: peer.host, isLoopbackPeer: peer.isLoopback)
+        let accepted = clientsLock.withLock { () -> Bool in
+            guard clients.count < Self.maximumClients else { return false }
+            clients[client.id] = client
+            return true
+        }
+        guard accepted else {
+            connection.cancel()
+            return
+        }
+        client.start()
         client.queue.async { [weak self] in
             self?.receive(on: client)
         }
@@ -388,7 +439,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
 
             """
             client.upgraded = true
-            let mustPair = Self.pairingRequired(
+            let mustPair = !client.isLoopbackPeer || Self.pairingRequired(
                 configuredRequirePairing: configuration.requirePairing,
                 headers: headers
             )
@@ -405,7 +456,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         case "/", "/index.html":
             sendHTTP(status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(Self.playerHTML.utf8), to: client, closeAfter: true)
         case "/status":
-            guard !Self.pairingRequired(configuredRequirePairing: false, headers: headers) else {
+            guard client.isLoopbackPeer,
+                  !Self.pairingRequired(configuredRequirePairing: false, headers: headers) else {
                 sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data(), to: client, closeAfter: true)
                 return
             }
@@ -419,6 +471,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 "codec": configuration.codec.rawValue,
                 "remoteScale": configuration.remoteScale,
                 "allowLAN": configuration.allowLAN,
+                "requirePairing": configuration.requirePairing,
                 "tailscaleHint": RemoteDesktopHints.tailscaleServeCommand(port: status.port),
             ]
             let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -462,10 +515,13 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 send(message: RemoteServerMessage(kind: .inputAck, ok: false, error: "Remote input disabled"), to: client)
                 return
             }
-            client.enqueueInput { [weak self, weak client] in
+            let accepted = client.enqueueInput(maxQueued: Self.maximumQueuedInputsPerClient) { [weak self, weak client] in
                 let ok = await handler(event)
                 guard let self, let client else { return }
                 self.send(message: RemoteServerMessage(kind: .inputAck, ok: ok), to: client)
+            }
+            if !accepted {
+                send(message: RemoteServerMessage(kind: .inputAck, ok: false, error: "Input queue full"), to: client)
             }
         case .ping:
             send(message: RemoteServerMessage(kind: .pong), to: client)
@@ -495,8 +551,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     private func handleAuth(_ message: RemoteClientMessage, client: RemoteClient) {
         rotatePairingCodeIfExpired()
         let currentDate = now()
-        let snapshot = stateLock.withLock {
-            (code: currentPairingCode, lockedUntil: lockoutUntil)
+        let peerKey = client.remoteHost
+        let snapshot = stateLock.withLock { () -> (code: RemotePairingCode, lockedUntil: Date?) in
+            pruneExpiredAuthLimitsLocked(now: currentDate)
+            return (currentPairingCode, authRateLimits[peerKey]?.lockoutUntil)
         }
         if let lockedUntil = snapshot.lockedUntil, currentDate < lockedUntil {
             let remaining = max(1, Int(ceil(lockedUntil.timeIntervalSince(currentDate))))
@@ -509,10 +567,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         if snapshot.code.matches(message.code ?? "") {
             client.isAuthenticated = true
             client.failedAuthAttempts = 0
-            stateLock.withLock {
-                consecutiveAuthFailures = 0
-                lockoutUntil = nil
-                lockoutStep = 0
+            _ = stateLock.withLock {
+                authRateLimits.removeValue(forKey: peerKey)
             }
             send(message: RemoteServerMessage(kind: .paired, sessionName: sessionName), to: client)
             sendCurrentState(to: client)
@@ -526,19 +582,34 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         var shouldDisconnect = false
         var errorText = "Wrong pairing code"
         stateLock.withLock {
-            consecutiveAuthFailures += 1
-            let totalFailures = consecutiveAuthFailures
+            var limit = authRateLimits[peerKey] ?? AuthRateLimitState(lastActivityAt: currentDate)
+            limit.consecutiveFailures += 1
+            limit.lastActivityAt = currentDate
+            let totalFailures = limit.consecutiveFailures
             if attempts >= maxFailedAuthAttempts || totalFailures >= maxFailedAuthAttempts {
                 currentPairingCode = .generate()
-                codeIssuedAt = now()
-                lockoutStep += 1
-                let backoff = min(60.0, lockoutBaseSeconds * pow(2.0, Double(max(0, lockoutStep - 1))))
-                lockoutUntil = now().addingTimeInterval(backoff)
-                consecutiveAuthFailures = 0
+                codeIssuedAt = currentDate
+                limit.lockoutStep += 1
+                let backoff = min(60.0, lockoutBaseSeconds * pow(2.0, Double(max(0, limit.lockoutStep - 1))))
+                limit.lockoutUntil = currentDate.addingTimeInterval(backoff)
+                limit.consecutiveFailures = 0
                 rotatedCode = currentPairingCode.code
                 shouldDisconnect = true
                 errorText = "Too many attempts — pairing code rotated, locked for \(Int(backoff))s"
             }
+            if authRateLimits.count >= Self.maximumAuthRateLimitEntries, authRateLimits[peerKey] == nil {
+                pruneExpiredAuthLimitsLocked(now: currentDate)
+                if authRateLimits.count >= Self.maximumAuthRateLimitEntries {
+                    let evict = authRateLimits
+                        .filter { $0.value.lockoutUntil.map { currentDate >= $0 } ?? true }
+                        .min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt })?.key
+                        ?? authRateLimits.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt })?.key
+                    if let evict {
+                        authRateLimits.removeValue(forKey: evict)
+                    }
+                }
+            }
+            authRateLimits[peerKey] = limit
         }
         var disconnectAfterSend: (@Sendable () -> Void)?
         if shouldDisconnect {
@@ -554,6 +625,15 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         )
         if let rotatedCode {
             onPairingCodeChanged?(rotatedCode)
+        }
+    }
+
+    private func pruneExpiredAuthLimitsLocked(now currentDate: Date) {
+        authRateLimits = authRateLimits.filter { _, state in
+            if let until = state.lockoutUntil, currentDate < until {
+                return true
+            }
+            return currentDate.timeIntervalSince(state.lastActivityAt) < Self.authRateLimitRetentionSeconds
         }
     }
 
@@ -849,6 +929,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
           if (!window._zeusKeyboardBound) { bindKeyboard(); window._zeusKeyboardBound = true; }
           break;
         case 'video_config': configureVideo(msg); break;
+        case 'input_ack': if (msg.ok === false && msg.error) setStatus('Input blocked: ' + msg.error); break;
         case 'status': if (msg.text) setStatus(msg.text); break;
         case 'pong': break;
         default: break;
@@ -1027,6 +1108,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
 private final class RemoteClient: @unchecked Sendable {
     let id = UUID()
     let connection: NWConnection
+    let remoteHost: String
+    let isLoopbackPeer: Bool
     let queue: DispatchQueue
     var buffer = Data()
     var upgraded = false
@@ -1034,6 +1117,7 @@ private final class RemoteClient: @unchecked Sendable {
     private let stateLock = NSLock()
     private let inputLock = NSLock()
     private var inputTail: Task<Void, Never>?
+    private var queuedInputCount = 0
     private var _authenticated = false
     private var _closed = false
     private var _failedAuthAttempts = 0
@@ -1053,9 +1137,14 @@ private final class RemoteClient: @unchecked Sendable {
         set { stateLock.withLock { _failedAuthAttempts = newValue } }
     }
 
-    init(connection: NWConnection) {
+    init(connection: NWConnection, remoteHost: String = "unknown", isLoopbackPeer: Bool = false) {
         self.connection = connection
+        self.remoteHost = remoteHost
+        self.isLoopbackPeer = isLoopbackPeer
         self.queue = DispatchQueue(label: "com.danslab.zeus.remote.client.\(UUID().uuidString.prefix(8))")
+    }
+
+    func start() {
         connection.start(queue: queue)
     }
 
@@ -1078,15 +1167,23 @@ private final class RemoteClient: @unchecked Sendable {
         connection.cancel()
     }
 
-    /// Runs remote input events strictly in arrival order, even when the async
-    /// handler takes a different amount of time for each event.
-    func enqueueInput(_ work: @escaping @Sendable () async -> Void) {
+    /// Runs remote input events strictly in arrival order with a bounded queue cap.
+    @discardableResult
+    func enqueueInput(maxQueued: Int, _ work: @escaping @Sendable () async -> Void) -> Bool {
         inputLock.withLock {
+            guard queuedInputCount < maxQueued else { return false }
+            queuedInputCount += 1
             let previous = inputTail
-            inputTail = Task {
+            inputTail = Task { [weak self] in
                 _ = await previous?.value
+                defer {
+                    self?.inputLock.withLock {
+                        if let self, self.queuedInputCount > 0 { self.queuedInputCount -= 1 }
+                    }
+                }
                 await work()
             }
+            return true
         }
     }
 }

@@ -266,15 +266,16 @@ struct VoiceEngineTests {
         #expect(VoiceSpeaker.makePlan(engine: .chatterboxLocal, readiness: nothing, fishS2Warmed: false).routes.isEmpty)
     }
 
-    @Test("previewSpeak reports why the selected engine cannot speak")
+    @Test("previewSpeak aligns .systemApple with Kokoro routing and reports missing cloud keys")
     @MainActor
     func previewErrors() async {
         let speaker = VoiceSpeaker()
 
         let system = await speaker.previewSpeak("Testing.", config: ZeusConfig(voiceEngine: .systemApple), fishAPIKey: nil)
+        await speaker.shutdown()
         let cloud = await speaker.previewSpeak("Testing.", config: ZeusConfig(voiceEngine: .fishStudioCloud), fishAPIKey: " ")
 
-        #expect(system.error?.contains("disabled") == true)
+        #expect(system.error?.contains("disabled") != true)
         #expect(cloud.error == FishAudioTTSError.missingAPIKey.localizedDescription)
         #expect(!speaker.isSpeaking)
     }

@@ -285,9 +285,26 @@ public final class LiveSpeechRecognizer: ObservableObject {
     private var endpoint = LiveSpeechEndpointTracker.skydiveFast()
     private var prefix = ""
     private var tapInstalled = false
+    nonisolated(unsafe) private var configurationObserver: NSObjectProtocol?
+    private var activeInputDeviceUID: String?
+    private var activeEnableHardwareAEC: Bool = true
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     public init() {}
+
+    deinit {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+    }
+
+    nonisolated static func shouldAttemptRouteRecovery(
+        isListening: Bool,
+        expectedSession: UUID,
+        currentSession: UUID
+    ) -> Bool {
+        isListening && expectedSession == currentSession
+    }
 
     public func start(
         locale: Locale = Locale(identifier: "en-US"),
@@ -315,6 +332,33 @@ public final class LiveSpeechRecognizer: ObservableObject {
             return fallback("On-device speech recognition unavailable for \(locale.identifier).")
         }
         recognizer = speech
+        activeInputDeviceUID = inputDeviceUID
+        activeEnableHardwareAEC = enableHardwareAEC
+        do {
+            try installTapAndStartEngine(
+                id: id,
+                inputDeviceUID: inputDeviceUID,
+                enableHardwareAEC: enableHardwareAEC
+            )
+        } catch {
+            return fallback(error.localizedDescription)
+        }
+        installConfigurationObserver(sessionID: id)
+        isListening = true
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard let self, self.session == id else { return }
+                self.tick()
+            }
+        }
+    }
+
+    private func installTapAndStartEngine(
+        id: UUID,
+        inputDeviceUID: String?,
+        enableHardwareAEC: Bool
+    ) throws {
         _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: engine)
         AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let node = engine.inputNode
@@ -325,11 +369,20 @@ public final class LiveSpeechRecognizer: ObservableObject {
             format = node.outputFormat(forBus: 0)
         }
         guard format.channelCount > 0, format.sampleRate > 0 else {
-            return fallback("No microphone input available.")
+            throw NSError(
+                domain: "LiveSpeechRecognizer",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "No microphone input available."]
+            )
         }
         let monoSpeechFormat: AVAudioFormat? = format.channelCount > 1
             ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
             : nil
+        if tapInstalled {
+            engine.stop()
+            node.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         beginRequest()
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self, input, monoSpeechFormat] buffer, _ in
             if let monoSpeechFormat,
@@ -353,21 +406,50 @@ public final class LiveSpeechRecognizer: ObservableObject {
             }
         }
         tapInstalled = true
-        do { try engine.start() }
-        catch { return fallback(error.localizedDescription) }
-        isListening = true
-        timer = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                guard let self, self.session == id else { return }
-                self.tick()
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func installConfigurationObserver(sessionID: UUID) {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleConfigurationChange(expectedSession: sessionID)
             }
+        }
+    }
+
+    private func handleConfigurationChange(expectedSession: UUID) {
+        guard Self.shouldAttemptRouteRecovery(
+            isListening: isListening,
+            expectedSession: expectedSession,
+            currentSession: session
+        ) else { return }
+        do {
+            try installTapAndStartEngine(
+                id: expectedSession,
+                inputDeviceUID: activeInputDeviceUID,
+                enableHardwareAEC: activeEnableHardwareAEC
+            )
+        } catch {
+            fallback("Audio input route changed.")
         }
     }
 
     public func stop() {
         session = UUID()
         generation = UUID()
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
         timer?.cancel()
         timer = nil
         if tapInstalled {

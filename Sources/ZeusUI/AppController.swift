@@ -199,6 +199,8 @@ public final class AppController: ObservableObject {
     private var liveCoordinator: LiveMultimodalCoordinator? {
         didSet { refreshTakeoverGuardActivation() }
     }
+    private var liveMultimodalBackendReady: Bool = false
+    private var liveMultimodalBackendName: String = ""
 
     var hasLiveCoordinatorForTesting: Bool { liveCoordinator != nil }
 
@@ -744,19 +746,37 @@ public final class AppController: ObservableObject {
 
     // MARK: - Readiness & Config
 
-    public func refreshReadiness() async {
+    public func refreshReadiness(allowKeychain: Bool = true) async {
         permissions = PermissionInspector.currentStatus()
         whisperStatus = VoiceTranscriber.inspectStatus()
         let store = keychainStore
-        let currentProvider = config.provider
-        let (fishKeyPresent, freeLLMKey, cred) = await Task.detached(priority: .utility) {
-            (
-                store.resolveFishAudioAPIKey(allowInteractiveUI: false).isPresent,
-                store.resolveCredential(for: .freellmapi, allowInteractiveUI: false).apiKey,
-                store.resolveCredential(for: currentProvider, allowInteractiveUI: false)
-            )
-        }.value
+        let currentConfig = config
+        let currentProvider = currentConfig.provider
+        async let fishCredTask = store.resolveFishAudioAPIKeyBounded(allowKeychain: allowKeychain)
+        async let freeLLMCredTask = store.resolveCredentialBounded(for: .freellmapi, allowKeychain: allowKeychain)
+        async let credTask = store.resolveCredentialBounded(for: currentProvider, allowKeychain: allowKeychain)
+        async let geminiCredTask = store.resolveCredentialBounded(for: .gemini, allowKeychain: allowKeychain)
+        async let openAICredTask = store.resolveCredentialBounded(for: .openai, allowKeychain: allowKeychain)
+        let (fishCred, freeLLMCred, cred, fetchedGeminiCred, fetchedOpenAICred) = await (
+            fishCredTask, freeLLMCredTask, credTask, geminiCredTask, openAICredTask
+        )
+        let geminiCred = currentProvider == .gemini ? cred : fetchedGeminiCred
+        let openAICred = currentProvider == .openai ? cred : fetchedOpenAICred
+        decision2KeyPresent = geminiCred.isPresent
+        let fishKeyPresent = fishCred.isPresent
+        let freeLLMKey = freeLLMCred.apiKey
         neuralVoiceStatus = LocalMLXVoiceBackend.inspectStatus(fishCloudKeyPresent: fishKeyPresent)
+        if let chosenLive = Self.resolveLiveMultimodalProvider(
+            config: currentConfig,
+            hasGeminiKey: geminiCred.apiKey != nil,
+            hasOpenAIKey: openAICred.apiKey != nil
+        ) {
+            liveMultimodalBackendReady = true
+            liveMultimodalBackendName = chosenLive == .gemini ? "Gemini Live" : "OpenAI Realtime"
+        } else {
+            liveMultimodalBackendReady = false
+            liveMultimodalBackendName = ""
+        }
 
         async let ollamaDiscovery = OllamaDiscovery.discover()
         async let lmStudioDiscovery = LMStudioDiscovery.discover()
@@ -828,7 +848,7 @@ public final class AppController: ObservableObject {
         )
         readiness = report
         try? ReadinessStore.write(report)
-        await refreshDecision2Status()
+        decision2SpentTodayUSD = await Decision2DailyBudget.shared.currentSpentUSD()
         refreshWorkflowSuggestions()
         if ollama.reachable {
             prewarmLocalGrounderIfEnabled()
@@ -883,12 +903,12 @@ public final class AppController: ObservableObject {
         }
     }
 
-    public func refreshDecision2Status() async {
+    public func refreshDecision2Status(allowKeychain: Bool = true) async {
         decision2SpentTodayUSD = await Decision2DailyBudget.shared.currentSpentUSD()
-        let store = keychainStore
-        decision2KeyPresent = await Task.detached(priority: .utility) {
-            store.resolveCredential(for: .gemini, allowInteractiveUI: false).isPresent
-        }.value
+        decision2KeyPresent = await keychainStore.resolveCredentialBounded(
+            for: .gemini,
+            allowKeychain: allowKeychain
+        ).isPresent
     }
 
     public func refreshWorkflowSuggestions() {
@@ -3377,14 +3397,14 @@ public final class AppController: ObservableObject {
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "activeLaneCount": activeLaneCount,
-            "liveMultimodalBackendReady": makeLiveMultimodalBackend() != nil,
-            "liveMultimodalBackendName": makeLiveMultimodalBackend()?.backendName ?? "",
+            "liveMultimodalBackendReady": liveMultimodalBackendReady,
+            "liveMultimodalBackendName": liveMultimodalBackendName,
         ]
     }
 
-    public func smokeSummaryJSON(refreshingReadiness: Bool = true) async -> String {
+    public func smokeSummaryJSON(refreshingReadiness: Bool = true, allowKeychain: Bool = true) async -> String {
         if refreshingReadiness {
-            await refreshReadiness()
+            await refreshReadiness(allowKeychain: allowKeychain)
         }
         let obj = smokeSummarySnapshot()
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),

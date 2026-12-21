@@ -13,19 +13,29 @@ struct ZeusAppMain {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
         let args = Set(rawArgs)
         if args.contains("--smoke-test") {
+            let skipKeychain = args.contains("--skip-keychain")
+                || ProcessInfo.processInfo.environment["ZEUS_NO_KEYCHAIN"] == "1"
             var finished = false
             var output = "{\"ok\":false}"
             Task { @MainActor in
                 let controller = AppController()
-                output = await controller.smokeSummaryJSON()
+                output = await controller.smokeSummaryJSON(
+                    refreshingReadiness: true,
+                    allowKeychain: !skipKeychain
+                )
                 finished = true
             }
             let deadline = Date().addingTimeInterval(10.0)
             while !finished && Date() < deadline {
                 RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
             }
+            if !finished {
+                output = "{\"ok\":false,\"error\":\"smoke-test timed out\"}"
+            }
             print(output)
-            return
+            let okData = Data(output.utf8)
+            let parsedOK = (try? JSONSerialization.jsonObject(with: okData) as? [String: Any])?["ok"] as? Bool ?? false
+            exit(parsedOK ? 0 : 1)
         }
 
         if args.contains("--voice-e2e-test") {

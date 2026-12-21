@@ -705,16 +705,54 @@ public final class MCPServer: @unchecked Sendable {
                 if let model = args["model"] as? String, !model.isEmpty {
                     config.model = model
                 }
+                let requestedMode: InteractionMode?
                 if let requested = args["mode"] {
                     guard let raw = requested as? String, let mode = InteractionMode(rawValue: raw) else {
                         return errorResult("Invalid interaction mode.")
                     }
-                    if mode == .guide { config.interactionMode = .guide }
+                    requestedMode = mode
+                } else {
+                    requestedMode = nil
+                }
+                let requestedDryRun: Bool?
+                if let rawDryRun = args["dry_run"] {
+                    guard let parsedDryRun = rawDryRun as? Bool else {
+                        return errorResult("Invalid dry_run: must be a boolean.")
+                    }
+                    requestedDryRun = parsedDryRun
+                } else {
+                    requestedDryRun = nil
+                }
+                let effectiveDryRun = dryRunByDefault || config.reviewMode == .dryRun || (requestedDryRun == true)
+                let modeClamped = (requestedMode == .act && config.interactionMode == .guide)
+                let dryRunClamped = (requestedDryRun == false && effectiveDryRun)
+                if modeClamped || dryRunClamped {
+                    var reasons: [String] = []
+                    if dryRunClamped {
+                        reasons.append("Dry run policy active: caller cannot disable dry_run over MCP.")
+                    }
+                    if modeClamped {
+                        reasons.append("Guide mode policy active: caller cannot escalate to act mode over MCP.")
+                    }
+                    return [
+                        "content": [["type": "text", "text": encodePrettyJSON([
+                            "ok": false,
+                            "policy_clamped": true,
+                            "effective_mode": config.interactionMode.rawValue,
+                            "effective_review_mode": effectiveDryRun ? ReviewMode.dryRun.rawValue : config.reviewMode.rawValue,
+                            "dry_run": effectiveDryRun,
+                            "error": reasons.joined(separator: " "),
+                        ])]],
+                        "isError": true,
+                    ]
+                }
+                if requestedMode == .guide {
+                    config.interactionMode = .guide
                 }
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
                     config.maxSteps = min(50, maxSteps)
                 }
-                let dryRun = dryRunByDefault || config.reviewMode == .dryRun || (args["dry_run"] as? Bool == true)
+                let dryRun = effectiveDryRun
                 if dryRun {
                     config.reviewMode = .dryRun
                 }
@@ -734,7 +772,13 @@ public final class MCPServer: @unchecked Sendable {
                 let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {
                 case let .success(summary):
-                    return textResult(encodePrettyJSON(["ok": true, "summary": summary]))
+                    return textResult(encodePrettyJSON([
+                        "ok": true,
+                        "summary": summary,
+                        "effective_mode": config.interactionMode.rawValue,
+                        "effective_review_mode": config.reviewMode.rawValue,
+                        "dry_run": dryRun,
+                    ]))
                 case let .failure(err):
                     return errorResult(err.localizedDescription)
                 }

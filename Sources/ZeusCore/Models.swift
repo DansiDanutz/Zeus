@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.6.0"
+public let zeusVersion = "2.6.1"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -126,14 +126,33 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         }
     }
 
+    public static func isLoopbackEndpoint(_ baseURL: String) -> Bool {
+        guard let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else {
+            return false
+        }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }
+
     public var privacyDisclosure: String {
+        privacyDisclosure(baseURL: defaultBaseURL)
+    }
+
+    public func privacyDisclosure(baseURL: String) -> String {
         switch self {
         case .deepseek:
             "Screenshots, prompts, and UI metadata are sent to api.deepseek.com (DeepSeek). Privacy-blackout apps are excluded before capture."
         case .ollama:
-            "100% Local on this Mac via Ollama (127.0.0.1:11434). Nothing leaves your computer."
+            if Self.isLoopbackEndpoint(baseURL) {
+                "100% Local on this Mac via Ollama (\(URL(string: baseURL)?.host ?? "127.0.0.1")). Nothing leaves your computer."
+            } else {
+                "Screenshots, prompts, and UI metadata are sent to your configured Ollama server (\(URL(string: baseURL)?.host ?? baseURL)). Privacy-blackout apps are excluded before capture."
+            }
         case .lmstudio:
-            "100% Local on this Mac via LM Studio (127.0.0.1:1234). Nothing leaves your computer."
+            if Self.isLoopbackEndpoint(baseURL) {
+                "100% Local on this Mac via LM Studio (\(URL(string: baseURL)?.host ?? "127.0.0.1")). Nothing leaves your computer."
+            } else {
+                "Screenshots, prompts, and UI metadata are sent to your configured LM Studio server (\(URL(string: baseURL)?.host ?? baseURL)). Privacy-blackout apps are excluded before capture."
+            }
         case .openai:
             "Screenshots, prompts, and UI metadata are sent to api.openai.com. Privacy-blackout apps are excluded before capture."
         case .anthropic:
@@ -1319,6 +1338,7 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
     public let focusedRole: String
     public let isSecureTextFieldFocused: Bool
     public let focusedValuePreview: String
+    public let focusedElementLabel: String
 
     public init(
         frontmostAppName: String = "",
@@ -1326,7 +1346,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
         windowTitle: String = "",
         focusedRole: String = "",
         isSecureTextFieldFocused: Bool = false,
-        focusedValuePreview: String = ""
+        focusedValuePreview: String = "",
+        focusedElementLabel: String = ""
     ) {
         self.frontmostAppName = frontmostAppName
         self.frontmostBundleID = frontmostBundleID
@@ -1334,6 +1355,18 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
         self.focusedRole = focusedRole
         self.isSecureTextFieldFocused = isSecureTextFieldFocused
         self.focusedValuePreview = focusedValuePreview
+        self.focusedElementLabel = focusedElementLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        frontmostAppName = try container.decodeIfPresent(String.self, forKey: .frontmostAppName) ?? ""
+        frontmostBundleID = try container.decodeIfPresent(String.self, forKey: .frontmostBundleID) ?? ""
+        windowTitle = try container.decodeIfPresent(String.self, forKey: .windowTitle) ?? ""
+        focusedRole = try container.decodeIfPresent(String.self, forKey: .focusedRole) ?? ""
+        isSecureTextFieldFocused = try container.decodeIfPresent(Bool.self, forKey: .isSecureTextFieldFocused) ?? false
+        focusedValuePreview = try container.decodeIfPresent(String.self, forKey: .focusedValuePreview) ?? ""
+        focusedElementLabel = try container.decodeIfPresent(String.self, forKey: .focusedElementLabel) ?? ""
     }
 }
 
