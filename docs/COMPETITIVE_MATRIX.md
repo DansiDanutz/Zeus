@@ -10,20 +10,20 @@
 
 ## 0. Current 4-Auditor Blind Consensus & Per-Auditor Breakdown (`v2.6.1` @ `2561bd0`)
 
-Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.8**, and **Antigravity Neon**) audited the tagged `v2.6.1` source tree and notarized `Zeus.app` bundle strictly read-only without prior scores leaked. *(Note: Kimi K3 reader returned HTTP 500, so the 4th seat used Kimi K2.8 CLI, matching prior rounds.)* Every weighted sum below is recomputed from each auditor's raw 10-category vector via Python (`overall = sum(s[i]*w[i])/10`, `core = (15*s1+12*s2+10*s3+10*s4+8*s8)/5.5`). Raw data: [`four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
+Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.8**, and **Antigravity Neon**) audited the tagged `v2.6.1` source tree and notarized `Zeus.app` bundle strictly read-only without prior scores leaked. *(Note: Kimi K3 reader returned HTTP 500, so the 4th seat used Kimi K2.8 CLI, matching prior rounds.)* Every weighted sum below is computed from each auditor's raw 10-category vector (`overall = sum(s[i]*w[i])/10`, `core = (15*s1+12*s2+10*s3+10*s4+8*s8)/5.5`), averaged at full precision, and rounded once to 2 decimal places using exact decimal half-up rounding (`ROUND_HALF_UP`). Raw data: [`four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
 
 ### 0a. Summary Consensus Table — All 6 Products (`v2.6.1`)
 
 | Product | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon | **4-Model Mean** | Core Parity Mean | Spread (Ov / Core) | Δ vs `v2.5.1` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.42** | 80.75 | 6.79 / 8.49 | **+5.32** |
+| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.43** | 80.75 | 6.79 / 8.49 | **+5.33** |
 | **Official Skydive** | 77.92 | 81.78 | 77.22 | 77.60 | **78.63** | **89.35** | 4.56 / 6.47 | +2.83 |
-| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.11 | 5.69 / 4.27 | +1.90 |
-| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.13** | 69.72 | 13.03 / 14.55 | +4.73 |
+| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.10 | 5.69 / 4.27 | +1.90 |
+| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.14** | 69.71 | 13.03 / 14.55 | +4.74 |
 | **OsmoDive** | 59.65 | 70.38 | 62.35 | 63.59 | **63.99** | 63.31 | 10.73 / 15.98 | +2.39 |
 | **Doppio** | 47.95 | 73.75 | 48.70 | 67.24 | **59.41** | 60.32 | 25.80 / 25.78 | +10.21 |
 
-*Unanimous **4/4 #1 Overall** for **Zeus v2.6.1** (**`84.42`**, tight `6.79`-pt spread vs `10.0` in `v2.5.1` and `12.8` in `v2.4.0`), and unanimous **4/4 #1 Core Live Parity** for **Official Skydive** (**`89.35`** vs Zeus **`80.75`**, narrowing the gap from `-12.3` pts in `v2.5.1` to **`-8.60` pts** in `v2.6.1`).*
+*Unanimous **4/4 #1 Overall** for **Zeus v2.6.1** (**`84.43`**, tight `6.79`-pt spread vs `10.0` in `v2.5.1` and `12.8` in `v2.4.0`), and unanimous **4/4 #1 Core Live Parity** for **Official Skydive** (**`89.35`** vs Zeus **`80.75`**, narrowing the gap from `-12.3` pts in `v2.5.1` to **`-8.60` pts** in `v2.6.1`).*
 
 ### 0b. Complete 10-Category 4-Auditor Means (`v2.6.1`, `0–10`)
 
@@ -31,16 +31,16 @@ Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.
 
 | Category | Wt | Zeus `v2.6.1` | Official Skydive | Freefall | DeskDive | OsmoDive | Doppio | Zeus − Sky |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1. Live Voice & Real-Time Streaming UX* | 15% | 7.80 | **9.55** | 7.22 | 6.17 | 6.40 | 6.30 | -1.75 |
-| 2. Visual Grounding & Precision* | 12% | 7.95 | **9.05** | 7.33 | 7.17 | 6.53 | 6.22 | -1.10 |
-| 3. Safety, Privacy & Fail-Closed Guards* | 10% | **8.85** | 7.75 | 7.65 | 7.65 | 6.38 | 5.72 | **+1.10** |
-| 4. Speed, Latency & Benchmark Honesty* | 10% | 7.62 | **8.85** | 6.95 | 7.50 | 6.28 | 5.75 | -1.23 |
-| 5. Model Ecosystem & Zero-Key / Local | 10% | **9.45** | 2.88 | 8.47 | 8.12 | 7.70 | 6.55 | **+6.57** |
-| 6. Action Execution & OS Reliability | 12% | 8.30 | **8.75** | 7.53 | 7.72 | 6.85 | 6.15 | -0.45 |
-| 7. Extensibility, MCP, Remote & History | 10% | **9.25** | 5.12 | 7.10 | 8.12 | 5.53 | 5.28 | **+4.13** |
-| 8. Overlay / Guide UX & Visual Feedback* | 8% | 8.38 | **9.20** | 7.47 | 6.65 | 5.92 | 5.97 | -0.82 |
+| 1. Live Voice & Real-Time Streaming UX* | 15% | 7.80 | **9.55** | 7.23 | 6.18 | 6.40 | 6.30 | -1.75 |
+| 2. Visual Grounding & Precision* | 12% | 7.95 | **9.05** | 7.33 | 7.18 | 6.53 | 6.23 | -1.10 |
+| 3. Safety, Privacy & Fail-Closed Guards* | 10% | **8.85** | 7.75 | 7.65 | 7.65 | 6.38 | 5.73 | **+1.10** |
+| 4. Speed, Latency & Benchmark Honesty* | 10% | 7.63 | **8.85** | 6.95 | 7.50 | 6.28 | 5.75 | -1.22 |
+| 5. Model Ecosystem & Zero-Key / Local | 10% | **9.45** | 2.88 | 8.48 | 8.13 | 7.70 | 6.55 | **+6.57** |
+| 6. Action Execution & OS Reliability | 12% | 8.30 | **8.75** | 7.53 | 7.73 | 6.85 | 6.15 | -0.45 |
+| 7. Extensibility, MCP, Remote & History | 10% | **9.25** | 5.13 | 7.10 | 8.13 | 5.53 | 5.28 | **+4.12** |
+| 8. Overlay / Guide UX & Visual Feedback* | 8% | 8.38 | **9.20** | 7.48 | 6.65 | 5.93 | 5.98 | -0.82 |
 | 9. Code Quality, Tests & Rigor | 7% | **8.35** | 7.55 | 7.15 | 7.53 | 6.33 | 5.80 | **+0.80** |
-| 10. Packaging, Notarization & Polish | 6% | 9.18 | **9.50** | 5.97 | 6.67 | 5.50 | 4.95 | -0.32 |
+| 10. Packaging, Notarization & Polish | 6% | 9.18 | **9.50** | 5.98 | 6.68 | 5.50 | 4.95 | -0.32 |
 
 ### 0c. Each Auditor in Part — Full Individual Scoreboards (`v2.6.1`)
 

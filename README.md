@@ -32,14 +32,14 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ## Four-auditor blind comparison (`Zeus v2.6.1` — Each Auditor in Part)
 
-Fresh blind read-only audit on `v2.6.1` (`2561bd0`) — **4/4 unanimous #1 Overall** for **Zeus `v2.6.1`** (**84.42/100**, **+5.32 vs `v2.5.1`**) while **Official Skydive** retains **4/4 #1 Core Parity** (**89.35** vs Zeus **80.75**). Full 10-category per-auditor tables in [`docs/COMPETITIVE_MATRIX.md`](docs/COMPETITIVE_MATRIX.md) and raw JSON in [`docs/benchmarks/v2.6.1/four_auditor_scores.json`](docs/benchmarks/v2.6.1/four_auditor_scores.json).
+Fresh blind read-only audit on `v2.6.1` (`2561bd0`) — **4/4 unanimous #1 Overall** for **Zeus `v2.6.1`** (**84.43/100**, **+5.33 vs `v2.5.1`**) while **Official Skydive** retains **4/4 #1 Core Parity** (**89.35** vs Zeus **80.75**). *(Consensus means average raw unrounded auditor formula values and apply decimal half-up rounding to 2 decimal places.)* Full 10-category per-auditor tables in [`docs/COMPETITIVE_MATRIX.md`](docs/COMPETITIVE_MATRIX.md) and raw JSON in [`docs/benchmarks/v2.6.1/four_auditor_scores.json`](docs/benchmarks/v2.6.1/four_auditor_scores.json).
 
 | Product | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon | **4-Model Mean** | Core Parity Mean | Δ vs `v2.5.1` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.42** | 80.75 | **+5.32** |
+| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.43** | 80.75 | **+5.33** |
 | **Official Skydive** | 77.92 | 81.78 | 77.22 | 77.60 | **78.63** | **89.35** | +2.83 |
-| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.11 | +1.90 |
-| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.13** | 69.72 | +4.73 |
+| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.10 | +1.90 |
+| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.14** | 69.71 | +4.74 |
 | **OsmoDive** | 59.65 | 70.38 | 62.35 | 63.59 | **63.99** | 63.31 | +2.39 |
 | **Doppio** | 47.95 | 73.75 | 48.70 | 67.24 | **59.41** | 60.32 | +10.21 |
 
