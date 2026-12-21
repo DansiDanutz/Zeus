@@ -1,5 +1,40 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.6.0 release evidence
+
+[Zeus v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) passed 591/591 tests and 4/4 packaged offline evaluations. [The scoreboard](SPEED_SCOREBOARD.md#v260-release-results) includes coverage, timing, methodology and raw JSON.
+
+The most recent independent comparison below evaluated **v2.5.1**. Its 79.1/100 overall and 74.3/100 core parity scores apply to that version only. The v2.6.0 release checks do not establish a new competitive ranking.
+
+## v2.6.0 audit scorecard
+
+The December 21, 2026 full audit rated the release **Pass with medium findings**. It examined the same source tree as tag `v2.6.0` (`4c217e4`). The audit reported no critical or high findings. Its seven ratings are qualitative and do not supply a new score out of 100.
+
+| Area | Audit rating |
+| --- | --- |
+| Security and privacy | Good |
+| Safety controls | Good |
+| Correctness and reliability | Good–Adequate |
+| Architecture and maintainability | Good |
+| Testing | Strong |
+| Build, CI, and packaging | Good–Adequate |
+| Documentation and claims | Adequate |
+
+### Open findings in the December 21 audit
+
+| ID | Medium finding | User impact |
+| --- | --- | --- |
+| M-01 | MCP task mode reporting | Saved Guide and Dry Run restrictions can take precedence silently. A successful response can mean zero actions ran. |
+| M-02 | Packaged startup check | A Keychain lookup can stall. The app can report failure in JSON while exiting successfully. Check the JSON result as well as the exit status. |
+| M-03 | Shell classification | Some changes to files escape review, while ordinary prose can trigger a prompt. |
+| M-04 | Editor prompts | Broad terminal and window-title checks can interrupt routine editing. |
+
+The eight low findings cover Remote Desktop resource limits and feedback (L-01–02), incomplete audio recovery (L-03), voice preview consistency (L-04), remote endpoint disclosures (L-05), credential documentation (L-06), unused OCR configuration (L-07), and maintainability and test concentration (L-08). The audit did not independently reproduce the historical live or competitive claims (I-01).
+
+The audit confirmed improvements to secure-field redaction, remote dry runs, local MCP approval and physical takeover. Shell classification remains partially fixed. See the [two measurement runs](SPEED_SCOREBOARD.md#v260-release-results) for the differences in coverage, latency and packaging.
+
+### Historical comparison graphic
+
 <p align="center">
   <img src="assets/zeus-benchmark-portrait.png" alt="Zeus 4-Auditor Blind Benchmark vs Official Skydive and All Clones" width="720">
 </p>

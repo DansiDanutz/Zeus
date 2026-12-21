@@ -1,0 +1,53 @@
+{
+  "captureMaxDimension" : 1280,
+  "captureMode" : "LiveScreenStream",
+  "coordinateGridEnabled" : false,
+  "fastPath" : {
+    "effectiveTrials" : 5,
+    "firstActionMs" : {
+      "count" : 5,
+      "max" : 11.235125,
+      "mean" : 5.4464336,
+      "min" : 2.493417,
+      "p50" : 4.472834,
+      "p95" : 9.929424999999998
+    },
+    "totalStepMs" : {
+      "count" : 5,
+      "max" : 12.695083,
+      "mean" : 6.641116600000001,
+      "min" : 3.563917,
+      "p50" : 5.67325,
+      "p95" : 11.324658
+    },
+    "trials" : 5
+  },
+  "localMicrobench" : {
+    "actionParser2kMs" : 9.913042,
+    "coordNorm10kMs" : 0.043791,
+    "screenRecordingGranted" : true,
+    "skippedForCI" : false
+  },
+  "model" : "deepseek-flash",
+  "multiTurnCacheProbe" : [
+
+  ],
+  "notes" : [
+    "Voice latency skipped. Set ZEUS_SPEECH_FIXTURE to a recorded scroll-down WAV."
+  ],
+  "provider" : "deepseek",
+  "speculativeVoice" : {
+    "avgReuseFirstActionMs" : 33.797869,
+    "casesTested" : 10,
+    "compatibleCases" : 7,
+    "compatibleReuseHits" : 7,
+    "methodologyNote" : "synthetic_guard_probe_mock_planner",
+    "negatedCases" : 3,
+    "negatedDiscards" : 3,
+    "preFinalInputCalls" : 0,
+    "reuseHitPercent" : 100
+  },
+  "timestampISO8601" : "2026-12-21T00:35:56.985Z",
+  "useStreamingCommands" : true,
+  "version" : "2.6.0"
+}
