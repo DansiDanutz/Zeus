@@ -1,5 +1,13 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.6.0 release evidence
+
+[Zeus v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) passed 591/591 tests and 4/4 packaged offline evaluations. [The scoreboard](SPEED_SCOREBOARD.md#v260-release-results) includes coverage, timing, methodology and raw JSON.
+
+The most recent independent comparison below evaluated **v2.5.1**. Its 79.1/100 overall and 74.3/100 core parity scores apply to that version only. The v2.6.0 release checks do not establish a new competitive ranking.
+
+### Historical comparison graphic
+
 <p align="center">
   <img src="assets/zeus-benchmark-portrait.png" alt="Zeus 4-Auditor Blind Benchmark vs Official Skydive and All Clones" width="720">
 </p>

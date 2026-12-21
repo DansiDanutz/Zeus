@@ -1,5 +1,36 @@
 # Zeus Speed Scoreboard (Skydive Architecture Benchmark Log)
 
+## v2.6.0 release results
+
+[Release v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Source at 4c217e4](https://github.com/DansiDanutz/Zeus/tree/4c217e4c3d90d2369096073c4891527e93f3a2a3) · [Required CI check](https://github.com/DansiDanutz/Zeus/actions/runs/50700405880)
+
+The signed Apple silicon app's bundled CLI ran these offline checks on December 21, 2026 UTC. The evaluator uses deterministic mocks. The fast path uses a dry-run driver and the speculative voice probe uses a mock planner. Five trials give a small sample. These timings exclude live providers, microphone input and speech latency.
+
+| Packaged check | Result |
+| --- | --- |
+| [Offline evaluation](benchmarks/v2.6.0/offline_eval.json) | 4/4 passed, covering steering cancellation, semantic accessibility, verified anchors and safety guards |
+| [Fast path](benchmarks/v2.6.0/offline_bench.json) | First action 4.47 ms p50 / 9.93 ms p95 · total step 5.67 ms p50 / 11.32 ms p95 |
+| Speculative voice probe | 7/7 compatible results reused · 3/3 negated results discarded · 0 early input calls |
+
+Run from the directory containing the extracted app bundle.
+
+```sh
+Zeus.app/Contents/Helpers/zeus eval --json
+Zeus.app/Contents/Helpers/zeus bench --trials 5 --json
+```
+
+All **591 tests in 93 suites** passed with coverage and again under ThreadSanitizer with zero warnings. A seeded run completed 25,000 iterations. All ten repeats of 31 desktop, task and live-session tests passed.
+
+| SwiftPM production sources | Line coverage | Region coverage | Line target |
+| --- | ---: | ---: | ---: |
+| Overall (95 files) | 70.90% | 61.01% | 80% |
+| ZeusCore (22 files) | 83.93% | 74.16% | 80% |
+| ZeusUI (14 files) | 70.56% | 53.02% | 70% |
+
+Coverage includes production files in the SwiftPM test export. The overall target remains open. See the [competitive matrix](COMPETITIVE_MATRIX.md) for the historical v2.5.1 scores.
+
+## Historical live measurements
+
 Measured on macOS Sequoia/Darwin (`2560x1440` logical / Retina 2x ultrawide, Apple Silicon) using `~/Applications/Zeus.app/Contents/MacOS/Zeus --benchmark-speed --live --trials 10` with `DryRunInputDriver` and isolated temp audit/session storage against live `deepseek/deepseek-flash`.
 
 ---
