@@ -285,9 +285,7 @@ public final class AppController: ObservableObject {
     }
     private var livePCMContinuation: AsyncStream<Data>.Continuation?
     private var liveSocketTask: Task<Void, Never>?
-    private var remoteDesktopSession: RemoteDesktopSession?
-    private var remoteDesktopConfigSignature: String?
-    private var remoteDesktopGeneration: UInt64 = 0
+    private let remoteDesktopManager: RemoteDesktopManager
     private var decisionUtteranceEpoch: UInt64 = 0
     private lazy var decisionClassifierSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -376,6 +374,15 @@ public final class AppController: ObservableObject {
         historyConsoleController.onStateChange = { [weak self] state in
             self?.mirrorHistoryConsoleState(state)
         }
+
+        remoteDesktopManager = RemoteDesktopManager(dependencies: .live(stream: liveScreenStream))
+        remoteDesktopManager.onStateChange = { [weak self] manager in
+            self?.remoteDesktopInfo = manager.info
+            self?.remoteDesktopStatus = manager.status
+            self?.remoteDesktopError = manager.error
+        }
+        remoteDesktopManager.log = { [weak self] in self?.appendLog($0) }
+        remoteDesktopManager.observeTermination()
 
         let recorder = self.audioRecorder
         self.livePCMPlayer.setOnSpeakingChanged { [weak self] speaking in
@@ -1108,97 +1115,15 @@ public final class AppController: ObservableObject {
 
     /// Starts or stops the embedded Remote Desktop server to follow `config.remoteDesktop`.
     public func syncRemoteDesktopWithConfig() {
-        let remote = config.remoteDesktop.effective
-        guard remote.enabled else {
-            stopRemoteDesktop()
-            return
-        }
-        let signature = [
-            "\(remote.port)", "\(remote.remoteScale)", "\(remote.fps)", remote.codec.rawValue,
-            "\(remote.requirePairing)", "\(remote.allowRemoteInput)", "\(remote.allowLAN)",
-            config.reviewMode.rawValue, config.interactionMode.rawValue,
-            "\(config.allowDestructiveInNeverMode)",
-        ].joined(separator: "|")
-        if remoteDesktopSession != nil && remoteDesktopConfigSignature == signature {
-            return
-        }
-        stopRemoteDesktop()
-        remoteDesktopConfigSignature = signature
-        remoteDesktopError = nil
-        remoteDesktopGeneration &+= 1
-        let generation = remoteDesktopGeneration
-        let blackout = config.privacyBlackoutBundleIDs
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try? await self.liveScreenStream.start(
-                    maxDimension: max(1280, remote.remoteScale),
-                    blackoutBundleIDs: blackout,
-                    frameRate: max(12, remote.fps),
-                    compressionQuality: 0.7,
-                    incognitoShieldEnabled: self.config.incognitoShieldEnabled
-                )
-                let session = RemoteDesktopSession(
-                    configuration: remote,
-                    capturer: self.liveScreenStream,
-                    inputDriver: RemoteDesktopInputDriver(
-                        geometryProvider: { ScreenCaptureKitDriver.currentPrimaryGeometry() },
-                        contextProvider: { AccessibilityInspector.captureWindowContext() },
-                        interactionMode: config.interactionMode,
-                        reviewMode: config.reviewMode,
-                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
-                        auditLogger: AuditLogger(),
-                        sessionID: "remote"
-                    ),
-                    pairingCode: .generate(),
-                    blackoutBundleIDs: blackout
-                )
-                session.onPairingCodeChanged = { [weak self] code in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        if let info = self.remoteDesktopInfo {
-                            self.remoteDesktopInfo = info.replacingPairingCode(code)
-                        }
-                        if let active = self.remoteDesktopSession {
-                            self.remoteDesktopStatus = active.status()
-                        }
-                        self.appendLog("Remote desktop pairing code rotated: \(code)")
-                    }
-                }
-                let info = try await session.start()
-                guard self.remoteDesktopGeneration == generation else {
-                    session.stop()
-                    return
-                }
-                self.remoteDesktopSession = session
-                self.remoteDesktopInfo = info
-                self.remoteDesktopStatus = session.status()
-                self.appendLog("Remote desktop ready at \(info.playerURLString) (code \(info.pairingCode))")
-            } catch {
-                guard self.remoteDesktopGeneration == generation else { return }
-                self.remoteDesktopError = error.localizedDescription
-                self.remoteDesktopSession = nil
-                self.remoteDesktopInfo = nil
-            }
-        }
+        remoteDesktopManager.sync(config: config)
     }
 
     public func stopRemoteDesktop() {
-        remoteDesktopGeneration &+= 1
-        remoteDesktopSession?.stop()
-        remoteDesktopSession = nil
-        remoteDesktopConfigSignature = nil
-        remoteDesktopInfo = nil
-        remoteDesktopStatus = nil
+        remoteDesktopManager.stop()
     }
 
     public func refreshRemoteDesktopStatus() {
-        guard let session = remoteDesktopSession else { return }
-        let status = session.status()
-        remoteDesktopStatus = status
-        if let info = remoteDesktopInfo, info.pairingCode != status.pairingCode {
-            remoteDesktopInfo = info.replacingPairingCode(status.pairingCode)
-        }
+        remoteDesktopManager.refreshStatus()
     }
 
     // MARK: - History Backend & Movie Export
