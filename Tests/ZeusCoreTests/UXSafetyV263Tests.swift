@@ -81,6 +81,48 @@ private actor V263SequentialCapturer: ScreenCapturing {
     }
 }
 
+private actor V263RingBufferCapturer: ScreenCapturing {
+    private let capacity: Int
+    private var samples: [RawFrameSample] = []
+
+    init(capacity: Int = 16) {
+        self.capacity = capacity
+    }
+
+    func push(_ sample: RawFrameSample) {
+        samples.append(sample)
+        if samples.count > capacity {
+            samples.removeFirst(samples.count - capacity)
+        }
+    }
+
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+        try makeV263Frame(highlightRect: nil)
+    }
+
+    func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
+        guard baselineEpoch > 0, let latest = samples.last, latest.epoch > baselineEpoch else {
+            return nil
+        }
+        let baseline = samples.first(where: { $0.epoch == baselineEpoch }) ?? samples.first!
+        return (
+            FrameLumaFingerprint.normalizedMeanAbsoluteDifference(baseline.luma, latest.luma),
+            FrameLumaFingerprint.tileChangeFraction(baseline.luma, latest.luma)
+        )
+    }
+
+    func latestNormalizedDifference(
+        fromLuma baselineLuma: [UInt8],
+        afterEpoch: UInt64
+    ) async -> (delta: Double, changedTileFraction: Double)? {
+        LiveScreenStream.computeNormalizedDifference(
+            baselineLuma: baselineLuma,
+            latestSample: samples.last,
+            afterEpoch: afterEpoch
+        )
+    }
+}
+
 private func makeV263Frame(highlightRect: CGRect?) throws -> CapturedFrame {
     let width = 320
     let height = 200
@@ -627,5 +669,38 @@ struct UXSafetyV263Tests {
         #expect(overlayJSON["error"] as? String == "Aborted after mid-batch screen mutation")
         #expect(await overlayDriver.clickCount == 1)
         await overlayCoordinator.stop()
+    }
+
+    @Test("openApp settle wait uses the preserved pre-action fingerprint even after ring-buffer eviction")
+    func openAppSettleUsesPreservedPreActionFingerprintAfterEviction() async throws {
+        let darkFrame = try makeV263Frame(highlightRect: nil)
+        let darkImage = try #require(darkFrame.cgImage)
+        let brightFrame = try makeV263Frame(highlightRect: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let brightImage = try #require(brightFrame.cgImage)
+
+        // Push epoch 1 (pre-action dark), then 20 painted frames so epoch 1 is evicted from the 16-sample ring.
+        let paintedCapturer = V263RingBufferCapturer(capacity: 16)
+        await paintedCapturer.push(RawFrameSample(epoch: 1, cgImage: darkImage, baseGeometry: darkFrame.geometry))
+        for epoch in UInt64(2)...UInt64(21) {
+            await paintedCapturer.push(RawFrameSample(epoch: epoch, cgImage: brightImage, baseGeometry: brightFrame.geometry))
+        }
+        let evictedEpochDiff = await paintedCapturer.latestNormalizedDifference(fromEpoch: 1)
+        #expect(evictedEpochDiff?.delta == 0.0)
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionCGImage: darkImage,
+            turnBaselineEpoch: 1,
+            capturer: paintedCapturer
+        ) == 120)
+
+        // When subsequent frames remain unchanged, keep the 1200 ms cold-launch ceiling.
+        let unchangedCapturer = V263RingBufferCapturer(capacity: 16)
+        for epoch in UInt64(1)...UInt64(20) {
+            await unchangedCapturer.push(RawFrameSample(epoch: epoch, cgImage: darkImage, baseGeometry: darkFrame.geometry))
+        }
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionCGImage: darkImage,
+            turnBaselineEpoch: 1,
+            capturer: unchangedCapturer
+        ) == 1200)
     }
 }

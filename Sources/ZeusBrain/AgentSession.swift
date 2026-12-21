@@ -242,6 +242,28 @@ public actor AgentSession {
         interactionMode
     }
 
+    static func openAppSettleMaxWaitMs(
+        preActionCGImage: CGImage?,
+        turnBaselineEpoch: UInt64,
+        capturer: any ScreenCapturing
+    ) async -> Int {
+        let diff: (delta: Double, changedTileFraction: Double)?
+        if let beforeCG = preActionCGImage {
+            let beforeLuma = FrameLumaFingerprint.compute(from: beforeCG)
+            if let lumaDiff = await capturer.latestNormalizedDifference(
+                fromLuma: beforeLuma,
+                afterEpoch: turnBaselineEpoch
+            ) {
+                diff = lumaDiff
+            } else {
+                diff = await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch)
+            }
+        } else {
+            diff = await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch)
+        }
+        return (diff.map { $0.delta >= 0.008 } ?? false) ? 120 : 1200
+    }
+
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
         switch action {
         case .typeText, .paste:
@@ -2346,18 +2368,15 @@ public actor AgentSession {
                 if sentInputInTurn && postMutatingEpoch > 0 {
                     let movedOnlyInStep = !nonMoveMutatingInStep
                     // Cold-launched apps can take longer than 400 ms to put a drawn
-                    // window on screen; if the window already painted before
-                    // postMutatingEpoch was captured, keep the wait tight so we do
-                    // not sit idle until the 1200 ms ceiling.
-                    let openAppAlreadyPainted: Bool
-                    if openedAppInTurn {
-                        openAppAlreadyPainted = (await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch))
-                            .map { $0.delta >= 0.008 } ?? false
-                    } else {
-                        openAppAlreadyPainted = false
-                    }
+                    // window on screen; compare against the preserved pre-action
+                    // fingerprint so ring-buffer eviction does not mistake an
+                    // already-painted window for an unchanged cold launch.
                     let adaptiveMaxWaitMs: Int = openedAppInTurn
-                        ? (openAppAlreadyPainted ? 120 : 1200)
+                        ? await Self.openAppSettleMaxWaitMs(
+                            preActionCGImage: frame.cgImage,
+                            turnBaselineEpoch: turnBaselineEpoch,
+                            capturer: capturer
+                        )
                         : (typedTextInStep ? 180 : (movedOnlyInStep ? 80 : 250))
                     prefetchedNextFrame = try? await capturer.waitForSettledFrame(
                         afterEpoch: postMutatingEpoch,

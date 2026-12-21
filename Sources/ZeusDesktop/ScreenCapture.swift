@@ -101,6 +101,7 @@ public protocol ScreenCapturing: Sendable {
         incognitoShieldEnabled: Bool
     ) async throws -> CapturedFrame
     func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
+    func latestNormalizedDifference(fromLuma baselineLuma: [UInt8], afterEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
 }
 
 public extension ScreenCapturing {
@@ -111,6 +112,9 @@ public extension ScreenCapturing {
     func clearFrameBarrier() async {}
     func currentFrameEpoch() async -> UInt64 { 0 }
     func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
+        nil
+    }
+    func latestNormalizedDifference(fromLuma baselineLuma: [UInt8], afterEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
         nil
     }
     func waitForSettledFrame(
@@ -775,6 +779,33 @@ public actor LiveScreenStream: ScreenCapturing {
         let delta = FrameLumaFingerprint.normalizedMeanAbsoluteDifference(pair.baseline.luma, pair.latest.luma)
         let tiles = FrameLumaFingerprint.tileChangeFraction(pair.baseline.luma, pair.latest.luma)
         return (delta, tiles)
+    }
+
+    static func computeNormalizedDifference(
+        baselineLuma: [UInt8],
+        latestSample: RawFrameSample?,
+        afterEpoch: UInt64
+    ) -> (delta: Double, changedTileFraction: Double)? {
+        guard let latest = latestSample, latest.epoch > afterEpoch else { return nil }
+        let delta = FrameLumaFingerprint.effectiveMeanAbsoluteDifference(baselineLuma, latest.luma)
+        let tiles = FrameLumaFingerprint.tileChangeFraction(baselineLuma, latest.luma)
+        return (delta, tiles)
+    }
+
+    public func latestNormalizedDifference(
+        fromLuma baselineLuma: [UInt8],
+        afterEpoch: UInt64
+    ) async -> (delta: Double, changedTileFraction: Double)? {
+        guard streamBox != nil,
+              let activeRelay = relay,
+              activeRelay.lastError() == nil else {
+            return nil
+        }
+        return Self.computeNormalizedDifference(
+            baselineLuma: baselineLuma,
+            latestSample: activeRelay.latestSample(),
+            afterEpoch: afterEpoch
+        )
     }
 
     public func latestFrame() async throws -> CapturedFrame {
