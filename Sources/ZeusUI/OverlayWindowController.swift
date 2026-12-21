@@ -432,7 +432,7 @@ public final class OverlayWindowController {
 
             hudPanel = panel
             layoutCancellable = controller.objectWillChange
-                .debounce(for: .milliseconds(24), scheduler: DispatchQueue.main)
+                .throttle(for: .milliseconds(32), scheduler: DispatchQueue.main, latest: true)
                 .sink { [weak self] _ in
                     self?.resizeHUDToFit(animated: true)
                 }
