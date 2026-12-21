@@ -99,8 +99,8 @@ public actor AgentSession {
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
-    private let localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)?
-    private let visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)?
+    private let targetResolver: ActionTargetResolver
+    private let postActionSettler: PostActionSettler
     private let decision2Judge: (any Decision2Judging)?
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
@@ -208,8 +208,23 @@ public actor AgentSession {
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
-        self.localGrounderProvider = localGrounderProvider
-        self.visualVerifierEscalator = visualVerifierEscalator
+        self.targetResolver = ActionTargetResolver(
+            localGrounderProvider: localGrounderProvider,
+            ocrProvider: ocrProvider,
+            enableLocalROIGrounder: config.enableLocalROIGrounder,
+            localGrounderModel: config.localGrounderModel
+        )
+        self.postActionSettler = PostActionSettler(
+            capturer: capturer,
+            contextProvider: contextProvider,
+            visualVerifierEscalator: visualVerifierEscalator,
+            enableVisualActionVerifier: config.enableVisualActionVerifier,
+            enableLocalROIGrounder: config.enableLocalROIGrounder,
+            localGrounderModel: config.localGrounderModel,
+            privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled,
+            stepSettleMilliseconds: config.speedProfile.stepSettleMilliseconds
+        )
         if let decision2Judge {
             self.decision2Judge = decision2Judge
         } else if config.decision2Enabled,
@@ -242,6 +257,7 @@ public actor AgentSession {
         interactionMode
     }
 
+    /// Forwards to `PostActionSettler`.
     static func openAppSettleMaxWaitMs(
         preActionBaseline: (luma: [UInt8], epoch: UInt64)? = nil,
         preActionCGImage: CGImage?,
@@ -250,28 +266,19 @@ public actor AgentSession {
         postFrontmostBundleID: String = "",
         capturer: any ScreenCapturing
     ) async -> Int {
-        let baseline: (luma: [UInt8], epoch: UInt64)? = preActionBaseline
-            ?? preActionCGImage.map { (FrameLumaFingerprint.compute(from: $0), turnBaselineEpoch) }
-        let diff: (delta: Double, changedTileFraction: Double)?
-        if let baseline {
-            if let lumaDiff = await capturer.latestNormalizedDifference(
-                fromLuma: baseline.luma,
-                afterEpoch: baseline.epoch
-            ) {
-                diff = lumaDiff
-            } else {
-                diff = await capturer.latestNormalizedDifference(fromEpoch: baseline.epoch)
-            }
-        } else {
-            diff = await capturer.latestNormalizedDifference(fromEpoch: turnBaselineEpoch)
-        }
-        if let diff {
-            return diff.delta >= 0.008 ? 120 : 1200
-        }
-        if !postFrontmostBundleID.isEmpty && postFrontmostBundleID != preFrontmostBundleID {
-            return 120
-        }
-        return 1200
+        await PostActionSettler.openAppSettleMaxWaitMs(
+            preActionBaseline: preActionBaseline,
+            preActionCGImage: preActionCGImage,
+            turnBaselineEpoch: turnBaselineEpoch,
+            preFrontmostBundleID: preFrontmostBundleID,
+            postFrontmostBundleID: postFrontmostBundleID,
+            capturer: capturer
+        )
+    }
+
+    /// Forwards to `StuckLoopDetector`.
+    static func areSimilarMutatingActions(_ lhs: ExecutedMutatingRecord, _ rhs: ExecutedMutatingRecord) -> Bool {
+        StuckLoopDetector.areSimilarMutatingActions(lhs, rhs)
     }
 
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
@@ -514,9 +521,7 @@ public actor AgentSession {
         var previousFocusedValue: String?
         var previousBundleID: String = ""
         var previousWindowTitle: String = ""
-        var lastExecutedMutatingAction: ExecutedMutatingRecord?
-        var stuckActionBaseline: ExecutedMutatingRecord?
-        var consecutiveUnchangedSimilarCount = 0
+        var stuckLoop = StuckLoopDetector()
         var activeAnnotations: [ScreenAnnotation] = []
         var consecutiveAnnotationSteps = 0
         var pendingZoomCrop: CoordinateGridOverlay.ZoomedCropResult?
@@ -831,21 +836,10 @@ public actor AgentSession {
             let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
-            if frameChangedSincePreviousCapture {
-                consecutiveUnchangedSimilarCount = 0
-                stuckActionBaseline = nil
-            } else if let lastMutating = lastExecutedMutatingAction {
-                if let baseline = stuckActionBaseline, Self.areSimilarMutatingActions(lastMutating, baseline) {
-                    consecutiveUnchangedSimilarCount += 1
-                } else {
-                    stuckActionBaseline = lastMutating
-                    consecutiveUnchangedSimilarCount = 1
-                }
-            } else if previousFrame != nil {
-                consecutiveUnchangedSimilarCount = 0
-                stuckActionBaseline = nil
-            }
-            lastExecutedMutatingAction = nil
+            stuckLoop.observeStep(
+                frameChanged: frameChangedSincePreviousCapture,
+                hasPreviousFrame: previousFrame != nil
+            )
 
             let recoveryHint: String?
             if let overrideHint = pendingOverrideHint {
@@ -858,7 +852,7 @@ public actor AgentSession {
                     previewedActionSummary: lastPreview,
                     previewCount: dryRunPreviewedSummaries.count
                 )
-            } else if consecutiveUnchangedSimilarCount >= 2 {
+            } else if let stuckHint = stuckLoop.recoveryHint {
                 hadStuckLoopRecovery = true
                 needsVisionImage = true
                 if config.escalateModelOnStuck, !didEscalateModel, let escalated = escalationPlannerProvider?() {
@@ -869,13 +863,10 @@ public actor AgentSession {
                     eventContinuation.yield(.fallbackActivated(
                         from: config.model,
                         to: escalated.label,
-                        reason: "Escalated after \(consecutiveUnchangedSimilarCount) unchanged steps"
+                        reason: "Escalated after \(stuckLoop.consecutiveUnchangedCount) unchanged steps"
                     ))
                 }
-                recoveryHint = PlannerPrompt.stuckLoopRecoveryHint(
-                    repeatedActionSummary: stuckActionBaseline?.action.summary ?? "previous action",
-                    repeatCount: consecutiveUnchangedSimilarCount
-                )
+                recoveryHint = stuckHint
             } else {
                 recoveryHint = nil
             }
@@ -947,7 +938,7 @@ public actor AgentSession {
                 && !frameChangedSincePreviousCapture
                 && pixelDelta < 0.004
                 && !stepUsedZoomCrop
-                && consecutiveUnchangedSimilarCount == 0
+                && stuckLoop.consecutiveUnchangedCount == 0
                 && axSnapshot.windowContext.frontmostBundleID == previousBundleID
                 && axSnapshot.windowContext.windowTitle == previousWindowTitle
             let includeImageForStep: Bool = {
@@ -1857,7 +1848,7 @@ public actor AgentSession {
                 // Resolve target coordinates/labels before safety evaluation & execution.
                 let resolution: ResolvedTargets
                 do {
-                    resolution = try await resolveActionTargets(
+                    resolution = try await targetResolver.resolveActionTargets(
                         action: action,
                         frame: frame,
                         axElements: axSnapshot.elements
@@ -2266,10 +2257,10 @@ public actor AgentSession {
                     default:
                         nonMoveMutatingInStep = true
                     }
-                    lastExecutedMutatingAction = ExecutedMutatingRecord(
+                    stuckLoop.recordExecuted(ExecutedMutatingRecord(
                         action: report,
                         resolvedPoint: resolution.primaryPoint
-                    )
+                    ))
                     if let pt = resolution.primaryPoint,
                        !axSnapshot.windowContext.frontmostBundleID.isEmpty,
                        let label = resolution.resolvedLabel ?? action.primaryTarget?.queryText {
@@ -2388,68 +2379,33 @@ public actor AgentSession {
             let maxStepCount = max(1, config.maxSteps)
             if step < maxStepCount {
                 let settleStart = ContinuousClock.now
-                if sentInputInTurn && postMutatingEpoch > 0 {
-                    let movedOnlyInStep = !nonMoveMutatingInStep
-                    // Cold-launched apps can take longer than 400 ms to put a drawn
-                    // window on screen; compare against the preserved pre-action
-                    // fingerprint so ring-buffer eviction does not mistake an
-                    // already-painted window for an unchanged cold launch.
-                    let adaptiveMaxWaitMs: Int = openedAppInTurn
-                        ? await Self.openAppSettleMaxWaitMs(
-                            preActionBaseline: preOpenAppBaseline,
-                            preActionCGImage: frame.cgImage,
-                            turnBaselineEpoch: turnBaselineEpoch,
-                            preFrontmostBundleID: axSnapshot.windowContext.frontmostBundleID,
-                            postFrontmostBundleID: contextProvider(frame.geometry).windowContext.frontmostBundleID,
-                            capturer: capturer
-                        )
-                        : (typedTextInStep ? 180 : (movedOnlyInStep ? 80 : 250))
-                    prefetchedNextFrame = try? await capturer.waitForSettledFrame(
-                        afterEpoch: postMutatingEpoch,
-                        maxWaitMs: adaptiveMaxWaitMs,
-                        maxDimension: captureDim,
-                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
-                        incognitoShieldEnabled: config.incognitoShieldEnabled
-                    )
-                } else {
-                    let settleMs = typedTextInStep
-                        ? max(config.speedProfile.stepSettleMilliseconds, 140)
-                        : config.speedProfile.stepSettleMilliseconds
-                    try? await Task.sleep(for: .milliseconds(settleMs))
-                }
+                prefetchedNextFrame = await postActionSettler.settle(PostActionSettleRequest(
+                    beforeFrame: frame,
+                    beforeWindow: axSnapshot.windowContext,
+                    sentInput: sentInputInTurn,
+                    postMutatingEpoch: postMutatingEpoch,
+                    turnBaselineEpoch: turnBaselineEpoch,
+                    preOpenAppBaseline: preOpenAppBaseline,
+                    openedApp: openedAppInTurn,
+                    typedText: typedTextInStep,
+                    movedOnly: !nonMoveMutatingInStep,
+                    captureMaxDimension: captureDim
+                ))
                 settledChangeMs = settleStart.elapsedMilliseconds
             } else {
                 settledChangeMs = 0
             }
             if sentInputInTurn,
                nonMoveMutatingInStep,
-               config.enableVisualActionVerifier,
                !planInvalidated,
                interruptionEpoch == planEpoch,
-               let beforeCG = frame.cgImage,
-               let settled = prefetchedNextFrame,
-               let afterCG = settled.cgImage {
-                let beforeLuma = FrameLumaFingerprint.compute(from: beforeCG)
-                let afterLuma = FrameLumaFingerprint.compute(from: afterCG)
-                let caretOnly = FrameLumaFingerprint.isCaretBlinkOnly(beforeLuma, afterLuma)
-                let lumaDelta = caretOnly ? 0.0 : FrameLumaFingerprint.normalizedMeanAbsoluteDifference(beforeLuma, afterLuma)
-                let tileFrac = caretOnly ? 0.0 : FrameLumaFingerprint.tileChangeFraction(beforeLuma, afterLuma)
-                let verifyCtx = ActionVerificationContext(
-                    actionSummary: lastExecutedMutatingAction?.action.summary ?? "mutating action",
-                    beforeWindow: axSnapshot.windowContext,
-                    afterWindow: contextProvider(settled.geometry).windowContext,
-                    lumaDelta: lumaDelta,
-                    changedTileFraction: tileFrac,
+               let settled = prefetchedNextFrame {
+                let verdict = await postActionSettler.verify(
+                    actionSummary: stuckLoop.lastExecutedAction?.action.summary ?? "mutating action",
                     beforeFrame: frame,
-                    afterFrame: settled
+                    beforeWindow: axSnapshot.windowContext,
+                    settledFrame: settled
                 )
-                let escalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? =
-                    visualVerifierEscalator ?? (
-                        config.enableLocalROIGrounder
-                            ? VisualActionVerifier.makeLocalOllamaEscalator(model: config.localGrounderModel, skipIfCold: true)
-                            : nil
-                    )
-                let verdict = await VisualActionVerifier.verify(verifyCtx, visualEscalate: escalator)
                 if case let .contradicted(reason) = verdict {
                     history.append("Step \(step) [Verifier]: \(reason)")
                 }
@@ -2715,11 +2671,6 @@ public actor AgentSession {
         return "\(error.localizedDescription) Return valid JSON matching one of the declared tools."
     }
 
-    private struct ExecutedMutatingRecord {
-        let action: DesktopAction
-        let resolvedPoint: CGPoint?
-    }
-
     private static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {
         let needle = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return false }
@@ -2767,228 +2718,6 @@ public actor AgentSession {
         let spanX = max(0, (box.xmax - box.xmin) / dx)
         let spanY = max(0, (box.ymax - box.ymin) / dy)
         return spanX >= 0.78 && spanY >= 0.78
-    }
-
-    private static func areSimilarMutatingActions(
-        _ lhs: ExecutedMutatingRecord,
-        _ rhs: ExecutedMutatingRecord
-    ) -> Bool {
-        if lhs.action == rhs.action {
-            return true
-        }
-
-        switch (lhs.action, rhs.action) {
-        case (.click, .click), (.click, .doubleClick), (.doubleClick, .click),
-             (.doubleClick, .doubleClick), (.tripleClick, .tripleClick),
-             (.rightClick, .rightClick), (.move, .move):
-            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint)
-
-        case let (.drag(_, to1), .drag(_, to2)):
-            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint) && to1 == to2
-
-        case let (.drawPath(p1), .drawPath(p2)):
-            return p1 == p2
-
-        case let (.drawArc(c1, r1, s1, e1), .drawArc(c2, r2, s2, e2)):
-            return c1 == c2 && r1 == r2 && s1 == s2 && e1 == e2
-
-        case let (.typeText(t1, _), .typeText(t2, _)):
-            return t1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
-                t2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        case let (.hotkey(k1), .hotkey(k2)):
-            let norm1 = k1.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            let norm2 = k2.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            return norm1 == norm2
-
-        case let (.scroll(_, dx1, dy1), .scroll(_, dx2, dy2)):
-            return (dx1 == 0 && dx2 == 0 || (dx1 * dx2 > 0)) &&
-                (dy1 == 0 && dy2 == 0 || (dy1 * dy2 > 0))
-
-        case let (.openApp(n1), .openApp(n2)):
-            return n1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
-                n2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        default:
-            return false
-        }
-    }
-
-    private static func targetsAreSimilar(
-        _ lhsTarget: ActionTarget?,
-        _ lhsPoint: CGPoint?,
-        _ rhsTarget: ActionTarget?,
-        _ rhsPoint: CGPoint?
-    ) -> Bool {
-        if let lhsTarget, let rhsTarget {
-            switch (lhsTarget, rhsTarget) {
-            case let (.elementID(a), .elementID(b)):
-                return a == b
-            case let (.query(a), .query(b)):
-                return a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
-                    b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            default:
-                break
-            }
-        }
-        if let pt1 = lhsPoint, let pt2 = rhsPoint {
-            return hypot(pt1.x - pt2.x, pt1.y - pt2.y) <= 24.0
-        }
-        return lhsTarget == rhsTarget
-    }
-
-    private struct ResolvedTargets {
-        let primaryPoint: CGPoint?
-        let secondaryPoint: CGPoint?
-        let boxRect: ResolvedRect?
-        let resolvedLabel: String?
-        var points: [[Double]]? = nil
-    }
-
-    private func resolveActionTargets(
-        action: DesktopAction,
-        frame: CapturedFrame,
-        axElements: [UIElementSummary]
-    ) async throws -> ResolvedTargets {
-        switch action {
-        case let .click(target, _, _),
-             let .doubleClick(target),
-             let .tripleClick(target),
-             let .rightClick(target),
-             let .move(target):
-            let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
-            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
-
-        case let .annotate(target, _, _, _, toTarget, _, _, points, _):
-            let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
-            var end: CGPoint?
-            if let toTarget {
-                end = try await resolveSingleTarget(toTarget, frame: frame, axElements: axElements).point
-            }
-            let path = try points?.map { spec in
-                let point = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
-                return [point.logicalX, point.logicalY]
-            }
-            return ResolvedTargets(primaryPoint: res.point, secondaryPoint: end, boxRect: res.rect,
-                                   resolvedLabel: res.label, points: path)
-
-        case let .drag(from, to):
-            let resFrom = try await resolveSingleTarget(from, frame: frame, axElements: axElements)
-            let resTo = try await resolveSingleTarget(to, frame: frame, axElements: axElements)
-            return ResolvedTargets(primaryPoint: resFrom.point, secondaryPoint: resTo.point, boxRect: nil, resolvedLabel: resFrom.label)
-
-        case let .drawPath(points):
-            let resolved = try points.map { spec in
-                let pt = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
-                return [pt.logicalX, pt.logicalY]
-            }
-            let firstPt = resolved.first.map { CGPoint(x: $0[0], y: $0[1]) }
-            return ResolvedTargets(primaryPoint: firstPt, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil, points: resolved)
-
-        case let .drawArc(center, radius, startDeg, endDeg):
-            let cPt = try CoordinateNormalizer.resolve(point: center, geometry: frame.geometry)
-            let minDim = min(frame.geometry.logicalWidth, frame.geometry.logicalHeight)
-            let rPt = max(2.0, (radius / 1000.0) * minDim)
-            let rawSpan = endDeg - startDeg
-            let isFullCircle = abs(rawSpan) >= 359.5
-            let effectiveSpan = isFullCircle ? (rawSpan >= 0 ? 364.0 : -364.0) : rawSpan
-            let steps = isFullCircle
-                ? max(20, min(36, Int((rPt * 0.45).rounded())))
-                : max(12, min(32, Int((abs(effectiveSpan) / 8.0).rounded())))
-            let minX = frame.geometry.logicalOriginX + 1.0
-            let maxX = frame.geometry.logicalOriginX + max(2.0, frame.geometry.logicalWidth - 1.0)
-            let minY = frame.geometry.logicalOriginY + 1.0
-            let maxY = frame.geometry.logicalOriginY + max(2.0, frame.geometry.logicalHeight - 1.0)
-            var sampled: [[Double]] = []
-            sampled.reserveCapacity(steps + 1)
-            for i in 0...steps {
-                let t = Double(i) / Double(steps)
-                let deg = startDeg + effectiveSpan * t
-                let rad = deg * .pi / 180.0
-                let x = min(maxX, max(minX, cPt.logicalX + rPt * cos(rad)))
-                let y = min(maxY, max(minY, cPt.logicalY + rPt * sin(rad)))
-                sampled.append([x, y])
-            }
-            let firstPt = sampled.first.map { CGPoint(x: $0[0], y: $0[1]) }
-            return ResolvedTargets(primaryPoint: firstPt, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil, points: sampled)
-
-        case let .confirmPause(target, _):
-            if let target {
-                let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
-                return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
-            }
-            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
-
-        case let .scroll(target, _, _):
-            if let target {
-                let res = try await resolveSingleTarget(target, frame: frame, axElements: axElements)
-                return ResolvedTargets(primaryPoint: res.point, secondaryPoint: nil, boxRect: res.rect, resolvedLabel: res.label)
-            }
-            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
-
-        default:
-            return ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil)
-        }
-    }
-
-    private func resolveSingleTarget(
-        _ target: ActionTarget,
-        frame: CapturedFrame,
-        axElements: [UIElementSummary]
-    ) async throws -> (point: CGPoint, rect: ResolvedRect?, label: String?) {
-        switch target {
-        case let .point(spec):
-            let resolved = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
-            let nearestLabel = nearestElementLabel(x: resolved.logicalX, y: resolved.logicalY, in: axElements)
-            return (CGPoint(x: resolved.logicalX, y: resolved.logicalY), nil, nearestLabel)
-
-        case let .box(box):
-            let rect = try CoordinateNormalizer.resolveBoxRect(box, geometry: frame.geometry)
-            let nearestLabel = nearestElementLabel(x: rect.centerLogicalX, y: rect.centerLogicalY, in: axElements)
-            return (CGPoint(x: rect.centerLogicalX, y: rect.centerLogicalY), rect, nearestLabel)
-
-        case let .elementID(id):
-            guard let el = AccessibilityInspector.resolveElementID(id, in: axElements) else {
-                throw AgentSessionError.targetNotFound("Accessibility element #\(id) not found on screen.")
-            }
-            return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
-
-        case let .query(query):
-            if let semanticAX = SemanticTargetResolver.resolveAX(query: query, in: axElements) {
-                return (semanticAX.logicalPoint, nil, semanticAX.label)
-            }
-            if let el = AccessibilityInspector.resolveSemanticQuery(query, in: axElements) {
-                return (CGPoint(x: el.logicalCenterX, y: el.logicalCenterY), nil, el.bestLabel)
-            }
-            if let cgImage = frame.cgImage {
-                let ocrItems = try await ocrProvider(cgImage, frame.geometry)
-                if let semanticOCR = SemanticTargetResolver.resolveOCR(query: query, in: ocrItems) {
-                    return (semanticOCR.logicalPoint, nil, semanticOCR.label)
-                }
-                if let hit = VisionOCREngine.findBestMatch(query: query, in: ocrItems) {
-                    return (CGPoint(x: hit.logicalCenterX, y: hit.logicalCenterY), nil, hit.text)
-                }
-                if let injected = localGrounderProvider,
-                   let groundedPoint = await injected(query, cgImage, frame.geometry) {
-                    return (groundedPoint, nil, query)
-                }
-                if localGrounderProvider == nil && config.enableLocalROIGrounder,
-                   let grounded = await LocalROIGrounder.ground(
-                       query: query,
-                       in: cgImage,
-                       geometry: frame.geometry,
-                       model: config.localGrounderModel,
-                       skipIfCold: true
-                   ) {
-                    return (grounded.logicalPoint, nil, query)
-                }
-            }
-            throw AgentSessionError.targetNotFound("Could not find UI element or visible text matching \"\(query)\".")
-        }
-    }
-
-    private func nearestElementLabel(x: Double, y: Double, in elements: [UIElementSummary]) -> String? {
-        elements.bestLabel(at: CGPoint(x: x, y: y))
     }
 
     private func observeAXSnapshot(geometry: DisplayGeometry) -> AccessibilitySnapshot {

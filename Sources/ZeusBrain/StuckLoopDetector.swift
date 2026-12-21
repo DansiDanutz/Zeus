@@ -1,0 +1,126 @@
+import CoreGraphics
+import Foundation
+import ZeusCore
+
+/// A mutating action that was actually dispatched, with the point it landed on.
+struct ExecutedMutatingRecord: Sendable {
+    let action: DesktopAction
+    let resolvedPoint: CGPoint?
+}
+
+/// Counts consecutive steps that repeat a similar mutating action without changing the screen.
+struct StuckLoopDetector: Sendable {
+    static let recoveryThreshold = 2
+
+    /// Last mutating action dispatched since the previous `observeStep`.
+    private(set) var lastExecutedAction: ExecutedMutatingRecord?
+    private(set) var baseline: ExecutedMutatingRecord?
+    private(set) var consecutiveUnchangedCount = 0
+
+    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold }
+
+    /// Planner hint describing the repeated action, or `nil` while the session is not stuck.
+    var recoveryHint: String? {
+        guard isStuck else { return nil }
+        return PlannerPrompt.stuckLoopRecoveryHint(
+            repeatedActionSummary: baseline?.action.summary ?? "previous action",
+            repeatCount: consecutiveUnchangedCount
+        )
+    }
+
+    mutating func recordExecuted(_ record: ExecutedMutatingRecord) {
+        lastExecutedAction = record
+    }
+
+    /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool) {
+        let executed = lastExecutedAction
+        lastExecutedAction = nil
+
+        if frameChanged {
+            reset()
+        } else if let executed {
+            if let baseline, Self.areSimilarMutatingActions(executed, baseline) {
+                consecutiveUnchangedCount += 1
+            } else {
+                baseline = executed
+                consecutiveUnchangedCount = 1
+            }
+        } else if hasPreviousFrame {
+            reset()
+        }
+    }
+
+    private mutating func reset() {
+        baseline = nil
+        consecutiveUnchangedCount = 0
+    }
+
+    static func areSimilarMutatingActions(
+        _ lhs: ExecutedMutatingRecord,
+        _ rhs: ExecutedMutatingRecord
+    ) -> Bool {
+        if lhs.action == rhs.action {
+            return true
+        }
+
+        switch (lhs.action, rhs.action) {
+        case (.click, .click), (.click, .doubleClick), (.doubleClick, .click),
+             (.doubleClick, .doubleClick), (.tripleClick, .tripleClick),
+             (.rightClick, .rightClick), (.move, .move):
+            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint)
+
+        case let (.drag(_, to1), .drag(_, to2)):
+            return targetsAreSimilar(lhs.action.primaryTarget, lhs.resolvedPoint, rhs.action.primaryTarget, rhs.resolvedPoint) && to1 == to2
+
+        case let (.drawPath(p1), .drawPath(p2)):
+            return p1 == p2
+
+        case let (.drawArc(c1, r1, s1, e1), .drawArc(c2, r2, s2, e2)):
+            return c1 == c2 && r1 == r2 && s1 == s2 && e1 == e2
+
+        case let (.typeText(t1, _), .typeText(t2, _)):
+            return t1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                t2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        case let (.hotkey(k1), .hotkey(k2)):
+            let norm1 = k1.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            let norm2 = k2.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            return norm1 == norm2
+
+        case let (.scroll(_, dx1, dy1), .scroll(_, dx2, dy2)):
+            return (dx1 == 0 && dx2 == 0 || (dx1 * dx2 > 0)) &&
+                (dy1 == 0 && dy2 == 0 || (dy1 * dy2 > 0))
+
+        case let (.openApp(n1), .openApp(n2)):
+            return n1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                n2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        default:
+            return false
+        }
+    }
+
+    static func targetsAreSimilar(
+        _ lhsTarget: ActionTarget?,
+        _ lhsPoint: CGPoint?,
+        _ rhsTarget: ActionTarget?,
+        _ rhsPoint: CGPoint?
+    ) -> Bool {
+        if let lhsTarget, let rhsTarget {
+            switch (lhsTarget, rhsTarget) {
+            case let (.elementID(a), .elementID(b)):
+                return a == b
+            case let (.query(a), .query(b)):
+                return a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                    b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            default:
+                break
+            }
+        }
+        if let pt1 = lhsPoint, let pt2 = rhsPoint {
+            return hypot(pt1.x - pt2.x, pt1.y - pt2.y) <= 24.0
+        }
+        return lhsTarget == rhsTarget
+    }
+}
