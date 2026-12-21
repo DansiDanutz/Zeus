@@ -370,12 +370,12 @@ public final class AppController: ObservableObject {
         )
         self.readiness = nil
         self.availableAudioInputs = AudioDeviceDiscovery.inputDevices()
+        remoteDesktopManager = RemoteDesktopManager(dependencies: .live(stream: liveScreenStream))
         historyConsoleController.configuration = { [weak self] in self?.config ?? ZeusConfig() }
         historyConsoleController.onStateChange = { [weak self] state in
             self?.mirrorHistoryConsoleState(state)
         }
 
-        remoteDesktopManager = RemoteDesktopManager(dependencies: .live(stream: liveScreenStream))
         remoteDesktopManager.onStateChange = { [weak self] manager in
             self?.remoteDesktopInfo = manager.info
             self?.remoteDesktopStatus = manager.status
