@@ -446,6 +446,13 @@ public final class AudioRecorder: @unchecked Sendable {
     private var levelCallback: (@Sendable (Float) -> Void)?
     private var vadSession: VADSession?
     private var vadGeneration: UInt64 = 0
+    private var vadConfigurationObserver: NSObjectProtocol?
+    private var vadRecoveryRequest: VADRecoveryRequest?
+    private var recoveringVADGeneration: UInt64?
+    private var recordingConfigurationObserver: NSObjectProtocol?
+    private var recordingRecoveryRequest: RecordingRecoveryRequest?
+    private var recoveringRecordingGeneration: UInt64?
+    private var recordingActive = false
     private var pcmStreamActive = false
     private var pcmGeneration: UInt64 = 0
     private var pcmConfigurationObserver: NSObjectProtocol?
@@ -454,11 +461,37 @@ public final class AudioRecorder: @unchecked Sendable {
 
     deinit {
         if let pcmConfigurationObserver { NotificationCenter.default.removeObserver(pcmConfigurationObserver) }
+        if let vadConfigurationObserver { NotificationCenter.default.removeObserver(vadConfigurationObserver) }
+        if let recordingConfigurationObserver { NotificationCenter.default.removeObserver(recordingConfigurationObserver) }
     }
     private var recordingGeneration: UInt64 = 0
     private var isSpeakerActive = false
     private let lock = NSLock()
     private let requestMicrophoneAccess: @Sendable () async -> Bool
+
+    private struct VADRecoveryRequest: @unchecked Sendable {
+        let config: VADConfig
+        let inputDeviceUID: String?
+        let enableHardwareAEC: Bool
+        let onLevel: (@Sendable (Float) -> Void)?
+        let onSpeechStart: (@Sendable (Bool) -> Void)?
+        let onUtteranceReady: @Sendable (URL) -> Void
+        let onRecoveryError: (@Sendable (String) -> Void)?
+    }
+
+    private struct RecordingRecoveryRequest: @unchecked Sendable {
+        let inputDeviceUID: String?
+        let onLevel: (@Sendable (Float) -> Void)?
+        let onRecoveryError: (@Sendable (String) -> Void)?
+    }
+
+    static func shouldAttemptConfigurationRecovery(
+        isActive: Bool,
+        expectedGeneration: UInt64,
+        currentGeneration: UInt64
+    ) -> Bool {
+        isActive && expectedGeneration == currentGeneration
+    }
 
     private struct PCMRecoveryRequest: @unchecked Sendable {
         let sampleRate: Int
@@ -539,7 +572,8 @@ public final class AudioRecorder: @unchecked Sendable {
     public func startRecording(
         reservation: RecordingReservation? = nil,
         inputDeviceUID: String? = nil,
-        onLevel: (@Sendable (Float) -> Void)? = nil
+        onLevel: (@Sendable (Float) -> Void)? = nil,
+        onRecoveryError: (@Sendable (String) -> Void)? = nil
     ) async throws -> URL {
         let generation = (reservation ?? reserveRecording()).generation
         guard isCurrentRecording(generation) else {
@@ -557,7 +591,12 @@ public final class AudioRecorder: @unchecked Sendable {
             guard isCurrentRecording(generation) else {
                 throw CancellationError()
             }
-            return try startRecordingEngine(inputDeviceUID: inputDeviceUID, onLevel: onLevel)
+            return try startRecordingEngine(
+                generation: generation,
+                inputDeviceUID: inputDeviceUID,
+                onLevel: onLevel,
+                onRecoveryError: onRecoveryError
+            )
         }
     }
 
@@ -567,8 +606,10 @@ public final class AudioRecorder: @unchecked Sendable {
 
     /// Opens the microphone and starts writing the WAV file. Caller holds `recordingEngineLock`.
     private func startRecordingEngine(
+        generation: UInt64,
         inputDeviceUID: String?,
-        onLevel: (@Sendable (Float) -> Void)?
+        onLevel: (@Sendable (Float) -> Void)?,
+        onRecoveryError: (@Sendable (String) -> Void)?
     ) throws -> URL {
         AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let inputNode = engine.inputNode
@@ -583,8 +624,42 @@ public final class AudioRecorder: @unchecked Sendable {
             self.outputFile = audioFile
             self.outputURL = url
             self.levelCallback = onLevel
+            self.recordingActive = true
         }
 
+        installRecordingTap(inputNode: inputNode, inputFormat: inputFormat, resampler: resampler)
+
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            lock.withLock {
+                recordingActive = false
+                outputFile?.close()
+                outputFile = nil
+                outputURL = nil
+                levelCallback = nil
+            }
+            try? FileManager.default.removeItem(at: url)
+            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
+        }
+        installRecordingConfigurationObserver(
+            request: RecordingRecoveryRequest(
+                inputDeviceUID: inputDeviceUID,
+                onLevel: onLevel,
+                onRecoveryError: onRecoveryError
+            ),
+            generation: generation
+        )
+        return url
+    }
+
+    private func installRecordingTap(
+        inputNode: AVAudioInputNode,
+        inputFormat: AVAudioFormat,
+        resampler: PCMResampler
+    ) {
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
@@ -602,27 +677,109 @@ public final class AudioRecorder: @unchecked Sendable {
                 }
             }
         }
+    }
 
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            lock.withLock {
-                outputFile?.close()
-                outputFile = nil
-                outputURL = nil
-                levelCallback = nil
-            }
-            try? FileManager.default.removeItem(at: url)
-            throw AudioRecorderError.engineStartFailed(error.localizedDescription)
+    private func installRecordingConfigurationObserver(request: RecordingRecoveryRequest, generation: UInt64) {
+        let oldObserver = lock.withLock { () -> NSObjectProtocol? in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: recordingActive,
+                expectedGeneration: generation,
+                currentGeneration: recordingGeneration
+            ) else { return nil }
+            recordingRecoveryRequest = request
+            let old = recordingConfigurationObserver
+            recordingConfigurationObserver = nil
+            return old
         }
-        return url
+        if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
+        let token = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.scheduleRecordingRecovery(expectedGeneration: generation)
+        }
+        let shouldKeep = lock.withLock { () -> Bool in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: recordingActive,
+                expectedGeneration: generation,
+                currentGeneration: recordingGeneration
+            ) else { return false }
+            recordingConfigurationObserver = token
+            return true
+        }
+        if !shouldKeep { NotificationCenter.default.removeObserver(token) }
+    }
+
+    private func scheduleRecordingRecovery(expectedGeneration: UInt64) {
+        let request = lock.withLock { () -> RecordingRecoveryRequest? in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: recordingActive,
+                expectedGeneration: expectedGeneration,
+                currentGeneration: recordingGeneration
+            ), recoveringRecordingGeneration != expectedGeneration, let recordingRecoveryRequest else { return nil }
+            recoveringRecordingGeneration = expectedGeneration
+            return recordingRecoveryRequest
+        }
+        guard let request else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.lock.withLock {
+                    if self.recoveringRecordingGeneration == expectedGeneration {
+                        self.recoveringRecordingGeneration = nil
+                    }
+                }
+            }
+            Self.runGenerationScopedRecovery(
+                isCurrent: {
+                    self.lock.withLock {
+                        Self.shouldAttemptConfigurationRecovery(
+                            isActive: self.recordingActive,
+                            expectedGeneration: expectedGeneration,
+                            currentGeneration: self.recordingGeneration
+                        ) && self.recordingRecoveryRequest != nil
+                    }
+                },
+                restart: {
+                    try self.recordingEngineLock.withLock {
+                        guard self.lock.withLock({
+                            Self.shouldAttemptConfigurationRecovery(
+                                isActive: self.recordingActive,
+                                expectedGeneration: expectedGeneration,
+                                currentGeneration: self.recordingGeneration
+                            ) && self.outputFile != nil
+                        }) else { return }
+                        let inputNode = self.engine.inputNode
+                        inputNode.removeTap(onBus: 0)
+                        self.engine.stop()
+                        AudioDeviceDiscovery.applyInputDevice(uid: request.inputDeviceUID, to: self.engine)
+                        let newFormat = inputNode.outputFormat(forBus: 0)
+                        let newResampler = try PCMResampler(inputFormat: newFormat, sampleRate: 16_000)
+                        self.installRecordingTap(inputNode: inputNode, inputFormat: newFormat, resampler: newResampler)
+                        self.engine.prepare()
+                        try self.engine.start()
+                    }
+                },
+                reportError: { message in
+                    recorderLog.error("\(message)")
+                    request.onRecoveryError?(message)
+                }
+            )
+        }
     }
 
     public func stopRecording() -> URL? {
         // Invalidate a start that is reserved, waiting for permission, or about to open the engine.
-        lock.withLock { recordingGeneration &+= 1 }
+        let observer = lock.withLock { () -> NSObjectProtocol? in
+            recordingGeneration &+= 1
+            recordingActive = false
+            recordingRecoveryRequest = nil
+            let obs = recordingConfigurationObserver
+            recordingConfigurationObserver = nil
+            return obs
+        }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         return recordingEngineLock.withLock {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
@@ -652,6 +809,7 @@ public final class AudioRecorder: @unchecked Sendable {
         enableHardwareAEC: Bool = true,
         onLevel: (@Sendable (Float) -> Void)? = nil,
         onSpeechStart: (@Sendable (Bool) -> Void)? = nil,
+        onRecoveryError: (@Sendable (String) -> Void)? = nil,
         onUtteranceReady: @escaping @Sendable (URL) -> Void
     ) async throws {
         let myGen: UInt64 = lock.withLock {
@@ -661,6 +819,26 @@ public final class AudioRecorder: @unchecked Sendable {
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw AudioRecorderError.permissionDenied
         }
+        let request = VADRecoveryRequest(
+            config: config,
+            inputDeviceUID: inputDeviceUID,
+            enableHardwareAEC: enableHardwareAEC,
+            onLevel: onLevel,
+            onSpeechStart: onSpeechStart,
+            onUtteranceReady: onUtteranceReady,
+            onRecoveryError: onRecoveryError
+        )
+        try startContinuousVAD(request, generation: myGen)
+        installVADConfigurationObserver(request: request, generation: myGen)
+    }
+
+    private func startContinuousVAD(_ request: VADRecoveryRequest, generation myGen: UInt64) throws {
+        let config = request.config
+        let inputDeviceUID = request.inputDeviceUID
+        let enableHardwareAEC = request.enableHardwareAEC
+        let onLevel = request.onLevel
+        let onSpeechStart = request.onSpeechStart
+        let onUtteranceReady = request.onUtteranceReady
 
         // Strict lock order: vadEngineLock -> lock (never reversed).
         try vadEngineLock.withLock {
@@ -786,13 +964,88 @@ public final class AudioRecorder: @unchecked Sendable {
         currentGeneration <= stopGeneration
     }
 
-    public func stopContinuousVAD() {
-        let stopGen: UInt64 = lock.withLock {
-            vadGeneration &+= 1
-            return vadGeneration
+    private func installVADConfigurationObserver(request: VADRecoveryRequest, generation: UInt64) {
+        let oldObserver = lock.withLock { () -> NSObjectProtocol? in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: vadSession != nil,
+                expectedGeneration: generation,
+                currentGeneration: vadGeneration
+            ) else { return nil }
+            vadRecoveryRequest = request
+            let old = vadConfigurationObserver
+            vadConfigurationObserver = nil
+            return old
         }
+        if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
+        let token = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: vadEngine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.scheduleVADRecovery(expectedGeneration: generation)
+        }
+        let shouldKeep = lock.withLock { () -> Bool in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: vadSession != nil,
+                expectedGeneration: generation,
+                currentGeneration: vadGeneration
+            ) else { return false }
+            vadConfigurationObserver = token
+            return true
+        }
+        if !shouldKeep { NotificationCenter.default.removeObserver(token) }
+    }
+
+    private func scheduleVADRecovery(expectedGeneration: UInt64) {
+        let request = lock.withLock { () -> VADRecoveryRequest? in
+            guard Self.shouldAttemptConfigurationRecovery(
+                isActive: vadSession != nil,
+                expectedGeneration: expectedGeneration,
+                currentGeneration: vadGeneration
+            ), recoveringVADGeneration != expectedGeneration, let vadRecoveryRequest else { return nil }
+            recoveringVADGeneration = expectedGeneration
+            return vadRecoveryRequest
+        }
+        guard let request else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.lock.withLock {
+                    if self.recoveringVADGeneration == expectedGeneration {
+                        self.recoveringVADGeneration = nil
+                    }
+                }
+            }
+            Self.runGenerationScopedRecovery(
+                isCurrent: {
+                    self.lock.withLock {
+                        Self.shouldAttemptConfigurationRecovery(
+                            isActive: self.vadSession != nil,
+                            expectedGeneration: expectedGeneration,
+                            currentGeneration: self.vadGeneration
+                        ) && self.vadRecoveryRequest != nil
+                    }
+                },
+                restart: { try self.startContinuousVAD(request, generation: expectedGeneration) },
+                reportError: { message in
+                    recorderLog.error("\(message)")
+                    request.onRecoveryError?(message)
+                }
+            )
+        }
+    }
+
+    public func stopContinuousVAD() {
+        let stopped: (UInt64, NSObjectProtocol?) = lock.withLock {
+            vadGeneration &+= 1
+            vadRecoveryRequest = nil
+            let observer = vadConfigurationObserver
+            vadConfigurationObserver = nil
+            return (vadGeneration, observer)
+        }
+        if let observer = stopped.1 { NotificationCenter.default.removeObserver(observer) }
         vadEngineLock.withLock {
-            tearDownVADLocked(ifGenerationAtMost: stopGen)
+            tearDownVADLocked(ifGenerationAtMost: stopped.0)
         }
     }
 

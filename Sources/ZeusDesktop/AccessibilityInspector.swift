@@ -242,6 +242,7 @@ public enum AccessibilityInspector {
         windowTitle: String,
         focusedRole: String,
         focusedSubrole: String,
+        focusedElementLabel: String = "",
         focusedValue: () -> String?
     ) -> WindowContextSnapshot {
         let role = secureAwareRole(role: focusedRole, subrole: focusedSubrole)
@@ -260,8 +261,18 @@ public enum AccessibilityInspector {
             windowTitle: windowTitle,
             focusedRole: role,
             isSecureTextFieldFocused: isSecure,
-            focusedValuePreview: preview
+            focusedValuePreview: preview,
+            focusedElementLabel: isSecure ? "" : focusedElementLabel
         )
+    }
+
+    private static func focusedElementLabel(from element: AXUIElement) -> String {
+        let parts = ["AXDescription", "AXTitle", "AXRoleDescription", "AXIdentifier"]
+            .compactMap { copyString(element, attribute: $0)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return "" }
+        let joined = parts.joined(separator: " ")
+        return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
     public static func captureSnapshot(
@@ -298,12 +309,16 @@ public enum AccessibilityInspector {
         let focusedSecurity = focusedResult.status == .cannotComplete
             ? (secureTextFieldRole, "")
             : focusedUI.map(focusedRoleForSafety) ?? ("", "")
+        let elementLabel = focusedResult.status == .cannotComplete
+            ? ""
+            : focusedUI.map(focusedElementLabel(from:)) ?? ""
         let context = windowContext(
             appName: appName,
             bundleID: bundleID,
             windowTitle: windowTitle,
             focusedRole: focusedSecurity.0,
             focusedSubrole: focusedSecurity.1,
+            focusedElementLabel: elementLabel,
             focusedValue: { focusedUI.flatMap { copyString($0, attribute: "AXValue") } }
         )
 
@@ -339,12 +354,16 @@ public enum AccessibilityInspector {
         let focusedSecurity = focusedResult.status == .cannotComplete
             ? (secureTextFieldRole, "")
             : focusedUI.map(focusedRoleForSafety) ?? ("", "")
+        let elementLabel = focusedResult.status == .cannotComplete
+            ? ""
+            : focusedUI.map(focusedElementLabel(from:)) ?? ""
         return windowContext(
             appName: appName,
             bundleID: bundleID,
             windowTitle: copyElement(appElement, attribute: "AXFocusedWindow").flatMap { copyString($0, attribute: "AXTitle") } ?? "",
             focusedRole: focusedSecurity.0,
             focusedSubrole: focusedSecurity.1,
+            focusedElementLabel: elementLabel,
             focusedValue: { nil }
         )
     }

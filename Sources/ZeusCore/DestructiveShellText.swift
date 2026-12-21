@@ -161,9 +161,11 @@ enum DestructiveShellText {
                     || (isShortFlag($0) && ($0.contains("e") || $0.contains("c") || $0.hasPrefix("-r")))
             }) { return true }
         }
-        if ["kill", "killall", "pkill", "launchctl", "format", "uninstall"].contains(name)
-            || (inTerminal && name.hasPrefix("!"))
-            || (["brew", "npm", "pip", "pip3", "yarn"].contains(name)
+        if ["kill", "killall", "pkill", "launchctl", "format", "uninstall"].contains(name) {
+            return isDestructiveSpecialCommand(name: name, arguments: arguments, lowered: lowered, inTerminal: inTerminal)
+        }
+        if (inTerminal && name.hasPrefix("!"))
+            || (["brew", "npm", "pnpm", "pip", "pip3", "yarn", "gem", "cargo"].contains(name)
                 && lowered.contains(where: { ["remove", "uninstall", "rm"].contains($0) })) { return true }
         if fileRemovers.contains(name) {
             guard let target = arguments.first else { return false }
@@ -183,6 +185,36 @@ enum DestructiveShellText {
             }
         case "git":
             return isDestructiveGit(arguments: arguments, lowered: lowered)
+        case "sed":
+            return arguments.contains { token in
+                token == "--in-place" || token.hasPrefix("--in-place=")
+                    || (isShortFlag(token) && token.contains("i"))
+            }
+        case "mv":
+            return arguments.count >= 2
+                || lowered.contains("-f") || lowered.contains("--force")
+        case "truncate":
+            return !arguments.isEmpty && (
+                inTerminal
+                    || lowered.contains { $0.hasPrefix("-") }
+                    || arguments.contains { looksLikeFileArgument($0) }
+            )
+        case "rsync":
+            return lowered.contains {
+                $0 == "--delete" || $0.hasPrefix("--delete-") || $0 == "--remove-source-files"
+            }
+        case "tee":
+            return !arguments.isEmpty && (
+                inTerminal
+                    || lowered.contains { $0 == "-a" || $0 == "--append" }
+                    || arguments.contains { $0.contains("/") || $0.contains("~") || $0.contains(".") }
+            )
+        case "cp":
+            if lowered.contains("/dev/null") || lowered.contains("/dev/zero") {
+                return true
+            }
+            return arguments.count >= 2
+                && lowered.contains { $0 == "--force" || (isShortFlag($0) && $0.contains("f")) }
         case "dd":
             return lowered.contains { $0.hasPrefix("of=") }
         case "diskutil":
@@ -197,7 +229,71 @@ enum DestructiveShellText {
         }
     }
 
+    private static let launchctlMutatingSubcommands: Set<String> = [
+        "bootout", "unload", "remove", "disable", "kill", "kickstart",
+        "bootstrap", "load", "enable", "setenv", "unsetenv", "reboot",
+        "submit", "stop",
+    ]
+
+    private static let proseDeterminers: Set<String> = [
+        "the", "a", "an", "my", "this", "that", "our", "your", "all", "any", "every",
+    ]
+
+    private static func isDestructiveSpecialCommand(
+        name: String,
+        arguments: [String],
+        lowered: [String],
+        inTerminal: Bool
+    ) -> Bool {
+        guard !arguments.isEmpty else { return false }
+        switch name {
+        case "launchctl":
+            return lowered.first.map { launchctlMutatingSubcommands.contains($0) } ?? false
+        case "kill":
+            return lowered.contains { arg in
+                if arg == "-l" || arg == "-L" { return false }
+                if arg.hasPrefix("%"), arg.count > 1 { return true }
+                if arg.hasPrefix("-"), arg.count > 1 { return true }
+                return arg.allSatisfy(\.isNumber)
+            }
+        case "killall", "pkill":
+            if lowered.contains(where: { $0.hasPrefix("-") }) || inTerminal {
+                return true
+            }
+            guard let firstArg = lowered.first else { return false }
+            return !proseDeterminers.contains(firstArg)
+        case "format":
+            return lowered.contains { arg in
+                if arg.hasPrefix("-"), arg.count > 1 { return true }
+                if arg.hasPrefix("/dev/") { return true }
+                if arg.hasPrefix("disk"), arg.dropFirst(4).allSatisfy(\.isNumber), arg.count > 4 { return true }
+                if arg.count == 2, arg.first?.isLetter == true, arg.last == ":" { return true }
+                return false
+            }
+        case "uninstall":
+            guard inTerminal else { return false }
+            return arguments.count == 1
+                || arguments.contains { looksLikeFileArgument($0) }
+        default:
+            return false
+        }
+    }
+
     private static func isDestructiveGit(arguments: [String], lowered: [String]) -> Bool {
+        var idx = 0
+        while idx < lowered.count {
+            let tok = lowered[idx]
+            if tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--namespace" || tok == "--exec-path" {
+                idx += 2
+                continue
+            }
+            if tok.hasPrefix("-") {
+                idx += 1
+                continue
+            }
+            if tok == "rm" { return true }
+            break
+        }
         let forceFlag = lowered.contains { $0.hasPrefix("--force") || (isShortFlag($0) && $0.contains("f")) }
         if lowered.contains("reset") && lowered.contains("--hard") { return true }
         if lowered.contains("clean") && forceFlag { return true }

@@ -169,7 +169,7 @@ public final class VoiceSpeaker {
             }
             route = .fishCloud
         case .systemApple:
-            return (label, 0, "The Apple system voice is disabled. Choose a neural voice engine.")
+            route = .kokoroLocal
         }
         let readiness = Self.currentReadiness(hasCloudKey: !request.fishAPIKey.isEmpty)
         guard Self.isReady(route, readiness) else {
@@ -203,11 +203,11 @@ public final class VoiceSpeaker {
         case .fishS2Local:
             if readiness.kokoro { warm(instantBackend, Self.kokoroModelID) }
             if readiness.fishS2 { warm(mlxBackend, Self.fishS2ModelID) }
-        case .kokoroLocal:
+        case .kokoroLocal, .systemApple:
             if readiness.kokoro { warm(instantBackend, Self.kokoroModelID) }
         case .chatterboxLocal:
             if readiness.chatterbox { warm(mlxBackend, Self.chatterboxModelID) }
-        case .fishRealtimeCloud, .fishLive3Agent, .fishStudioCloud, .systemApple:
+        case .fishRealtimeCloud, .fishLive3Agent, .fishStudioCloud:
             break
         }
     }

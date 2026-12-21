@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.6.1 audit closure
+
+**Zeus v2.6.1** closes the four medium findings (M-01–M-04) and eight low findings (L-01–L-08) from the December 21, 2026 v2.6.0 audit. Release verification and fresh blind four-auditor scores will be recorded below once shipped.
+
 ## Zeus v2.6.0 release evidence
 
 [Zeus v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) passed 591/591 tests and 4/4 packaged offline evaluations. [The scoreboard](SPEED_SCOREBOARD.md#v260-release-results) includes coverage, timing, methodology and raw JSON.

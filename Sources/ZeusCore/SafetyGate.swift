@@ -36,12 +36,29 @@ public enum SafetyGate {
         "com.jetbrains.", "dev.zed.",
     ]
 
-    /// Apps where a submitted line may run as a shell command: terminals and editors with one.
-    private static func canSubmitToShell(_ bundleID: String) -> Bool {
-        if isTerminalApp(bundleID) { return true }
-        let id = bundleID.lowercased()
-        return editorWithTerminalBundleIDs.contains(id)
+    private static let nonTerminalEditorKeywords: [String] = [
+        "editor", "source", "code", "find", "replace", "search",
+        "quick open", "command palette", "filter", "commit", "chat", "prompt", "rename",
+    ]
+
+    private static let terminalPaneKeywords: [String] = [
+        "terminal", "console", "shell", "debug", "repl", "zsh", "bash", "fish", "pty", "tty",
+    ]
+
+    /// Apps where a submitted line may run as a shell command: pure terminals always, and editors
+    /// with an integrated terminal unless Accessibility clearly identifies a non-terminal editor pane.
+    private static func canSubmitToShell(_ context: WindowContextSnapshot) -> Bool {
+        if isTerminalApp(context.frontmostBundleID) { return true }
+        let id = context.frontmostBundleID.lowercased()
+        let isEditorWithTerminal = editorWithTerminalBundleIDs.contains(id)
             || editorWithTerminalBundleIDPrefixes.contains(where: { id.hasPrefix($0) })
+        guard isEditorWithTerminal else { return false }
+        let label = context.focusedElementLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !label.isEmpty else { return true }
+        let mentionsTerminal = terminalPaneKeywords.contains(where: { label.contains($0) })
+        if mentionsTerminal { return true }
+        let mentionsEditor = nonTerminalEditorKeywords.contains(where: { label.contains($0) })
+        return !mentionsEditor
     }
 
     public static let unavailableControlLabel = "[AX lookup timed out]"
@@ -69,9 +86,11 @@ public enum SafetyGate {
 
     private static let destructiveUILabels: [String] = [
         "delete", "remove", "erase", "empty trash", "purchase", "buy now", "pay ",
-        "place order", "send money", "transfer", "confirm payment", "format",
+        "place order", "send money", "transfer money", "transfer funds", "bank transfer",
+        "wire transfer", "wire funds", "confirm payment", "format disk", "format drive",
+        "format volume", "reformat",
         "factory reset", "reset all", "uninstall", "authorize", "grant access",
-        "submit order", "wire ", "checkout",
+        "submit order", "checkout",
         // Spanish
         "eliminar", "borrar", "vaciar papelera", "vaciar la papelera", "comprar", "pagar",
         "realizar pedido", "enviar dinero", "confirmar pago", "confirmar el pago",
@@ -91,6 +110,22 @@ public enum SafetyGate {
 
     private static func foldForMatching(_ text: String) -> String {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+    }
+
+    private static let textInputRoles: Set<String> = [
+        "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField",
+    ]
+
+    private static func isDestructiveDialogTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
+        let folded = foldForMatching(trimmed)
+        let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["pay", "buy", "send", "discard", "sign out", "move to trash"].contains(exact) { return true }
+        return foldedDestructiveUILabels.contains { label in
+            let pattern = #"(?<!\w)"# + NSRegularExpression.escapedPattern(for: label.trimmingCharacters(in: .whitespaces)) + #"(?!\w)"#
+            return folded.range(of: pattern, options: .regularExpression) != nil
+        }
     }
 
     private static func containsDestructiveUILabel(_ candidate: String) -> Bool {
@@ -166,7 +201,7 @@ public enum SafetyGate {
             return .elevated
 
         case let .typeText(text, submit):
-            if submit && canSubmitToShell(context.frontmostBundleID) { return .destructive }
+            if submit && canSubmitToShell(context) { return .destructive }
             return textRisk(text, context: context)
 
         case let .paste(text):
@@ -176,11 +211,14 @@ public enum SafetyGate {
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
-            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }),
-               containsDestructiveUILabel(resolvedTargetLabel ?? "") || containsDestructiveUILabel(context.windowTitle) {
-                return .destructive
+            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }) {
+                let targetHit = containsDestructiveUILabel(resolvedTargetLabel ?? "")
+                let dialogHit = !textInputRoles.contains(context.focusedRole) && isDestructiveDialogTitle(context.windowTitle)
+                if targetHit || dialogHit {
+                    return .destructive
+                }
             }
-            if canSubmitToShell(context.frontmostBundleID) && isTerminalSubmission(keys) {
+            if canSubmitToShell(context) && isTerminalSubmission(keys) {
                 return .destructive
             }
             var candidates: [String] = []
@@ -228,7 +266,7 @@ public enum SafetyGate {
         }
         // The current line can contain previous fragments from any input source.
         // Never assume a trailing line break submits only the text we can see.
-        if canSubmitToShell(context.frontmostBundleID) && canEndShellLine(text) {
+        if canSubmitToShell(context) && canEndShellLine(text) {
             return .destructive
         }
         // Only a terminal app reads every `>` as a redirect; an editor mostly holds code.

@@ -155,6 +155,7 @@ public struct PlannerRequest: Sendable {
     public let includeImage: Bool
     public let windowGeometryText: String?
     public let gazeHintGridPoint: PointSpec?
+    public let ocrContextLines: [String]
 
     public init(
         goal: String,
@@ -184,7 +185,8 @@ public struct PlannerRequest: Sendable {
         customInstructions: String? = nil,
         includeImage: Bool = true,
         windowGeometryText: String? = nil,
-        gazeHintGridPoint: PointSpec? = nil
+        gazeHintGridPoint: PointSpec? = nil,
+        ocrContextLines: [String] = []
     ) {
         self.goal = goal
         self.step = step
@@ -214,6 +216,7 @@ public struct PlannerRequest: Sendable {
         self.includeImage = includeImage
         self.windowGeometryText = windowGeometryText
         self.gazeHintGridPoint = gazeHintGridPoint
+        self.ocrContextLines = ocrContextLines
     }
 
     public func formattedUserText() -> String {
@@ -605,6 +608,9 @@ func frameText(for request: PlannerRequest) -> String {
     }
     if let gaze = request.gazeHintGridPoint {
         userMessage += "\n[USER GAZE HINT: approximately (\(Int(gaze.x.rounded())), \(Int(gaze.y.rounded()))) on 0..1000 grid — rough hint only, verify target before clicking]"
+    }
+    if !request.ocrContextLines.isEmpty {
+        userMessage += "\n[OCR]\n" + request.ocrContextLines.prefix(40).joined(separator: "\n")
     }
     if !request.includeImage && request.zoomedCropImageData == nil {
         userMessage += "\n[AX-FIRST MODE: No screenshot attached yet. Use Accessibility element IDs/labels first, or call `inspect` / `screenshot` if you need to see the screen.]"
