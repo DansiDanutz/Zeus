@@ -162,6 +162,103 @@ struct UXSafetyV263Tests {
             hasLiveCoordinator: false, interactionMode: .act, reviewMode: .safe,
             hasPendingPrompt: false
         ))
+        #expect(AppController.shouldActivateTakeoverGuard(
+            isRunning: true, isPaused: false, isLiveVoiceMode: false,
+            hasLiveCoordinator: false, interactionMode: .act, reviewMode: .safe,
+            hasPendingPrompt: true, hasUnrelatedActiveProducers: true
+        ))
+    }
+
+    @Test("Concurrent lanes keep takeover protection for lanes not owning the pending prompt")
+    @MainActor
+    func concurrentLanesKeepTakeoverProtectionForUnrelatedLanes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v263-lanes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = Self.makeController(tempDir: dir)
+        var guardArmedStates: [Bool] = []
+        controller.onAgentActiveChanged = { guardArmedStates.append($0) }
+
+        let makeSession = { (goal: String) -> AgentSession in
+            AgentSession(
+                goal: goal,
+                config: Self.makeConfig(),
+                planner: DemoScriptedClient(),
+                capturer: SyntheticScreenCapture(),
+                inputDriver: V263RecordingInputDriver()
+            )
+        }
+        let laneA = makeSession("lane A")
+        let laneB = makeSession("lane B")
+        controller.installActiveLaneForTesting(id: "lane-a", session: laneA)
+        controller.installActiveLaneForTesting(id: "lane-b", session: laneB)
+
+        controller.setConfirmationOwnerForTesting(laneA)
+        controller.presentConfirmation(
+            step: 1,
+            action: .click(target: .elementID(1), button: .left, clicks: 1),
+            reason: "Confirm lane A",
+            armDelayMs: 0
+        )
+        #expect(guardArmedStates.last == true)
+
+        controller.handleHumanTakeover()
+        #expect(controller.isLanePausedForTesting(id: "lane-b") == true)
+        #expect(controller.isLanePausedForTesting(id: "lane-a") == false)
+        #expect(controller.pendingConfirmation != nil)
+        #expect(guardArmedStates.last == false)
+    }
+
+    @Test("Task-lane confirmation keeps takeover protection for an independently acting Live Voice coordinator")
+    @MainActor
+    func taskLaneConfirmationKeepsLiveCoordinatorProtected() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-v263-lane-live-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = Self.makeController(tempDir: dir)
+        var guardArmedStates: [Bool] = []
+        controller.onAgentActiveChanged = { guardArmedStates.append($0) }
+
+        let laneA = AgentSession(
+            goal: "lane A",
+            config: Self.makeConfig(),
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: V263RecordingInputDriver()
+        )
+        let backend = V263MockBackend()
+        let coordinator = LiveMultimodalCoordinator(
+            backend: backend,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: V263RecordingInputDriver(),
+            config: controller.config,
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            closeButtonInspector: { _ in nil }
+        )
+        controller.installActiveLaneForTesting(id: "lane-a", session: laneA)
+        controller.installLiveCoordinatorForTesting(coordinator)
+        controller.isLiveVoiceMode = true
+        controller.isListeningVoice = true
+        controller.setLiveCoordinatorActingForTesting(true)
+
+        controller.setConfirmationOwnerForTesting(laneA)
+        controller.presentConfirmation(
+            step: 1,
+            action: .click(target: .elementID(1), button: .left, clicks: 1),
+            reason: "Confirm lane A",
+            armDelayMs: 0
+        )
+        #expect(guardArmedStates.last == true)
+
+        controller.handleHumanTakeover()
+        #expect(controller.isLiveCoordinatorActingForTesting == false)
+        #expect(controller.isLanePausedForTesting(id: "lane-a") == false)
+        #expect(controller.pendingConfirmation != nil)
+        #expect(guardArmedStates.last == false)
+
+        await coordinator.stop()
     }
 
     @Test("AppController ignores takeover during confirmation and 350ms post-approval grace, cleared by emergencyStop")
@@ -337,6 +434,53 @@ struct UXSafetyV263Tests {
             action: .typeText(text: "total", submit: false),
             expected: report2025,
             current: report2026
+        ))
+
+        // Short numeric document/tab identifiers must NOT be stripped outside verified badge contexts.
+        let nonBadgePairs: [(bundleID: String, expected: String, current: String)] = [
+            ("com.example.Editor", "Invoice (1) - Editor", "Invoice (2) - Editor"),
+            ("com.example.Editor", "Invoice (1)", "Invoice (2)"),
+            ("com.apple.Preview", "(1) Invoice.pdf", "(2) Invoice.pdf"),
+            ("com.google.Chrome", "Invoice (1) - Google Chrome", "Invoice (2) - Google Chrome"),
+            ("com.google.Chrome", "(1) Invoice - Google Chrome", "(2) Invoice - Google Chrome"),
+        ]
+        for pair in nonBadgePairs {
+            let lhs = WindowContextSnapshot(
+                frontmostBundleID: pair.bundleID,
+                windowTitle: pair.expected,
+                focusedRole: "AXTextField",
+                focusedElementLabel: "Search"
+            )
+            let rhs = WindowContextSnapshot(
+                frontmostBundleID: pair.bundleID,
+                windowTitle: pair.current,
+                focusedRole: "AXTextField",
+                focusedElementLabel: "Search"
+            )
+            #expect(!SafetyGate.targetIsStable(
+                action: .typeText(text: "100", submit: false),
+                expected: lhs,
+                current: rhs
+            ))
+        }
+
+        // Verified messaging/mail title in a browser still tolerates a leading unread badge.
+        let gmailBefore = WindowContextSnapshot(
+            frontmostBundleID: "com.google.Chrome",
+            windowTitle: "Gmail",
+            focusedRole: "AXTextField",
+            focusedElementLabel: "Search"
+        )
+        let gmailAfter = WindowContextSnapshot(
+            frontmostBundleID: "com.google.Chrome",
+            windowTitle: "(5) Gmail",
+            focusedRole: "AXTextField",
+            focusedElementLabel: "Search"
+        )
+        #expect(SafetyGate.targetIsStable(
+            action: .typeText(text: "receipt", submit: false),
+            expected: gmailBefore,
+            current: gmailAfter
         ))
 
         // Newly surfaced destructive dialog must fail even when the click label matches.

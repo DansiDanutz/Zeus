@@ -289,12 +289,39 @@ public enum SafetyGate {
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
-    /// Tolerates only benign in-place window title drift (unread badges, edited/saving suffixes,
-    /// bullet indicators) while rejecting unrelated window/tab titles or 4-digit year changes.
-    public static func isBenignWindowTitleDrift(expected: String, current: String) -> Bool {
+    private static let messagingAppBundleIDs: Set<String> = [
+        "com.apple.mail",
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.discord",
+        "net.whatsapp.whatsapp",
+        "ru.keepcoder.telegram",
+        "com.apple.mobilesms",
+        "org.whispersystems.signal-desktop",
+        "com.microsoft.teams2",
+        "com.readdle.smartemail-macos",
+        "com.mimestream.mimestream",
+        "com.superhuman.electron",
+    ]
+
+    private static let messagingTitleWords: Set<String> = [
+        "slack", "gmail", "outlook", "mail", "inbox", "discord",
+        "whatsapp", "telegram", "messages", "teams", "notifications",
+    ]
+
+    private static let unreadBadgeKeywords: Set<String> = [
+        "inbox", "unread", "messages", "notifications", "mentions", "alerts", "updates",
+    ]
+
+    /// Tolerates only benign in-place window title drift (dirty/saving suffixes, bullet indicators,
+    /// and unread badges in verified messaging/mail contexts) while preserving numeric document IDs.
+    public static func isBenignWindowTitleDrift(
+        expected: String,
+        current: String,
+        bundleID: String = ""
+    ) -> Bool {
         if expected == current { return true }
-        let normExpected = normalizeTitleForStability(expected)
-        let normCurrent = normalizeTitleForStability(current)
+        let normExpected = normalizeTitleForStability(expected, bundleID: bundleID)
+        let normCurrent = normalizeTitleForStability(current, bundleID: bundleID)
         return !normExpected.isEmpty && normExpected == normCurrent
     }
 
@@ -311,7 +338,15 @@ public enum SafetyGate {
         return inner.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
-    private static func normalizeTitleForStability(_ title: String) -> String {
+    private static func titleWords(in value: String) -> [String] {
+        value.lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+    }
+
+    private static func normalizeTitleForStability(_ title: String, bundleID: String) -> String {
+        let lowerBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isMessagingApp = messagingAppBundleIDs.contains(lowerBundle)
         var value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let leadingMarkers = ["•", "●", "*"]
         let trailingSuffixes = [
@@ -334,8 +369,13 @@ public enum SafetyGate {
             }
             if let firstSpace = value.firstIndex(where: \.isWhitespace),
                isShortBadge(value[..<firstSpace]) {
-                value = String(value[firstSpace...])
-                changed = true
+                let remainder = value[firstSpace...].trimmingCharacters(in: .whitespacesAndNewlines)
+                let isVerifiedSurface = isMessagingApp
+                    || titleWords(in: remainder).contains(where: { messagingTitleWords.contains($0) })
+                if isVerifiedSurface {
+                    value = remainder
+                    changed = true
+                }
             }
 
             value = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -343,17 +383,20 @@ public enum SafetyGate {
                 value.removeLast(suffix.count)
                 changed = true
             }
-            if let lastSpace = value.lastIndex(where: \.isWhitespace) {
-                let tail = value[value.index(after: lastSpace)...]
-                if isShortBadge(tail) {
-                    value = String(value[..<lastSpace])
-                    changed = true
-                }
-            }
         }
 
         let tokens = value.split(whereSeparator: \.isWhitespace)
-        let filtered = tokens.filter { !isShortBadge($0) }
+        var filtered: [Substring] = []
+        filtered.reserveCapacity(tokens.count)
+        for token in tokens {
+            if isShortBadge(token),
+               let prev = filtered.last,
+               let prevWord = titleWords(in: String(prev)).last,
+               unreadBadgeKeywords.contains(prevWord) {
+                continue
+            }
+            filtered.append(token)
+        }
         return filtered.joined(separator: " ")
     }
 
@@ -367,7 +410,11 @@ public enum SafetyGate {
         if isDestructiveDialogTitle(current.windowTitle) && !isDestructiveDialogTitle(expected.windowTitle) {
             return false
         }
-        guard isBenignWindowTitleDrift(expected: expected.windowTitle, current: current.windowTitle) else {
+        guard isBenignWindowTitleDrift(
+            expected: expected.windowTitle,
+            current: current.windowTitle,
+            bundleID: expected.frontmostBundleID
+        ) else {
             return false
         }
         switch action {
