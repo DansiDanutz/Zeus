@@ -91,8 +91,12 @@ public final class AppController: ObservableObject {
     @Published public var stepLogs: [String] = []
     @Published public var isActivityExpanded: Bool = false
     private var liveConfirmation: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
-    @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)?
-    @Published public var pendingReview: (step: Int, milliseconds: Int, deadline: Date)?
+    @Published public var pendingConfirmation: (step: Int, action: DesktopAction, reason: String)? {
+        didSet { refreshTakeoverGuardActivation() }
+    }
+    @Published public var pendingReview: (step: Int, milliseconds: Int, deadline: Date)? {
+        didSet { refreshTakeoverGuardActivation() }
+    }
     @Published public var reticleHighlight: ReticleHighlight?
     @Published public var annotations: [ScreenAnnotation] = []
     @Published public var inkCanvas = InkCanvasState()
@@ -270,6 +274,7 @@ public final class AppController: ObservableObject {
     private var companionOwnershipToken: UInt64 = 0
     private var confirmationAppearedAt: ContinuousClock.Instant?
     private var confirmationArmTask: Task<Void, Never>?
+    private var takeoverGraceDeadline: ContinuousClock.Instant?
     private var reviewClearTask: Task<Void, Never>?
     private var preConfirmationFrontmostPID: pid_t?
     private var lastExternalFrontmostPID: pid_t?
@@ -2905,6 +2910,7 @@ public final class AppController: ObservableObject {
             }
         }
         let restored = restoreFocusAfterConfirmation()
+        takeoverGraceDeadline = ContinuousClock.now + .milliseconds(350)
         if liveConfirmation != nil { finishLiveConfirmation(true); return }
         stopGlideScroll()
         let owner = confirmationOwner
@@ -2928,6 +2934,7 @@ public final class AppController: ObservableObject {
             return
         }
         _ = restoreFocusAfterConfirmation()
+        takeoverGraceDeadline = nil
         if liveConfirmation != nil { finishLiveConfirmation(false); return }
         stopGlideScroll()
         let owner = confirmationOwner
@@ -2942,6 +2949,7 @@ public final class AppController: ObservableObject {
     /// Continue past a Skydive `confirm MILLISECONDS X,Y` review pause immediately.
     public func approveReview() {
         guard pendingReview != nil else { return }
+        takeoverGraceDeadline = ContinuousClock.now + .milliseconds(350)
         reviewClearTask?.cancel()
         reviewClearTask = nil
         let owner = reviewOwner
@@ -2955,6 +2963,7 @@ public final class AppController: ObservableObject {
     /// Cancel the current turn while a Skydive review pause is waiting.
     public func cancelReview() {
         guard pendingReview != nil else { return }
+        takeoverGraceDeadline = nil
         reviewClearTask?.cancel()
         reviewClearTask = nil
         let owner = reviewOwner
@@ -2996,6 +3005,7 @@ public final class AppController: ObservableObject {
         if endLiveSession, liveCoordinator != nil {
             stopLiveVoiceMode()
         }
+        takeoverGraceDeadline = nil
         stopGlideScroll()
         resetLanePrompts()
         showingParallelPrompt = false
@@ -3049,7 +3059,13 @@ public final class AppController: ObservableObject {
         }
     }
 
-    public func handleHumanTakeover() {
+    public func handleHumanTakeover(now: ContinuousClock.Instant = .now) {
+        if pendingConfirmation != nil || pendingReview != nil {
+            return
+        }
+        if let grace = takeoverGraceDeadline, now < grace {
+            return
+        }
         if glideScrollTask != nil {
             stopGlideScroll()
             appendLog("Stopped auto-scroll — manual mouse/keyboard takeover")
@@ -3058,7 +3074,8 @@ public final class AppController: ObservableObject {
            Self.shouldActivateTakeoverGuard(
                isRunning: false, isPaused: false, isLiveVoiceMode: isLiveVoiceMode,
                hasLiveCoordinator: true, isLiveCoordinatorActing: true,
-               interactionMode: config.interactionMode, reviewMode: config.reviewMode
+               interactionMode: config.interactionMode, reviewMode: config.reviewMode,
+               hasPendingPrompt: pendingConfirmation != nil || pendingReview != nil
            ) {
             isLiveCoordinatorActing = false
             Task {
@@ -3081,9 +3098,11 @@ public final class AppController: ObservableObject {
         isLiveCoordinatorActing: Bool = false,
         isGlideScrolling: Bool = false,
         interactionMode: InteractionMode,
-        reviewMode: ReviewMode
+        reviewMode: ReviewMode,
+        hasPendingPrompt: Bool = false
     ) -> Bool {
-        (isRunning && !isPaused)
+        guard !hasPendingPrompt else { return false }
+        return (isRunning && !isPaused)
             || isGlideScrolling
             || (isLiveVoiceMode && hasLiveCoordinator && isLiveCoordinatorActing
                 && interactionMode == .act && reviewMode != .dryRun)
@@ -3095,7 +3114,8 @@ public final class AppController: ObservableObject {
             hasLiveCoordinator: liveCoordinator != nil,
             isLiveCoordinatorActing: isLiveCoordinatorActing,
             isGlideScrolling: glideScrollTask != nil,
-            interactionMode: config.interactionMode, reviewMode: config.reviewMode
+            interactionMode: config.interactionMode, reviewMode: config.reviewMode,
+            hasPendingPrompt: pendingConfirmation != nil || pendingReview != nil
         ))
     }
 

@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.6.3 UX safety update
+
+**Zeus v2.6.3** disarms `TakeoverGuard` while confirmation/review prompts are visible (with a 350 ms post-approval grace window cleared by Deny/Cancel/Esc×2), scopes `SafetyGate.targetIsStable` to tolerate only benign in-place window-title drift while rejecting cross-tab/destructive-dialog/focus/label changes, aligns `LiveMultimodalCoordinator`'s mid-batch guard to `effectiveMeanAbsoluteDifference >= 0.08 && tileChangeFraction >= 0.375`, and raises the cold `openApp` settle ceiling from `400 ms` to `1200 ms`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.6.2 live voice fix
 
 **Zeus v2.6.2** fixes the live voice takeover regression (`TakeoverGuard` now arms only during active execution, glide scroll, or live `act` tool calls), disables `VoiceProcessingIO` when `voiceSpeakBackEnabled` is off, replaces HUD `.debounce` with `.throttle` so mic updates never starve reply expansion, and shows `"Connecting…"` while the live socket connects. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).

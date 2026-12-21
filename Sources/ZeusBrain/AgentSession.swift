@@ -2345,8 +2345,11 @@ public actor AgentSession {
                 let settleStart = ContinuousClock.now
                 if sentInputInTurn && postMutatingEpoch > 0 {
                     let movedOnlyInStep = !nonMoveMutatingInStep
+                    // Cold-launched apps can take longer than 400 ms to put a drawn
+                    // window on screen; FrameSettleEvaluator still exits early once
+                    // the new window paints and settles.
                     let adaptiveMaxWaitMs: Int = openedAppInTurn
-                        ? 400
+                        ? 1200
                         : (typedTextInStep ? 180 : (movedOnlyInStep ? 80 : 250))
                     prefetchedNextFrame = try? await capturer.waitForSettledFrame(
                         afterEpoch: postMutatingEpoch,

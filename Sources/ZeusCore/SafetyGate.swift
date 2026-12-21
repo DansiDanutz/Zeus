@@ -289,18 +289,92 @@ public enum SafetyGate {
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
+    /// Tolerates only benign in-place window title drift (unread badges, edited/saving suffixes,
+    /// bullet indicators) while rejecting unrelated window/tab titles or 4-digit year changes.
+    public static func isBenignWindowTitleDrift(expected: String, current: String) -> Bool {
+        if expected == current { return true }
+        let normExpected = normalizeTitleForStability(expected)
+        let normCurrent = normalizeTitleForStability(current)
+        return !normExpected.isEmpty && normExpected == normCurrent
+    }
+
+    private static func isShortBadge(_ token: Substring) -> Bool {
+        guard token.count >= 3,
+              let open = token.first,
+              let close = token.last,
+              (open == "(" && close == ")") || (open == "[" && close == "]") else {
+            return false
+        }
+        var inner = token.dropFirst().dropLast()
+        if inner.last == "+" { inner = inner.dropLast() }
+        guard !inner.isEmpty, inner.count <= 3 else { return false }
+        return inner.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func normalizeTitleForStability(_ title: String) -> String {
+        var value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let leadingMarkers = ["•", "●", "*"]
+        let trailingSuffixes = [
+            "— edited", "- edited", "– edited",
+            "— modified", "- modified", "– modified",
+            "— unsaved", "- unsaved", "– unsaved",
+            "(edited)", "(modified)", "(unsaved)",
+            "— saving...", "— saving…", "- saving...", "- saving…",
+            "•", "●", "*",
+        ]
+
+        var changed = true
+        while changed {
+            changed = false
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            for marker in leadingMarkers where value.hasPrefix(marker) {
+                value.removeFirst(marker.count)
+                changed = true
+            }
+            if let firstSpace = value.firstIndex(where: \.isWhitespace),
+               isShortBadge(value[..<firstSpace]) {
+                value = String(value[firstSpace...])
+                changed = true
+            }
+
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            for suffix in trailingSuffixes where value.hasSuffix(suffix) {
+                value.removeLast(suffix.count)
+                changed = true
+            }
+            if let lastSpace = value.lastIndex(where: \.isWhitespace) {
+                let tail = value[value.index(after: lastSpace)...]
+                if isShortBadge(tail) {
+                    value = String(value[..<lastSpace])
+                    changed = true
+                }
+            }
+        }
+
+        let tokens = value.split(whereSeparator: \.isWhitespace)
+        let filtered = tokens.filter { !isShortBadge($0) }
+        return filtered.joined(separator: " ")
+    }
+
     /// Approval belongs to the observed target. Never carry it to a new app,
     /// field, or control after awaiting a prompt or another input transaction.
     public static func targetIsStable(
         action: DesktopAction, expected: WindowContextSnapshot, current: WindowContextSnapshot,
         originalLabel: String? = nil, currentLabel: String? = nil
     ) -> Bool {
-        guard expected.frontmostBundleID == current.frontmostBundleID,
-              expected.windowTitle == current.windowTitle else { return false }
+        guard expected.frontmostBundleID == current.frontmostBundleID else { return false }
+        if isDestructiveDialogTitle(current.windowTitle) && !isDestructiveDialogTitle(expected.windowTitle) {
+            return false
+        }
+        guard isBenignWindowTitleDrift(expected: expected.windowTitle, current: current.windowTitle) else {
+            return false
+        }
         switch action {
         case .typeText, .paste, .hotkey:
             return expected.focusedRole == current.focusedRole
                 && expected.isSecureTextFieldFocused == current.isSecureTextFieldFocused
+                && expected.focusedElementLabel == current.focusedElementLabel
         case .click, .doubleClick, .tripleClick, .rightClick, .holdMouse:
             return originalLabel == currentLabel
         default:
