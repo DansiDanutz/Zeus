@@ -18,7 +18,9 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 [Download the signed and notarized release for Apple silicon](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Results and raw data](docs/SPEED_SCOREBOARD.md#v260-release-results)
 
-| Release check | Result |
+**December 21 audit verdict — Pass with medium findings.** The [v2.6.0 audit scorecard](docs/COMPETITIVE_MATRIX.md#v260-audit-scorecard) lists four medium findings, eight low findings and one informational observation. The signed package passed the release smoke test. The audit's ad-hoc build failed that check when a Keychain lookup stalled.
+
+| Release check | Release run |
 | --- | --- |
 | Swift tests | 591/591 across 93 suites, repeated under ThreadSanitizer with zero warnings |
 | Line coverage | 70.90% overall · 83.93% ZeusCore · 70.56% ZeusUI |

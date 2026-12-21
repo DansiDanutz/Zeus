@@ -4,6 +4,26 @@
 
 [Release v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Source at 4c217e4](https://github.com/DansiDanutz/Zeus/tree/4c217e4c3d90d2369096073c4891527e93f3a2a3) · [Required CI check](https://github.com/DansiDanutz/Zeus/actions/runs/50700405880)
 
+### December 21 audit and release measurements
+
+The [audit scorecard](COMPETITIVE_MATRIX.md#v260-audit-scorecard) covers the same source tree. These are separate runs with different binaries and trial counts. The timing difference does not establish a performance change.
+
+| Measure | Full audit | Release verification |
+| --- | ---: | ---: |
+| Swift tests | 591/591 | 591/591 |
+| ThreadSanitizer warnings | 0 | 0 |
+| Offline evaluation | 4/4 | 4/4 |
+| Overall line / region coverage | 69.93% / 60.28% | 70.90% / 61.01% |
+| ZeusUI line coverage | 70.07% | 70.56% |
+| ZeusCore line coverage | 83.91% | 83.93% |
+| First action p50 / p95 | 4.58 / 7.04 ms | 4.47 / 9.93 ms |
+| Timing sample | Debug CLI, 3 trials | Signed CLI, 5 trials |
+| Packaged smoke | Failed on ad-hoc build | Passed on notarized ZIP |
+
+**Packaging caveat (M-02).** The audit's ad-hoc build succeeded on retry. Its startup check then timed out during a Keychain read and returned a false JSON result with exit code zero. The package script detected the failure. The release run passed on its host. The audit did not repeat notarization or live hardware and cloud tests. ZeusVoice had the lowest audited line coverage at 46.48%.
+
+### Release run and raw evidence
+
 The signed Apple silicon app's bundled CLI ran these offline checks on December 21, 2026 UTC. The evaluator uses deterministic mocks. The fast path uses a dry-run driver and the speculative voice probe uses a mock planner. Five trials give a small sample. These timings exclude live providers, microphone input and speech latency.
 
 | Packaged check | Result |
