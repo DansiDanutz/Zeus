@@ -71,16 +71,15 @@ public final class AppController: ObservableObject {
     @Published public var isListeningVoice: Bool = false
     @Published public var isLiveVoiceMode: Bool = false {
         didSet {
-            voiceSession.syncLiveVoice(isLiveVoiceMode)
+            voiceSessionManager.syncLiveVoice(isLiveVoiceMode)
             refreshTakeoverGuardActivation()
         }
     }
     /// True only while the Fish Live 3 Duplex conversation backend is active.
     /// Talk mode is audio-only conversation; it captures no screens and exposes no desktop tools.
-    /// Write through `setFishTalkActive(_:)` so `voiceSession` stays in step.
     @Published public private(set) var isFishTalkModeActive: Bool = false
     /// Voice mode and the generations that invalidate stale voice callbacks.
-    private var voiceSession = VoiceSessionStateMachine()
+    private let voiceSessionManager: VoiceSessionManager = VoiceSessionManager()
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
     @Published public var liveReplyText: String = ""
@@ -180,7 +179,6 @@ public final class AppController: ObservableObject {
     }
     static let glideScrollMaximumDuration: Duration = .seconds(120)
     private var earlyLaunchedAppInUtterance: String?
-    private var otherMicMonitorTask: Task<Void, Never>?
     private var gazeCalibrationWindowController: GazeCalibrationWindowController?
 
     /// 60fps flying lightning-drop companion model (0% idle CPU when hidden/done).
@@ -221,22 +219,18 @@ public final class AppController: ObservableObject {
     private let liveSpeechRecognizer = LiveSpeechRecognizer()
     private let soundCues = ZeusSoundCues()
     private let liveScreenStream = LiveScreenStream(ringCapacity: 16)
-    private var fishRealtimeClient: FishRealtimeClient?
-    private var liveCoordinator: LiveMultimodalCoordinator? {
-        didSet { refreshTakeoverGuardActivation() }
+    private var liveCoordinator: LiveMultimodalCoordinator? { voiceSessionManager.liveCoordinator }
+    private var isLiveCoordinatorActing: Bool {
+        get { voiceSessionManager.isLiveCoordinatorActing }
+        set { voiceSessionManager.isLiveCoordinatorActing = newValue }
     }
-    private var isLiveCoordinatorActing: Bool = false {
-        didSet { refreshTakeoverGuardActivation() }
-    }
-    private var liveMultimodalBackendReady: Bool = false
-    private var liveMultimodalBackendName: String = ""
 
     var hasLiveCoordinatorForTesting: Bool { liveCoordinator != nil }
     var isLiveCoordinatorActingForTesting: Bool { isLiveCoordinatorActing }
 
     /// Test seam: attaches a duplex coordinator without opening a socket or the microphone.
     func installLiveCoordinatorForTesting(_ coordinator: LiveMultimodalCoordinator) {
-        liveCoordinator = coordinator
+        voiceSessionManager.install(coordinator)
     }
 
     func setLiveCoordinatorActingForTesting(_ acting: Bool) {
@@ -285,12 +279,10 @@ public final class AppController: ObservableObject {
         )
     }
 
-    /// See `VoiceSessionStateMachine.effectiveHardwareAECEnabled(config:forceAudioPlayback:)`.
+    /// See `VoiceSessionManager.effectiveHardwareAECEnabled(config:forceAudioPlayback:)`.
     public static func effectiveHardwareAECEnabled(config: ZeusConfig) -> Bool {
-        VoiceSessionStateMachine.effectiveHardwareAECEnabled(config: config)
+        VoiceSessionManager.effectiveHardwareAECEnabled(config: config)
     }
-    private var livePCMContinuation: AsyncStream<Data>.Continuation?
-    private var liveSocketTask: Task<Void, Never>?
     private let remoteDesktopManager: RemoteDesktopManager
     private var decisionUtteranceEpoch: UInt64 = 0
     private lazy var decisionClassifierSession: URLSession = {
@@ -309,11 +301,27 @@ public final class AppController: ObservableObject {
     private var turnFlushTask: Task<Void, Never>?
     private var donePillResetTask: Task<Void, Never>?
     private var hoverExitTask: Task<Void, Never>?
-    private var turnAssembler = VoiceTurnAssembler()
-    private var partialClauseDetector = StablePartialClauseDetector()
-    private var speculativeTask: Task<Void, Never>?
-    private var parkedPreplan: SpeculativePreplan?
-    private var parkedPrefetchedFrame: CapturedFrame?
+    // Forward turn data used by the existing task submission path.
+    private var turnAssembler: VoiceTurnAssembler {
+        get { voiceSessionManager.turnAssembler }
+        set { voiceSessionManager.turnAssembler = newValue }
+    }
+    private var partialClauseDetector: StablePartialClauseDetector {
+        get { voiceSessionManager.partialClauseDetector }
+        set { voiceSessionManager.partialClauseDetector = newValue }
+    }
+    private var speculativeTask: Task<Void, Never>? {
+        get { voiceSessionManager.speculativeTask }
+        set { voiceSessionManager.speculativeTask = newValue }
+    }
+    private var parkedPreplan: SpeculativePreplan? {
+        get { voiceSessionManager.parkedPreplan }
+        set { voiceSessionManager.parkedPreplan = newValue }
+    }
+    private var parkedPrefetchedFrame: CapturedFrame? {
+        get { voiceSessionManager.parkedPrefetchedFrame }
+        set { voiceSessionManager.parkedPrefetchedFrame = newValue }
+    }
     private var voiceInterruptionEpoch: UInt64 = 0
     private var lastTurnTimestamp: Date?
     private var lastResolvedTargetPoint: CGPoint?
@@ -385,6 +393,39 @@ public final class AppController: ObservableObject {
         remoteDesktopManager.observeTermination()
         bindLaneCoordinator()
 
+        voiceSessionManager.dependencies = .init(
+            guardChanged: { [weak self] in self?.refreshTakeoverGuardActivation() },
+            yieldMic: { [weak self] in self?.pauseVoiceForSystemEvent(reason: $0) },
+            stopped: { [weak self] in self?.voiceSessionDidStop() },
+            stopPCM: { [weak self] in self?.audioRecorder.stopPCMStream() },
+            stopScreenIfUnused: { [weak self] in
+                guard let self, self.activeLanes.isEmpty else { return }
+                await self.liveScreenStream.stop()
+            },
+            talkFailed: { [weak self] reason in
+                guard let self else { return }
+                self.appendLog("Talk mode disconnected (\(reason)) — stopped without falling back to desktop control.")
+                if !self.isRunning { self.statusLabel = "Talk Unavailable" }
+            },
+            fallback: { [weak self] reason in
+                guard let self else { return }
+                self.appendLog("Live multimodal socket unavailable (\(reason)) — falling back to local VAD.")
+                if !self.isRunning { self.statusLabel = "Live Voice · Local" }
+                self.startLocalContinuousVAD()
+            },
+            switchingToAct: { [weak self] in
+                self?.config.interactionMode = .act
+                self?.saveConfig()
+                self?.statusLabel = "Switching to Act…"
+            },
+            startAct: { [weak self] in self?.startLiveVoiceMode() },
+            level: { [weak self] in self?.handleLiveAudioLevel($0) },
+            microphoneError: { [weak self] in
+                self?.statusLabel = "Microphone Error"
+                self?.appendLog($0)
+            },
+            connected: { [weak self] in self?.statusLabel = $0 }
+        )
         let recorder = self.audioRecorder
         self.livePCMPlayer.setOnSpeakingChanged { [weak self] speaking in
             recorder.setSpeakerActive(speaking)
@@ -731,12 +772,7 @@ public final class AppController: ObservableObject {
 
     private func cancelSpeculativePreplan(resetDetector: Bool = true) {
         voiceInterruptionEpoch &+= 1
-        speculativeTask?.cancel()
-        speculativeTask = nil
-        parkedPreplan = nil
-        if resetDetector {
-            partialClauseDetector.reset()
-        }
+        voiceSessionManager.cancelSpeculation(resetDetector: resetDetector)
     }
 
     public func handleLiveAudioLevel(_ level: Float) {
@@ -892,11 +928,11 @@ public final class AppController: ObservableObject {
             hasGeminiKey: geminiCred.apiKey != nil,
             hasOpenAIKey: openAICred.apiKey != nil
         ) {
-            liveMultimodalBackendReady = true
-            liveMultimodalBackendName = chosenLive == .gemini ? "Gemini Live" : "OpenAI Realtime"
+            voiceSessionManager.liveMultimodalBackendReady = true
+            voiceSessionManager.liveMultimodalBackendName = chosenLive == .gemini ? "Gemini Live" : "OpenAI Realtime"
         } else {
-            liveMultimodalBackendReady = false
-            liveMultimodalBackendName = ""
+            voiceSessionManager.liveMultimodalBackendReady = false
+            voiceSessionManager.liveMultimodalBackendName = ""
         }
 
         async let ollamaDiscovery = OllamaDiscovery.discover()
@@ -1314,7 +1350,7 @@ public final class AppController: ObservableObject {
 
     public func interruptSpeaking() {
         voiceSpeaker.stop()
-        fishRealtimeClient?.interruptOutput()
+        voiceSessionManager.fishRealtimeClient?.interruptOutput()
         livePCMPlayer.interruptAndFlush()
         isSpeakingVoice = false
     }
@@ -1356,28 +1392,17 @@ public final class AppController: ObservableObject {
     public func shutdownVoice() {
         if isLiveVoiceMode {
             stopLiveVoiceMode()
-        } else if isListeningVoice {
-            _ = audioRecorder.stopRecording()
-            isListeningVoice = false
-            resetMicMeters()
-            buddy.setListening(active: false)
-        }
-        audioRecorder.stopPCMStream()
-        livePCMContinuation?.finish()
-        livePCMContinuation = nil
-        liveSocketTask?.cancel()
-        liveSocketTask = nil
-        finishLiveConfirmation(false)
-        let coord = liveCoordinator
-        liveCoordinator = nil
-        if let coord {
-            Task {
-                await coord.stop()
-                if self.activeLanes.isEmpty && self.liveCoordinator == nil { await self.liveScreenStream.stop() }
+        } else {
+            voiceSessionManager.shutdownTransport()
+            if isListeningVoice {
+                _ = audioRecorder.stopRecording()
+                isListeningVoice = false
+                resetMicMeters()
+                buddy.setListening(active: false)
             }
+            audioRecorder.stopPCMStream()
         }
-        fishRealtimeClient?.disconnect()
-        fishRealtimeClient = nil
+        finishLiveConfirmation(false)
         livePCMPlayer.stop()
         liveSpeechRecognizer.stop()
         voiceSpeaker.stop()
@@ -1834,7 +1859,11 @@ public final class AppController: ObservableObject {
         isShowingDonePill = false
         livePartialTranscript = ""
         isLiveVoiceMode = true
-        let modeGeneration = voiceSession.beginMode(isFishTalkModeActive ? .fishDuplexTalk : .localVAD)
+        let modeGeneration = voiceSessionManager.start(
+            talk: preferredTalkBackend != nil || isFishTalkModeActive,
+            monitorMic: config.autoYieldMicToOtherApps
+        )
+        isFishTalkModeActive = voiceSessionManager.isFishTalkActive
         isListeningVoice = true
         statusLabel = "Live Voice…"
         appendLog("🎙 Live Voice Active — speak anytime (Ctrl+Space to mute)")
@@ -1854,7 +1883,6 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        startOtherMicMonitor()
 
         if let preferredTalkBackend {
             startLiveMultimodalSocket(
@@ -1873,7 +1901,7 @@ public final class AppController: ObservableObject {
         }
 
         if config.useLiveOnDeviceSpeech, let externalStart = startExternalLiveSpeechHandler {
-            voiceSession.refineMode(.externalLiveSpeech)
+            voiceSessionManager.beginExternalSpeech()
             externalLiveSpeechActive = true
             Task { [weak self] in
                 guard let self else { return }
@@ -1881,7 +1909,7 @@ public final class AppController: ObservableObject {
                     try await externalStart()
                 } catch {
                     await MainActor.run {
-                        guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == modeGeneration else { return }
+                        guard self.isLiveVoiceMode, self.voiceSessionManager.modeGeneration == modeGeneration else { return }
                         self.externalLiveSpeechActive = false
                         self.appendLog("Live on-device speech unavailable (\(error.localizedDescription)) — falling back to local VAD.")
                         self.startLocalContinuousVAD()
@@ -1918,42 +1946,19 @@ public final class AppController: ObservableObject {
         startLocalContinuousVAD()
     }
 
-    private func startOtherMicMonitor() {
-        otherMicMonitorTask?.cancel()
-        otherMicMonitorTask = nil
-        guard config.autoYieldMicToOtherApps else { return }
-        let initialActive = OtherMicMonitor.activeExternalRecordingBundleIDs()
-        otherMicMonitorTask = Task { [weak self] in
-            var tracker = ExternalMicYieldTracker(initialActive: initialActive)
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { break }
-                if let externalApp = tracker.poll(
-                    currentActive: OtherMicMonitor.activeExternalRecordingBundleIDs()
-                ) {
-                    await MainActor.run {
-                        self?.pauseVoiceForSystemEvent(reason: "Yielded mic to \(externalApp)")
-                    }
-                    break
-                }
-            }
-        }
+    public func stopLiveVoiceMode() {
+        voiceSessionManager.stop()
     }
 
-    public func stopLiveVoiceMode() {
-        voiceSession.stopAll()
-        setFishTalkActive(false)
+    private func voiceSessionDidStop() {
+        isFishTalkModeActive = false
         turnFlushTask?.cancel()
         turnFlushTask = nil
-        turnAssembler.reset()
-        cancelSpeculativePreplan()
-        parkedPrefetchedFrame = nil
+        voiceInterruptionEpoch &+= 1
         bufferedVoicePreview = ""
         livePartialTranscript = ""
 
         stopGlideScroll()
-        otherMicMonitorTask?.cancel()
-        otherMicMonitorTask = nil
         earlyLaunchedAppInUtterance = nil
         if externalLiveSpeechActive {
             stopExternalLiveSpeechHandler?()
@@ -1964,26 +1969,7 @@ public final class AppController: ObservableObject {
         if let abortedRecordingURL = audioRecorder.stopRecording() {
             try? FileManager.default.removeItem(at: abortedRecordingURL)
         }
-        let coord = liveCoordinator
-        // Takes effect now; `coord.stop()` below only runs once its task is scheduled.
-        coord?.requestStop()
-        liveCoordinator = nil
-        isLiveCoordinatorActing = false
-        livePCMContinuation?.finish()
-        livePCMContinuation = nil
-        liveSocketTask?.cancel()
-        liveSocketTask = nil
         finishLiveConfirmation(false)
-        if let coord {
-            Task {
-                await coord.stop()
-                if self.activeLanes.isEmpty && self.liveCoordinator == nil {
-                    await self.liveScreenStream.stop()
-                }
-            }
-        }
-        fishRealtimeClient?.disconnect()
-        fishRealtimeClient = nil
         livePCMPlayer.stop()
         isLiveVoiceMode = false
         isListeningVoice = false
@@ -2068,13 +2054,13 @@ public final class AppController: ObservableObject {
         let baseURL = config.resolvedBaseURL()
         let model = config.model
         let voiceID = config.fishAudioVoiceID
-        let startGen = voiceSession.beginTalkStart()
+        let startGen = voiceSessionManager.beginTalkStart()
         let store = keychainStore
         Task { @MainActor [weak self] in
             async let fishLookup = store.resolveFishAudioAPIKeyBounded()
             async let brainLookup = store.resolveCredentialBounded(for: provider)
             let (fish, credential) = await (fishLookup, brainLookup)
-            guard let self, self.voiceSession.talkStartGeneration == startGen, !self.isRunning else { return }
+            guard let self, self.voiceSessionManager.talkStartGeneration == startGen, !self.isRunning else { return }
             guard fish.isPresent, let key = fish.apiKey else {
                 self.appendLog("Talk mode needs a Fish Audio API key for the Duplex API.")
                 self.speakUpdate("Fish Audio is not connected.")
@@ -2098,11 +2084,9 @@ public final class AppController: ObservableObject {
                 return
             }
 
-            if self.isLiveVoiceMode { self.stopLiveVoiceMode() }
-            self.setFishTalkActive(true)
+            self.voiceSessionManager.prepareTalk()
             self.startLiveVoiceMode(preferredTalkBackend: backend)
             if self.isLiveVoiceMode { self.statusLabel = "Talk · Fish Audio" }
-            else { self.setFishTalkActive(false) }
         }
     }
 
@@ -2116,52 +2100,20 @@ public final class AppController: ObservableObject {
     }
 
     private func setFishTalkActive(_ active: Bool) {
-        voiceSession.setTalkActive(active)
+        voiceSessionManager.setTalkActive(active)
         isFishTalkModeActive = active
     }
 
     func leaveFishTalkModeForActVoice() {
-        guard isFishTalkModeActive else { return }
-        stopLiveVoiceMode()
-        let targetGen = voiceSession.modeGeneration
-        config.interactionMode = .act
-        saveConfig()
-        statusLabel = "Switching to Act…"
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard let self, self.voiceSession.modeGeneration == targetGen, !self.isLiveVoiceMode else { return }
-            self.startLiveVoiceMode()
-        }
+        voiceSessionManager.leaveTalkForAct()
     }
 
     func ownsLiveSocket(_ coordinator: LiveMultimodalCoordinator) -> Bool {
-        isLiveVoiceMode && liveCoordinator === coordinator
+        voiceSessionManager.ownsLiveSocket(coordinator)
     }
 
-    // Only the current socket may tear down shared recording or select the fallback.
     func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
-        guard ownsLiveSocket(coordinator) else { return }
-        if voiceSession.handleSocketFailure() == .stopTalk {
-            appendLog("Talk mode disconnected (\(reason)) — stopped without falling back to desktop control.")
-            stopLiveVoiceMode()
-            if !isRunning { statusLabel = "Talk Unavailable" }
-            return
-        }
-        liveCoordinator = nil
-        isLiveCoordinatorActing = false
-        coordinator.requestStop()
-        audioRecorder.stopPCMStream()
-        livePCMContinuation?.finish()
-        livePCMContinuation = nil
-        liveSocketTask?.cancel()
-        liveSocketTask = nil
-        Task {
-            await coordinator.stop()
-            if activeLanes.isEmpty && liveCoordinator == nil { await liveScreenStream.stop() }
-        }
-        appendLog("Live multimodal socket unavailable (\(reason)) — falling back to local VAD.")
-        if !isRunning { statusLabel = "Live Voice · Local" }
-        startLocalContinuousVAD()
+        voiceSessionManager.handleSocketFailure(coordinator, reason: reason)
     }
 
     private func startLiveMultimodalSocket(
@@ -2169,8 +2121,7 @@ public final class AppController: ObservableObject {
         forceAudioPlayback: Bool = false,
         disableDesktopControl: Bool = false
     ) {
-        let socketGen = voiceSession.beginSocket()
-        voiceSession.refineMode(.liveMultimodalAct(backendName: backend.backendName))
+        let socketGen = voiceSessionManager.beginSocket(backendName: backend.backendName)
         let usesDryRun = disableDesktopControl || backend.maxVideoFPS <= 0
             || config.reviewMode == .dryRun || config.interactionMode == .guide
         let driver: DesktopInputDriver = usesDryRun
@@ -2236,7 +2187,7 @@ public final class AppController: ObservableObject {
             },
             onHangup: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, self.voiceSession.socketGeneration == socketGen, self.liveCoordinator != nil else { return }
+                    guard let self, self.voiceSessionManager.socketGeneration == socketGen, self.liveCoordinator != nil else { return }
                     self.stopLiveVoiceMode()
                 }
             },
@@ -2253,111 +2204,29 @@ public final class AppController: ObservableObject {
             },
             onDisconnect: { [weak self] reason in
                 Task { @MainActor [weak self] in
-                    guard let self, self.voiceSession.socketGeneration == socketGen,
+                    guard let self, self.voiceSessionManager.socketGeneration == socketGen,
                           let current = self.liveCoordinator else { return }
                     self.handleSocketFailure(current, reason: reason)
                 }
             },
             onActingStateChanged: { [weak self] acting in
                 Task { @MainActor [weak self] in
-                    guard let self, self.voiceSession.socketGeneration == socketGen,
+                    guard let self, self.voiceSessionManager.socketGeneration == socketGen,
                           self.liveCoordinator != nil else { return }
                     self.isLiveCoordinatorActing = acting
                 }
             }
         )
-        livePCMContinuation?.finish()
-        livePCMContinuation = nil
-        liveSocketTask?.cancel()
-        liveSocketTask = nil
-        isLiveCoordinatorActing = false
-        liveCoordinator = coordinator
         statusLabel = "Live Socket…"
-        let deviceUID = config.voiceInputDeviceUID
-        let hardwareAEC = Self.effectiveHardwareAECEnabled(config: coordinatorConfig)
-
-        let socketTask = Task { [weak self] in
-            guard let self else { return }
-            var pcmCont: AsyncStream<Data>.Continuation?
-            let pcmStream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(32)) { cont in
-                pcmCont = cont
-            }
-            let capturedCont = pcmCont
-            await MainActor.run {
-                if self.liveCoordinator === coordinator {
-                    self.livePCMContinuation = capturedCont
-                }
-            }
-            let pumpTask = Task {
-                for await chunk in pcmStream {
-                    if Task.isCancelled { break }
-                    await coordinator.pushAudioPCM16(chunk, sampleRate: backend.audioSampleRate)
-                }
-            }
-            defer {
-                capturedCont?.finish()
-                pumpTask.cancel()
-            }
-
-            do {
-                if backend.maxVideoFPS > 0 {
-                    try? await self.liveScreenStream.start(
-                        maxDimension: 960, blackoutBundleIDs: self.config.privacyBlackoutBundleIDs,
-                        frameRate: 15, incognitoShieldEnabled: self.config.incognitoShieldEnabled
-                    )
-                }
-                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
-                try await coordinator.start()
-                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
-                try await self.audioRecorder.startPCMStream(
-                    sampleRate: backend.audioSampleRate,
-                    inputDeviceUID: deviceUID,
-                    enableHardwareAEC: hardwareAEC,
-                    onLevel: { [weak self] level in
-                        Task { @MainActor [weak self] in
-                            self?.handleLiveAudioLevel(level)
-                        }
-                    },
-                    onRecoveryError: { [weak self] message in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.ownsLiveSocket(coordinator) else { return }
-                            self.statusLabel = "Microphone Error"
-                            self.appendLog(message)
-                        }
-                    },
-                    onPCMChunk: { chunk in
-                        capturedCont?.yield(chunk)
-                    }
-                )
-                guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
-                self.statusLabel = self.isFishTalkModeActive ? "Talk · Fish Audio" : "Live \(backend.backendName)"
-                _ = await pumpTask.value
-                await MainActor.run {
-                    if self.liveCoordinator === coordinator {
-                        self.livePCMContinuation = nil
-                        self.liveSocketTask = nil
-                    }
-                }
-                if self.activeLanes.isEmpty && (self.liveCoordinator == nil || self.liveCoordinator === coordinator) {
-                    await self.liveScreenStream.stop()
-                }
-            } catch {
-                capturedCont?.finish()
-                pumpTask.cancel()
-                if self.ownsLiveSocket(coordinator) {
-                    self.handleSocketFailure(coordinator, reason: error.localizedDescription)
-                } else {
-                    await coordinator.stop()
-                    if self.activeLanes.isEmpty && self.liveCoordinator == nil { await self.liveScreenStream.stop() }
-                }
-            }
-        }
-        liveSocketTask = socketTask
+        voiceSessionManager.connect(
+            coordinator, backend: backend, config: config, forceAudioPlayback: forceAudioPlayback,
+            recorder: audioRecorder, screen: liveScreenStream
+        )
     }
 
     private func startFishLive3AgentVoice(apiKey: String) {
         let agentClient = FishAgentClient()
-        let generation = voiceSession.modeGeneration
+        let generation = voiceSessionManager.modeGeneration
         let savedAgentID = config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines)
         let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
         let speakBack = config.voiceSpeakBackEnabled
@@ -2378,12 +2247,12 @@ public final class AppController: ObservableObject {
                         systemPrompt: systemPrompt
                     )
                     await MainActor.run {
-                        guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
+                        guard self.isLiveVoiceMode, self.voiceSessionManager.modeGeneration == generation else { return }
                         self.config.fishAgentID = resolvedAgentID
                         self.saveConfig()
                     }
                 }
-                guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
+                guard self.isLiveVoiceMode, self.voiceSessionManager.modeGeneration == generation else { return }
                 let session = try await agentClient.createSession(
                     apiKey: apiKey,
                     agentID: resolvedAgentID,
@@ -2392,7 +2261,7 @@ public final class AppController: ObservableObject {
                 )
                 let host = URL(string: session.livekitURL)?.host ?? "pinned-host"
                 await MainActor.run {
-                    guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
+                    guard self.isLiveVoiceMode, self.voiceSessionManager.modeGeneration == generation else { return }
                     self.appendLog("Fish Private Agent verified (\(resolvedAgentID) · pinned \(host)) — streaming via Fish Realtime WebSocket.")
                     self.startFishRealtimeVoice(
                         apiKey: apiKey,
@@ -2402,7 +2271,7 @@ public final class AppController: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
+                    guard self.isLiveVoiceMode, self.voiceSessionManager.modeGeneration == generation else { return }
                     self.appendLog("Fish Live 3 unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
                     self.startLocalContinuousVAD()
                 }
@@ -2446,38 +2315,19 @@ public final class AppController: ObservableObject {
                 self?.appendLog("Fish Realtime: \(message)")
             }
         }
-        fishRealtimeClient = client
-
         let voiceID = (voiceIDOverride ?? config.fishAudioVoiceID).trimmingCharacters(in: .whitespacesAndNewlines)
-        let instructions = "You are Zeus, a concise macOS desktop assistant. Acknowledge commands briefly and clearly."
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await client.connect(
-                    apiKey: apiKey,
-                    instructions: instructions,
-                    voiceReferenceID: voiceID.isEmpty ? nil : voiceID,
-                    createResponse: createResponse
-                )
-            } catch {
-                await MainActor.run {
-                    guard self.isLiveVoiceMode else { return }
-                    self.fishRealtimeClient?.disconnect()
-                    self.fishRealtimeClient = nil
-                    self.appendLog("Fish Realtime unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
-                    self.startLocalContinuousVAD()
-                }
-            }
+        voiceSessionManager.connectFish(client, apiKey: apiKey, voiceID: voiceID, createResponse: createResponse) { [weak self] reason in
+            self?.appendLog("Fish Realtime unavailable (\(reason)) — switching to local Live VAD.")
+            self?.startLocalContinuousVAD()
         }
     }
 
     private func startLocalContinuousVAD() {
-        voiceSession.refineMode(.localVAD)
-        let generation = voiceSession.socketGeneration
+        guard voiceSessionManager.beginLocalVAD() else { return }
+        let generation = voiceSessionManager.socketGeneration
         Task { [weak self] in
             guard let self, self.isLiveVoiceMode, self.liveCoordinator == nil else { return }
-            guard self.voiceSession.socketGeneration == generation else { return }
+            guard self.voiceSessionManager.socketGeneration == generation else { return }
             do {
                 try await self.audioRecorder.startContinuousVAD(
                     config: VADConfig.forSpeedProfile(
@@ -2488,17 +2338,17 @@ public final class AppController: ObservableObject {
                     enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: self.config),
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
-                            guard let self, self.voiceSession.socketGeneration == generation else { return }
+                            guard let self, self.voiceSessionManager.socketGeneration == generation else { return }
                             self.handleLiveAudioLevel(level)
                         }
                     },
                     onSpeechStart: { [weak self] bargeIn in
                         Task { @MainActor [weak self] in
-                            guard let self, self.voiceSession.socketGeneration == generation else { return }
+                            guard let self, self.voiceSessionManager.socketGeneration == generation else { return }
                             self.turnFlushTask?.cancel()
                             self.turnFlushTask = nil
                             self.voiceSpeaker.stop()
-                            self.fishRealtimeClient?.interruptOutput()
+                            self.voiceSessionManager.fishRealtimeClient?.interruptOutput()
                             self.livePCMPlayer.interruptAndFlush()
                             self.isSpeakingVoice = false
                             self.statusLabel = bargeIn ? "Listening (Barge-In)…" : "Listening…"
@@ -2507,7 +2357,7 @@ public final class AppController: ObservableObject {
                     onUtteranceReady: { [weak self] url in
                         Task { [weak self] in
                             defer { try? FileManager.default.removeItem(at: url) }
-                            guard let self, await self.voiceSession.socketGeneration == generation else { return }
+                            guard let self, await self.voiceSessionManager.socketGeneration == generation else { return }
                             let (stream, blackout) = await MainActor.run {
                                 self.statusLabel = "Transcribing…"
                                 return (self.liveScreenStream, self.config.privacyBlackoutBundleIDs)
@@ -2521,7 +2371,7 @@ public final class AppController: ObservableObject {
                                 async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url, preferParakeet: preferParakeet)
                                 let (text, preFrame) = try await (transcriptText, parallelFrame)
                                 await MainActor.run {
-                                    guard self.voiceSession.socketGeneration == generation else { return }
+                                    guard self.voiceSessionManager.socketGeneration == generation else { return }
                                     if preFrame != nil {
                                         self.parkedPrefetchedFrame = preFrame
                                     }
@@ -2529,7 +2379,7 @@ public final class AppController: ObservableObject {
                                 }
                             } catch {
                                 await MainActor.run {
-                                    guard self.voiceSession.socketGeneration == generation else { return }
+                                    guard self.voiceSessionManager.socketGeneration == generation else { return }
                                     self.appendLog("Transcription error: \(error.localizedDescription)")
                                     if self.isLiveVoiceMode && !self.isRunning {
                                         self.statusLabel = "Live Voice…"
@@ -2541,7 +2391,7 @@ public final class AppController: ObservableObject {
                 )
             } catch {
                 await MainActor.run {
-                    guard self.voiceSession.socketGeneration == generation else { return }
+                    guard self.voiceSessionManager.socketGeneration == generation else { return }
                     self.isLiveVoiceMode = false
                     self.isListeningVoice = false
                     self.resetMicMeters()
@@ -2569,7 +2419,7 @@ public final class AppController: ObservableObject {
                 await ParakeetTranscriber.shared.prewakeGPU()
             }
         }
-        startOtherMicMonitor()
+        voiceSessionManager.startOtherMicMonitor(enabled: config.autoYieldMicToOtherApps)
         if config.showCompanionPointer && !isRunning {
             buddy.setListening(active: true, level: 0)
         }
@@ -2893,7 +2743,7 @@ public final class AppController: ObservableObject {
             return
         }
 
-        if let realtime = fishRealtimeClient,
+        if let realtime = voiceSessionManager.fishRealtimeClient,
            config.voiceEngine == .fishRealtimeCloud || config.voiceEngine == .fishLive3Agent {
             Task {
                 await realtime.sendAssistantPrompt(trimmed)
@@ -3127,7 +2977,7 @@ public final class AppController: ObservableObject {
         isShowingDonePill = false
         liveActionVerb = ""
         voiceSpeaker.stop()
-        fishRealtimeClient?.interruptOutput()
+        voiceSessionManager.fishRealtimeClient?.interruptOutput()
         livePCMPlayer.interruptAndFlush()
         isSpeakingVoice = false
         onSpatialTargetUpdated?(nil)
@@ -3607,8 +3457,8 @@ public final class AppController: ObservableObject {
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "activeLaneCount": activeLaneCount,
-            "liveMultimodalBackendReady": liveMultimodalBackendReady,
-            "liveMultimodalBackendName": liveMultimodalBackendName,
+            "liveMultimodalBackendReady": voiceSessionManager.liveMultimodalBackendReady,
+            "liveMultimodalBackendName": voiceSessionManager.liveMultimodalBackendName,
         ]
     }
 
