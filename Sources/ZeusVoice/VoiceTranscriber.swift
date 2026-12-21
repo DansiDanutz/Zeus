@@ -40,6 +40,11 @@ public enum VoiceTranscriber {
         return text
     }
 
+    static func cleanWhisperOutput(_ text: String) -> String {
+        text.replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public static func inspectStatus() -> WhisperStatus {
         let cliPath = locateWhisperCLI()
         let models = locateWhisperModels()
@@ -75,32 +80,42 @@ public enum VoiceTranscriber {
         audioFileURL: URL,
         preferParakeet: Bool = false
     ) async throws -> TranscriptionOutcome {
-        if preferParakeet,
-           let parakeetText = await ParakeetTranscriber.shared.transcribe(audioFileURL: audioFileURL) {
-            let cleaned = normalizeRecognizedTranscript(parakeetText)
-            if !cleaned.isEmpty {
-                return TranscriptionOutcome(text: cleaned, engine: .parakeet)
-            }
-        }
-        if let warmText = await WhisperServerPool.shared.transcribe(audioFileURL: audioFileURL) {
-            let cleaned = normalizeRecognizedTranscript(warmText)
-            if !cleaned.isEmpty {
-                return TranscriptionOutcome(text: cleaned, engine: .whisperServer)
-            }
-        }
-        if let cliPath = locateWhisperCLI(), let modelPath = locateWhisperModels().first {
-            if let text = try? await runWhisperCLI(
-                executablePath: cliPath,
-                modelPath: modelPath,
-                audioPath: audioFileURL.path
-            ) {
+        try await selectTranscript(
+            preferParakeet: preferParakeet,
+            parakeet: { await ParakeetTranscriber.shared.transcribe(audioFileURL: audioFileURL) },
+            whisperServer: { await WhisperServerPool.shared.transcribe(audioFileURL: audioFileURL) },
+            whisperCLI: {
+                guard let cliPath = locateWhisperCLI(), let modelPath = locateWhisperModels().first else {
+                    return nil
+                }
+                return try? await runWhisperCLI(
+                    executablePath: cliPath, modelPath: modelPath, audioPath: audioFileURL.path
+                )
+            },
+            appleSpeech: { try await transcribeWithAppleSpeech(audioFileURL: audioFileURL) }
+        )
+    }
+
+    static func selectTranscript(
+        preferParakeet: Bool,
+        parakeet: @escaping () async -> String?,
+        whisperServer: @escaping () async -> String?,
+        whisperCLI: @escaping () async -> String?,
+        appleSpeech: () async throws -> String
+    ) async throws -> TranscriptionOutcome {
+        let fallbacks: [(TranscriptionEngine, () async -> String?)] = [
+            (.whisperServer, whisperServer), (.whisperCLI, whisperCLI),
+        ]
+        let engines = preferParakeet ? [(.parakeet, parakeet)] + fallbacks : fallbacks
+        for (engine, transcribe) in engines {
+            if let text = await transcribe() {
                 let cleaned = normalizeRecognizedTranscript(text)
                 if !cleaned.isEmpty {
-                    return TranscriptionOutcome(text: cleaned, engine: .whisperCLI)
+                    return TranscriptionOutcome(text: cleaned, engine: engine)
                 }
             }
         }
-        let appleText = try await transcribeWithAppleSpeech(audioFileURL: audioFileURL)
+        let appleText = try await appleSpeech()
         return TranscriptionOutcome(text: normalizeRecognizedTranscript(appleText), engine: .appleSpeech)
     }
 
@@ -263,9 +278,7 @@ public enum VoiceTranscriber {
                 throw VoiceTranscriptionError.transcriptionFailed(errText)
             }
             let raw = String(data: outData, encoding: .utf8) ?? ""
-            return raw
-                .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return Self.cleanWhisperOutput(raw)
         }.value
     }
 
@@ -460,9 +473,7 @@ private actor WhisperServerPool {
                   let text = json["text"] as? String else {
                 return nil
             }
-            return text
-                .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return VoiceTranscriber.cleanWhisperOutput(text)
         } catch {
             return nil
         }
