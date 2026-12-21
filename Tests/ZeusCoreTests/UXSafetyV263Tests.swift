@@ -121,6 +121,11 @@ private actor V263RingBufferCapturer: ScreenCapturing {
             afterEpoch: afterEpoch
         )
     }
+
+    func latestLumaFingerprint() async -> (luma: [UInt8], epoch: UInt64)? {
+        guard let latest = samples.last else { return nil }
+        return (latest.luma, latest.epoch)
+    }
 }
 
 private func makeV263Frame(highlightRect: CGRect?) throws -> CapturedFrame {
@@ -701,6 +706,54 @@ struct UXSafetyV263Tests {
             preActionCGImage: darkImage,
             turnBaselineEpoch: 1,
             capturer: unchangedCapturer
+        ) == 1200)
+
+        // AX-first zero-capture path (no cgImage, epoch 0): snapshot stream luma before openApp.
+        let axPaintedCapturer = V263RingBufferCapturer(capacity: 16)
+        await axPaintedCapturer.push(RawFrameSample(epoch: 1, cgImage: darkImage, baseGeometry: darkFrame.geometry))
+        let preOpenSnapshot = await axPaintedCapturer.latestLumaFingerprint()
+        #expect(preOpenSnapshot?.epoch == 1)
+        for epoch in UInt64(2)...UInt64(21) {
+            await axPaintedCapturer.push(RawFrameSample(epoch: epoch, cgImage: brightImage, baseGeometry: brightFrame.geometry))
+        }
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionBaseline: preOpenSnapshot,
+            preActionCGImage: nil,
+            turnBaselineEpoch: 0,
+            capturer: axPaintedCapturer
+        ) == 120)
+
+        // AX-first zero-capture path when stream samples remain unchanged keeps 1200 ms.
+        let axUnchangedCapturer = V263RingBufferCapturer(capacity: 16)
+        await axUnchangedCapturer.push(RawFrameSample(epoch: 1, cgImage: darkImage, baseGeometry: darkFrame.geometry))
+        let unchangedSnapshot = await axUnchangedCapturer.latestLumaFingerprint()
+        for epoch in UInt64(2)...UInt64(20) {
+            await axUnchangedCapturer.push(RawFrameSample(epoch: epoch, cgImage: darkImage, baseGeometry: darkFrame.geometry))
+        }
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionBaseline: unchangedSnapshot,
+            preActionCGImage: nil,
+            turnBaselineEpoch: 0,
+            capturer: axUnchangedCapturer
+        ) == 1200)
+
+        // AX-first zero-capture path with no stream sample falls back to frontmost-app switch.
+        let emptyCapturer = V263RingBufferCapturer(capacity: 16)
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionBaseline: nil,
+            preActionCGImage: nil,
+            turnBaselineEpoch: 0,
+            preFrontmostBundleID: "com.apple.Finder",
+            postFrontmostBundleID: "com.apple.Notes",
+            capturer: emptyCapturer
+        ) == 120)
+        #expect(await AgentSession.openAppSettleMaxWaitMs(
+            preActionBaseline: nil,
+            preActionCGImage: nil,
+            turnBaselineEpoch: 0,
+            preFrontmostBundleID: "com.apple.Finder",
+            postFrontmostBundleID: "com.apple.Finder",
+            capturer: emptyCapturer
         ) == 1200)
     }
 }

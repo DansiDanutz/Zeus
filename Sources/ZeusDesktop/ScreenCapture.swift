@@ -102,6 +102,7 @@ public protocol ScreenCapturing: Sendable {
     ) async throws -> CapturedFrame
     func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
     func latestNormalizedDifference(fromLuma baselineLuma: [UInt8], afterEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
+    func latestLumaFingerprint() async -> (luma: [UInt8], epoch: UInt64)?
 }
 
 public extension ScreenCapturing {
@@ -115,6 +116,9 @@ public extension ScreenCapturing {
         nil
     }
     func latestNormalizedDifference(fromLuma baselineLuma: [UInt8], afterEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)? {
+        nil
+    }
+    func latestLumaFingerprint() async -> (luma: [UInt8], epoch: UInt64)? {
         nil
     }
     func waitForSettledFrame(
@@ -806,6 +810,16 @@ public actor LiveScreenStream: ScreenCapturing {
             latestSample: activeRelay.latestSample(),
             afterEpoch: afterEpoch
         )
+    }
+
+    public func latestLumaFingerprint() async -> (luma: [UInt8], epoch: UInt64)? {
+        guard streamBox != nil,
+              let activeRelay = relay,
+              activeRelay.lastError() == nil,
+              let latest = activeRelay.latestSample() else {
+            return nil
+        }
+        return (latest.luma, latest.epoch)
     }
 
     public func latestFrame() async throws -> CapturedFrame {
