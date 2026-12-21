@@ -303,17 +303,62 @@ public enum SafetyGate {
         "com.superhuman.electron",
     ]
 
-    private static let messagingTitleWords: Set<String> = [
-        "slack", "gmail", "outlook", "mail", "inbox", "discord",
-        "whatsapp", "telegram", "messages", "teams", "notifications",
+    private static let browserBundleIDs: Set<String> = [
+        "com.google.chrome",
+        "com.apple.safari",
+        "company.thebrowser.browser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.edgemac",
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi",
+    ]
+
+    private static let webMessagingBrandWords: Set<String> = [
+        "gmail", "outlook", "fastmail", "protonmail",
+        "slack", "discord", "whatsapp", "telegram", "messenger",
+    ]
+
+    private static let webMessagingBrandPhrases: [[String]] = [
+        ["proton", "mail"],
+        ["hey", "mail"],
+        ["microsoft", "teams"],
+        ["google", "chat"],
     ]
 
     private static let unreadBadgeKeywords: Set<String> = [
-        "inbox", "unread", "messages", "notifications", "mentions", "alerts", "updates",
+        "inbox", "unread", "messages", "notifications", "mentions", "alerts",
     ]
 
-    /// Tolerates only benign in-place window title drift (dirty/saving suffixes, bullet indicators,
-    /// and unread badges in verified messaging/mail contexts) while preserving numeric document IDs.
+    private static func containsWordSequence(_ words: [String], _ phrase: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        let limit = words.count - phrase.count
+        for start in 0...limit {
+            if Array(words[start..<(start + phrase.count)]) == phrase {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isEstablishedMessagingSurface(title: String, bundleID: String) -> Bool {
+        let lowerBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if messagingAppBundleIDs.contains(lowerBundle) {
+            return true
+        }
+        guard browserBundleIDs.contains(lowerBundle) else {
+            return false
+        }
+        let words = titleWords(in: title)
+        if words.contains(where: { webMessagingBrandWords.contains($0) }) {
+            return true
+        }
+        return webMessagingBrandPhrases.contains { containsWordSequence(words, $0) }
+    }
+
+    /// Tolerates only benign in-place window title drift (case-insensitive dirty/saving suffixes,
+    /// bullet indicators, and unread badges on established messaging/mail surfaces) while preserving
+    /// base-title capitalization and numeric document identifiers.
     public static func isBenignWindowTitleDrift(
         expected: String,
         current: String,
@@ -345,9 +390,7 @@ public enum SafetyGate {
     }
 
     private static func normalizeTitleForStability(_ title: String, bundleID: String) -> String {
-        let lowerBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isMessagingApp = messagingAppBundleIDs.contains(lowerBundle)
-        var value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var value = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let leadingMarkers = ["•", "●", "*"]
         let trailingSuffixes = [
             "— edited", "- edited", "– edited",
@@ -370,22 +413,27 @@ public enum SafetyGate {
             if let firstSpace = value.firstIndex(where: \.isWhitespace),
                isShortBadge(value[..<firstSpace]) {
                 let remainder = value[firstSpace...].trimmingCharacters(in: .whitespacesAndNewlines)
-                let isVerifiedSurface = isMessagingApp
-                    || titleWords(in: remainder).contains(where: { messagingTitleWords.contains($0) })
-                if isVerifiedSurface {
+                if isEstablishedMessagingSurface(title: remainder, bundleID: bundleID) {
                     value = remainder
                     changed = true
                 }
             }
 
             value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            for suffix in trailingSuffixes where value.hasSuffix(suffix) {
-                value.removeLast(suffix.count)
-                changed = true
+            for suffix in trailingSuffixes {
+                if let range = value.range(of: suffix, options: [.anchored, .backwards, .caseInsensitive]) {
+                    value.removeSubrange(range)
+                    changed = true
+                }
             }
         }
 
+        let isMessagingSurface = isEstablishedMessagingSurface(title: value, bundleID: bundleID)
         let tokens = value.split(whereSeparator: \.isWhitespace)
+        guard isMessagingSurface else {
+            return tokens.joined(separator: " ")
+        }
+
         var filtered: [Substring] = []
         filtered.reserveCapacity(tokens.count)
         for token in tokens {

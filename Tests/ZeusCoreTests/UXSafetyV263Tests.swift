@@ -206,8 +206,13 @@ struct UXSafetyV263Tests {
         controller.handleHumanTakeover()
         #expect(controller.isLanePausedForTesting(id: "lane-b") == true)
         #expect(controller.isLanePausedForTesting(id: "lane-a") == false)
+        #expect(controller.isPaused == false)
         #expect(controller.pendingConfirmation != nil)
         #expect(guardArmedStates.last == false)
+
+        // When lane A finishes, aggregate isPaused must recompute to true so lane B isn't stranded.
+        controller.removeActiveLaneForTesting(id: "lane-a")
+        #expect(controller.isPaused == true)
     }
 
     @Test("Task-lane confirmation keeps takeover protection for an independently acting Live Voice coordinator")
@@ -443,6 +448,10 @@ struct UXSafetyV263Tests {
             ("com.apple.Preview", "(1) Invoice.pdf", "(2) Invoice.pdf"),
             ("com.google.Chrome", "Invoice (1) - Google Chrome", "Invoice (2) - Google Chrome"),
             ("com.google.Chrome", "(1) Invoice - Google Chrome", "(2) Invoice - Google Chrome"),
+            ("com.google.Chrome", "Updates (1) - Google Chrome", "Updates (2) - Google Chrome"),
+            ("com.apple.Preview", "(1) Mail Policy.pdf", "(2) Mail Policy.pdf"),
+            ("com.google.Chrome", "(1) Mail Policy.pdf", "(2) Mail Policy.pdf"),
+            ("com.google.Chrome", "Report - Google Chrome", "report - Google Chrome"),
         ]
         for pair in nonBadgePairs {
             let lhs = WindowContextSnapshot(
@@ -463,6 +472,18 @@ struct UXSafetyV263Tests {
                 current: rhs
             ))
         }
+
+        // Case-insensitive suffix stripping still matches while base-title case stays strict.
+        #expect(SafetyGate.targetIsStable(
+            action: .paste(text: "draft"),
+            expected: baseNotes,
+            current: WindowContextSnapshot(
+                frontmostBundleID: "com.apple.Notes",
+                windowTitle: "Draft — EDITED",
+                focusedRole: "AXTextArea",
+                focusedElementLabel: "Body"
+            )
+        ))
 
         // Verified messaging/mail title in a browser still tolerates a leading unread badge.
         let gmailBefore = WindowContextSnapshot(
@@ -576,5 +597,35 @@ struct UXSafetyV263Tests {
         #expect(shiftJSON["error"] as? String == "Aborted after mid-batch screen mutation")
         #expect(await shiftDriver.clickCount == 1)
         await shiftCoordinator.stop()
+
+        // Case 3: large localized overlay (4/16 tiles, delta = 0.25) also aborts step 2.
+        let overlayFrame = try makeV263Frame(highlightRect: CGRect(x: 0, y: 0, width: 320, height: 50))
+        let overlayBackend = V263MockBackend()
+        let overlayDriver = V263RecordingInputDriver()
+        let overlayCoordinator = LiveMultimodalCoordinator(
+            backend: overlayBackend,
+            capturer: V263SequentialCapturer(frames: [baseFrame, overlayFrame]),
+            inputDriver: overlayDriver,
+            config: Self.makeConfig(),
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            closeButtonInspector: { _ in nil }
+        )
+        try await overlayCoordinator.start()
+        overlayBackend.emit(.toolCall(LiveToolCallPayload(
+            id: "batch-overlay",
+            name: "act",
+            lines: ["click 200 200", "click 300 300"]
+        )))
+        let overlayDeadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while overlayBackend.recordedResponses().isEmpty && ContinuousClock.now < overlayDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let overlayResp = try #require(overlayBackend.recordedResponses().first(where: { $0.callID == "batch-overlay" }))
+        let overlayJSON = try #require(JSONSerialization.jsonObject(with: Data(overlayResp.json.utf8)) as? [String: Any])
+        #expect(overlayJSON["ok"] as? Bool == false)
+        #expect(overlayJSON["executed"] as? Int == 1)
+        #expect(overlayJSON["error"] as? String == "Aborted after mid-batch screen mutation")
+        #expect(await overlayDriver.clickCount == 1)
+        await overlayCoordinator.stop()
     }
 }

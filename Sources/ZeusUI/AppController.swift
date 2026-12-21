@@ -245,6 +245,18 @@ public final class AppController: ObservableObject {
         confirmationOwner = session
     }
 
+    func removeActiveLaneForTesting(id: String) {
+        activeLanes.removeValue(forKey: id)
+        pausedLaneIDs.remove(id)
+        activeLaneCount = activeLanes.count
+        isRunning = !activeLanes.isEmpty
+        syncAggregatePausedState()
+    }
+
+    private func syncAggregatePausedState() {
+        isPaused = !activeLanes.isEmpty && activeLanes.keys.allSatisfy { pausedLaneIDs.contains($0) }
+    }
+
     /// Only enable Apple VoiceProcessingIO echo cancellation when Zeus itself plays voice audio.
     /// In talk-in / text-reply mode (`voiceSpeakBackEnabled == false`), VPIO adds ~1s startup delay
     /// and triggers continuous CoreAudio downlink I/O faults on input-only engines.
@@ -1772,6 +1784,7 @@ public final class AppController: ObservableObject {
                     self.pausedLaneIDs.remove(laneID)
                     self.activeLaneCount = self.activeLanes.count
                     self.isRunning = !self.activeLanes.isEmpty
+                    self.syncAggregatePausedState()
                     if let remaining = self.activeLanes.values.first {
                         self.activeSession = remaining.session
                         self.activeTask = remaining.task
@@ -1817,6 +1830,7 @@ public final class AppController: ObservableObject {
                 if let remaining = self.activeLanes.values.first {
                     self.activeSession = remaining.session
                     self.activeTask = remaining.task
+                    self.syncAggregatePausedState()
                 } else {
                     self.isRunning = false
                     self.isPaused = false
@@ -3965,8 +3979,10 @@ public final class AppController: ObservableObject {
             if let session, let laneID = activeLanes.first(where: { $0.value.session === session })?.key {
                 pausedLaneIDs.insert(laneID)
             }
-            if activeLanes.isEmpty || activeLanes.keys.allSatisfy({ pausedLaneIDs.contains($0) }) {
+            if activeLanes.isEmpty {
                 isPaused = true
+            } else {
+                syncAggregatePausedState()
             }
             if pendingConfirmation == nil && pendingReview == nil {
                 liveActionVerb = "Paused"
@@ -3984,7 +4000,7 @@ public final class AppController: ObservableObject {
             if let session, let laneID = activeLanes.first(where: { $0.value.session === session })?.key {
                 pausedLaneIDs.remove(laneID)
             }
-            isPaused = false
+            syncAggregatePausedState()
             if pendingConfirmation == nil && pendingReview == nil {
                 liveActionVerb = "Resuming…"
                 statusLabel = "Running"
