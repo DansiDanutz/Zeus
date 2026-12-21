@@ -72,6 +72,10 @@ public final class AppController: ObservableObject {
     @Published public var isLiveVoiceMode: Bool = false {
         didSet { refreshTakeoverGuardActivation() }
     }
+    /// True only while the Fish Live 3 Duplex conversation backend is active.
+    /// Talk mode is audio-only conversation; it captures no screens and exposes no desktop tools.
+    @Published public private(set) var isFishTalkModeActive: Bool = false
+    private var fishTalkStartGeneration: UInt64 = 0
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
     @Published public var liveReplyText: String = ""
@@ -437,6 +441,20 @@ public final class AppController: ObservableObject {
     public func receiveLiveInputTranscript(_ chunk: String) {
         if liveInputTurnSealed && chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return
+        }
+        if isFishTalkModeActive {
+            let normalized = chunk.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if ["act mode", "switch to act", "switch to act mode", "turn on act mode"].contains(normalized) {
+                leaveFishTalkModeForActVoice()
+                return
+            }
+            if ["exit talk mode", "end talk mode", "leave talk mode", "stop talking"].contains(normalized) {
+                stopLiveVoiceMode()
+                return
+            }
         }
         let merged = Self.mergeStreamingText(
             current: livePartialTranscript,
@@ -1873,7 +1891,7 @@ public final class AppController: ObservableObject {
         }
     }
 
-    public func startLiveVoiceMode() {
+    public func startLiveVoiceMode(preferredTalkBackend: (any LiveMultimodalBackend)? = nil) {
         guard !isLiveVoiceMode else { return }
         if isListeningVoice {
             _ = audioRecorder.stopRecording()
@@ -1907,6 +1925,17 @@ public final class AppController: ObservableObject {
             }
         }
         startOtherMicMonitor()
+
+        if let preferredTalkBackend {
+            startLiveMultimodalSocket(
+                backend: preferredTalkBackend,
+                forceAudioPlayback: true,
+                disableDesktopControl: true
+            )
+            statusLabel = "Talk · Fish Audio"
+            appendLog("🗣 Talk mode (Fish Duplex · Live 3). Say \"act mode\" to return to desktop control.")
+            return
+        }
 
         if config.useLiveMultimodalSocket, let liveBackend = makeLiveMultimodalBackend() {
             startLiveMultimodalSocket(backend: liveBackend)
@@ -1983,6 +2012,8 @@ public final class AppController: ObservableObject {
     public func stopLiveVoiceMode() {
         liveModeGeneration &+= 1
         liveSocketGeneration &+= 1
+        fishTalkStartGeneration &+= 1
+        isFishTalkModeActive = false
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
@@ -2066,6 +2097,110 @@ public final class AppController: ObservableObject {
         return nil
     }
 
+    private func makeFishTalkBrain(
+        provider: ProviderKind,
+        baseURL: String,
+        apiKey: String,
+        model: String
+    ) -> (any FishTalkBrain)? {
+        guard provider != .anthropic && provider != .demo else {
+            appendLog("Talk mode needs a DeepSeek/OpenAI-compatible reasoning provider.")
+            return nil
+        }
+        if provider.requiresAPIKey && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            appendLog("Talk mode needs an API key for \(provider.displayName).")
+            return nil
+        }
+        do {
+            return try OpenAICompatibleTalkBrain(
+                baseURL: baseURL,
+                apiKey: apiKey,
+                model: model,
+                provider: provider
+            )
+        } catch {
+            appendLog("Talk brain unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Explicit Talk-mode entry. Fish Live 3 owns the audio conversation and DeepSeek/OpenAI-compatible
+    /// chat reasons over text; this path has no screen capture or desktop tools.
+    public func startFishTalkMode() {
+        guard !isRunning else {
+            appendLog("Finish the current Act task before starting Talk mode.")
+            return
+        }
+        let provider = config.provider
+        guard provider != .anthropic && provider != .demo else {
+            appendLog("Talk mode needs a DeepSeek/OpenAI-compatible reasoning provider.")
+            return
+        }
+        let baseURL = config.resolvedBaseURL()
+        let model = config.model
+        let voiceID = config.fishAudioVoiceID
+        fishTalkStartGeneration &+= 1
+        let startGen = fishTalkStartGeneration
+        let store = keychainStore
+        Task { @MainActor [weak self] in
+            async let fishLookup = store.resolveFishAudioAPIKeyBounded()
+            async let brainLookup = store.resolveCredentialBounded(for: provider)
+            let (fish, credential) = await (fishLookup, brainLookup)
+            guard let self, self.fishTalkStartGeneration == startGen, !self.isRunning else { return }
+            guard fish.isPresent, let key = fish.apiKey else {
+                self.appendLog("Talk mode needs a Fish Audio API key for the Duplex API.")
+                self.speakUpdate("Fish Audio is not connected.")
+                return
+            }
+            guard let brain = self.makeFishTalkBrain(
+                provider: provider,
+                baseURL: baseURL,
+                apiKey: credential.apiKey ?? "",
+                model: model
+            ) else { return }
+            let backend: FishDuplexTalkBackend
+            do {
+                backend = try FishDuplexTalkBackend(
+                    apiKey: key,
+                    brain: brain,
+                    voiceReferenceID: voiceID
+                )
+            } catch {
+                self.appendLog("Talk mode unavailable: \(error.localizedDescription)")
+                return
+            }
+
+            if self.isLiveVoiceMode { self.stopLiveVoiceMode() }
+            self.isFishTalkModeActive = true
+            self.startLiveVoiceMode(preferredTalkBackend: backend)
+            if self.isLiveVoiceMode { self.statusLabel = "Talk · Fish Audio" }
+            else { self.isFishTalkModeActive = false }
+        }
+    }
+
+    public func toggleFishTalkMode() {
+        if isFishTalkModeActive { stopLiveVoiceMode() }
+        else { startFishTalkMode() }
+    }
+
+    func setFishTalkModeActiveForTesting(_ active: Bool) {
+        isFishTalkModeActive = active
+    }
+
+    func leaveFishTalkModeForActVoice() {
+        guard isFishTalkModeActive else { return }
+        stopLiveVoiceMode()
+        let targetGen = liveModeGeneration
+        config.interactionMode = .act
+        saveConfig()
+        statusLabel = "Switching to Act…"
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, self.liveModeGeneration == targetGen, !self.isLiveVoiceMode else { return }
+            self.startLiveVoiceMode()
+        }
+    }
+
     func ownsLiveSocket(_ coordinator: LiveMultimodalCoordinator) -> Bool {
         isLiveVoiceMode && liveCoordinator === coordinator
     }
@@ -2073,6 +2208,12 @@ public final class AppController: ObservableObject {
     // Only the current socket may tear down shared recording or select the fallback.
     func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
         guard ownsLiveSocket(coordinator) else { return }
+        if isFishTalkModeActive {
+            appendLog("Talk mode disconnected (\(reason)) — stopped without falling back to desktop control.")
+            stopLiveVoiceMode()
+            if !isRunning { statusLabel = "Talk Unavailable" }
+            return
+        }
         liveCoordinator = nil
         isLiveCoordinatorActing = false
         coordinator.requestStop()
@@ -2090,18 +2231,26 @@ public final class AppController: ObservableObject {
         startLocalContinuousVAD()
     }
 
-    private func startLiveMultimodalSocket(backend: any LiveMultimodalBackend) {
+    private func startLiveMultimodalSocket(
+        backend: any LiveMultimodalBackend,
+        forceAudioPlayback: Bool = false,
+        disableDesktopControl: Bool = false
+    ) {
         liveSocketGeneration &+= 1
         let socketGen = liveSocketGeneration
-        let driver: DesktopInputDriver = (config.reviewMode == .dryRun || config.interactionMode == .guide)
+        let usesDryRun = disableDesktopControl || backend.maxVideoFPS <= 0
+            || config.reviewMode == .dryRun || config.interactionMode == .guide
+        let driver: DesktopInputDriver = usesDryRun
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
+        var coordinatorConfig = config
+        if forceAudioPlayback { coordinatorConfig.voiceSpeakBackEnabled = true }
         let player = self.livePCMPlayer
         let coordinator = LiveMultimodalCoordinator(
             backend: backend,
             capturer: liveScreenStream,
             inputDriver: driver,
-            config: config,
+            config: coordinatorConfig,
             onTranscript: { [weak self] text in
                 Task { @MainActor [weak self] in
                     self?.receiveLiveInputTranscript(text)
@@ -2192,7 +2341,7 @@ public final class AppController: ObservableObject {
         liveCoordinator = coordinator
         statusLabel = "Live Socket…"
         let deviceUID = config.voiceInputDeviceUID
-        let hardwareAEC = Self.effectiveHardwareAECEnabled(config: config)
+        let hardwareAEC = Self.effectiveHardwareAECEnabled(config: coordinatorConfig)
 
         let socketTask = Task { [weak self] in
             guard let self else { return }
@@ -2218,10 +2367,12 @@ public final class AppController: ObservableObject {
             }
 
             do {
-                try? await self.liveScreenStream.start(
-                    maxDimension: 960, blackoutBundleIDs: self.config.privacyBlackoutBundleIDs,
-                    frameRate: 15, incognitoShieldEnabled: self.config.incognitoShieldEnabled
-                )
+                if backend.maxVideoFPS > 0 {
+                    try? await self.liveScreenStream.start(
+                        maxDimension: 960, blackoutBundleIDs: self.config.privacyBlackoutBundleIDs,
+                        frameRate: 15, incognitoShieldEnabled: self.config.incognitoShieldEnabled
+                    )
+                }
                 guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
                 try await coordinator.start()
                 guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
@@ -2246,7 +2397,7 @@ public final class AppController: ObservableObject {
                     }
                 )
                 guard self.ownsLiveSocket(coordinator) else { throw CancellationError() }
-                self.statusLabel = "Live \(backend.backendName)"
+                self.statusLabel = self.isFishTalkModeActive ? "Talk · Fish Audio" : "Live \(backend.backendName)"
                 _ = await pumpTask.value
                 await MainActor.run {
                     if self.liveCoordinator === coordinator {
@@ -2731,6 +2882,10 @@ public final class AppController: ObservableObject {
             if isLiveVoiceMode && !isRunning {
                 statusLabel = "Live Voice…"
             }
+
+        case .startTalk:
+            resetTurnAssembly()
+            startFishTalkMode()
 
         case let .command(clean):
             lastHeardTranscript = clean

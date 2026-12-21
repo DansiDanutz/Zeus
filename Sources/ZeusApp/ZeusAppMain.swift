@@ -125,6 +125,12 @@ private struct ZeusMenuBarContentView: View {
             onShowCommandBar()
             controller.toggleVoiceRecording()
         }
+        Button(controller.isFishTalkModeActive
+            ? "Stop Talk Mode (Fish Audio)"
+            : "Start Talk Mode — Fish Audio conversation") {
+            onShowCommandBar()
+            controller.toggleFishTalkMode()
+        }
         Button("History Console…") {
             controller.requestHistoryConsole()
         }

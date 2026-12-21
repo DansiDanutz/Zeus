@@ -10,6 +10,7 @@ public enum VoiceIntent: Equatable, Sendable {
     case approveSession
     case denyConfirmation
     case switchMode(InteractionMode)
+    case startTalk
     case command(String)
 }
 
@@ -64,6 +65,9 @@ public enum VoiceIntentRouter {
         }
         if actModePhrases.contains(normalized) {
             return .switchMode(.act)
+        }
+        if talkModePhrases.contains(normalized) {
+            return .startTalk
         }
 
         return .command(cleaned)
@@ -131,5 +135,11 @@ public enum VoiceIntentRouter {
 
     private static let actModePhrases: Set<String> = [
         "act mode", "switch to act", "switch to act mode", "turn on act mode",
+    ]
+
+    private static let talkModePhrases: Set<String> = [
+        "talk mode", "switch to talk mode", "turn on talk mode", "start talk mode",
+        "conversation mode", "let's talk", "lets talk", "let s talk",
+        "let's chat", "lets chat", "let s chat",
     ]
 }

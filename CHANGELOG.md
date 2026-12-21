@@ -4,6 +4,11 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.4] — Fish Audio Live 3 Duplex Talk mode (audio-only conversation)
+
+- **Fish Live 3 Duplex conversation mode (`Sources/ZeusBrain/FishDuplexWire.swift`, `Sources/ZeusBrain/FishDuplexTalkBackend.swift`)**: Added bounded MessagePack codec (`maxNestingDepth = 32`, `maxContainerElements = 65_536` with remaining-bytes checks, `uint64` overflow rejection), `FishDuplexTalkBackend` (`wss://api.fish.audio/v1/duplex/converse`, PCM16 16 kHz in / 24 kHz out, `maxVideoFPS = 0`, zero tool emission, non-recoverable server error disconnect handling, and conditional fallback history), and `OpenAICompatibleTalkBrain` (DeepSeek reasoning with thinking disabled, no tools/screens, non-empty model check, HTTPS or loopback-only HTTP enforcement, and optional `Authorization` header only when a key is present).
+- **Audio-only coordination & voice/menu-bar entry (`Sources/ZeusBrain/LiveMultimodalSession.swift`, `Sources/ZeusVoice/VoiceIntentRouter.swift`, `Sources/ZeusUI/AppController.swift`, `Sources/ZeusApp/ZeusAppMain.swift`)**: Skips `liveScreenStream` and `videoPumpTask` whenever `backend.maxVideoFPS <= 0`, forces `DryRunInputDriver` in Talk mode, enables hardware AEC from `coordinatorConfig` (`forceAudioPlayback`), preserves `"Talk · Fish Audio"` status after connect, resolves Fish/brain keys via bounded async Keychain lookups (rejecting `.anthropic` and `.demo`), adds `"talk mode"` / `"let's chat"` intent + menu-bar toggle, and guards `leaveFishTalkModeForActVoice()` with `liveModeGeneration`.
+
 ## [2.6.3] — UX safety hardening: confirmation takeover guard, benign title stability, live mid-batch tiles & cold app launch settle
 
 - **Confirmation prompts disarm `TakeoverGuard` with owner-scoped concurrent protection (`Sources/ZeusUI/AppController.swift`)**: `pendingConfirmation`, `pendingReview`, `confirmationOwner`, `reviewOwner`, `liveConfirmation`, `activeLanes`, and `pausedLaneIDs` now refresh `TakeoverGuard` activation. The prompt owner is exempted during its prompt and a 350 ms post-approval grace window (cleared immediately by **Deny / Cancel / `Esc×2` (`emergencyStop`)**), unrelated running lanes/live `act` calls/glide-scroll retain takeover protection, and aggregate `isPaused` recomputes after every lane removal so a remaining paused lane is never stranded.

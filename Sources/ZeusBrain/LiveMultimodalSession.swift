@@ -1035,21 +1035,23 @@ public actor LiveMultimodalCoordinator {
                 await self.handle(event)
             }
         }
-        let intervalMs = Int(max(500.0, 1000.0 / max(0.25, backend.maxVideoFPS)).rounded())
-        videoPumpTask = Task {
-            var pacer = VideoPumpPacer(targetIntervalMs: intervalMs)
-            while !Task.isCancelled {
-                let started = ContinuousClock.now
-                if let frame = try? await captureFrame(), !Task.isCancelled,
-                   shouldSendVideoFrame(thumbnail16x16: frame.thumbnail16x16) {
-                    let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
-                    await backend.sendVideoFrame(jpeg)
+        if backend.maxVideoFPS > 0 {
+            let intervalMs = Int(max(500.0, 1000.0 / max(0.25, backend.maxVideoFPS)).rounded())
+            videoPumpTask = Task {
+                var pacer = VideoPumpPacer(targetIntervalMs: intervalMs)
+                while !Task.isCancelled {
+                    let started = ContinuousClock.now
+                    if let frame = try? await captureFrame(), !Task.isCancelled,
+                       shouldSendVideoFrame(thumbnail16x16: frame.thumbnail16x16) {
+                        let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
+                        await backend.sendVideoFrame(jpeg)
+                    }
+                    let elapsedMs = started.elapsedMilliseconds
+                    if pacer.record(elapsedMs: elapsedMs) {
+                        onActionLog("Video pump behind: the model has fallen too far behind the video (\(pacer.consecutiveBehind) frames).")
+                    }
+                    try? await Task.sleep(for: .milliseconds(pacer.remainingDelayMs(elapsedMs: elapsedMs)))
                 }
-                let elapsedMs = started.elapsedMilliseconds
-                if pacer.record(elapsedMs: elapsedMs) {
-                    onActionLog("Video pump behind: the model has fallen too far behind the video (\(pacer.consecutiveBehind) frames).")
-                }
-                try? await Task.sleep(for: .milliseconds(pacer.remainingDelayMs(elapsedMs: elapsedMs)))
             }
         }
         onActionLog("Duplex live session connected (\(backend.backendName))")
