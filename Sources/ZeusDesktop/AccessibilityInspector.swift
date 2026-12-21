@@ -234,6 +234,42 @@ public enum AccessibilityInspector {
         readTimedOut ? secureTextFieldRole : secureAwareRole(role: role, subrole: subrole)
     }
 
+    /// Quartz lists onscreen windows front to back. Preserve that order for equal scores.
+    public static func resolveWindowNumber(
+        ownerPID: Int32, windowTitle: String, windowBounds: CGRect?, windowInfoList: [[String: Any]]
+    ) -> UInt32 {
+        var best: (number: UInt32, exactTitle: Bool, distance: CGFloat)?
+        for info in windowInfoList {
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ownerPID,
+                  (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value, number > 0 else { continue }
+
+            let exactTitle = !windowTitle.isEmpty && info[kCGWindowName as String] as? String == windowTitle
+            var distance = CGFloat.infinity
+            if let target = windowBounds,
+               let dict = info[kCGWindowBounds as String] as? [String: Any],
+               let rect = CGRect(dictionaryRepresentation: dict as CFDictionary) {
+                distance = abs(rect.minX - target.minX) + abs(rect.minY - target.minY)
+                    + abs(rect.width - target.width) + abs(rect.height - target.height)
+            }
+            guard windowTitle.isEmpty || exactTitle || distance.isFinite else { continue }
+            if let best {
+                let improves = exactTitle == best.exactTitle ? distance < best.distance : exactTitle
+                guard improves else { continue }
+            }
+            best = (number, exactTitle, distance)
+        }
+        return best?.number ?? 0
+    }
+
+    private static func liveWindowNumber(ownerPID: Int32, window: AXUIElement?, title: String) -> UInt32 {
+        guard let rows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] else { return 0 }
+        return resolveWindowNumber(ownerPID: ownerPID, windowTitle: title,
+                                   windowBounds: window.flatMap(copyFrame), windowInfoList: rows)
+    }
+
     /// Builds the focused-field context. `focusedValue` is only called for a field that is not
     /// secure, so the contents of a password field are never read, let alone forwarded.
     static func windowContext(
@@ -243,6 +279,8 @@ public enum AccessibilityInspector {
         focusedRole: String,
         focusedSubrole: String,
         focusedElementLabel: String = "",
+        frontmostPID: Int32 = 0,
+        windowNumber: UInt32 = 0,
         focusedValue: () -> String?
     ) -> WindowContextSnapshot {
         let role = secureAwareRole(role: focusedRole, subrole: focusedSubrole)
@@ -262,7 +300,9 @@ public enum AccessibilityInspector {
             focusedRole: role,
             isSecureTextFieldFocused: isSecure,
             focusedValuePreview: preview,
-            focusedElementLabel: isSecure ? "" : focusedElementLabel
+            focusedElementLabel: isSecure ? "" : focusedElementLabel,
+            frontmostPID: frontmostPID,
+            windowNumber: windowNumber
         )
     }
 
@@ -290,7 +330,8 @@ public enum AccessibilityInspector {
             return AccessibilitySnapshot(
                 windowContext: WindowContextSnapshot(
                     frontmostAppName: appName,
-                    frontmostBundleID: bundleID
+                    frontmostBundleID: bundleID,
+                    frontmostPID: targetApp.processIdentifier
                 ),
                 elements: []
             )
@@ -319,6 +360,8 @@ public enum AccessibilityInspector {
             focusedRole: focusedSecurity.0,
             focusedSubrole: focusedSecurity.1,
             focusedElementLabel: elementLabel,
+            frontmostPID: targetApp.processIdentifier,
+            windowNumber: liveWindowNumber(ownerPID: targetApp.processIdentifier, window: focusedWindow, title: windowTitle),
             focusedValue: { focusedUI.flatMap { copyString($0, attribute: "AXValue") } }
         )
 
@@ -344,11 +387,14 @@ public enum AccessibilityInspector {
         guard AXIsProcessTrusted() else {
             return WindowContextSnapshot(
                 frontmostAppName: appName,
-                frontmostBundleID: bundleID
+                frontmostBundleID: bundleID,
+                frontmostPID: targetApp.processIdentifier
             )
         }
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
         AXUIElementSetMessagingTimeout(appElement, 0.25)
+        let focusedWindow = copyElement(appElement, attribute: "AXFocusedWindow")
+        let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
         let focusedResult = copyElementResult(appElement, attribute: "AXFocusedUIElement")
         let focusedUI = focusedResult.value
         let focusedSecurity = focusedResult.status == .cannotComplete
@@ -360,10 +406,12 @@ public enum AccessibilityInspector {
         return windowContext(
             appName: appName,
             bundleID: bundleID,
-            windowTitle: copyElement(appElement, attribute: "AXFocusedWindow").flatMap { copyString($0, attribute: "AXTitle") } ?? "",
+            windowTitle: windowTitle,
             focusedRole: focusedSecurity.0,
             focusedSubrole: focusedSecurity.1,
             focusedElementLabel: elementLabel,
+            frontmostPID: targetApp.processIdentifier,
+            windowNumber: liveWindowNumber(ownerPID: targetApp.processIdentifier, window: focusedWindow, title: windowTitle),
             focusedValue: { nil }
         )
     }
