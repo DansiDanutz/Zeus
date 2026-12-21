@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v3.0.0 modular architecture
+
+**Zeus v3.0.0** adds deterministic OS window/process identity (`frontmostPID` + public `CGWindowListCopyWindowInfo` `windowNumber`) to `SafetyGate.targetIsStable`, decomposes `AppController` (4,473 → 1,119 LOC) with `VoiceSessionStateMachine` and `LanePromptPolicy`, extracts `AgentSession` (3,293 → 1,471 LOC) into observation/execution/settle stage files, expands offline `ZeusVoice` reliability tests, and stabilizes the `AuditHighFixRuntimeTests` runner timeout. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.6.4 Fish Audio Duplex Talk mode
 
 **Zeus v2.6.4** adds audio-only Fish Live 3 Duplex Talk mode (`FishDuplexWire`, `FishDuplexTalkBackend`, `OpenAICompatibleTalkBrain`) with bounded MessagePack decoding, `maxVideoFPS = 0` (no screen capture or video pump), `DryRunInputDriver` defense-in-depth, effective hardware AEC for forced audio playback, HTTPS/loopback-only Talk brain URL validation, non-blocking bounded Keychain resolution, and generation-guarded return to Act mode. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
