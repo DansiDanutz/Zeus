@@ -66,17 +66,23 @@ final class HistoryConsoleController {
     }
 
     func close() {
-        state = State(movieExportMessage: state.movieExportMessage)
+        state.isOpen = false
         onStateChange(state)
     }
 
     func refresh() {
         state.sessions = sessions(configuration().historyBackend, state.query, 30)
-        if let selectedID = state.selectedID, state.sessions.contains(where: { $0.id == selectedID }) {
-            onStateChange(state)
-        } else {
-            loadSession(state.sessions.first?.id)
+        if let selectedID = state.selectedID,
+           !state.sessions.contains(where: { $0.id == selectedID }) {
+            state.selectedID = nil
+            state.transcript = nil
+            state.replayIndex = nil
         }
+        if state.selectedID == nil, let first = state.sessions.first {
+            loadSession(first.id)
+            return
+        }
+        onStateChange(state)
     }
 
     func select(_ id: String) {

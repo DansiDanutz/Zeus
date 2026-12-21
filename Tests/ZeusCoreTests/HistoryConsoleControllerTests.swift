@@ -97,11 +97,43 @@ struct HistoryConsoleControllerTests {
         controller.setQuery("flight")
         controller.close()
         #expect(!observed.isOpen)
-        #expect(observed.query.isEmpty)
-        #expect(observed.sessions.isEmpty)
-        #expect(observed.selectedID == nil)
-        #expect(observed.transcript == nil)
+        #expect(observed.query == "flight")
+        #expect(observed.sessions.map(\.id) == ["flight"])
+        #expect(observed.selectedID == "flight")
+        #expect(observed.transcript?.sessionID == "flight")
         #expect(observed.replayIndex == nil)
+    }
+
+    @Test func refreshAndClosePreserveStandalonePreviewTranscript() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let controller = fixture.controller()
+        var observed = HistoryConsoleController.State()
+        controller.onStateChange = { observed = $0 }
+        let preview = SessionTranscript(
+            sessionID: "preview", goal: "Preview", provider: .demo, model: "fixture",
+            interactionMode: .act, reviewMode: .safe,
+            steps: [
+                TranscriptStep(step: 1, actionSummary: "One", risk: "low", verdict: "executed"),
+                TranscriptStep(step: 2, actionSummary: "Two", risk: "low", verdict: "executed"),
+            ]
+        )
+
+        controller.update(\.transcript, to: preview)
+        controller.setReplayIndex(0)
+        controller.refresh()
+        controller.close()
+
+        #expect(!observed.isOpen)
+        #expect(observed.selectedID == nil)
+        #expect(observed.sessions.isEmpty)
+        #expect(observed.transcript == preview)
+        #expect(observed.replayIndex == 0)
+
+        controller.replayNext()
+        #expect(observed.replayIndex == 1)
+        controller.replayPrevious()
+        #expect(observed.replayIndex == 0)
     }
 
     @Test func reindexUsesInjectedSessionsDirectory() throws {
