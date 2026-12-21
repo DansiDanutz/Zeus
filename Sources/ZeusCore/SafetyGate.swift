@@ -8,19 +8,40 @@ public enum PreFlightStability: Sendable, Equatable {
 /// Evaluates action risk, enforces ReviewMode & GuideMode policies, and performs hover-safe
 /// pre-flight window stability checks BEFORE moving the cursor (preventing Opensky #291).
 public enum SafetyGate {
-    /// Include editors hosting embedded terminals when AX cannot distinguish the pane.
+    /// Terminal emulators, where every line break in typed text runs a command and any `>` is an
+    /// output redirect.
     private static let terminalBundleIDs: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty",
         "com.github.wez.wezterm", "org.alacritty", "io.alacritty", "com.mitchellh.ghostty",
-        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mzl4w4u92",
-        "dev.zed.zed", "com.apple.dt.xcode",
         "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby",
     ]
 
     private static func isTerminalApp(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()
         // Warp ships one bundle ID per release channel.
-        return terminalBundleIDs.contains(id) || id.hasPrefix("com.jetbrains.") || id.hasPrefix("dev.warp.")
+        return terminalBundleIDs.contains(id) || id.hasPrefix("dev.warp.")
+    }
+
+    /// Code editors with a built-in terminal pane, and Xcode, whose debugger console can run shell
+    /// commands. The window context does not say which pane has the keyboard, so a submission in
+    /// these apps is reviewed as it is in a terminal. Text typed there is still read as code.
+    private static let editorWithTerminalBundleIDs: Set<String> = [
+        "com.todesktop.230313mzl4w4u92", // Cursor
+        "com.exafunction.windsurf", "dev.kiro.desktop", "com.panic.nova", "com.apple.dt.xcode",
+    ]
+
+    /// Editor vendors that ship one bundle ID per product or release channel.
+    private static let editorWithTerminalBundleIDPrefixes = [
+        "com.microsoft.vscode", "com.vscodium", "com.google.antigravity", "com.google.android.studio",
+        "com.jetbrains.", "dev.zed.",
+    ]
+
+    /// Apps where a submitted line may run as a shell command: terminals and editors with one.
+    private static func canSubmitToShell(_ bundleID: String) -> Bool {
+        if isTerminalApp(bundleID) { return true }
+        let id = bundleID.lowercased()
+        return editorWithTerminalBundleIDs.contains(id)
+            || editorWithTerminalBundleIDPrefixes.contains(where: { id.hasPrefix($0) })
     }
 
     public static let unavailableControlLabel = "[AX lookup timed out]"
@@ -145,7 +166,7 @@ public enum SafetyGate {
             return .elevated
 
         case let .typeText(text, submit):
-            if submit && isTerminalApp(context.frontmostBundleID) { return .destructive }
+            if submit && canSubmitToShell(context.frontmostBundleID) { return .destructive }
             return textRisk(text, context: context)
 
         case let .paste(text):
@@ -159,7 +180,7 @@ public enum SafetyGate {
                containsDestructiveUILabel(resolvedTargetLabel ?? "") || containsDestructiveUILabel(context.windowTitle) {
                 return .destructive
             }
-            if isTerminalApp(context.frontmostBundleID) && isTerminalSubmission(keys) {
+            if canSubmitToShell(context.frontmostBundleID) && isTerminalSubmission(keys) {
                 return .destructive
             }
             var candidates: [String] = []
@@ -205,17 +226,28 @@ public enum SafetyGate {
         if context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
             return .destructive
         }
-        let terminal = isTerminalApp(context.frontmostBundleID)
         // The current line can contain previous fragments from any input source.
         // Never assume a trailing line break submits only the text we can see.
-        if terminal && text.contains(where: \.isNewline) { return .destructive }
+        if canSubmitToShell(context.frontmostBundleID) && canEndShellLine(text) {
+            return .destructive
+        }
+        // Only a terminal app reads every `>` as a redirect; an editor mostly holds code.
+        let terminal = isTerminalApp(context.frontmostBundleID)
         return DestructiveShellText.isDestructive(text, inTerminal: terminal) ? .destructive : .low
+    }
+
+    /// A line break submits the line. Other control characters are shell editing keys sent as
+    /// text (Ctrl+O arrives as U+000F, Escape as U+001B) and may do the same. A tab only completes.
+    private static func canEndShellLine(_ text: String) -> Bool {
+        text.contains(where: \.isNewline)
+            || text.unicodeScalars.contains { $0 != "\t" && $0.properties.generalCategory == .control }
     }
 
     public static func isTerminalSubmission(_ keys: [String]) -> Bool {
         let (modifiers, keys) = normalizedChordParts(keys)
         return keys.contains("enter") || keys.contains("return") || keys.contains("keypadenter")
-            || (modifiers.contains("ctrl") && (keys.contains("j") || keys.contains("m")))
+            // Ctrl+J and Ctrl+M are line breaks; zsh and bash also run the current line on Ctrl+O.
+            || (modifiers.contains("ctrl") && (keys.contains("j") || keys.contains("m") || keys.contains("o")))
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
