@@ -70,12 +70,17 @@ public final class AppController: ObservableObject {
     }
     @Published public var isListeningVoice: Bool = false
     @Published public var isLiveVoiceMode: Bool = false {
-        didSet { refreshTakeoverGuardActivation() }
+        didSet {
+            voiceSession.syncLiveVoice(isLiveVoiceMode)
+            refreshTakeoverGuardActivation()
+        }
     }
     /// True only while the Fish Live 3 Duplex conversation backend is active.
     /// Talk mode is audio-only conversation; it captures no screens and exposes no desktop tools.
+    /// Write through `setFishTalkActive(_:)` so `voiceSession` stays in step.
     @Published public private(set) var isFishTalkModeActive: Bool = false
-    private var fishTalkStartGeneration: UInt64 = 0
+    /// Voice mode and the generations that invalidate stale voice callbacks.
+    private var voiceSession = VoiceSessionStateMachine()
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
     @Published public var liveReplyText: String = ""
@@ -162,8 +167,13 @@ public final class AppController: ObservableObject {
     private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:] {
         didSet { refreshTakeoverGuardActivation() }
     }
-    private var pausedLaneIDs: Set<String> = [] {
-        didSet { refreshTakeoverGuardActivation() }
+    private var lanePolicy = LanePromptPolicy()
+    private var pausedLaneIDs: Set<String> {
+        get { lanePolicy.pausedLaneIDs }
+        set {
+            lanePolicy.pausedLaneIDs = newValue
+            refreshTakeoverGuardActivation()
+        }
     }
     private var relativeScrollMemory = RelativeScrollMemory()
     private(set) var glideScrollTask: Task<Void, Never>? {
@@ -258,17 +268,13 @@ public final class AppController: ObservableObject {
     }
 
     private func syncAggregatePausedState() {
-        isPaused = !activeLanes.isEmpty && activeLanes.keys.allSatisfy { pausedLaneIDs.contains($0) }
+        isPaused = LanePromptPolicy.aggregateIsPaused(activeLaneIDs: activeLanes.keys, pausedLaneIDs: pausedLaneIDs)
     }
 
-    /// Only enable Apple VoiceProcessingIO echo cancellation when Zeus itself plays voice audio.
-    /// In talk-in / text-reply mode (`voiceSpeakBackEnabled == false`), VPIO adds ~1s startup delay
-    /// and triggers continuous CoreAudio downlink I/O faults on input-only engines.
+    /// See `VoiceSessionStateMachine.effectiveHardwareAECEnabled(config:forceAudioPlayback:)`.
     public static func effectiveHardwareAECEnabled(config: ZeusConfig) -> Bool {
-        config.enableHardwareAEC && config.voiceSpeakBackEnabled
+        VoiceSessionStateMachine.effectiveHardwareAECEnabled(config: config)
     }
-    private var liveSocketGeneration: UInt64 = 0
-    private var liveModeGeneration: UInt64 = 0
     private var livePCMContinuation: AsyncStream<Data>.Continuation?
     private var liveSocketTask: Task<Void, Never>?
     private var remoteDesktopSession: RemoteDesktopSession?
@@ -316,8 +322,6 @@ public final class AppController: ObservableObject {
     private var companionOwnershipToken: UInt64 = 0
     private var confirmationAppearedAt: ContinuousClock.Instant?
     private var confirmationArmTask: Task<Void, Never>?
-    private var takeoverGraceDeadline: ContinuousClock.Instant?
-    private var takeoverGraceOwner: (sessionID: ObjectIdentifier?, live: Bool)?
     private var reviewClearTask: Task<Void, Never>?
     private var preConfirmationFrontmostPID: pid_t?
     private var lastExternalFrontmostPID: pid_t?
@@ -1903,8 +1907,7 @@ public final class AppController: ObservableObject {
         isShowingDonePill = false
         livePartialTranscript = ""
         isLiveVoiceMode = true
-        liveModeGeneration &+= 1
-        let modeGeneration = liveModeGeneration
+        let modeGeneration = voiceSession.beginMode(isFishTalkModeActive ? .fishDuplexTalk : .localVAD)
         isListeningVoice = true
         statusLabel = "Live Voice…"
         appendLog("🎙 Live Voice Active — speak anytime (Ctrl+Space to mute)")
@@ -1943,6 +1946,7 @@ public final class AppController: ObservableObject {
         }
 
         if config.useLiveOnDeviceSpeech, let externalStart = startExternalLiveSpeechHandler {
+            voiceSession.refineMode(.externalLiveSpeech)
             externalLiveSpeechActive = true
             Task { [weak self] in
                 guard let self else { return }
@@ -1950,7 +1954,7 @@ public final class AppController: ObservableObject {
                     try await externalStart()
                 } catch {
                     await MainActor.run {
-                        guard self.isLiveVoiceMode, self.liveModeGeneration == modeGeneration else { return }
+                        guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == modeGeneration else { return }
                         self.externalLiveSpeechActive = false
                         self.appendLog("Live on-device speech unavailable (\(error.localizedDescription)) — falling back to local VAD.")
                         self.startLocalContinuousVAD()
@@ -2010,10 +2014,8 @@ public final class AppController: ObservableObject {
     }
 
     public func stopLiveVoiceMode() {
-        liveModeGeneration &+= 1
-        liveSocketGeneration &+= 1
-        fishTalkStartGeneration &+= 1
-        isFishTalkModeActive = false
+        voiceSession.stopAll()
+        setFishTalkActive(false)
         turnFlushTask?.cancel()
         turnFlushTask = nil
         turnAssembler.reset()
@@ -2139,14 +2141,13 @@ public final class AppController: ObservableObject {
         let baseURL = config.resolvedBaseURL()
         let model = config.model
         let voiceID = config.fishAudioVoiceID
-        fishTalkStartGeneration &+= 1
-        let startGen = fishTalkStartGeneration
+        let startGen = voiceSession.beginTalkStart()
         let store = keychainStore
         Task { @MainActor [weak self] in
             async let fishLookup = store.resolveFishAudioAPIKeyBounded()
             async let brainLookup = store.resolveCredentialBounded(for: provider)
             let (fish, credential) = await (fishLookup, brainLookup)
-            guard let self, self.fishTalkStartGeneration == startGen, !self.isRunning else { return }
+            guard let self, self.voiceSession.talkStartGeneration == startGen, !self.isRunning else { return }
             guard fish.isPresent, let key = fish.apiKey else {
                 self.appendLog("Talk mode needs a Fish Audio API key for the Duplex API.")
                 self.speakUpdate("Fish Audio is not connected.")
@@ -2171,10 +2172,10 @@ public final class AppController: ObservableObject {
             }
 
             if self.isLiveVoiceMode { self.stopLiveVoiceMode() }
-            self.isFishTalkModeActive = true
+            self.setFishTalkActive(true)
             self.startLiveVoiceMode(preferredTalkBackend: backend)
             if self.isLiveVoiceMode { self.statusLabel = "Talk · Fish Audio" }
-            else { self.isFishTalkModeActive = false }
+            else { self.setFishTalkActive(false) }
         }
     }
 
@@ -2184,19 +2185,24 @@ public final class AppController: ObservableObject {
     }
 
     func setFishTalkModeActiveForTesting(_ active: Bool) {
+        setFishTalkActive(active)
+    }
+
+    private func setFishTalkActive(_ active: Bool) {
+        voiceSession.setTalkActive(active)
         isFishTalkModeActive = active
     }
 
     func leaveFishTalkModeForActVoice() {
         guard isFishTalkModeActive else { return }
         stopLiveVoiceMode()
-        let targetGen = liveModeGeneration
+        let targetGen = voiceSession.modeGeneration
         config.interactionMode = .act
         saveConfig()
         statusLabel = "Switching to Act…"
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            guard let self, self.liveModeGeneration == targetGen, !self.isLiveVoiceMode else { return }
+            guard let self, self.voiceSession.modeGeneration == targetGen, !self.isLiveVoiceMode else { return }
             self.startLiveVoiceMode()
         }
     }
@@ -2208,7 +2214,7 @@ public final class AppController: ObservableObject {
     // Only the current socket may tear down shared recording or select the fallback.
     func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
         guard ownsLiveSocket(coordinator) else { return }
-        if isFishTalkModeActive {
+        if voiceSession.handleSocketFailure() == .stopTalk {
             appendLog("Talk mode disconnected (\(reason)) — stopped without falling back to desktop control.")
             stopLiveVoiceMode()
             if !isRunning { statusLabel = "Talk Unavailable" }
@@ -2236,8 +2242,8 @@ public final class AppController: ObservableObject {
         forceAudioPlayback: Bool = false,
         disableDesktopControl: Bool = false
     ) {
-        liveSocketGeneration &+= 1
-        let socketGen = liveSocketGeneration
+        let socketGen = voiceSession.beginSocket()
+        voiceSession.refineMode(.liveMultimodalAct(backendName: backend.backendName))
         let usesDryRun = disableDesktopControl || backend.maxVideoFPS <= 0
             || config.reviewMode == .dryRun || config.interactionMode == .guide
         let driver: DesktopInputDriver = usesDryRun
@@ -2303,7 +2309,7 @@ public final class AppController: ObservableObject {
             },
             onHangup: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, self.liveSocketGeneration == socketGen, self.liveCoordinator != nil else { return }
+                    guard let self, self.voiceSession.socketGeneration == socketGen, self.liveCoordinator != nil else { return }
                     self.stopLiveVoiceMode()
                 }
             },
@@ -2320,14 +2326,14 @@ public final class AppController: ObservableObject {
             },
             onDisconnect: { [weak self] reason in
                 Task { @MainActor [weak self] in
-                    guard let self, self.liveSocketGeneration == socketGen,
+                    guard let self, self.voiceSession.socketGeneration == socketGen,
                           let current = self.liveCoordinator else { return }
                     self.handleSocketFailure(current, reason: reason)
                 }
             },
             onActingStateChanged: { [weak self] acting in
                 Task { @MainActor [weak self] in
-                    guard let self, self.liveSocketGeneration == socketGen,
+                    guard let self, self.voiceSession.socketGeneration == socketGen,
                           self.liveCoordinator != nil else { return }
                     self.isLiveCoordinatorActing = acting
                 }
@@ -2424,7 +2430,7 @@ public final class AppController: ObservableObject {
 
     private func startFishLive3AgentVoice(apiKey: String) {
         let agentClient = FishAgentClient()
-        let generation = liveModeGeneration
+        let generation = voiceSession.modeGeneration
         let savedAgentID = config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines)
         let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
         let speakBack = config.voiceSpeakBackEnabled
@@ -2445,12 +2451,12 @@ public final class AppController: ObservableObject {
                         systemPrompt: systemPrompt
                     )
                     await MainActor.run {
-                        guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
+                        guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
                         self.config.fishAgentID = resolvedAgentID
                         self.saveConfig()
                     }
                 }
-                guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
+                guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
                 let session = try await agentClient.createSession(
                     apiKey: apiKey,
                     agentID: resolvedAgentID,
@@ -2459,7 +2465,7 @@ public final class AppController: ObservableObject {
                 )
                 let host = URL(string: session.livekitURL)?.host ?? "pinned-host"
                 await MainActor.run {
-                    guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
+                    guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
                     self.appendLog("Fish Private Agent verified (\(resolvedAgentID) · pinned \(host)) — streaming via Fish Realtime WebSocket.")
                     self.startFishRealtimeVoice(
                         apiKey: apiKey,
@@ -2469,7 +2475,7 @@ public final class AppController: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    guard self.isLiveVoiceMode, self.liveModeGeneration == generation else { return }
+                    guard self.isLiveVoiceMode, self.voiceSession.modeGeneration == generation else { return }
                     self.appendLog("Fish Live 3 unavailable (\(error.localizedDescription)) — switching to local Live VAD.")
                     self.startLocalContinuousVAD()
                 }
@@ -2540,10 +2546,11 @@ public final class AppController: ObservableObject {
     }
 
     private func startLocalContinuousVAD() {
-        let generation = liveSocketGeneration
+        voiceSession.refineMode(.localVAD)
+        let generation = voiceSession.socketGeneration
         Task { [weak self] in
             guard let self, self.isLiveVoiceMode, self.liveCoordinator == nil else { return }
-            guard self.liveSocketGeneration == generation else { return }
+            guard self.voiceSession.socketGeneration == generation else { return }
             do {
                 try await self.audioRecorder.startContinuousVAD(
                     config: VADConfig.forSpeedProfile(
@@ -2554,13 +2561,13 @@ public final class AppController: ObservableObject {
                     enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: self.config),
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
-                            guard let self, self.liveSocketGeneration == generation else { return }
+                            guard let self, self.voiceSession.socketGeneration == generation else { return }
                             self.handleLiveAudioLevel(level)
                         }
                     },
                     onSpeechStart: { [weak self] bargeIn in
                         Task { @MainActor [weak self] in
-                            guard let self, self.liveSocketGeneration == generation else { return }
+                            guard let self, self.voiceSession.socketGeneration == generation else { return }
                             self.turnFlushTask?.cancel()
                             self.turnFlushTask = nil
                             self.voiceSpeaker.stop()
@@ -2573,7 +2580,7 @@ public final class AppController: ObservableObject {
                     onUtteranceReady: { [weak self] url in
                         Task { [weak self] in
                             defer { try? FileManager.default.removeItem(at: url) }
-                            guard let self, await self.liveSocketGeneration == generation else { return }
+                            guard let self, await self.voiceSession.socketGeneration == generation else { return }
                             let (stream, blackout) = await MainActor.run {
                                 self.statusLabel = "Transcribing…"
                                 return (self.liveScreenStream, self.config.privacyBlackoutBundleIDs)
@@ -2587,7 +2594,7 @@ public final class AppController: ObservableObject {
                                 async let transcriptText = VoiceTranscriber.transcribe(audioFileURL: url, preferParakeet: preferParakeet)
                                 let (text, preFrame) = try await (transcriptText, parallelFrame)
                                 await MainActor.run {
-                                    guard self.liveSocketGeneration == generation else { return }
+                                    guard self.voiceSession.socketGeneration == generation else { return }
                                     if preFrame != nil {
                                         self.parkedPrefetchedFrame = preFrame
                                     }
@@ -2595,7 +2602,7 @@ public final class AppController: ObservableObject {
                                 }
                             } catch {
                                 await MainActor.run {
-                                    guard self.liveSocketGeneration == generation else { return }
+                                    guard self.voiceSession.socketGeneration == generation else { return }
                                     self.appendLog("Transcription error: \(error.localizedDescription)")
                                     if self.isLiveVoiceMode && !self.isRunning {
                                         self.statusLabel = "Live Voice…"
@@ -2607,7 +2614,7 @@ public final class AppController: ObservableObject {
                 )
             } catch {
                 await MainActor.run {
-                    guard self.liveSocketGeneration == generation else { return }
+                    guard self.voiceSession.socketGeneration == generation else { return }
                     self.isLiveVoiceMode = false
                     self.isListeningVoice = false
                     self.resetMicMeters()
@@ -3109,11 +3116,11 @@ public final class AppController: ObservableObject {
             }
         }
         let restored = restoreFocusAfterConfirmation()
-        takeoverGraceOwner = (
-            sessionID: confirmationOwner.map(ObjectIdentifier.init),
-            live: liveConfirmation != nil || promptOwnerSession == nil
+        lanePolicy.grantTakeoverGrace(
+            ownerSessionID: confirmationOwner.map(ObjectIdentifier.init),
+            live: liveConfirmation != nil || promptOwnerSession == nil,
+            now: .now
         )
-        takeoverGraceDeadline = ContinuousClock.now + .milliseconds(350)
         if liveConfirmation != nil { finishLiveConfirmation(true); return }
         stopGlideScroll()
         let owner = confirmationOwner
@@ -3137,8 +3144,7 @@ public final class AppController: ObservableObject {
             return
         }
         _ = restoreFocusAfterConfirmation()
-        takeoverGraceDeadline = nil
-        takeoverGraceOwner = nil
+        lanePolicy.clearTakeoverGrace()
         if liveConfirmation != nil { finishLiveConfirmation(false); return }
         stopGlideScroll()
         let owner = confirmationOwner
@@ -3153,8 +3159,9 @@ public final class AppController: ObservableObject {
     /// Continue past a Skydive `confirm MILLISECONDS X,Y` review pause immediately.
     public func approveReview() {
         guard pendingReview != nil else { return }
-        takeoverGraceOwner = (sessionID: reviewOwner.map(ObjectIdentifier.init), live: false)
-        takeoverGraceDeadline = ContinuousClock.now + .milliseconds(350)
+        lanePolicy.grantTakeoverGrace(
+            ownerSessionID: reviewOwner.map(ObjectIdentifier.init), live: false, now: .now
+        )
         reviewClearTask?.cancel()
         reviewClearTask = nil
         let owner = reviewOwner
@@ -3168,8 +3175,7 @@ public final class AppController: ObservableObject {
     /// Cancel the current turn while a Skydive review pause is waiting.
     public func cancelReview() {
         guard pendingReview != nil else { return }
-        takeoverGraceDeadline = nil
-        takeoverGraceOwner = nil
+        lanePolicy.clearTakeoverGrace()
         reviewClearTask?.cancel()
         reviewClearTask = nil
         let owner = reviewOwner
@@ -3216,8 +3222,7 @@ public final class AppController: ObservableObject {
         if endLiveSession, liveCoordinator != nil {
             stopLiveVoiceMode()
         }
-        takeoverGraceDeadline = nil
-        takeoverGraceOwner = nil
+        lanePolicy.clearTakeoverGrace()
         stopGlideScroll()
         resetLanePrompts()
         showingParallelPrompt = false
@@ -3280,15 +3285,15 @@ public final class AppController: ObservableObject {
         exemptSessionID: ObjectIdentifier?,
         exemptAllIfNoOwnerAndSingleLane: Bool
     ) -> [(id: String, session: AgentSession)] {
-        if exemptSessionID == nil && exemptAllIfNoOwnerAndSingleLane && liveConfirmation == nil && activeLanes.count <= 1 {
-            return []
-        }
+        let unrelated = Set(LanePromptPolicy.unrelatedActiveLaneIDs(
+            lanes: activeLanes.map { .init(id: $0.key, sessionID: ObjectIdentifier($0.value.session)) },
+            pausedLaneIDs: pausedLaneIDs,
+            exemptSessionID: exemptSessionID,
+            exemptAllIfNoOwnerAndSingleLane: exemptAllIfNoOwnerAndSingleLane,
+            hasLiveConfirmation: liveConfirmation != nil
+        ))
         return activeLanes.compactMap { id, lane in
-            guard !pausedLaneIDs.contains(id) else { return nil }
-            if let exemptSessionID, ObjectIdentifier(lane.session) == exemptSessionID {
-                return nil
-            }
-            return (id: id, session: lane.session)
+            unrelated.contains(id) ? (id: id, session: lane.session) : nil
         }
     }
 
@@ -3348,11 +3353,10 @@ public final class AppController: ObservableObject {
             )
             return
         }
-        if let grace = takeoverGraceDeadline, now < grace {
-            let owner = takeoverGraceOwner
+        if let owner = lanePolicy.activeGraceOwner(now: now) {
             pauseUnrelatedProducers(
-                exemptSessionID: owner?.sessionID,
-                exemptLive: owner?.live == true,
+                exemptSessionID: owner.sessionID,
+                exemptLive: owner.live,
                 exemptAllIfNoOwnerAndSingleLane: false
             )
             return
@@ -3393,11 +3397,18 @@ public final class AppController: ObservableObject {
         hasPendingPrompt: Bool = false,
         hasUnrelatedActiveProducers: Bool = false
     ) -> Bool {
-        if hasPendingPrompt { return hasUnrelatedActiveProducers }
-        return (isRunning && !isPaused)
-            || isGlideScrolling
-            || (isLiveVoiceMode && hasLiveCoordinator && isLiveCoordinatorActing
-                && interactionMode == .act && reviewMode != .dryRun)
+        LanePromptPolicy.shouldActivateTakeoverGuard(
+            isRunning: isRunning,
+            isPaused: isPaused,
+            isLiveVoiceMode: isLiveVoiceMode,
+            hasLiveCoordinator: hasLiveCoordinator,
+            isLiveCoordinatorActing: isLiveCoordinatorActing,
+            isGlideScrolling: isGlideScrolling,
+            interactionMode: interactionMode,
+            reviewMode: reviewMode,
+            hasPendingPrompt: hasPendingPrompt,
+            hasUnrelatedActiveProducers: hasUnrelatedActiveProducers
+        )
     }
 
     private func refreshTakeoverGuardActivation() {
