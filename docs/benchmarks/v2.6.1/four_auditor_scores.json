@@ -1,0 +1,665 @@
+{
+  "version_audited": "2.6.1",
+  "commit_sha": "2561bd029ceae24ae1c267a1f7a9b7c249c50d38",
+  "audited_at": "2026-12-21",
+  "categories": [
+    {
+      "index": 1,
+      "name": "Live Voice & Real-Time Streaming UX",
+      "weight": 15,
+      "core_parity": true
+    },
+    {
+      "index": 2,
+      "name": "Visual Grounding & Precision",
+      "weight": 12,
+      "core_parity": true
+    },
+    {
+      "index": 3,
+      "name": "Safety, Privacy & Fail-Closed Guards",
+      "weight": 10,
+      "core_parity": true
+    },
+    {
+      "index": 4,
+      "name": "Speed, Latency & Benchmark Honesty",
+      "weight": 10,
+      "core_parity": true
+    },
+    {
+      "index": 5,
+      "name": "Model Ecosystem & Zero-Key / Local",
+      "weight": 10,
+      "core_parity": false
+    },
+    {
+      "index": 6,
+      "name": "Action Execution & OS Reliability",
+      "weight": 12,
+      "core_parity": false
+    },
+    {
+      "index": 7,
+      "name": "Extensibility, MCP, Remote & History",
+      "weight": 10,
+      "core_parity": false
+    },
+    {
+      "index": 8,
+      "name": "Overlay / Guide UX & Visual Feedback",
+      "weight": 8,
+      "core_parity": true
+    },
+    {
+      "index": 9,
+      "name": "Code Quality, Tests & Rigor",
+      "weight": 7,
+      "core_parity": false
+    },
+    {
+      "index": 10,
+      "name": "Packaging, Notarization & Polish",
+      "weight": 6,
+      "core_parity": false
+    }
+  ],
+  "products": {
+    "zeus_v2_6_1": "Zeus v2.6.1",
+    "official_skydive": "Official Skydive",
+    "freefall": "Freefall",
+    "deskdive": "DeskDive",
+    "osmodive": "OsmoDive",
+    "doppio": "Doppio"
+  },
+  "formulas": {
+    "overall_weighted": "sum(score[i] * weight[i] for i in 0..9) / 10.0",
+    "core_skydive_parity": "(15*s1 + 12*s2 + 10*s3 + 10*s4 + 8*s8) / 5.5"
+  },
+  "note": "Exact formula values are computed from each auditor's 10 raw category scores at full precision, averaged across auditors before final rounding, and rounded to 2 decimal places using exact decimal half-up (ROUND_HALF_UP). Raw auditor-reported values are preserved under reported_overall/reported_core.",
+  "consensus": {
+    "overall_weighted": {
+      "zeus_v2_6_1": 84.43,
+      "official_skydive": 78.63,
+      "freefall": 73.4,
+      "deskdive": 73.14,
+      "osmodive": 63.99,
+      "doppio": 59.41
+    },
+    "core_skydive_parity": {
+      "zeus_v2_6_1": 80.75,
+      "official_skydive": 89.35,
+      "freefall": 73.1,
+      "deskdive": 69.71,
+      "osmodive": 63.31,
+      "doppio": 60.32
+    },
+    "overall_spread": {
+      "zeus_v2_6_1": 6.79,
+      "official_skydive": 4.56,
+      "freefall": 5.69,
+      "deskdive": 13.03,
+      "osmodive": 10.73,
+      "doppio": 25.8
+    },
+    "core_spread": {
+      "zeus_v2_6_1": 8.49,
+      "official_skydive": 6.47,
+      "freefall": 4.27,
+      "deskdive": 14.55,
+      "osmodive": 15.98,
+      "doppio": 25.78
+    },
+    "delta_vs_v2_5_1_overall": {
+      "zeus_v2_6_1": 5.33,
+      "official_skydive": 2.83,
+      "freefall": 1.9,
+      "deskdive": 4.74,
+      "osmodive": 2.39,
+      "doppio": 10.21
+    },
+    "category_means": {
+      "zeus_v2_6_1": [
+        7.8,
+        7.95,
+        8.85,
+        7.63,
+        9.45,
+        8.3,
+        9.25,
+        8.38,
+        8.35,
+        9.18
+      ],
+      "official_skydive": [
+        9.55,
+        9.05,
+        7.75,
+        8.85,
+        2.88,
+        8.75,
+        5.13,
+        9.2,
+        7.55,
+        9.5
+      ],
+      "freefall": [
+        7.23,
+        7.33,
+        7.65,
+        6.95,
+        8.48,
+        7.53,
+        7.1,
+        7.48,
+        7.15,
+        5.98
+      ],
+      "deskdive": [
+        6.18,
+        7.18,
+        7.65,
+        7.5,
+        8.13,
+        7.73,
+        8.13,
+        6.65,
+        7.53,
+        6.68
+      ],
+      "osmodive": [
+        6.4,
+        6.53,
+        6.38,
+        6.28,
+        7.7,
+        6.85,
+        5.53,
+        5.93,
+        6.33,
+        5.5
+      ],
+      "doppio": [
+        6.3,
+        6.23,
+        5.73,
+        5.75,
+        6.55,
+        6.15,
+        5.28,
+        5.98,
+        5.8,
+        4.95
+      ]
+    }
+  },
+  "auditors": [
+    {
+      "auditor": "claude-fable-5-2",
+      "display_name": "Claude Fable 5.2",
+      "reported_overall": {
+        "zeus_v2_6_1": 80.0,
+        "official_skydive": 77.9,
+        "freefall": 70.9,
+        "deskdive": 67.7,
+        "osmodive": 59.7,
+        "doppio": 48.0
+      },
+      "reported_core": {
+        "zeus_v2_6_1": 75.2,
+        "official_skydive": 88.2,
+        "freefall": 71.7,
+        "deskdive": 65.1,
+        "osmodive": 57.2,
+        "doppio": 47.9
+      },
+      "scores": {
+        "zeus_v2_6_1": [
+          7.0,
+          7.5,
+          8.6,
+          7.0,
+          9.3,
+          8.0,
+          9.0,
+          7.8,
+          7.8,
+          8.8
+        ],
+        "official_skydive": [
+          9.5,
+          8.8,
+          8.0,
+          8.5,
+          3.5,
+          8.3,
+          5.0,
+          9.0,
+          7.5,
+          9.5
+        ],
+        "freefall": [
+          7.0,
+          7.2,
+          7.3,
+          7.0,
+          8.0,
+          7.3,
+          6.5,
+          7.5,
+          7.0,
+          5.5
+        ],
+        "deskdive": [
+          6.5,
+          6.8,
+          6.5,
+          7.0,
+          7.5,
+          7.0,
+          7.5,
+          5.5,
+          7.0,
+          6.0
+        ],
+        "osmodive": [
+          5.5,
+          6.0,
+          5.5,
+          6.5,
+          7.5,
+          6.5,
+          6.0,
+          5.0,
+          6.0,
+          4.5
+        ],
+        "doppio": [
+          4.5,
+          5.0,
+          5.0,
+          5.0,
+          6.0,
+          5.0,
+          4.0,
+          4.5,
+          5.0,
+          3.5
+        ]
+      },
+      "highlights": "Verified all 12 audit-closure changes, notarized/stapled 2.6.1 bundle, published release ZIP, real Brio 500 VPIO & Gemini Live socket probes. Noted L-02 move dedup checked via test only and missing recorded WAV fixtures.",
+      "top_gaps": [
+        "No native continuous video/audio-token model (1-2 fps motion-gated frames).",
+        "No matched live multi-step task-success benchmark (OSWorld-macOS).",
+        "Missing recorded human-speech WAV fixtures (audio_hw_whisper_e2e & live_duplex_audio).",
+        "Oversized UI/session files and sub-80% coverage floors outside ZeusCore."
+      ],
+      "overall_weighted": {
+        "zeus_v2_6_1": 79.98,
+        "official_skydive": 77.92,
+        "freefall": 70.9,
+        "deskdive": 67.71,
+        "osmodive": 59.65,
+        "doppio": 47.95
+      },
+      "core_skydive_parity": {
+        "zeus_v2_6_1": 75.16,
+        "official_skydive": 88.2,
+        "freefall": 71.71,
+        "deskdive": 65.11,
+        "osmodive": 57.18,
+        "doppio": 47.91
+      }
+    },
+    {
+      "auditor": "gpt-6.3-astra",
+      "display_name": "Codex Astra 6.3",
+      "reported_overall": {
+        "zeus_v2_6_1": 86.06,
+        "official_skydive": 81.78,
+        "freefall": 76.59,
+        "deskdive": 80.74,
+        "osmodive": 70.38,
+        "doppio": 73.75
+      },
+      "reported_core": {
+        "zeus_v2_6_1": 83.18,
+        "official_skydive": 93.56,
+        "freefall": 75.62,
+        "deskdive": 78.64,
+        "osmodive": 73.16,
+        "doppio": 73.69
+      },
+      "scores": {
+        "zeus_v2_6_1": [
+          8.3,
+          8.5,
+          8.7,
+          7.6,
+          9.5,
+          8.3,
+          9.2,
+          8.5,
+          8.5,
+          9.5
+        ],
+        "official_skydive": [
+          9.8,
+          9.4,
+          8.5,
+          9.3,
+          3.0,
+          9.3,
+          5.5,
+          9.6,
+          7.0,
+          9.6
+        ],
+        "freefall": [
+          7.7,
+          7.8,
+          8.0,
+          6.6,
+          9.1,
+          8.0,
+          7.5,
+          7.6,
+          7.6,
+          5.8
+        ],
+        "deskdive": [
+          6.9,
+          8.0,
+          8.7,
+          8.2,
+          9.0,
+          8.2,
+          9.2,
+          8.0,
+          8.1,
+          6.3
+        ],
+        "osmodive": [
+          7.6,
+          7.7,
+          7.8,
+          6.2,
+          7.7,
+          7.4,
+          5.8,
+          7.0,
+          6.8,
+          5.0
+        ],
+        "doppio": [
+          8.1,
+          7.9,
+          6.3,
+          6.2,
+          7.5,
+          7.8,
+          7.7,
+          8.0,
+          6.8,
+          6.5
+        ]
+      },
+      "highlights": "Verified all 12 audit-closure items, notarized/stapled bundle, 4/4 offline eval, 2.63/4.47 ms medians, and local 610-test TSan/coverage logs (identical tree to release). Noted DeskDive/Doppio strength from published docs.",
+      "top_gaps": [
+        "Run recorded speech & duplex fixtures with measured WER, interruption, and E2E latency.",
+        "Validate physical audio route switching, Bluetooth transitions, and audible Kokoro output.",
+        "Execute matched OSWorld 2.1 and multi-step macOS workflows with repeated trials.",
+        "Extend integration tests for concurrent Remote Desktop clients and real permission failures."
+      ],
+      "overall_weighted": {
+        "zeus_v2_6_1": 86.06,
+        "official_skydive": 81.78,
+        "freefall": 76.59,
+        "deskdive": 80.74,
+        "osmodive": 70.38,
+        "doppio": 73.75
+      },
+      "core_skydive_parity": {
+        "zeus_v2_6_1": 83.18,
+        "official_skydive": 93.56,
+        "freefall": 75.62,
+        "deskdive": 78.64,
+        "osmodive": 73.16,
+        "doppio": 73.69
+      }
+    },
+    {
+      "auditor": "kimi-k2-8",
+      "display_name": "Kimi K2.8",
+      "reported_overall": {
+        "zeus_v2_6_1": 84.9,
+        "official_skydive": 77.2,
+        "freefall": 72.1,
+        "deskdive": 69.5,
+        "osmodive": 62.4,
+        "doppio": 48.7
+      },
+      "reported_core": {
+        "zeus_v2_6_1": 81.0,
+        "official_skydive": 88.6,
+        "freefall": 71.3,
+        "deskdive": 64.1,
+        "osmodive": 59.6,
+        "doppio": 49.3
+      },
+      "scores": {
+        "zeus_v2_6_1": [
+          8.0,
+          7.4,
+          9.0,
+          7.8,
+          9.5,
+          8.2,
+          9.4,
+          8.6,
+          8.5,
+          9.4
+        ],
+        "official_skydive": [
+          9.5,
+          9.0,
+          7.5,
+          8.8,
+          2.5,
+          8.8,
+          4.5,
+          9.2,
+          7.5,
+          9.5
+        ],
+        "freefall": [
+          7.0,
+          6.8,
+          7.5,
+          7.0,
+          8.2,
+          7.5,
+          7.2,
+          7.6,
+          7.0,
+          6.0
+        ],
+        "deskdive": [
+          5.5,
+          6.5,
+          7.2,
+          6.8,
+          8.0,
+          7.6,
+          8.0,
+          6.5,
+          7.2,
+          6.8
+        ],
+        "osmodive": [
+          6.0,
+          6.0,
+          6.0,
+          6.2,
+          7.8,
+          7.0,
+          5.5,
+          5.5,
+          6.5,
+          5.5
+        ],
+        "doppio": [
+          5.0,
+          5.0,
+          4.8,
+          4.8,
+          5.5,
+          5.0,
+          4.2,
+          5.0,
+          5.0,
+          4.0
+        ]
+      },
+      "highlights": "Verified tag v2.6.1, signed/stapled/Gatekeeper-accepted bundle, --smoke-test --skip-keychain exit 0, all 12 fixes, 612/612 local tests, 4/4 offline eval, VPIO hardware capture, and Gemini duplex socket.",
+      "top_gaps": [
+        "Motion-gated JPEG frames (2 fps Gemini / 1 fps OpenAI) vs Skydive native continuous video/audio tokens.",
+        "No published cross-product OSWorld benchmark or noisy-room speech WER evaluation.",
+        "Single physical cursor/focus across concurrent lanes and heuristic shell/editor guards."
+      ],
+      "overall_weighted": {
+        "zeus_v2_6_1": 84.89,
+        "official_skydive": 77.22,
+        "freefall": 72.14,
+        "deskdive": 69.49,
+        "osmodive": 62.35,
+        "doppio": 48.7
+      },
+      "core_skydive_parity": {
+        "zeus_v2_6_1": 81.02,
+        "official_skydive": 88.56,
+        "freefall": 71.35,
+        "deskdive": 64.09,
+        "osmodive": 59.64,
+        "doppio": 49.27
+      }
+    },
+    {
+      "auditor": "gemini-4-neon",
+      "display_name": "Antigravity Neon",
+      "reported_overall": {
+        "zeus_v2_6_1": 86.77,
+        "official_skydive": 77.6,
+        "freefall": 73.98,
+        "deskdive": 74.6,
+        "osmodive": 63.59,
+        "doppio": 67.24
+      },
+      "reported_core": {
+        "zeus_v2_6_1": 83.65,
+        "official_skydive": 87.09,
+        "freefall": 73.75,
+        "deskdive": 71.02,
+        "osmodive": 63.25,
+        "doppio": 70.4
+      },
+      "scores": {
+        "zeus_v2_6_1": [
+          7.9,
+          8.4,
+          9.1,
+          8.1,
+          9.5,
+          8.7,
+          9.4,
+          8.6,
+          8.6,
+          9.0
+        ],
+        "official_skydive": [
+          9.4,
+          9.0,
+          7.0,
+          8.8,
+          2.5,
+          8.6,
+          5.5,
+          9.0,
+          8.2,
+          9.4
+        ],
+        "freefall": [
+          7.2,
+          7.5,
+          7.8,
+          7.2,
+          8.6,
+          7.3,
+          7.2,
+          7.2,
+          7.0,
+          6.6
+        ],
+        "deskdive": [
+          5.8,
+          7.4,
+          8.2,
+          8.0,
+          8.0,
+          8.1,
+          7.8,
+          6.6,
+          7.8,
+          7.6
+        ],
+        "osmodive": [
+          6.5,
+          6.4,
+          6.2,
+          6.2,
+          7.8,
+          6.5,
+          4.8,
+          6.2,
+          6.0,
+          7.0
+        ],
+        "doppio": [
+          7.6,
+          7.0,
+          6.8,
+          7.0,
+          7.2,
+          6.8,
+          5.2,
+          6.4,
+          6.4,
+          5.8
+        ]
+      },
+      "highlights": "Verified clean v2.6.1 tag, SHA-256 sidecar, notarized bundle, all 12 audit-closure items in source, 612 tests, 71.03% overall / 48.36% ZeusVoice coverage, 4/4 offline eval, and live VPIO + Gemini socket probes.",
+      "top_gaps": [
+        "No proprietary continuous raw-video + audio-token foundation model.",
+        "ZeusVoice line coverage weakest at 48.36%; overall coverage 71.03% below 80% goal.",
+        "targetIsStable does not compare focusedElementLabel inside multi-pane editors; KeychainStore.runBounded leaves hung GCD worker threads until securityd returns.",
+        "macOS 15+ Apple Silicon only; stale v2.6.0 headings flagged in README.md (fixed in this PR)."
+      ],
+      "overall_weighted": {
+        "zeus_v2_6_1": 86.77,
+        "official_skydive": 77.6,
+        "freefall": 73.98,
+        "deskdive": 74.6,
+        "osmodive": 63.59,
+        "doppio": 67.24
+      },
+      "core_skydive_parity": {
+        "zeus_v2_6_1": 83.65,
+        "official_skydive": 87.09,
+        "freefall": 73.75,
+        "deskdive": 71.02,
+        "osmodive": 63.25,
+        "doppio": 70.4
+      }
+    }
+  ]
+}

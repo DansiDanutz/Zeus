@@ -1,10 +1,124 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.6.1 audit closure
+## Zeus v2.6.1 release evidence
 
-**Zeus v2.6.1** closes the four medium findings (M-01–M-04) and eight low findings (L-01–L-08) from the December 21, 2026 v2.6.0 audit. Release verification and fresh blind four-auditor scores will be recorded below once shipped.
+[Release v2.6.1](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.1) · [Source at `2561bd0`](https://github.com/DansiDanutz/Zeus/tree/2561bd029ceae24ae1c267a1f7a9b7c249c50d38) · [CI on the tagged commit](https://github.com/DansiDanutz/Zeus/actions/runs/50708521158)
 
-## Zeus v2.6.0 release evidence
+**Zeus v2.6.1** closes all **4 Medium (`M-01`–`M-04`)** and **8 Low (`L-01`–`L-08`)** findings from the December 21, 2026 `v2.6.0` full audit plus both Codex P2 review findings. It passed **612/612 tests across 94 suites** (and **610/610** under ThreadSanitizer prior to the 2 Codex P2 regression tests, zero data races), **71.03% overall line coverage** (`ZeusCore 84.25%`, `ZeusMCP 77.98%`, `ZeusBrain 75.16%`, `ZeusDesktop 70.19%`, `ZeusUI 70.03%`, `ZeusVoice 48.36%`), **4/4** packaged offline evaluations, **2.63 ms p50 / 4.17 ms p95** fast-path first action (5 trials), Apple Developer ID notarization (`673b7cfc-5da2-440f-a7b3-bf999b0cb91e`), `3.6%` idle CPU (`0` conic/atan2f samples), OpenRouter ping (`2115 ms`), `audio_hw_vpio_capture PASS` (`Brio 500`, 48 kHz 4ch VPIO), and `live_duplex_socket PASS` (`gemini-live:gemini-4-live`, connect `112.9 ms`, tool call `877.0 ms`). Raw JSON: [`docs/benchmarks/v2.6.1/`](benchmarks/v2.6.1/).
+
+---
+
+## 0. Current 4-Auditor Blind Consensus & Per-Auditor Breakdown (`v2.6.1` @ `2561bd0`)
+
+Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.8**, and **Antigravity Neon**) audited the tagged `v2.6.1` source tree and notarized `Zeus.app` bundle strictly read-only without prior scores leaked. *(Note: Kimi K3 reader returned HTTP 500, so the 4th seat used Kimi K2.8 CLI, matching prior rounds.)* Every weighted sum below is computed from each auditor's raw 10-category vector (`overall = sum(s[i]*w[i])/10`, `core = (15*s1+12*s2+10*s3+10*s4+8*s8)/5.5`), averaged at full precision, and rounded once to 2 decimal places using exact decimal half-up rounding (`ROUND_HALF_UP`). Raw data: [`four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
+
+### 0a. Summary Consensus Table — All 6 Products (`v2.6.1`)
+
+| Product | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon | **4-Model Mean** | Core Parity Mean | Spread (Ov / Core) | Δ vs `v2.5.1` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.43** | 80.75 | 6.79 / 8.49 | **+5.33** |
+| **Official Skydive** | 77.92 | 81.78 | 77.22 | 77.60 | **78.63** | **89.35** | 4.56 / 6.47 | +2.83 |
+| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.10 | 5.69 / 4.27 | +1.90 |
+| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.14** | 69.71 | 13.03 / 14.55 | +4.74 |
+| **OsmoDive** | 59.65 | 70.38 | 62.35 | 63.59 | **63.99** | 63.31 | 10.73 / 15.98 | +2.39 |
+| **Doppio** | 47.95 | 73.75 | 48.70 | 67.24 | **59.41** | 60.32 | 25.80 / 25.78 | +10.21 |
+
+*Unanimous **4/4 #1 Overall** for **Zeus v2.6.1** (**`84.43`**, tight `6.79`-pt spread vs `10.0` in `v2.5.1` and `12.8` in `v2.4.0`), and unanimous **4/4 #1 Core Live Parity** for **Official Skydive** (**`89.35`** vs Zeus **`80.75`**, narrowing the gap from `-12.3` pts in `v2.5.1` to **`-8.60` pts** in `v2.6.1`).*
+
+### 0b. Complete 10-Category 4-Auditor Means (`v2.6.1`, `0–10`)
+
+*Core Skydive Parity categories (55% total weight) are marked with `*`.*
+
+| Category | Wt | Zeus `v2.6.1` | Official Skydive | Freefall | DeskDive | OsmoDive | Doppio | Zeus − Sky |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Real-Time Streaming UX* | 15% | 7.80 | **9.55** | 7.23 | 6.18 | 6.40 | 6.30 | -1.75 |
+| 2. Visual Grounding & Precision* | 12% | 7.95 | **9.05** | 7.33 | 7.18 | 6.53 | 6.23 | -1.10 |
+| 3. Safety, Privacy & Fail-Closed Guards* | 10% | **8.85** | 7.75 | 7.65 | 7.65 | 6.38 | 5.73 | **+1.10** |
+| 4. Speed, Latency & Benchmark Honesty* | 10% | 7.63 | **8.85** | 6.95 | 7.50 | 6.28 | 5.75 | -1.22 |
+| 5. Model Ecosystem & Zero-Key / Local | 10% | **9.45** | 2.88 | 8.48 | 8.13 | 7.70 | 6.55 | **+6.57** |
+| 6. Action Execution & OS Reliability | 12% | 8.30 | **8.75** | 7.53 | 7.73 | 6.85 | 6.15 | -0.45 |
+| 7. Extensibility, MCP, Remote & History | 10% | **9.25** | 5.13 | 7.10 | 8.13 | 5.53 | 5.28 | **+4.12** |
+| 8. Overlay / Guide UX & Visual Feedback* | 8% | 8.38 | **9.20** | 7.48 | 6.65 | 5.93 | 5.98 | -0.82 |
+| 9. Code Quality, Tests & Rigor | 7% | **8.35** | 7.55 | 7.15 | 7.53 | 6.33 | 5.80 | **+0.80** |
+| 10. Packaging, Notarization & Polish | 6% | 9.18 | **9.50** | 5.98 | 6.68 | 5.50 | 4.95 | -0.32 |
+
+### 0c. Each Auditor in Part — Full Individual Scoreboards (`v2.6.1`)
+
+#### Auditor 1 — Claude Fable 5.2 (`claude-fable-5-2`)
+- **Overall Weighted**: **Zeus `79.98`** · Skydive `77.92` · Freefall `70.90` · DeskDive `67.71` · OsmoDive `59.65` · Doppio `47.95`
+- **Core Skydive Parity**: Skydive **`88.20`** · Zeus `75.16` · Freefall `71.71` · DeskDive `65.11` · OsmoDive `57.18` · Doppio `47.91`
+- **Notes**: Verified all 12 audit-closure items, notarized/stapled `2.6.1` bundle, release ZIP, real Brio 500 VPIO & Gemini Live socket probes. Noted L-02 move dedup checked via test only, missing recorded WAV fixtures, and `OsmoDive`/`Doppio` low-confidence competitor estimates.
+
+| Category (Wt) | Zeus | Skydive | Freefall | DeskDive | OsmoDive | Doppio |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Streaming* (15%) | 7.0 | 9.5 | 7.0 | 6.5 | 5.5 | 4.5 |
+| 2. Visual Grounding* (12%) | 7.5 | 8.8 | 7.2 | 6.8 | 6.0 | 5.0 |
+| 3. Safety & Privacy* (10%) | 8.6 | 8.0 | 7.3 | 6.5 | 5.5 | 5.0 |
+| 4. Speed & Honesty* (10%) | 7.0 | 8.5 | 7.0 | 7.0 | 6.5 | 5.0 |
+| 5. Model Ecosystem (10%) | 9.3 | 3.5 | 8.0 | 7.5 | 7.5 | 6.0 |
+| 6. Action Execution (12%) | 8.0 | 8.3 | 7.3 | 7.0 | 6.5 | 5.0 |
+| 7. Extensibility / MCP (10%) | 9.0 | 5.0 | 6.5 | 7.5 | 6.0 | 4.0 |
+| 8. Overlay / Guide UX* (8%) | 7.8 | 9.0 | 7.5 | 5.5 | 5.0 | 4.5 |
+| 9. Code Quality & Tests (7%) | 7.8 | 7.5 | 7.0 | 7.0 | 6.0 | 5.0 |
+| 10. Packaging & Polish (6%) | 8.8 | 9.5 | 5.5 | 6.0 | 4.5 | 3.5 |
+
+#### Auditor 2 — Codex Astra 6.3 (`gpt-6.3-astra`)
+- **Overall Weighted**: **Zeus `86.06`** · Skydive `81.78` · DeskDive `80.74` · Freefall `76.59` · Doppio `73.75` · OsmoDive `70.38`
+- **Core Skydive Parity**: Skydive **`93.56`** · Zeus `83.18` · DeskDive `78.64` · Freefall `75.62` · Doppio `73.69` · OsmoDive `73.16`
+- **Notes**: Verified all 12 items, notarized bundle, `4/4` offline eval, `2.63/4.47 ms` medians, and local `610`-test TSan/coverage logs (identical tree to release). Highlighted DeskDive & Doppio strength from published docs; called for recorded WAV speech validation and matched OSWorld 2.1 runs.
+
+| Category (Wt) | Zeus | Skydive | Freefall | DeskDive | OsmoDive | Doppio |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Streaming* (15%) | 8.3 | 9.8 | 7.7 | 6.9 | 7.6 | 8.1 |
+| 2. Visual Grounding* (12%) | 8.5 | 9.4 | 7.8 | 8.0 | 7.7 | 7.9 |
+| 3. Safety & Privacy* (10%) | 8.7 | 8.5 | 8.0 | 8.7 | 7.8 | 6.3 |
+| 4. Speed & Honesty* (10%) | 7.6 | 9.3 | 6.6 | 8.2 | 6.2 | 6.2 |
+| 5. Model Ecosystem (10%) | 9.5 | 3.0 | 9.1 | 9.0 | 7.7 | 7.5 |
+| 6. Action Execution (12%) | 8.3 | 9.3 | 8.0 | 8.2 | 7.4 | 7.8 |
+| 7. Extensibility / MCP (10%) | 9.2 | 5.5 | 7.5 | 9.2 | 5.8 | 7.7 |
+| 8. Overlay / Guide UX* (8%) | 8.5 | 9.6 | 7.6 | 8.0 | 7.0 | 8.0 |
+| 9. Code Quality & Tests (7%) | 8.5 | 7.0 | 7.6 | 8.1 | 6.8 | 6.8 |
+| 10. Packaging & Polish (6%) | 9.5 | 9.6 | 5.8 | 6.3 | 5.0 | 6.5 |
+
+#### Auditor 3 — Kimi K2.8 (`kimi-k2-8`)
+- **Overall Weighted**: **Zeus `84.89`** · Skydive `77.22` · Freefall `72.14` · DeskDive `69.49` · OsmoDive `62.35` · Doppio `48.70`
+- **Core Skydive Parity**: Skydive **`88.56`** · Zeus `81.02` · Freefall `71.35` · DeskDive `64.09` · OsmoDive `59.64` · Doppio `49.27`
+- **Notes**: Verified tag `v2.6.1`, signed/stapled/Gatekeeper-accepted bundle, `--smoke-test --skip-keychain` exit `0`, all 12 audit-closure items, `612/612` local tests, `4/4` offline eval, VPIO capture, and Gemini duplex socket.
+
+| Category (Wt) | Zeus | Skydive | Freefall | DeskDive | OsmoDive | Doppio |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Streaming* (15%) | 8.0 | 9.5 | 7.0 | 5.5 | 6.0 | 5.0 |
+| 2. Visual Grounding* (12%) | 7.4 | 9.0 | 6.8 | 6.5 | 6.0 | 5.0 |
+| 3. Safety & Privacy* (10%) | 9.0 | 7.5 | 7.5 | 7.2 | 6.0 | 4.8 |
+| 4. Speed & Honesty* (10%) | 7.8 | 8.8 | 7.0 | 6.8 | 6.2 | 4.8 |
+| 5. Model Ecosystem (10%) | 9.5 | 2.5 | 8.2 | 8.0 | 7.8 | 5.5 |
+| 6. Action Execution (12%) | 8.2 | 8.8 | 7.5 | 7.6 | 7.0 | 5.0 |
+| 7. Extensibility / MCP (10%) | 9.4 | 4.5 | 7.2 | 8.0 | 5.5 | 4.2 |
+| 8. Overlay / Guide UX* (8%) | 8.6 | 9.2 | 7.6 | 6.5 | 5.5 | 5.0 |
+| 9. Code Quality & Tests (7%) | 8.5 | 7.5 | 7.0 | 7.2 | 6.5 | 5.0 |
+| 10. Packaging & Polish (6%) | 9.4 | 9.5 | 6.0 | 6.8 | 5.5 | 4.0 |
+
+#### Auditor 4 — Antigravity Neon (`gemini-4-neon`)
+- **Overall Weighted**: **Zeus `86.77`** · Skydive `77.60` · DeskDive `74.60` · Freefall `73.98` · Doppio `67.24` · OsmoDive `63.59`
+- **Core Skydive Parity**: Skydive **`87.09`** · Zeus `83.65` · Freefall `73.75` · DeskDive `71.02` · Doppio `70.40` · OsmoDive `63.25`
+- **Notes**: Verified tag `v2.6.1`, archive SHA-256 sidecar, notarized bundle, all 12 audit-closure items in source, `612` `@Test` declarations, `71.03%` overall / `48.36%` `ZeusVoice` coverage, `4/4` offline eval, and live VPIO + Gemini socket probes. Flagged stale `v2.6.0` headings in `README.md` (fixed in this update).
+
+| Category (Wt) | Zeus | Skydive | Freefall | DeskDive | OsmoDive | Doppio |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. Live Voice & Streaming* (15%) | 7.9 | 9.4 | 7.2 | 5.8 | 6.5 | 7.6 |
+| 2. Visual Grounding* (12%) | 8.4 | 9.0 | 7.5 | 7.4 | 6.4 | 7.0 |
+| 3. Safety & Privacy* (10%) | 9.1 | 7.0 | 7.8 | 8.2 | 6.2 | 6.8 |
+| 4. Speed & Honesty* (10%) | 8.1 | 8.8 | 7.2 | 8.0 | 6.2 | 7.0 |
+| 5. Model Ecosystem (10%) | 9.5 | 2.5 | 8.6 | 8.0 | 7.8 | 7.2 |
+| 6. Action Execution (12%) | 8.7 | 8.6 | 7.3 | 8.1 | 6.5 | 6.8 |
+| 7. Extensibility / MCP (10%) | 9.4 | 5.5 | 7.2 | 7.8 | 4.8 | 5.2 |
+| 8. Overlay / Guide UX* (8%) | 8.6 | 9.0 | 7.2 | 6.6 | 6.2 | 6.4 |
+| 9. Code Quality & Tests (7%) | 8.6 | 8.2 | 7.0 | 7.8 | 6.0 | 6.4 |
+| 10. Packaging & Polish (6%) | 9.0 | 9.4 | 6.6 | 7.6 | 7.0 | 5.8 |
+
+---
+
+## Historical Zeus v2.6.0 release evidence
 
 [Zeus v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) passed 591/591 tests and 4/4 packaged offline evaluations. [The scoreboard](SPEED_SCOREBOARD.md#v260-release-results) includes coverage, timing, methodology and raw JSON.
 
@@ -123,7 +237,7 @@ Raw JSON evidence under [`docs/benchmarks/v2.5.3/`](benchmarks/v2.5.3/) and full
 
 ## 2. Capability Comparison (Honest Tradeoffs)
 
-| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.6.0** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
+| Capability | Official Skydive (macOS; Windows planned) | ⚡ **Zeus v2.6.1** (macOS) | Freefall (macOS) | DeskDive (Cross-OS) | OsmoDive (macOS) | Doppio (macOS) |
 |---|---|---|---|---|---|---|
 | **Live Continuous Video + Audio Model** | **Native continuous video + audio tokens (leader)** | Motion-gated 2.0 fps Gemini / 1.0 fps OpenAI WS + local 15 fps live / 20 fps default SCK | Preview live mode (~1 fps WS) | Periodic realtime frames / Gemini Live voice+screen | No live video | 20 fps capture prototype |
 | **Published OSWorld / Task-Success Benchmark** | **Yes (vendor-published)** | **No (offline mock + microbench + single-chart/single-app probes)** | Published fixture benchmarks (`BENCHMARKS.md`) | Partial | No | Roadmap |

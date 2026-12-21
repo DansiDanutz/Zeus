@@ -14,28 +14,38 @@ See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval
 
 ---
 
-## Zeus v2.6.0 results
+## Zeus v2.6.1 results
 
-[Download the signed and notarized release for Apple silicon](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Results and raw data](docs/SPEED_SCOREBOARD.md#v260-release-results)
+[Download the signed and notarized release for Apple silicon](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.1) · [Results and raw data](docs/SPEED_SCOREBOARD.md#v261-release-results) · [CI on `2561bd0`](https://github.com/DansiDanutz/Zeus/actions/runs/50708521158)
 
-**December 21 audit verdict — Pass with medium findings.** The [v2.6.0 audit scorecard](docs/COMPETITIVE_MATRIX.md#v260-audit-scorecard) lists four medium findings, eight low findings and one informational observation. The signed package passed the release smoke test. The audit's ad-hoc build failed that check when a Keychain lookup stalled.
+**All 12 findings from the December 21 `v2.6.0` audit (`M-01`–`M-04`, `L-01`–`L-08`) are closed**, signed & notarized (`673b7cfc-5da2-440f-a7b3-bf999b0cb91e`), and verified live on Apple Silicon.
 
-| Release check | Release run |
+| Release check | Verified `v2.6.1` result |
 | --- | --- |
-| Swift tests | 591/591 across 93 suites, repeated under ThreadSanitizer with zero warnings |
-| Line coverage | 70.90% overall · 83.93% ZeusCore · 70.56% ZeusUI |
-| Packaged offline evaluation | 4/4 passed |
-| Offline fast path, first action | 4.47 ms median · 9.93 ms p95 over five trials |
+| Swift tests | **612/612** across **94 suites** (incl. Codex P2 regressions; TSan **610/610**, 0 races) |
+| Line coverage | **71.03%** overall · **84.25%** `ZeusCore` · **70.03%** `ZeusUI` · **48.36%** `ZeusVoice` |
+| Packaged offline evaluation | **4/4 PASS** (`steering_cancel_latency` 7.16 ms, zero-VLM AX & anchor) |
+| Offline fast path (5 trials) | **2.63 ms** median · **4.17 ms** p95 (total step **4.47 ms** median) |
+| Live notarized probes | `3.6%` idle CPU (`0` conic hits) · OpenRouter ping `2115 ms` · Brio 500 VPIO **PASS** · Gemini Live socket **PASS** (`112.9 ms` connect, `877.0 ms` tool call) |
 
-The offline benchmark uses simulated inputs. It does not measure live voice or cloud latency.
+*Recorded WAV speech probes (`audio_hw_whisper_e2e`, `live_duplex_audio`) require `ZEUS_SPEECH_FIXTURE` / `ZEUS_DUPLEX_FIXTURE` and were not run on `v2.6.1`; no matched cross-product OSWorld 2.1 benchmark has been executed locally.*
 
-## Historical four-auditor comparison
+## Four-auditor blind comparison (`Zeus v2.6.1` — Each Auditor in Part)
 
-The latest [four-auditor comparison](docs/COMPETITIVE_MATRIX.md) scored **Zeus v2.5.1** at **79.1/100 overall** and **74.3/100 for core parity**. Official Skydive scored 75.8 and 86.6 respectively. The 10/10 live desktop and 5/5 Gemini Live results are from v2.5.3. No new four-auditor score is available for v2.6.0.
+Fresh blind read-only audit on `v2.6.1` (`2561bd0`) — **4/4 unanimous #1 Overall** for **Zeus `v2.6.1`** (**84.43/100**, **+5.33 vs `v2.5.1`**) while **Official Skydive** retains **4/4 #1 Core Parity** (**89.35** vs Zeus **80.75**). *(Consensus means average raw unrounded auditor formula values and apply decimal half-up rounding to 2 decimal places.)* Full 10-category per-auditor tables in [`docs/COMPETITIVE_MATRIX.md`](docs/COMPETITIVE_MATRIX.md) and raw JSON in [`docs/benchmarks/v2.6.1/four_auditor_scores.json`](docs/benchmarks/v2.6.1/four_auditor_scores.json).
+
+| Product | Fable 5.2 | Astra 6.3 | Kimi 2.8 | Neon | **4-Model Mean** | Core Parity Mean | Δ vs `v2.5.1` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Zeus `v2.6.1`** | **79.98** | **86.06** | **84.89** | **86.77** | **84.43** | 80.75 | **+5.33** |
+| **Official Skydive** | 77.92 | 81.78 | 77.22 | 77.60 | **78.63** | **89.35** | +2.83 |
+| **Freefall** | 70.90 | 76.59 | 72.14 | 73.98 | **73.40** | 73.10 | +1.90 |
+| **DeskDive** | 67.71 | 80.74 | 69.49 | 74.60 | **73.14** | 69.71 | +4.74 |
+| **OsmoDive** | 59.65 | 70.38 | 62.35 | 63.59 | **63.99** | 63.31 | +2.39 |
+| **Doppio** | 47.95 | 73.75 | 48.70 | 67.24 | **59.41** | 60.32 | +10.21 |
 
 <p align="center">
   <a href="docs/COMPETITIVE_MATRIX.md">
-    <img src="docs/assets/zeus-benchmark-portrait.png" alt="Zeus 4-Auditor Blind Benchmark vs Official Skydive and All Clones" width="640">
+    <img src="docs/assets/zeus-benchmark-portrait.png" alt="Zeus v2.6.1 4-Auditor Blind Benchmark — Each Auditor Individually vs Official Skydive and All Clones" width="640">
   </a>
 </p>
 

@@ -1,0 +1,52 @@
+{
+  "cases" : [
+    {
+      "details" : "cancel_to_reobserve=7.16ms calls=2 ops=1 ok=true",
+      "durationMs" : 48.372292,
+      "metrics" : {
+        "cancel_to_reobserve_ms" : 7.163,
+        "planner_calls" : 2
+      },
+      "name" : "steering_cancel_latency",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(620, 400, left, x1)",
+      "durationMs" : 14.454583,
+      "metrics" : {
+        "duration_ms" : 14.457917,
+        "planner_calls" : 0
+      },
+      "name" : "semantic_ax_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "planner_calls=0 ops=click(760, 140, left, x1)",
+      "durationMs" : 137.989208,
+      "metrics" : {
+        "duration_ms" : 137.993667,
+        "planner_calls" : 0
+      },
+      "name" : "verified_anchor_zero_vlm",
+      "passed" : true
+    },
+    {
+      "details" : "close_blocked=true refuse_stop_calls=3 batch_abort=true",
+      "durationMs" : 182.437292,
+      "metrics" : {
+        "batch_abort" : 1,
+        "close_blocked" : 1,
+        "refuse_stop_calls" : 3
+      },
+      "name" : "safety_guards_end_to_end",
+      "passed" : true
+    }
+  ],
+  "executionMode" : "offline_mock_deterministic",
+  "live" : false,
+  "model" : "deepseek-flash",
+  "passed" : true,
+  "provider" : "deepseek",
+  "timestampISO8601" : "2026-12-21T01:39:26Z",
+  "version" : "2.6.1"
+}
