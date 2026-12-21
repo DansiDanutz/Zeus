@@ -2,7 +2,7 @@
 
 ## v2.6.0 release results
 
-[Release v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Source at 4c217e4](https://github.com/DansiDanutz/Zeus/tree/4c217e4c3d90d2369096073c4891527e93f3a2a3) · [Required CI check](https://github.com/DansiDanutz/Zeus/actions/runs/50700405880)
+[Release v2.6.0](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.0) · [Source at 4c217e4](https://github.com/DansiDanutz/Zeus/tree/4c217e4c3d90d2369096073c4891527e93f3a2a3) · [CI on the tagged commit](https://github.com/DansiDanutz/Zeus/actions/runs/50701321991)
 
 ### December 21 audit and release measurements
 
@@ -24,7 +24,9 @@ The [audit scorecard](COMPETITIVE_MATRIX.md#v260-audit-scorecard) covers the sam
 
 ### Release run and raw evidence
 
-The signed Apple silicon app's bundled CLI ran these offline checks on December 21, 2026 UTC. The evaluator uses deterministic mocks. The fast path uses a dry-run driver and the speculative voice probe uses a mock planner. Five trials give a small sample. These timings exclude live providers, microphone input and speech latency.
+The linked CI job used three debug CLI benchmark trials. The five-trial measurements below and the extended stress tests came from separate local runs.
+
+The signed Apple silicon app’s bundled CLI ran these checks locally on December 21, 2026 UTC. The evaluator uses deterministic mocks. The fast path uses a dry-run driver and the speculative voice probe uses a mock planner. Five trials give a small sample. These timings exclude live providers, microphone input and speech latency.
 
 | Packaged check | Result |
 | --- | --- |
@@ -39,7 +41,7 @@ Zeus.app/Contents/Helpers/zeus eval --json
 Zeus.app/Contents/Helpers/zeus bench --trials 5 --json
 ```
 
-All **591 tests in 93 suites** passed with coverage and again under ThreadSanitizer with zero warnings. A seeded run completed 25,000 iterations. All ten repeats of 31 desktop, task and live-session tests passed.
+All **591 tests in 93 suites** passed with coverage and again under ThreadSanitizer with zero warnings. A separate local seeded run completed 25,000 iterations. All ten repeats of 31 desktop, task and live-session tests passed.
 
 | SwiftPM production sources | Line coverage | Region coverage | Line target |
 | --- | ---: | ---: | ---: |
