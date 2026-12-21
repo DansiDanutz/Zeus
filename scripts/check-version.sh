@@ -28,4 +28,8 @@ if ! grep -q 'VERSION_STR' "$BUILD_SCRIPT" || ! grep -q '<string>\${VERSION_STR}
   exit 1
 fi
 
+grep -Fq "Zeus v$EXPECTED_VERSION " "$ROOT_DIR/README.md"
+grep -Fq "Zeus v$EXPECTED_VERSION**" "$ROOT_DIR/docs/COMPETITIVE_MATRIX.md"
+grep -Fq "## [$EXPECTED_VERSION]" "$ROOT_DIR/CHANGELOG.md"
+[[ "$(grep -Fc '<string>${BUILD_NUMBER}</string>' "$BUILD_SCRIPT")" == 2 ]]
 echo "OK: version $EXPECTED_VERSION synchronized across VERSION, Sources/ZeusCore/Models.swift, and scripts/build-app.sh"

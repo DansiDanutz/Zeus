@@ -70,6 +70,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     private let geometryProvider: @Sendable () -> DisplayGeometry
     private let driver: any DesktopInputDriver
     private let contextProvider: @Sendable () -> WindowContextSnapshot
+    private let actionLabelProvider: @Sendable (CGPoint) -> String?
+    private let transactionGate = RemoteInputTransactionGate()
     private let interactionMode: InteractionMode
     private let reviewMode: ReviewMode
     private let allowDestructiveInNeverMode: Bool
@@ -79,7 +81,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     public init(
         geometryProvider: @escaping @Sendable () -> DisplayGeometry = { ScreenCaptureKitDriver.currentPrimaryGeometry() },
         driver: any DesktopInputDriver = CoreGraphicsInputDriver(),
-        contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { WindowContextSnapshot() },
+        contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { AccessibilityInspector.captureWindowContext() },
+        actionLabelProvider: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.actionLabelAt(logicalPoint: $0) },
         interactionMode: InteractionMode = .act,
         reviewMode: ReviewMode = .safe,
         allowDestructiveInNeverMode: Bool = false,
@@ -89,6 +92,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         self.geometryProvider = geometryProvider
         self.driver = driver
         self.contextProvider = contextProvider
+        self.actionLabelProvider = actionLabelProvider
         self.interactionMode = interactionMode
         self.reviewMode = reviewMode
         self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
@@ -115,13 +119,21 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     }
 
     public func handle(_ event: RemoteInputEvent) async -> Bool {
+        await transactionGate.run { [self] in
+            await handleTransaction(event)
+        }
+    }
+
+    private func handleTransaction(_ event: RemoteInputEvent) async -> Bool {
         let geometry = geometryProvider()
         let point = Self.logicalPoint(for: event, geometry: geometry)
-        let context = contextProvider()
+        var context = contextProvider()
+        var targetLabel = point.flatMap(actionLabelProvider)
         let decision = Self.evaluateSafety(
             event: event,
             point: point,
             context: context,
+            resolvedTargetLabel: targetLabel,
             interactionMode: interactionMode,
             reviewMode: reviewMode,
             allowDestructiveInNeverMode: allowDestructiveInNeverMode
@@ -151,6 +163,29 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             return false
         case .allow:
             break
+        }
+        // The focused app/control can change while AX lookup and policy evaluation run.
+        // Re-evaluate immediately before dispatch against the final point and current context.
+        let originalContext = context
+        let originalLabel = targetLabel
+        context = contextProvider()
+        targetLabel = point.flatMap(actionLabelProvider)
+        let finalDecision = Self.evaluateSafety(
+            event: event,
+            point: point,
+            context: context,
+            resolvedTargetLabel: targetLabel,
+            interactionMode: interactionMode,
+            reviewMode: reviewMode,
+            allowDestructiveInNeverMode: allowDestructiveInNeverMode
+        )
+        guard !Task.isCancelled, finalDecision.shouldExecute,
+              SafetyGate.targetIsStable(action: decision.action, expected: originalContext, current: context,
+                                        originalLabel: originalLabel, currentLabel: targetLabel) else {
+            await record(event, action: SafetyGate.reportingAction(finalDecision.action, context: context),
+                         risk: finalDecision.risk, verdict: "blocked", durationMs: elapsedMs(since: start),
+                         note: "Desktop context changed before dispatch")
+            return false
         }
         do {
             switch event.kind {
@@ -213,6 +248,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         event: RemoteInputEvent,
         point: CGPoint?,
         context: WindowContextSnapshot,
+        resolvedTargetLabel: String? = nil,
         interactionMode: InteractionMode,
         reviewMode: ReviewMode,
         allowDestructiveInNeverMode: Bool
@@ -224,7 +260,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         } else {
             riskAction = action
         }
-        let risk = SafetyGate.classifyRisk(action: riskAction, context: context, resolvedTargetLabel: nil)
+        let risk = SafetyGate.classifyRisk(action: riskAction, context: context, resolvedTargetLabel: resolvedTargetLabel)
         // Pointer motion is never worth a confirmation prompt in `.always` mode,
         // but Guide and dry-run still gate it.
         let effectiveReview: ReviewMode = event.kind == .move && reviewMode == .always ? .safe : reviewMode
@@ -233,7 +269,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             context: context,
             interactionMode: interactionMode,
             reviewMode: effectiveReview,
-            resolvedTargetLabel: nil,
+            resolvedTargetLabel: resolvedTargetLabel,
             sessionApprovedElevated: false,
             allowDestructiveInNeverMode: allowDestructiveInNeverMode
         )
@@ -313,6 +349,33 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     private func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let d = start.duration(to: .now)
         return max(1, Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000))
+    }
+}
+
+private actor RemoteInputTransactionGate {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func run<T: Sendable>(_ operation: @Sendable () async -> T) async -> T {
+        await acquire()
+        defer { release() }
+        return await operation()
+    }
+
+    private func acquire() async {
+        guard locked else {
+            locked = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            locked = false
+        } else {
+            waiters.removeFirst().resume()
+        }
     }
 }
 

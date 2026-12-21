@@ -705,8 +705,11 @@ public final class MCPServer: @unchecked Sendable {
                 if let model = args["model"] as? String, !model.isEmpty {
                     config.model = model
                 }
-                if let modeStr = args["mode"] as? String, let mode = InteractionMode(rawValue: modeStr) {
-                    config.interactionMode = mode
+                if let requested = args["mode"] {
+                    guard let raw = requested as? String, let mode = InteractionMode(rawValue: raw) else {
+                        return errorResult("Invalid interaction mode.")
+                    }
+                    if mode == .guide { config.interactionMode = .guide }
                 }
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
                     config.maxSteps = min(50, maxSteps)
@@ -837,6 +840,16 @@ public final class MCPServer: @unchecked Sendable {
             break
         }
 
+        let current = AccessibilityInspector.captureSnapshot(geometry: geom).windowContext
+        let hit = resolvedPt.flatMap { AccessibilityInspector.actionLabelAt(logicalPoint: $0) }
+        guard !Task.isCancelled, !screenLockChecker(),
+              SafetyGate.targetIsStable(action: action, expected: rawAxSnap.windowContext, current: current,
+                                        originalLabel: resolvedLabel ?? hit, currentLabel: hit ?? resolvedLabel),
+              SafetyGate.evaluate(action: action, context: current, interactionMode: config.interactionMode,
+                                  reviewMode: config.reviewMode, resolvedTargetLabel: hit ?? resolvedLabel,
+                                  allowDestructiveInNeverMode: config.allowDestructiveInNeverMode) == .allow else {
+            return errorResult("Desktop target changed or requires review. No action sent.")
+        }
         switch action {
         case let .click(_, button, clicks):
             if let pt = resolvedPt { try await inputDriver.click(at: pt, button: button, clicks: clicks) }

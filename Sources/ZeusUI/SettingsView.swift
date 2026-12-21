@@ -77,6 +77,7 @@ public final class SettingsUIState: ObservableObject {
     @Published public var learningMemory: SelfLearningMemory = SelfLearningMemory()
     @Published public var newLessonRule: String = ""
     @Published public var newLessonAppBundleID: String = ""
+    @Published public var confirmFullAutonomy: Bool = false
 
     public init() {}
 
@@ -159,6 +160,20 @@ public struct SettingsView: View {
     public var body: some View {
         VStack(spacing: 0) {
             settingsHeader
+            if let saveError = controller.configSaveError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(saveError).lineLimit(2)
+                    Spacer()
+                    Button("Dismiss") { controller.configSaveError = nil }
+                        .accessibilityLabel("Dismiss settings save error")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.red)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.10))
+            }
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
 
@@ -1157,6 +1172,10 @@ public struct SettingsView: View {
                         SecureField("API Key (Keychain)", text: $uiState.apiKeyField)
                             .textFieldStyle(.roundedBorder)
                         Button("Save") {
+                            guard !uiState.apiKeyField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                uiState.keyStatusMessage = "API key cannot be empty."
+                                return
+                            }
                             do {
                                 try controller.keychainStore.saveKey(uiState.apiKeyField, for: controller.config.provider)
                                 uiState.keyStatusMessage = "Saved in Keychain."
@@ -1165,10 +1184,15 @@ public struct SettingsView: View {
                             }
                         }
                         Button("Clear") {
-                            uiState.apiKeyField = ""
-                            try? controller.keychainStore.deleteKey(for: controller.config.provider)
-                            uiState.keyStatusMessage = "Cleared."
+                            do {
+                                try controller.keychainStore.deleteKey(for: controller.config.provider)
+                                uiState.apiKeyField = ""
+                                uiState.keyStatusMessage = "Cleared."
+                            } catch {
+                                uiState.keyStatusMessage = "Could not clear key: \(error.localizedDescription)"
+                            }
                         }
+                        .accessibilityLabel("Clear primary provider API key")
                     }
                     if let keyMsg = uiState.keyStatusMessage {
                         Text(keyMsg)
@@ -1527,7 +1551,17 @@ public struct SettingsView: View {
                 .onChange(of: controller.config.reviewMode) { _, _ in controller.saveConfig() }
 
                 if controller.config.reviewMode == .never {
-                    Toggle(isOn: $controller.config.allowDestructiveInNeverMode) {
+                    Toggle(isOn: Binding(
+                        get: { controller.config.allowDestructiveInNeverMode },
+                        set: { enabled in
+                            if enabled {
+                                uiState.confirmFullAutonomy = true
+                            } else {
+                                controller.config.allowDestructiveInNeverMode = false
+                                controller.saveConfig()
+                            }
+                        }
+                    )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Full Autonomous Control (Skip All Approval Prompts)")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1536,7 +1570,20 @@ public struct SettingsView: View {
                                 .foregroundStyle(ZeusTheme.textSecondary)
                         }
                     }
-                    .onChange(of: controller.config.allowDestructiveInNeverMode) { _, _ in controller.saveConfig() }
+                    .accessibilityLabel("Allow destructive actions without approval")
+                    .confirmationDialog(
+                        "Allow destructive actions without approval?",
+                        isPresented: $uiState.confirmFullAutonomy,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Enable Full Autonomous Control", role: .destructive) {
+                            controller.config.allowDestructiveInNeverMode = true
+                            controller.saveConfig()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Zeus may close, delete, or send without asking. Esc×2 and Privacy Blackout remain active.")
+                    }
                 }
 
                 Stepper("Max Steps per Task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
@@ -1544,9 +1591,6 @@ public struct SettingsView: View {
 
                 Toggle("Include Accessibility Tree Context", isOn: $controller.config.includeAccessibilityContext)
                     .onChange(of: controller.config.includeAccessibilityContext) { _, _ in controller.saveConfig() }
-
-                Toggle("Include Apple Vision OCR Context", isOn: $controller.config.includeOCRContext)
-                    .onChange(of: controller.config.includeOCRContext) { _, _ in controller.saveConfig() }
 
                 Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
                     .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }

@@ -42,6 +42,12 @@ public enum ZeusPaths {
                 attributes: [.posixPermissions: 0o700]
             )
         }
+        let attrs = try FileManager.default.attributesOfItem(atPath: dir.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory,
+              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
     }
 }
 
@@ -53,12 +59,39 @@ public final class ConfigStore: @unchecked Sendable {
     }
 
     public func load() -> ZeusConfig {
-        guard FileManager.default.fileExists(atPath: configURL.path),
-              let data = try? Data(contentsOf: configURL),
-              let decoded = try? JSONDecoder().decode(ZeusConfig.self, from: data) else {
-            return ZeusConfig()
+        guard FileManager.default.fileExists(atPath: configURL.path) else { return ZeusConfig() }
+        var fallback = ZeusConfig()
+        fallback.interactionMode = .guide
+        fallback.reviewMode = .dryRun
+        guard let data = try? Data(contentsOf: configURL) else { return fallback }
+        let decoder = JSONDecoder()
+        if let config = try? decoder.decode(ZeusConfig.self, from: data) { return config }
+
+        // Preserve the original before a later settings save. Never guess a safety policy.
+        let backup = configURL.appendingPathExtension("invalid")
+        if !FileManager.default.fileExists(atPath: backup.path) {
+            try? data.write(to: backup, options: .withoutOverwriting)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
         }
-        return decoded
+        NSLog("Zeus settings contain invalid values. Check settings before continuing.")
+        guard var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return fallback }
+        // Replace only the malformed top-level field with its default. Restrict
+        // recovery to a bounded number of attempts on damaged files.
+        for _ in 0..<16 {
+            do {
+                return try decoder.decode(ZeusConfig.self, from: JSONSerialization.data(withJSONObject: fields))
+            } catch let error as DecodingError {
+                let context: DecodingError.Context
+                switch error {
+                case let .typeMismatch(_, ctx), let .valueNotFound(_, ctx), let .dataCorrupted(ctx): context = ctx
+                default: return fallback
+                }
+                guard let key = context.codingPath.first?.stringValue,
+                      !["reviewMode", "interactionMode", "privacyBlackoutBundleIDs", "provider"].contains(key),
+                      fields.removeValue(forKey: key) != nil else { return fallback }
+            } catch { return fallback }
+        }
+        return fallback
     }
 
     public func save(_ config: ZeusConfig) throws {
@@ -74,6 +107,7 @@ public final class ConfigStore: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
         try data.write(to: configURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     }
 }
 
@@ -91,6 +125,7 @@ public enum ReadinessStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(report)
         try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 
@@ -124,6 +159,9 @@ public actor AuditLogger {
     ) {
         do {
             let dir = logURL.deletingLastPathComponent()
+            if dir.standardizedFileURL == ZeusPaths.appSupportDirectory.standardizedFileURL {
+                try ZeusPaths.ensureAppSupportDirectory()
+            }
             if !FileManager.default.fileExists(atPath: dir.path) {
                 try FileManager.default.createDirectory(
                     at: dir,
@@ -132,6 +170,11 @@ public actor AuditLogger {
                 )
             }
 
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path) {
+                guard attrs[.type] as? FileAttributeType == .typeRegular,
+                      (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { return }
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
+            }
             if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
                let size = attrs[.size] as? Int,
                size >= maxBytes {
@@ -159,7 +202,8 @@ public actor AuditLogger {
                 try handle.seekToEnd()
                 try handle.write(contentsOf: data)
             } else {
-                try data.write(to: logURL, options: .atomic)
+                guard FileManager.default.createFile(atPath: logURL.path, contents: data,
+                                                     attributes: [.posixPermissions: 0o600]) else { return }
             }
         } catch {
             // Audit logging must never crash desktop execution.
@@ -184,6 +228,9 @@ public actor AuditLogger {
     public static func redactSecrets(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         let patterns: [(String, String)] = [
+            (#"\b(?:xai-|github_pat_|gh[usr]_|hf_|xox[baprs]-)[A-Za-z0-9_-]{10,}"#, "[REDACTED_KEY]"),
+            (#"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#, "[REDACTED_KEY]"),
+            (#"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password)(\s*[:=]\s*["']?)[^\s&"',;]{6,}"#, "$1$2[REDACTED_KEY]"),
             (#"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#, "Bearer [REDACTED]"),
             (#"\bsk-(?:ant|proj|or-v1)?-?[A-Za-z0-9_\-]{12,}\b"#, "[REDACTED_KEY]"),
             (#"\bAIza[0-9A-Za-z\-_]{20,}\b"#, "[REDACTED_KEY]"),

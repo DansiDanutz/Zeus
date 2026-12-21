@@ -405,6 +405,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         case "/", "/index.html":
             sendHTTP(status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(Self.playerHTML.utf8), to: client, closeAfter: true)
         case "/status":
+            guard !Self.pairingRequired(configuredRequirePairing: false, headers: headers) else {
+                sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data(), to: client, closeAfter: true)
+                return
+            }
             let status = status()
             let payload: [String: Any] = [
                 "ok": true,

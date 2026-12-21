@@ -33,7 +33,7 @@ enum DestructiveShellText {
     private static let legacyPatterns: [String] = [
         "rm -rf", "rm -fr", "sudo ", "mkfs", "dd if=", "git push --force", "git push -f",
         "drop table", "drop database", "delete from", "truncate table", "shutdown", "reboot",
-        "diskutil erase", "csrutil ", "format ",
+        "diskutil erase", "csrutil ",
     ]
 
     private static let fileRemovers: Set<String> = ["rm", "srm", "shred", "unlink"]
@@ -161,6 +161,10 @@ enum DestructiveShellText {
                     || (isShortFlag($0) && ($0.contains("e") || $0.contains("c") || $0.hasPrefix("-r")))
             }) { return true }
         }
+        if ["kill", "killall", "pkill", "launchctl", "format", "uninstall"].contains(name)
+            || (inTerminal && name.hasPrefix("!"))
+            || (["brew", "npm", "pip", "pip3", "yarn"].contains(name)
+                && lowered.contains(where: { ["remove", "uninstall", "rm"].contains($0) })) { return true }
         if fileRemovers.contains(name) {
             guard let target = arguments.first else { return false }
             return inTerminal || !wordLikeRemovers.contains(name) || arguments.count == 1 || looksLikeFileArgument(target)

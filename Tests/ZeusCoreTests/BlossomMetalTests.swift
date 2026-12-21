@@ -185,7 +185,7 @@ struct BlossomMetalTests {
 
     // MARK: - Metal Resources & Rendering
 
-    @Test("Metal shader resources load and compile when a device is available")
+    @Test("Metal shader resources load and compile", .enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func shadersCompile() throws {
         #expect(!Thread.isMainThread)
         #expect(BlossomMetalLibrary.source(named: "BlossomSurface")?.contains("blossomFragment") == true)
@@ -193,7 +193,7 @@ struct BlossomMetalTests {
         #expect(BlossomMetalLibrary.source(named: "MissingShader") == nil)
         #expect(BlossomMetalRenderer(device: nil) == nil)
 
-        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let device = try #require(MTLCreateSystemDefaultDevice())
         let blossomLibrary = try BlossomMetalLibrary.makeLibrary(device: device, named: "BlossomSurface")
         let cachedLibrary = try BlossomMetalLibrary.makeLibrary(device: device, named: "BlossomSurface")
         let cacheReturnedSameLibrary = (cachedLibrary as AnyObject) === (blossomLibrary as AnyObject)
@@ -208,13 +208,11 @@ struct BlossomMetalTests {
         #expect(DockMotionBlurPipeline(device: device, pixelFormat: .bgra8Unorm) != nil)
     }
 
-    @Test("Offscreen snapshot renders premultiplied translucent glass")
+    @Test("Offscreen snapshot renders premultiplied translucent glass", .enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func snapshotRendersGlass() throws {
         #expect(!Thread.isMainThread)
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let renderer = BlossomMetalRenderer(device: device) else {
-            return
-        }
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let renderer = try #require(BlossomMetalRenderer(device: device))
         guard let image = renderer.renderSnapshot(
             size: CGSize(width: 276, height: 52),
             scale: 2.0,

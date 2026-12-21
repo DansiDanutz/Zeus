@@ -8,23 +8,28 @@ public enum PreFlightStability: Sendable, Equatable {
 /// Evaluates action risk, enforces ReviewMode & GuideMode policies, and performs hover-safe
 /// pre-flight window stability checks BEFORE moving the cursor (preventing Opensky #291).
 public enum SafetyGate {
-    /// Terminal emulators, where every line break in typed text runs a command. Editors with a
-    /// built-in terminal are left out on purpose: several lines typed into an editor are code.
+    /// Include editors hosting embedded terminals when AX cannot distinguish the pane.
     private static let terminalBundleIDs: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty",
         "com.github.wez.wezterm", "org.alacritty", "io.alacritty", "com.mitchellh.ghostty",
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mzl4w4u92",
+        "dev.zed.zed", "com.apple.dt.xcode",
         "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby",
     ]
 
     private static func isTerminalApp(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()
         // Warp ships one bundle ID per release channel.
-        return terminalBundleIDs.contains(id) || id.hasPrefix("dev.warp.")
+        return terminalBundleIDs.contains(id) || id.hasPrefix("com.jetbrains.") || id.hasPrefix("dev.warp.")
     }
+
+    public static let unavailableControlLabel = "[AX lookup timed out]"
 
     private static let destructiveHotkeyChords: Set<String> = [
         "cmd+q",
         "cmd+w",
+        "cmd+opt+w",
+        "cmd+opt+backspace",
         "cmd+shift+w",
         "cmd+opt+esc",
         "cmd+opt+shift+esc",
@@ -69,6 +74,8 @@ public enum SafetyGate {
 
     private static func containsDestructiveUILabel(_ candidate: String) -> Bool {
         let folded = foldForMatching(candidate)
+        let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["pay", "buy", "send", "discard", "sign out", "move to trash"].contains(exact) { return true }
         return foldedDestructiveUILabels.contains { folded.contains($0) }
     }
 
@@ -148,6 +155,10 @@ public enum SafetyGate {
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }),
+               containsDestructiveUILabel(resolvedTargetLabel ?? "") || containsDestructiveUILabel(context.windowTitle) {
+                return .destructive
+            }
             if isTerminalApp(context.frontmostBundleID) && isTerminalSubmission(keys) {
                 return .destructive
             }
@@ -164,7 +175,7 @@ public enum SafetyGate {
                 if destructiveHotkeyChords.contains(candidate) {
                     return .destructive
                 }
-                if candidate == "cmd+backspace" && context.frontmostBundleID == "com.apple.finder" {
+                if candidate == "cmd+backspace" && (context.frontmostBundleID.isEmpty || context.frontmostBundleID == "com.apple.finder") {
                     return .destructive
                 }
                 if candidate == "cmd+v",
@@ -179,6 +190,7 @@ public enum SafetyGate {
              let .tripleClick(target),
              let .rightClick(target):
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
+            if candidate == unavailableControlLabel.lowercased() { return .destructive }
             if !candidate.isEmpty && (containsDestructiveUILabel(candidate) || isWindowCloseLabel(candidate)) {
                 return .destructive
             }
@@ -207,6 +219,25 @@ public enum SafetyGate {
             || (modifiers.contains("cmd") && keys.contains("v"))
     }
 
+    /// Approval belongs to the observed target. Never carry it to a new app,
+    /// field, or control after awaiting a prompt or another input transaction.
+    public static func targetIsStable(
+        action: DesktopAction, expected: WindowContextSnapshot, current: WindowContextSnapshot,
+        originalLabel: String? = nil, currentLabel: String? = nil
+    ) -> Bool {
+        guard expected.frontmostBundleID == current.frontmostBundleID,
+              expected.windowTitle == current.windowTitle else { return false }
+        switch action {
+        case .typeText, .paste, .hotkey:
+            return expected.focusedRole == current.focusedRole
+                && expected.isSecureTextFieldFocused == current.isSecureTextFieldFocused
+        case .click, .doubleClick, .tripleClick, .rightClick, .holdMouse:
+            return originalLabel == currentLabel
+        default:
+            return true
+        }
+    }
+
     public static func evaluate(
         action: DesktopAction,
         context: WindowContextSnapshot,
@@ -225,6 +256,9 @@ public enum SafetyGate {
             return .dryRunPreview(reason: "Guide mode active — visual guidance only; switch to Act mode to execute \(action.toolName).")
         }
 
+        if resolvedTargetLabel == unavailableControlLabel && reviewMode != .dryRun {
+            return .block(reason: "The target control did not respond. Retry after the app responds.")
+        }
         let safeDesc = safeActionSummary(action, context: context)
         switch reviewMode {
         case .dryRun:

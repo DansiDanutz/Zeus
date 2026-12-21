@@ -342,7 +342,11 @@ struct SelfLearningTests {
         )
 
         let result = await session.run(autoDenyConfirmations: true)
-        #expect((try? result.get()) == "Reached max steps (2).")
+        guard case let .failure(error) = result else {
+            Issue.record("Step exhaustion reported success")
+            return
+        }
+        #expect(error.localizedDescription.contains("Reached max steps (2)"))
         let mem = store.load()
         #expect(mem.playbooks.isEmpty)
     }

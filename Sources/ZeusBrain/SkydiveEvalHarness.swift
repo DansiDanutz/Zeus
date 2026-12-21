@@ -849,12 +849,12 @@ public enum SkydiveEvalHarness {
         let start = ContinuousClock.now
         defer { VoiceTranscriber.shutdownServerSync() }
 
-        guard let wavURL = await synthesize16kHzWAV(phrase: "scroll down", in: tempDir) else {
+        guard let wavURL = SpeechFixture.url("ZEUS_SPEECH_FIXTURE") else {
             return EvalCaseResult(
                 name: "audio_hw_whisper_e2e",
                 passed: false,
                 durationMs: start.elapsedMilliseconds,
-                details: "Failed to synthesize 16kHz WAV via /usr/bin/say + /usr/bin/afconvert"
+                details: "Set ZEUS_SPEECH_FIXTURE to a 16 kHz WAV recording of scroll down"
             )
         }
 
@@ -1260,42 +1260,6 @@ public enum SkydiveEvalHarness {
         )
     }
 
-    private static func synthesize16kHzWAV(phrase: String, in dir: URL) async -> URL? {
-        await Task.detached { () -> URL? in
-            let aiffURL = dir.appendingPathComponent("audio-hw-scroll.aiff")
-            let wavURL = dir.appendingPathComponent("audio-hw-scroll.wav")
-
-            let sayProc = Process()
-            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            sayProc.arguments = ["-o", aiffURL.path, phrase]
-            sayProc.standardOutput = FileHandle.nullDevice
-            sayProc.standardError = FileHandle.nullDevice
-            do {
-                try sayProc.run()
-                sayProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard sayProc.terminationStatus == 0 else { return nil }
-
-            let convProc = Process()
-            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
-            convProc.standardOutput = FileHandle.nullDevice
-            convProc.standardError = FileHandle.nullDevice
-            do {
-                try convProc.run()
-                convProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard convProc.terminationStatus == 0,
-                  FileManager.default.fileExists(atPath: wavURL.path) else {
-                return nil
-            }
-            return wavURL
-        }.value
-    }
 
     // MARK: - Autonomous Speaker-to-Mic Acoustic Eval (Hover Playbook)
 
@@ -1330,7 +1294,10 @@ public enum SkydiveEvalHarness {
 
     private static func runSpeakerToMicAcousticEval(tempDir: URL) async -> EvalCaseResult {
         let start = ContinuousClock.now
-        let phrase = "Save a reminder to memory. Upload the video tomorrow. Actually wait, change that to Friday at noon."
+        guard let fixture = SpeechFixture.url("ZEUS_REMINDER_FIXTURE") else {
+            return EvalCaseResult(name: "speaker_to_mic_acoustic", passed: false, durationMs: 0,
+                                  details: "Set ZEUS_REMINDER_FIXTURE to a recorded reminder correction WAV.")
+        }
         let recorder = AudioRecorder()
         final class PeakTracker: @unchecked Sendable {
             private let lock = NSLock()
@@ -1354,15 +1321,19 @@ public enum SkydiveEvalHarness {
         }
         defer { try? FileManager.default.removeItem(at: wavURL) }
 
-        await Task.detached {
-            let sayProc = Process()
-            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            sayProc.arguments = [phrase]
-            sayProc.standardOutput = FileHandle.nullDevice
-            sayProc.standardError = FileHandle.nullDevice
-            try? sayProc.run()
-            sayProc.waitUntilExit()
+        let played = await Task.detached {
+            let player = Process()
+            player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+            player.arguments = [fixture.path]
+            do { try player.run() } catch { return false }
+            player.waitUntilExit()
+            return player.terminationStatus == 0
         }.value
+        guard played else {
+            _ = recorder.stopRecording()
+            return EvalCaseResult(name: "speaker_to_mic_acoustic", passed: false,
+                                  durationMs: start.elapsedMilliseconds, details: "Fixture playback failed.")
+        }
         try? await Task.sleep(for: .milliseconds(350))
         _ = recorder.stopRecording()
 
@@ -1791,27 +1762,14 @@ public enum SkydiveEvalHarness {
             )
         }
 
-        let aiffURL = tempDir.appendingPathComponent("duplex_probe.aiff")
-        let wavURL = tempDir.appendingPathComponent("duplex_probe.wav")
-        let sayProc = Process()
-        sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        sayProc.arguments = ["-o", aiffURL.path, "What is two plus two?"]
-        try? sayProc.run()
-        sayProc.waitUntilExit()
-
-        let afProc = Process()
-        afProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-        afProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
-        try? afProc.run()
-        afProc.waitUntilExit()
-
-        guard let wavData = try? Data(contentsOf: wavURL),
+        guard let wavURL = SpeechFixture.url("ZEUS_DUPLEX_FIXTURE"),
+              let wavData = try? Data(contentsOf: wavURL),
               let pcmBase = extractWAVPCMData(wavData) else {
             return EvalCaseResult(
                 name: "live_duplex_audio",
                 passed: false,
                 durationMs: start.elapsedMilliseconds,
-                details: "Failed to synthesize 16kHz PCM16 test audio via say/afconvert"
+                details: "Provide a recorded 16 kHz PCM16 ZEUS_DUPLEX_FIXTURE WAV"
             )
         }
         // Append 800 ms of trailing silence so automaticActivityDetection (300 ms) ends the turn.
@@ -2273,5 +2231,13 @@ private actor EvalSteeringPlanner: VisionPlannerClient {
             turn2StartInstant = .now
         }
         return idx
+    }
+}
+
+enum SpeechFixture {
+    static func url(_ key: String) -> URL? {
+        guard let path = ProcessInfo.processInfo.environment[key], !path.isEmpty,
+              FileManager.default.isReadableFile(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path)
     }
 }

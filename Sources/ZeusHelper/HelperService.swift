@@ -4,12 +4,12 @@ import ZeusCore
 import ZeusDesktop
 
 /// Thread-safe XPC implementation backing `com.danslab.zeus.agent`.
-/// Serializes all hotkey/borrow state mutations on a private queue.
+/// Serializes all hotkey/borrow state mutations on the main thread alongside Carbon callbacks.
 final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable {
     private let hotKeyCenter = CarbonHotKeyCenter()
     private let borrower = SystemShortcutBorrower()
     private let defaults = UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite)
-    private let queue = DispatchQueue(label: "com.danslab.zeus.agent.service")
+
 
     private var currentRequest: HelperSyncRequest?
     private var registeredVoiceHotkey: String?
@@ -24,12 +24,12 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     // MARK: - ZeusHelperXPCProtocol
 
     func ping(_ reply: @escaping (Data) -> Void) {
-        let response = queue.sync { statusResponseLocked() }
+        let response = onMain { statusResponseLocked() }
         replyEncoded(response, to: reply)
     }
 
     func status(_ reply: @escaping (Data) -> Void) {
-        let response = queue.sync { statusResponseLocked() }
+        let response = onMain { statusResponseLocked() }
         replyEncoded(response, to: reply)
     }
 
@@ -38,12 +38,12 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             replyEncoded(.failure("Invalid helper sync request"), to: reply)
             return
         }
-        let response = queue.sync { applySyncLocked(decoded) }
+        let response = onMain { applySyncLocked(decoded) }
         replyEncoded(response, to: reply)
     }
 
     func restoreBorrowed(_ reply: @escaping (Data) -> Void) {
-        let response = queue.sync { () -> HelperResponse in
+        let response = onMain { () -> HelperResponse in
             let restored = borrower.restoreAll(reload: true)
             if var request = currentRequest {
                 request.borrowSystemConflicts = false
@@ -60,7 +60,7 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     }
 
     func consumePendingAction(_ reply: @escaping (Data) -> Void) {
-        let data = queue.sync { () -> Data in
+        let data = onMain { () -> Data in
             guard let pending = pendingAction, pending.isFresh() else {
                 pendingAction = nil
                 return Data()
@@ -76,7 +76,7 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     /// Re-registers the last synced shortcuts when launchd restarts the helper,
     /// so the shortcut keeps working even while Zeus is not running.
     func restoreLastSessionHotkeys() {
-        queue.sync {
+        onMain {
             guard let request = currentRequest ?? loadLastRequest() else { return }
             currentRequest = request
             _ = applySyncLocked(request)
@@ -193,7 +193,7 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
 
     private func emit(action: String) {
         let pending = HelperHotkeyAction(action: action)
-        queue.sync { pendingAction = pending }
+        onMain { pendingAction = pending }
         DistributedNotificationCenter.default().postNotificationName(
             ZeusHelperConstants.hotkeyNotificationName,
             object: nil,

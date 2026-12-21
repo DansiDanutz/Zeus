@@ -293,8 +293,12 @@ public struct SpeedBenchmarkReport: Codable, Sendable {
 
 public enum SpeedBenchmark {
     public static func run(args: [String]) async -> (exitCode: Int32, output: String) {
+        await run(args: args, enforceLatency: true)
+    }
+
+    static func run(args: [String], enforceLatency: Bool) async -> (exitCode: Int32, output: String) {
         let options = SpeedBenchmarkOptions.parse(args)
-        var config = ConfigStore().load()
+        var config = options.live ? ConfigStore().load() : ZeusConfig()
         if let provider = options.provider {
             config.provider = provider
             config.model = provider.defaultModel
@@ -318,7 +322,8 @@ public enum SpeedBenchmark {
         let localMicro = await runLocalMicrobench(
             useStreamCapture: options.useStreamCapture,
             maxDimension: options.captureDimension,
-            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            allowCapture: options.live
         )
         var liveParkedDispatchMs: Double?
         var coldTrace: LatencyTrace?
@@ -490,13 +495,17 @@ public enum SpeedBenchmark {
             }
         }
 
-        realPTTSummary = await runRealPTTBenchmark(
-            config: config,
-            trials: options.trials,
-            capturer: pttCapturer,
-            liveClient: pttLiveClient,
-            tempDir: tempDir
-        )
+        if SpeechFixture.url("ZEUS_SPEECH_FIXTURE") != nil {
+            realPTTSummary = await runRealPTTBenchmark(
+                config: config,
+                trials: options.trials,
+                capturer: pttCapturer,
+                liveClient: pttLiveClient,
+                tempDir: tempDir
+            )
+        } else {
+            notes.append("Voice latency skipped. Set ZEUS_SPEECH_FIXTURE to a recorded scroll-down WAV.")
+        }
         if let activeStreamToStop {
             await activeStreamToStop.stop()
         }
@@ -507,6 +516,14 @@ public enum SpeedBenchmark {
             tempDir: tempDir
         )
 
+        if fastPath.effectiveTrials != fastPath.trials || (enforceLatency && fastPath.firstActionMs.p95 >= 500)
+            || speculativeSummary.compatibleCases + speculativeSummary.negatedCases != speculativeSummary.casesTested
+            || speculativeSummary.preFinalInputCalls != 0
+            || speculativeSummary.compatibleReuseHits != speculativeSummary.compatibleCases
+            || speculativeSummary.negatedDiscards != speculativeSummary.negatedCases {
+            notes.append("Offline gate failed: missing or slow trials, premature input, or incorrect speculative reuse.")
+            exitCode = 1
+        }
         let report = SpeedBenchmarkReport(
             version: zeusVersion,
             timestampISO8601: SessionTranscript.iso8601String(from: Date()),
@@ -560,7 +577,8 @@ public enum SpeedBenchmark {
     private static func runLocalMicrobench(
         useStreamCapture: Bool,
         maxDimension: Int,
-        blackoutBundleIDs: [String]
+        blackoutBundleIDs: [String],
+        allowCapture: Bool
     ) async -> LocalMicrobenchResult {
         let geom = DisplayGeometry(
             logicalWidth: 2560,
@@ -589,7 +607,7 @@ public enum SpeedBenchmark {
         let perms = PermissionInspector.currentStatus()
         let hasScreenRecording = (perms.screenRecording == .granted)
         let isCI = ProcessInfo.processInfo.environment["CI"]?.isEmpty == false
-        guard hasScreenRecording, !isCI else {
+        guard allowCapture, hasScreenRecording, !isCI else {
             return LocalMicrobenchResult(
                 coordNorm10kMs: normMs,
                 actionParser2kMs: parseMs,
@@ -858,12 +876,12 @@ public enum SpeedBenchmark {
         let hasParakeet = ParakeetTranscriber.isInstalled()
 
         guard (hasWhisper || hasParakeet),
-              let fastWav = await synthesize16kHzWAV(phrase: "scroll down", stem: "ptt-fast", in: tempDir) else {
+              let fastWav = SpeechFixture.url("ZEUS_SPEECH_FIXTURE") else {
             return RealPTTBenchSummary(
                 serverAvailable: serverAvailable,
                 modelName: modelName,
-                trials: 0,
-                effectiveTrials: trialCount,
+                trials: trialCount,
+                effectiveTrials: 0,
                 emptyOrErrorCount: 0,
                 transcriptMatchRate: 0.0,
                 whisperWarmMs: LatencyStats.summarize([]),
@@ -897,7 +915,7 @@ public enum SpeedBenchmark {
         }
 
         let liveWav = liveClient != nil
-            ? await synthesize16kHzWAV(phrase: "click near the center of the top menu bar", stem: "ptt-live", in: tempDir)
+            ? SpeechFixture.url("ZEUS_MENU_FIXTURE")
             : nil
 
         await VoiceTranscriber.warmupServer()
@@ -1054,42 +1072,6 @@ public enum SpeedBenchmark {
         )
     }
 
-    private static func synthesize16kHzWAV(phrase: String, stem: String, in dir: URL) async -> URL? {
-        await Task.detached { () -> URL? in
-            let aiffURL = dir.appendingPathComponent("\(stem).aiff")
-            let wavURL = dir.appendingPathComponent("\(stem).wav")
-
-            let sayProc = Process()
-            sayProc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            sayProc.arguments = ["-o", aiffURL.path, phrase]
-            sayProc.standardOutput = FileHandle.nullDevice
-            sayProc.standardError = FileHandle.nullDevice
-            do {
-                try sayProc.run()
-                sayProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard sayProc.terminationStatus == 0 else { return nil }
-
-            let convProc = Process()
-            convProc.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-            convProc.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiffURL.path, wavURL.path]
-            convProc.standardOutput = FileHandle.nullDevice
-            convProc.standardError = FileHandle.nullDevice
-            do {
-                try convProc.run()
-                convProc.waitUntilExit()
-            } catch {
-                return nil
-            }
-            guard convProc.terminationStatus == 0,
-                  FileManager.default.fileExists(atPath: wavURL.path) else {
-                return nil
-            }
-            return wavURL
-        }.value
-    }
 
     private static func runSpeculativeVoiceProbe(
         config: ZeusConfig,
@@ -1175,6 +1157,7 @@ public enum SpeedBenchmark {
                 capturer: capturer,
                 inputDriver: sessionDriver,
                 auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-spec-\(idx).jsonl")),
+                contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
                 sessionsDirectory: tempDir,
                 learningStore: nil,
                 prefetchedPlan: preplan

@@ -156,7 +156,7 @@ public actor AgentSession {
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
-        closeButtonInspector: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.closeButtonSubroleAt(logicalPoint: $0) },
+        closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
@@ -199,7 +199,13 @@ public actor AgentSession {
         self.backgroundPressProvider = backgroundPressProvider
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
-        self.closeButtonInspector = closeButtonInspector
+        // Synthetic coordinates have no corresponding control on the user's display.
+        let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
+        self.closeButtonInspector = closeButtonInspector ?? { point in
+            guard !synthetic else { return nil }
+            return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
+                ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
+        }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
         self.localGrounderProvider = localGrounderProvider
@@ -326,13 +332,19 @@ public actor AgentSession {
         eventContinuation.yield(.steered("Mode -> \(mode.displayName)"))
     }
 
-    public func pause(reason: String = "Paused by user") {
+    private var activeInput: Task<Void, Error>?
+
+    public func pause(reason: String = "Paused by user") async {
         guard !isPaused else { return }
         interruptionEpoch &+= 1
         inFlightPlannerCancel?()
         isPaused = true
-        let driver = inputDriver
-        Task { await driver.releaseAllHeld() }
+        let epoch = interruptionEpoch
+        let pending = activeInput
+        pending?.cancel()
+        await inputDriver.releaseAllHeld()
+        _ = await pending?.result
+        guard isPaused, interruptionEpoch == epoch else { return }
         eventContinuation.yield(.paused(reason: reason))
     }
 
@@ -351,6 +363,7 @@ public actor AgentSession {
     public func emergencyStop(reason: String = "Stopped by user") {
         interruptionEpoch &+= 1
         stopReason = reason
+        activeInput?.cancel()
         isPaused = false
         inFlightPlannerCancel?()
         let driver = inputDriver
@@ -595,7 +608,7 @@ public actor AgentSession {
                     _ = try await executeResolvedAction(
                         action: fastAction,
                         resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil),
-                        step: 1
+                        step: 1, expected: fastContext, observedHit: nil
                     )
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let fastFirstActionMs = fastStart.elapsedMilliseconds
@@ -1831,15 +1844,15 @@ public actor AgentSession {
 
                 // An earlier click in this turn may have moved focus into a password field.
                 let safetyStart = ContinuousClock.now
+                var observedHit: String?
                 var effectiveTargetLabel = resolution.resolvedLabel
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
-                        let existingSafe = (effectiveTargetLabel ?? "").lowercased()
-                        if !existingSafe.contains("axclosebutton") && !existingSafe.contains("close") {
-                            if let closeSubrole = closeButtonInspector(pt) {
-                                effectiveTargetLabel = closeSubrole
-                            }
+                        observedHit = closeButtonInspector(pt)
+                        if let hit = observedHit,
+                           SafetyGate.classifyRisk(action: action, context: safetyContext, resolvedTargetLabel: hit) == .destructive {
+                            effectiveTargetLabel = hit
                         }
                     }
                 default:
@@ -2008,8 +2021,7 @@ public actor AgentSession {
                         current: liveSnapshot.windowContext
                     ) {
                         let reason = "Active app switched from \(fromApp) to \(toApp) before acting; paused for safety."
-                        eventContinuation.yield(.paused(reason: reason))
-                        pause(reason: reason)
+                        await pause(reason: reason)
                         await waitIfPaused()
                         if let stopped = stopReason {
                             return .failure(AgentSessionError.stopped(stopped))
@@ -2071,7 +2083,7 @@ public actor AgentSession {
                         nonZoomActionExecuted = true
                         executedEffectiveActionInStep = true
                         let execStart = ContinuousClock.now
-                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step)
+                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step, expected: safetyContext, observedHit: observedHit)
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -2103,6 +2115,13 @@ public actor AgentSession {
                         }
                         if Task.isCancelled {
                             return .failure(AgentSessionError.stopped("Stopped by user."))
+                        }
+                        switch action {
+                        case .click, .doubleClick, .tripleClick, .rightClick, .typeText, .paste:
+                            let reason = "Input was interrupted and may have partially completed. Check the target before retrying."
+                            eventContinuation.yield(.failed(error: reason))
+                            return .failure(AgentSessionError.stopped(reason))
+                        default: break
                         }
                         history.append("Step \(step): Interrupted in-flight input action on pause/steer — re-observing.")
                         break
@@ -2223,7 +2242,9 @@ public actor AgentSession {
                 ))
             }
 
-            if isContextualFastPath, let localStep = transcript.steps.last {
+            if isContextualFastPath, !planInvalidated,
+               let localStep = transcript.steps.last, localStep.step == step,
+               ["executed", "dry_run"].contains(localStep.verdict) {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
@@ -2336,7 +2357,7 @@ public actor AgentSession {
                 let verifyCtx = ActionVerificationContext(
                     actionSummary: lastExecutedMutatingAction?.action.summary ?? "mutating action",
                     beforeWindow: axSnapshot.windowContext,
-                    afterWindow: axSnapshot.windowContext,
+                    afterWindow: contextProvider(settled.geometry).windowContext,
                     lumaDelta: lumaDelta,
                     changedTileFraction: tileFrac,
                     beforeFrame: frame,
@@ -2373,8 +2394,8 @@ public actor AgentSession {
         }
 
         let msg = "Reached max steps (\(config.maxSteps))."
-        eventContinuation.yield(.completed(summary: msg))
-        return .success(msg)
+        eventContinuation.yield(.failed(error: msg))
+        return .failure(AgentSessionError.stopped(msg))
     }
 
     /// Keeps injected memory (guidance + notes + tasks) compact so every step
@@ -2891,6 +2912,11 @@ public actor AgentSession {
     }
 
     private func observeAXSnapshot(geometry: DisplayGeometry) -> AccessibilitySnapshot {
+        // Banner ownership is unavailable via AX. Omit the whole feed when any
+        // source is blacked out rather than guessing from the notification text.
+        if targetingNotificationCenter && !config.privacyBlackoutBundleIDs.isEmpty {
+            return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+        }
         if targetingNotificationCenter,
            let ncSnap = notificationCenterSnapshotProvider(geometry) {
             return ncSnap
@@ -2901,18 +2927,51 @@ public actor AgentSession {
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
     }
 
-    private func runLockedInput(_ operation: @Sendable () async throws -> Void) async throws {
-        if let taskArbiter, let laneID {
-            try await taskArbiter.withInputLock(laneID: laneID, operation: operation)
-        } else {
-            try await operation()
-        }
-    }
-
     @discardableResult
-    private func executeResolvedAction(action: DesktopAction, resolution: ResolvedTargets, step: Int) async throws -> ScreenAnnotation? {
-        if config.reviewMode != .dryRun, action.isMutating, screenLockChecker() {
-            throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
+    private func executeResolvedAction(
+        action: DesktopAction, resolution: ResolvedTargets, step: Int,
+        expected: WindowContextSnapshot, observedHit: String?
+    ) async throws -> ScreenAnnotation? {
+        let epoch = interruptionEpoch
+        func runLockedInput(_ operation: @escaping @Sendable () async throws -> Void) async throws {
+            guard epoch == interruptionEpoch, !isPaused, stopReason == nil else { throw CancellationError() }
+            let checkLock = screenLockChecker
+            let hitTest = closeButtonInspector
+            let readContext = contextProvider
+            let point = resolution.primaryPoint
+            let dispatch: @Sendable () async throws -> Void = {
+                try Task.checkCancellation()
+                guard !checkLock() else {
+                    throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
+                }
+                if Self.requiresLiveWindowContextOnFastPath(action) {
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
+                        throw AgentSessionError.blocked("Focus changed before input.")
+                    }
+                }
+                switch action {
+                case .click, .doubleClick, .tripleClick, .rightClick:
+                    guard point.flatMap(hitTest) == observedHit else {
+                        throw AgentSessionError.blocked("Click target changed before input.")
+                    }
+                default: break
+                }
+                try Task.checkCancellation()
+                try await operation()
+            }
+            let task = Task { [taskArbiter, laneID] in
+                if let taskArbiter, let laneID {
+                    try await taskArbiter.withInputLock(laneID: laneID, operation: dispatch)
+                } else {
+                    try await dispatch()
+                }
+            }
+            activeInput = task
+            defer { activeInput = nil }
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
         }
         let driver = inputDriver
         switch action {

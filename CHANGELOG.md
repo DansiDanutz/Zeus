@@ -9,6 +9,15 @@ All notable changes to Zeus are documented in this file.
 - **CI Stability (`Tests/ZeusCoreTests/LiveHardeningV25Tests.swift`)**: The shared `waitUntil` helper waited at most 5 seconds, so a CI runner that stalled for about 6 seconds failed 27 checks on `main` with no product code at fault. It now waits up to 30 seconds; only a failing test waits that long.
 - **CI Stability, More Waits (`KydiveResilienceTests`, `SkydivePhase7Tests`, `SkydiveStreamingTests`, `SkydivePhase11Tests`)**: Five more 5-second polling waits now allow 30 seconds, and `waitForRequestCount` takes a last look after its deadline. Two of them failed a CI run on a stalled runner with no product code at fault.
 
+## [2.6.0] — Stability and hardening
+
+- Keep Guide and dry-run restrictions in force across settings recovery and MCP requests. Reject invalid run options before dispatch.
+- Recheck focus and control labels before acting, serialize remote input, and stop interrupted typing. Review additional terminal submissions and destructive controls.
+- Restore live microphone capture after device configuration changes and honor spoken stop commands with punctuation. Arm physical takeover for Live Voice.
+- Report step exhaustion and settings failures, protect local records, and avoid sending local-only replies to a cloud voice engine.
+- Check coverage, offline performance, input invariants and the packaged application automatically. Use recorded voice fixtures for speech probes.
+- Default local installs to ~/Applications. Set ZEUS_INSTALL_ROOT explicitly for other destinations. A failed replacement retains the previous bundle.
+
 ## [2.5.10] — Desktop safety and local MCP approval
 
 - Redact typed and pasted secure-field actions from transcripts, audit entries, UI previews and planner history.

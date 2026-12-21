@@ -147,7 +147,9 @@ struct SpeculativeVoiceTests {
             capturer: capturer,
             inputDriver: hitDriver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-hit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir,
+            closeButtonInspector: { _ in nil },
             prefetchedPlan: validPlan
         )
         _ = await hitSession.run(autoDenyConfirmations: true)
@@ -165,7 +167,9 @@ struct SpeculativeVoiceTests {
             capturer: capturer,
             inputDriver: negDriver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-neg.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir,
+            closeButtonInspector: { _ in nil },
             prefetchedPlan: validPlan
         )
         _ = await negSession.run(autoDenyConfirmations: true)
@@ -181,7 +185,9 @@ struct SpeculativeVoiceTests {
             capturer: capturer,
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-stale.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir,
+            closeButtonInspector: { _ in nil },
             prefetchedPlan: validPlan
         )
         _ = await staleSession.run(autoDenyConfirmations: true)

@@ -168,7 +168,8 @@ struct SkydiveParityTests {
             backgroundPressProvider: { _, _ in
                 hitCounter.count += 1
                 return true
-            }
+            },
+            closeButtonInspector: { _ in nil }
         )
         _ = try await hitSession.run(autoDenyConfirmations: true).get()
         #expect(hitCounter.count == 1)
@@ -189,7 +190,8 @@ struct SkydiveParityTests {
             backgroundPressProvider: { _, _ in
                 missCounter.count += 1
                 return false
-            }
+            },
+            closeButtonInspector: { _ in nil }
         )
         _ = try await missSession.run(autoDenyConfirmations: true).get()
         #expect(missCounter.count == 1)
