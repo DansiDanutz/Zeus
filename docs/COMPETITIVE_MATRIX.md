@@ -10,7 +10,7 @@
 
 ## 0. Current 4-Auditor Blind Consensus & Per-Auditor Breakdown (`v2.6.1` @ `2561bd0`)
 
-Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.8**, and **Antigravity Neon**) audited the tagged `v2.6.1` source tree and notarized `/Volumes/XS1000/Applications/Zeus.app` bundle strictly read-only without prior scores leaked. *(Note: Kimi K3 reader returned HTTP 500, so the 4th seat used Kimi K2.8 CLI, matching prior rounds.)* Every weighted sum below is recomputed from each auditor's raw 10-category vector via Python (`overall = sum(s[i]*w[i])/10`, `core = (15*s1+12*s2+10*s3+10*s4+8*s8)/5.5`). Raw data: [`four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
+Four independent auditors (**Claude Fable 5.2**, **Codex Astra 6.3**, **Kimi K2.8**, and **Antigravity Neon**) audited the tagged `v2.6.1` source tree and notarized `Zeus.app` bundle strictly read-only without prior scores leaked. *(Note: Kimi K3 reader returned HTTP 500, so the 4th seat used Kimi K2.8 CLI, matching prior rounds.)* Every weighted sum below is recomputed from each auditor's raw 10-category vector via Python (`overall = sum(s[i]*w[i])/10`, `core = (15*s1+12*s2+10*s3+10*s4+8*s8)/5.5`). Raw data: [`four_auditor_scores.json`](benchmarks/v2.6.1/four_auditor_scores.json).
 
 ### 0a. Summary Consensus Table — All 6 Products (`v2.6.1`)
 
