@@ -104,19 +104,37 @@ struct UIStability26Tests {
         #expect(errors.isEmpty)
     }
 
-    @Test("Takeover guard remains armed for act-capable duplex Live Voice")
+    @Test("Takeover guard arms only for active execution, glide scrolling, or live act tools")
     func takeoverGuardCoversLiveTools() {
+        #expect(!AppController.shouldActivateTakeoverGuard(
+            isRunning: false, isPaused: false, isLiveVoiceMode: true,
+            hasLiveCoordinator: true, isLiveCoordinatorActing: false,
+            interactionMode: .act, reviewMode: .safe
+        ))
         #expect(AppController.shouldActivateTakeoverGuard(
             isRunning: false, isPaused: false, isLiveVoiceMode: true,
-            hasLiveCoordinator: true, interactionMode: .act, reviewMode: .safe
+            hasLiveCoordinator: true, isLiveCoordinatorActing: true,
+            interactionMode: .act, reviewMode: .safe
+        ))
+        #expect(AppController.shouldActivateTakeoverGuard(
+            isRunning: false, isPaused: false, isLiveVoiceMode: true,
+            hasLiveCoordinator: true, isLiveCoordinatorActing: true,
+            interactionMode: .act, reviewMode: .never
         ))
         #expect(!AppController.shouldActivateTakeoverGuard(
             isRunning: false, isPaused: false, isLiveVoiceMode: true,
-            hasLiveCoordinator: true, interactionMode: .guide, reviewMode: .safe
+            hasLiveCoordinator: true, isLiveCoordinatorActing: true,
+            interactionMode: .guide, reviewMode: .safe
         ))
         #expect(!AppController.shouldActivateTakeoverGuard(
             isRunning: false, isPaused: false, isLiveVoiceMode: true,
-            hasLiveCoordinator: true, interactionMode: .act, reviewMode: .dryRun
+            hasLiveCoordinator: true, isLiveCoordinatorActing: true,
+            interactionMode: .act, reviewMode: .dryRun
+        ))
+        #expect(AppController.shouldActivateTakeoverGuard(
+            isRunning: false, isPaused: false, isLiveVoiceMode: false,
+            hasLiveCoordinator: false, isLiveCoordinatorActing: false,
+            isGlideScrolling: true, interactionMode: .act, reviewMode: .safe
         ))
     }
 

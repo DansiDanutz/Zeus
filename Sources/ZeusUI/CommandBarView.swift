@@ -382,6 +382,16 @@ public struct CommandBarView: View {
         }
     }
 
+    public static func listeningPlaceholderLabel(statusLabel: String) -> String {
+        if statusLabel == "Live Socket…" {
+            return "Connecting…"
+        }
+        if statusLabel.hasPrefix("Live ") {
+            return "Listening · Live…"
+        }
+        return "Listening…"
+    }
+
     // 2. LISTENING PILL (Emerald/Cyan + Live Streaming Words + VoiceRidgeWaveView + Circular Stop)
     private var listeningPillRow: some View {
         let liveWords: String = {
@@ -391,7 +401,7 @@ public struct CommandBarView: View {
             if !controller.bufferedVoicePreview.isEmpty {
                 return controller.bufferedVoicePreview
             }
-            return controller.statusLabel.hasPrefix("Live ") ? "Listening · Live…" : "Listening…"
+            return Self.listeningPlaceholderLabel(statusLabel: controller.statusLabel)
         }()
         let hasWords = !controller.livePartialTranscript.isEmpty || !controller.bufferedVoicePreview.isEmpty
 

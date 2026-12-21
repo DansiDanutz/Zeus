@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.6.2 live voice fix
+
+**Zeus v2.6.2** fixes the live voice takeover regression (`TakeoverGuard` now arms only during active execution, glide scroll, or live `act` tool calls), disables `VoiceProcessingIO` when `voiceSpeakBackEnabled` is off, replaces HUD `.debounce` with `.throttle` so mic updates never starve reply expansion, and shows `"Connecting…"` while the live socket connects. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.6.1 release evidence
 
 [Release v2.6.1](https://github.com/DansiDanutz/Zeus/releases/tag/v2.6.1) · [Source at `2561bd0`](https://github.com/DansiDanutz/Zeus/tree/2561bd029ceae24ae1c267a1f7a9b7c249c50d38) · [CI on the tagged commit](https://github.com/DansiDanutz/Zeus/actions/runs/50708521158)

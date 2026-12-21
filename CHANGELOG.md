@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.6.2] — Live Voice takeover, VPIO & HUD expansion fixes
+
+- **Live Voice takeover no longer kills idle listening (`Sources/ZeusBrain/LiveMultimodalSession.swift`, `Sources/ZeusUI/AppController.swift`)**: `TakeoverGuard` previously stayed armed whenever a live multimodal socket was open in Act mode, causing any mouse move (>28 px), click, or keypress right after activating the microphone to mute/kill Live Voice silently. Added `onActingStateChanged` and `cancelActiveTools(reason:)` on `LiveMultimodalCoordinator` so `TakeoverGuard` only arms while a task lane is running, glide-scroll is active, or a live `act` tool is actually executing — and manual takeover cancels only the active tool/glide-scroll while keeping Live Voice connected and listening.
+- **Skip `VoiceProcessingIO` when speak-back is disabled (`Sources/ZeusUI/AppController.swift`)**: Added `AppController.effectiveHardwareAECEnabled(config:)` (`enableHardwareAEC && voiceSpeakBackEnabled`) across live socket, local continuous VAD, and on-device speech paths so talk-in / text-reply mode avoids ~1 s VPIO startup delays and CoreAudio `ProcessDownlinkAudio` I/O faults (`560541551`) on input-only engines.
+- **Prevent HUD resize starvation during Live Voice (`Sources/ZeusUI/OverlayWindowController.swift`)**: Replaced `.debounce(for: .milliseconds(24))` with `.throttle(for: .milliseconds(32), latest: true)` on `controller.objectWillChange` so high-frequency mic-level updates cannot starve reply-card sheet expansion.
+- **Accurate Live Voice connecting label (`Sources/ZeusUI/CommandBarView.swift`)**: Added `CommandBarView.listeningPlaceholderLabel(statusLabel:)` to show `"Connecting…"` while `statusLabel == "Live Socket…"` and `"Listening · Live…"` once capture is active.
+
 ## [2.6.1] — Audit closure and hardening
 
 - **M-01 — MCP policy clamping disclosure (`Sources/ZeusMCP/MCPServer.swift`, `SECURITY.md`)**: `zeus_run_task` now validates `dry_run` as a boolean, explicitly rejects policy-weakening requests (`"mode": "act"` under saved Guide mode or `"dry_run": false` under active dry-run mode) with `ok: false` and `policy_clamped: true`, and always emits `effective_mode`, `effective_review_mode`, and `dry_run` on success.

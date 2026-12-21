@@ -945,11 +945,14 @@ public actor LiveMultimodalCoordinator {
     private let onGlideScroll: (@Sendable (String, Double) -> Void)?
     private let onTurnComplete: (@Sendable () -> Void)?
     private let onDisconnect: (@Sendable (String) -> Void)?
+    private let onActingStateChanged: (@Sendable (Bool) -> Void)?
     private let sessionID = UUID().uuidString
     private var pendingTools: [LiveToolCallPayload] = []
     private var activeToolTask: Task<Void, Never>?
     private var activeToolCallID: String?
     private var toolGeneration = 0
+    private var actStateGeneration: UInt64 = 0
+    private var isExecutingActTool = false
     private var eventLoopTask: Task<Void, Never>?
     private var videoPumpTask: Task<Void, Never>?
     private var refCounter = 0
@@ -985,7 +988,8 @@ public actor LiveMultimodalCoordinator {
         onHangup: (@Sendable () -> Void)? = nil,
         onGlideScroll: (@Sendable (String, Double) -> Void)? = nil,
         onTurnComplete: (@Sendable () -> Void)? = nil,
-        onDisconnect: (@Sendable (String) -> Void)? = nil
+        onDisconnect: (@Sendable (String) -> Void)? = nil,
+        onActingStateChanged: (@Sendable (Bool) -> Void)? = nil
     ) {
         self.backend = backend
         self.capturer = capturer
@@ -1014,6 +1018,7 @@ public actor LiveMultimodalCoordinator {
         self.onGlideScroll = onGlideScroll
         self.onTurnComplete = onTurnComplete
         self.onDisconnect = onDisconnect
+        self.onActingStateChanged = onActingStateChanged
     }
 
     public func start() async throws {
@@ -1056,12 +1061,39 @@ public actor LiveMultimodalCoordinator {
         stopRequested.withLock { $0 = true }
     }
 
+    private func setActingState(_ active: Bool, generation: UInt64? = nil) {
+        if let generation, generation != actStateGeneration { return }
+        guard isExecutingActTool != active else { return }
+        isExecutingActTool = active
+        onActingStateChanged?(active)
+    }
+
+    /// Cancels active and queued tool work (for manual takeover) without closing the live voice session.
+    public func cancelActiveTools(reason: String = "Cancelled live action — manual mouse/keyboard takeover") async {
+        guard !isStopped else { return }
+        let cancelledQueued = pendingTools
+        pendingTools.removeAll()
+        activeToolTask?.cancel()
+        activeToolTask = nil
+        activeToolCallID = nil
+        actStateGeneration &+= 1
+        setActingState(false)
+        onGlideScroll?("stop", 0)
+        await inputDriver.releaseAllHeld()
+        for call in cancelledQueued {
+            await respond(call, ["ok": false, "executed": 0, "error": "cancelled"])
+        }
+        onActionLog(reason)
+    }
+
     public func stop() async {
         hasStopped = true
         pendingTools.removeAll()
         activeToolTask?.cancel()
         activeToolTask = nil
         activeToolCallID = nil
+        actStateGeneration &+= 1
+        setActingState(false)
         videoPumpTask?.cancel()
         eventLoopTask?.cancel()
         videoPumpTask = nil
@@ -1291,7 +1323,13 @@ public actor LiveMultimodalCoordinator {
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"drawn":\#(placed)}"#)
 
         case "act":
-            if let frame { await executeBatch(call, frame: frame, ax: ax) }
+            if let frame {
+                actStateGeneration &+= 1
+                let myActGen = actStateGeneration
+                setActingState(true, generation: myActGen)
+                defer { setActingState(false, generation: myActGen) }
+                await executeBatch(call, frame: frame, ax: ax)
+            }
 
         default:
             await backend.sendToolResponse(callID: call.id, name: call.name, responseJSON: #"{"ok":false,"error":"unknown_tool"}"#)

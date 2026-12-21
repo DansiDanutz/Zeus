@@ -151,7 +151,9 @@ public final class AppController: ObservableObject {
 
     private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:]
     private var relativeScrollMemory = RelativeScrollMemory()
-    private(set) var glideScrollTask: Task<Void, Never>?
+    private(set) var glideScrollTask: Task<Void, Never>? {
+        didSet { refreshTakeoverGuardActivation() }
+    }
     static let glideScrollMaximumDuration: Duration = .seconds(120)
     private var earlyLaunchedAppInUtterance: String?
     private var otherMicMonitorTask: Task<Void, Never>?
@@ -199,14 +201,29 @@ public final class AppController: ObservableObject {
     private var liveCoordinator: LiveMultimodalCoordinator? {
         didSet { refreshTakeoverGuardActivation() }
     }
+    private var isLiveCoordinatorActing: Bool = false {
+        didSet { refreshTakeoverGuardActivation() }
+    }
     private var liveMultimodalBackendReady: Bool = false
     private var liveMultimodalBackendName: String = ""
 
     var hasLiveCoordinatorForTesting: Bool { liveCoordinator != nil }
+    var isLiveCoordinatorActingForTesting: Bool { isLiveCoordinatorActing }
 
     /// Test seam: attaches a duplex coordinator without opening a socket or the microphone.
     func installLiveCoordinatorForTesting(_ coordinator: LiveMultimodalCoordinator) {
         liveCoordinator = coordinator
+    }
+
+    func setLiveCoordinatorActingForTesting(_ acting: Bool) {
+        isLiveCoordinatorActing = acting
+    }
+
+    /// Only enable Apple VoiceProcessingIO echo cancellation when Zeus itself plays voice audio.
+    /// In talk-in / text-reply mode (`voiceSpeakBackEnabled == false`), VPIO adds ~1s startup delay
+    /// and triggers continuous CoreAudio downlink I/O faults on input-only engines.
+    public static func effectiveHardwareAECEnabled(config: ZeusConfig) -> Bool {
+        config.enableHardwareAEC && config.voiceSpeakBackEnabled
     }
     private var liveSocketGeneration: UInt64 = 0
     private var liveModeGeneration: UInt64 = 0
@@ -323,7 +340,7 @@ public final class AppController: ObservableObject {
             guard let self else { return }
             await self.liveSpeechRecognizer.start(
                 inputDeviceUID: self.config.voiceInputDeviceUID,
-                enableHardwareAEC: self.config.enableHardwareAEC
+                enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: self.config)
             )
         }
         self.stopExternalLiveSpeechHandler = { [weak self] in
@@ -1942,6 +1959,7 @@ public final class AppController: ObservableObject {
         // Takes effect now; `coord.stop()` below only runs once its task is scheduled.
         coord?.requestStop()
         liveCoordinator = nil
+        isLiveCoordinatorActing = false
         livePCMContinuation?.finish()
         livePCMContinuation = nil
         liveSocketTask?.cancel()
@@ -2007,6 +2025,7 @@ public final class AppController: ObservableObject {
     func handleSocketFailure(_ coordinator: LiveMultimodalCoordinator, reason: String) {
         guard ownsLiveSocket(coordinator) else { return }
         liveCoordinator = nil
+        isLiveCoordinatorActing = false
         coordinator.requestStop()
         audioRecorder.stopPCMStream()
         livePCMContinuation?.finish()
@@ -2107,16 +2126,24 @@ public final class AppController: ObservableObject {
                           let current = self.liveCoordinator else { return }
                     self.handleSocketFailure(current, reason: reason)
                 }
+            },
+            onActingStateChanged: { [weak self] acting in
+                Task { @MainActor [weak self] in
+                    guard let self, self.liveSocketGeneration == socketGen,
+                          self.liveCoordinator != nil else { return }
+                    self.isLiveCoordinatorActing = acting
+                }
             }
         )
         livePCMContinuation?.finish()
         livePCMContinuation = nil
         liveSocketTask?.cancel()
         liveSocketTask = nil
+        isLiveCoordinatorActing = false
         liveCoordinator = coordinator
         statusLabel = "Live Socket…"
         let deviceUID = config.voiceInputDeviceUID
-        let hardwareAEC = config.enableHardwareAEC
+        let hardwareAEC = Self.effectiveHardwareAECEnabled(config: config)
 
         let socketTask = Task { [weak self] in
             guard let self else { return }
@@ -2324,7 +2351,7 @@ public final class AppController: ObservableObject {
                         adaptiveNoiseFloor: self.config.adaptiveNoiseFloorVAD
                     ),
                     inputDeviceUID: self.config.voiceInputDeviceUID,
-                    enableHardwareAEC: self.config.enableHardwareAEC,
+                    enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: self.config),
                     onLevel: { [weak self] level in
                         Task { @MainActor [weak self] in
                             guard let self, self.liveSocketGeneration == generation else { return }
@@ -3023,13 +3050,24 @@ public final class AppController: ObservableObject {
     }
 
     public func handleHumanTakeover() {
-        if let coordinator = liveCoordinator, Self.shouldActivateTakeoverGuard(
-            isRunning: isRunning, isPaused: isPaused, isLiveVoiceMode: isLiveVoiceMode,
-            hasLiveCoordinator: true, interactionMode: config.interactionMode, reviewMode: config.reviewMode
-        ) {
-            coordinator.requestStop()
-            stopLiveVoiceMode()
-            statusLabel = "Stopped — manual mouse/keyboard takeover"
+        if glideScrollTask != nil {
+            stopGlideScroll()
+            appendLog("Stopped auto-scroll — manual mouse/keyboard takeover")
+        }
+        if let coordinator = liveCoordinator, isLiveCoordinatorActing,
+           Self.shouldActivateTakeoverGuard(
+               isRunning: false, isPaused: false, isLiveVoiceMode: isLiveVoiceMode,
+               hasLiveCoordinator: true, isLiveCoordinatorActing: true,
+               interactionMode: config.interactionMode, reviewMode: config.reviewMode
+           ) {
+            isLiveCoordinatorActing = false
+            Task {
+                await coordinator.cancelActiveTools(reason: "Cancelled live action — manual mouse/keyboard takeover")
+            }
+            appendLog("Cancelled live action — manual mouse/keyboard takeover")
+            if !isRunning {
+                statusLabel = "Live Voice…"
+            }
         }
         guard isRunning, !isPaused else { return }
         setLanesPaused(true, reason: "Paused — manual mouse/keyboard takeover")
@@ -3040,17 +3078,23 @@ public final class AppController: ObservableObject {
         isPaused: Bool,
         isLiveVoiceMode: Bool,
         hasLiveCoordinator: Bool,
+        isLiveCoordinatorActing: Bool = false,
+        isGlideScrolling: Bool = false,
         interactionMode: InteractionMode,
         reviewMode: ReviewMode
     ) -> Bool {
-        (isRunning && !isPaused) || (isLiveVoiceMode && hasLiveCoordinator
-            && interactionMode == .act && reviewMode != .dryRun)
+        (isRunning && !isPaused)
+            || isGlideScrolling
+            || (isLiveVoiceMode && hasLiveCoordinator && isLiveCoordinatorActing
+                && interactionMode == .act && reviewMode != .dryRun)
     }
 
     private func refreshTakeoverGuardActivation() {
         onAgentActiveChanged?(Self.shouldActivateTakeoverGuard(
             isRunning: isRunning, isPaused: isPaused, isLiveVoiceMode: isLiveVoiceMode,
             hasLiveCoordinator: liveCoordinator != nil,
+            isLiveCoordinatorActing: isLiveCoordinatorActing,
+            isGlideScrolling: glideScrollTask != nil,
             interactionMode: config.interactionMode, reviewMode: config.reviewMode
         ))
     }
