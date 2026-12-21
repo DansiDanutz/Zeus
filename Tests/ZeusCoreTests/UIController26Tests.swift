@@ -17,6 +17,21 @@ struct UIController26Tests {
         return (AppController(configStore: store), directory)
     }
 
+    @Test func replacingScrollPreservesStopHandle() async throws {
+        let (controller, directory) = try fixture()
+        defer { controller.stopGlideScroll(); try? FileManager.default.removeItem(at: directory) }
+        controller.beginGlideScroll { }
+        let old = try #require(controller.glideScrollTask)
+        controller.beginGlideScroll { }
+        let replacement = try #require(controller.glideScrollTask)
+        await old.value
+        #expect(controller.glideScrollTask == replacement)
+        controller.stopGlideScroll()
+        #expect(replacement.isCancelled)
+        await replacement.value
+        #expect(controller.glideScrollTask == nil)
+    }
+
     @Test("Public pill and live-caption actions transition deterministically")
     func pillAndCaptionTransitions() throws {
         let (controller, directory) = try fixture()

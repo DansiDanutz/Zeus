@@ -4,6 +4,19 @@ import ZeusCore
 @testable import ZeusBrain
 
 struct Stability26Tests {
+    @Test func clickIdentityUsesOnlyMatchingHitTests() {
+        let action = DesktopAction.click(target: .elementID(1), button: .left, clicks: 1)
+        let context = WindowContextSnapshot()
+        for label in ["Search", nil] as [String?] {
+            #expect(SafetyGate.targetIsStable(action: action, expected: context, current: context,
+                                             originalLabel: label, currentLabel: label))
+            #expect(!SafetyGate.targetIsStable(action: action, expected: context, current: context,
+                                              originalLabel: label, currentLabel: "Remove"))
+        }
+        #expect(!SafetyGate.targetIsStable(action: action, expected: context, current: context,
+                                          originalLabel: "Search", currentLabel: nil))
+    }
+
     @Test func invalidSettingsCannotEnableLiveActions() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

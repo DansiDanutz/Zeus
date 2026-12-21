@@ -151,7 +151,7 @@ public final class AppController: ObservableObject {
 
     private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:]
     private var relativeScrollMemory = RelativeScrollMemory()
-    private var glideScrollTask: Task<Void, Never>?
+    private(set) var glideScrollTask: Task<Void, Never>?
     static let glideScrollMaximumDuration: Duration = .seconds(120)
     private var earlyLaunchedAppInUtterance: String?
     private var otherMicMonitorTask: Task<Void, Never>?
@@ -705,9 +705,8 @@ public final class AppController: ObservableObject {
     }
 
     public func startGlideScroll(direction: String, speed: String) {
-        stopGlideScroll()
         let lowerSpeed = speed.lowercased()
-        guard lowerSpeed != "stop" else { return }
+        guard lowerSpeed != "stop" else { stopGlideScroll(); return }
         let stepDeltaY: Double = {
             let mag: Double = switch lowerSpeed {
             case "fast": 160
@@ -718,16 +717,23 @@ public final class AppController: ObservableObject {
         }()
         appendLog("Auto-scroll \(direction) (\(lowerSpeed)) — Esc or \"stop scrolling\" to stop")
         let driver = CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
-        glideScrollTask = Task {
+        beginGlideScroll {
+            try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
+        }
+    }
+
+    func beginGlideScroll(step: @escaping @MainActor () async -> Void) {
+        stopGlideScroll()
+        glideScrollTask = Task { [weak self] in
             let deadline = ContinuousClock.now.advanced(by: Self.glideScrollMaximumDuration)
             while !Task.isCancelled && ContinuousClock.now < deadline {
-                try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
+                await step()
                 try? await Task.sleep(for: .milliseconds(160))
             }
-            await MainActor.run { [weak self] in
-                self?.glideScrollTask = nil
-                self?.appendLog("Auto-scroll stopped after the 2-minute safety limit")
-            }
+            // Replacement and stop always cancel the previous owner on this actor.
+            guard !Task.isCancelled else { return }
+            self?.glideScrollTask = nil
+            self?.appendLog("Auto-scroll stopped after the 2-minute safety limit")
         }
     }
 

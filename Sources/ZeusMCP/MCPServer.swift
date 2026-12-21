@@ -785,6 +785,8 @@ public final class MCPServer: @unchecked Sendable {
             break
         }
 
+        // Resolved names may come from OCR or an AX value. Compare only like hit tests.
+        let initialHit = resolvedPt.flatMap { AccessibilityInspector.actionLabelAt(logicalPoint: $0) }
         let start = ContinuousClock.now
         let risk = SafetyGate.classifyRisk(
             action: action,
@@ -844,7 +846,7 @@ public final class MCPServer: @unchecked Sendable {
         let hit = resolvedPt.flatMap { AccessibilityInspector.actionLabelAt(logicalPoint: $0) }
         guard !Task.isCancelled, !screenLockChecker(),
               SafetyGate.targetIsStable(action: action, expected: rawAxSnap.windowContext, current: current,
-                                        originalLabel: resolvedLabel ?? hit, currentLabel: hit ?? resolvedLabel),
+                                        originalLabel: initialHit, currentLabel: hit),
               SafetyGate.evaluate(action: action, context: current, interactionMode: config.interactionMode,
                                   reviewMode: config.reviewMode, resolvedTargetLabel: hit ?? resolvedLabel,
                                   allowDestructiveInNeverMode: config.allowDestructiveInNeverMode) == .allow else {
