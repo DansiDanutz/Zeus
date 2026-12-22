@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
+
+**Zeus v2.7.4** ships two cold-acceptance reliability fixes (#53–#54): 3,000-character lossless `AXTextArea` `focusedValuePreview` with O(`maxPreviewChars`) scrollback slicing, secret redaction, and prompt-injection scanning across fast/full planner paths (#53); plus Act-only Terminal-over-Finder guidance for multi-file/CSV tasks and quoted/apostrophe/subject-aware `isIncompleteDoneSummary` guards propagating `.stopped` outcomes so incomplete `done(...)` runs never poison `memory.json` (#54). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.3 acceptance reliability, learning recall & text steering
 
 **Zeus v2.7.3** ships three focused black-box acceptance fixes (#49–#51): milestone-preserving playbook distillation with `isSubsumedExploratoryDiscovery`, full-goal secret-redacted `L04` paraphrase recall/deduplication, Terminal `open -a` launch grace, and SQLite test history isolation (#51); Act-only stop-early planning rules for missing or conflicting stated inputs (#49); and an accessible inline text-steering input in the running HUD pill (#50). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
