@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.0 safety hardening & standalone collaborator architecture
+
+**Zeus v2.7.0** lands eight focused PRs (#34–#41) with zero extension-only file slicing: OS window identity (`frontmostPID` + `windowNumber`) enforced in `SafetyGate`, an 18-test offline `ZeusVoice` reliability suite, explicit `VoiceSessionStateMachine` and `LanePromptPolicy` value-type boundaries, and standalone dependency-injected collaborators (`HistoryConsoleController`, `RemoteDesktopManager`, `TaskLaneCoordinator`, `VoiceSessionManager`, plus `Sendable` `ActionTargetResolver`, `PostActionSettler`, and `StuckLoopDetector` composed in `AgentSession`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.6.4 Fish Audio Duplex Talk mode
 
 **Zeus v2.6.4** adds audio-only Fish Live 3 Duplex Talk mode (`FishDuplexWire`, `FishDuplexTalkBackend`, `OpenAICompatibleTalkBrain`) with bounded MessagePack decoding, `maxVideoFPS = 0` (no screen capture or video pump), `DryRunInputDriver` defense-in-depth, effective hardware AEC for forced audio playback, HTTPS/loopback-only Talk brain URL validation, non-blocking bounded Keychain resolution, and generation-guarded return to Act mode. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
