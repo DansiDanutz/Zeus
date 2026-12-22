@@ -84,7 +84,7 @@ public enum PlannerPrompt {
         let mode: String
         switch interactionMode {
         case .act:
-            mode = "MODE ACT: Mail: press cmd+shift+a, avoid osascript, verify attachment before done. Missing input: check once, never search elsewhere, done/ask. Ambiguous: ask only."
+            mode = "MODE ACT: Mail: press cmd+shift+a, avoid osascript, verify attachment before done. Missing input: check once, never search elsewhere, done/ask. Ambiguous: ask listing options."
         case .guide:
             mode = "MODE GUIDE: annotate, say, answer, ask or done only; never click, type, press or open."
         }
