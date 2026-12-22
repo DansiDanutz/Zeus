@@ -746,10 +746,18 @@ public final class SelfLearningStore: @unchecked Sendable {
         let future = ["from now on", "in the future", "going forward", "always ", "by default", "every time"]
         if future.contains(where: lower.contains) { return true }
         let transient = [" only", "for this ", "this note", "this time", "this run", "this task", "this file",
-                         "this email", "this draft", "just this", "for now", "right now", "this once", "today", "stop,", "stop "]
+                         "this email", "this draft", "just this", "for now", "right now", "this once", "today",
+                         "stop,", "stop ", "on or after", "on or before"]
         guard !lower.hasPrefix("skip "), !transient.contains(where: lower.contains) else { return false }
-        return ["never ", "prefer ", "remember to ", "whenever ", "instead of ", "don't ", "do not "]
-            .contains(where: lower.contains)
+        if ["never ", "prefer ", "remember to ", "whenever ", "instead of ", "don't ", "do not "]
+            .contains(where: lower.contains) {
+            return true
+        }
+        if lower.hasPrefix("use ") {
+            let runSpecific = lower.contains(/\b\d{4}-\d{2}-\d{2}\b/) || lower.contains(/\b(?:this|these|that|those)\b/)
+            return !runSpecific
+        }
+        return false
     }
 
     public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
