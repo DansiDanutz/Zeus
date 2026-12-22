@@ -1,6 +1,7 @@
+import os
 import Foundation
 import Testing
-import ZeusBrain
+@testable import ZeusBrain
 import ZeusCore
 import ZeusDesktop
 import ZeusUI
@@ -131,6 +132,78 @@ struct LearningAndSteeringV278Tests {
         }
     }
 
+    @Test func explicitOutputPaths() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let root = dir.path
+        let task = """
+        Read \(root)/input.csv, WRITE to \(root)/first.csv; save file "\(root)/second file.txt".
+        Export into \(root)/first.csv. Create \(root)/folder. Generate \(root)/absent/report.csv.
+        """
+        #expect(AgentSession.goalOutputFilePaths(from: task) == ["\(root)/first.csv", "\(root)/second file.txt"])
+    }
+
+    @Test(arguments: ["missing", "empty", "unchanged", "retry", "steered"])
+    func outputVerification(scenario: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let file = out.appendingPathComponent("report.csv")
+        if scenario == "unchanged" { try Data("old".utf8).write(to: file) }
+        if scenario == "empty" { try Data().write(to: file) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        let steered = scenario == "steered"
+        let task = "Write \(file.path)." + (steered ? " Create a draft email." : "")
+        let planner = PivotPlanner(script: steered ? .original : .output(scenario == "retry" ? file : nil))
+        let transcript = try await run(task, dir, store, planner, steer: steered)
+        let requests = await planner.requests
+        if steered {
+            #expect(transcript.outcome == "completed")
+            #expect(requests.count == 2)
+            #expect(requests.last?.steeringDirectives == [pivot])
+            #expect(!transcript.steps.contains { $0.verdict == "rejected" })
+            return
+        }
+        try #require(requests.count >= 2)
+        #expect(requests[1].recoveryHint?.contains("VERIFICATION FAILED") == true)
+        #expect(transcript.steps.first?.verdict == "rejected")
+        if scenario == "retry" {
+            #expect(transcript.outcome == "completed")
+            #expect(requests.count == 2)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        } else {
+            #expect(requests.count == 3)
+            #expect(transcript.outcome == "stopped")
+            #expect(transcript.finalSummary?.hasPrefix("Not completed:") == true)
+            #expect(store.load().playbooks.isEmpty)
+        }
+    }
+
+    @Test func openingMailDoesNotCompose() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        let planner = PivotPlanner(script: .mail)
+        let transcript = try await run("Prepare a new Mail draft", dir, store, planner)
+        let requests = await planner.requests
+        try #require(requests.count == 4)
+        #expect(requests[2].recoveryHint?.contains("VERIFICATION FAILED") == true)
+        #expect(transcript.steps.map(\.verdict) == ["executed", "rejected", "executed", "done"])
+        #expect(transcript.outcome == "completed")
+    }
+
+    @Test(arguments: ["open -a Mail", "open -a \"Mail\" \"/tmp/report.csv\""])
+    func terminalDraftRequiresAttachment(command: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        let planner = PivotPlanner(script: .terminal(command))
+        let transcript = try await run("Create a draft email", dir, store, planner)
+        #expect(transcript.outcome == (command.contains("report.csv") ? "completed" : "stopped"))
+    }
+
     private func run(_ task: String, _ dir: URL, _ store: SelfLearningStore, _ planner: PivotPlanner,
                      steer: Bool = false) async throws -> SessionTranscript {
         var config = ZeusConfig()
@@ -146,17 +219,37 @@ struct LearningAndSteeringV278Tests {
         let session = AgentSession(sessionID: id, goal: task, config: config, planner: planner,
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
-            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            contextProvider: { _ in
+                if case .terminal = planner.script {
+                    return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                        frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal"), elements: [])
+                }
+                let context = planner.mailOpen.withLock { $0 }
+                    ? WindowContextSnapshot(frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail")
+                    : WindowContextSnapshot()
+                return AccessibilitySnapshot(windowContext: context, elements: [])
+            },
             ocrProvider: { _, _ in [] }, sessionsDirectory: dir.appendingPathComponent("sessions"),
             learningStore: store, notesStore: NotesStore(rootURL: dir.appendingPathComponent("notes")),
             taskQueueStore: TaskQueueStore(fileURL: dir.appendingPathComponent("tasks.json")), screenLockChecker: { false })
         if steer { await planner.attach(session) }
-        _ = await session.run(autoDenyConfirmations: true)
-        return try SessionTranscript.load(sessionID: id, from: dir.appendingPathComponent("sessions"))
+        let result = await session.run(autoDenyConfirmations: true)
+        let transcript = try SessionTranscript.load(sessionID: id, from: dir.appendingPathComponent("sessions"))
+        if transcript.outcome == "stopped" {
+            guard case .failure(AgentSessionError.stopped) = result else {
+                Issue.record("Expected a stopped session error")
+                return transcript
+            }
+        }
+        return transcript
     }
 }
 
 private actor PivotPlanner: VisionPlannerClient {
+    enum Script: Sendable { case original, output(URL?), mail, terminal(String) }
+    nonisolated let script: Script
+    nonisolated let mailOpen = OSAllocatedUnfairLock(initialState: false)
+    init(script: Script = .original) { self.script = script }
     private(set) var requests: [PlannerRequest] = []
     private weak var session: AgentSession?
     func attach(_ session: AgentSession) { self.session = session }
@@ -166,10 +259,32 @@ private actor PivotPlanner: VisionPlannerClient {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         requests.append(request)
         if requests.count == 1 { await session?.steer(pivot) }
-        let summary = session == nil ? incomplete : "No exceptions"
-        let call = requests.count == 1
-            ? ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.01}"#)
-            : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"\#(summary)"}"#)
+        let call: ToolCallPayload
+        switch script {
+        case .original:
+            let summary = session == nil ? incomplete : "Exceptions: none"
+            call = requests.count == 1
+                ? ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.01}"#)
+                : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"\#(summary)"}"#)
+        case .output(let file):
+            if request.step == 2, let file { try Data("new".utf8).write(to: file) }
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"CSV written"}"#)
+        case .terminal(let command):
+            let arguments = try JSONEncoder().encode(["text": command])
+            call = request.step == 1
+                ? ToolCallPayload(name: "type_text", argumentsJSON: String(decoding: arguments, as: UTF8.self))
+                : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft email created"}"#)
+        case .mail:
+            switch request.step {
+            case 1:
+                mailOpen.withLock { $0 = true }
+                call = ToolCallPayload(name: "open_app", argumentsJSON: #"{"name":"Mail"}"#)
+            case 3:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft email created"}"#)
+            }
+        }
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "test", latencyMs: 1)
     }
 }

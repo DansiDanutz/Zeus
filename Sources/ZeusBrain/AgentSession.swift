@@ -571,6 +571,101 @@ public actor AgentSession {
         var completed = false
     }
 
+    static func goalOutputFilePaths(from goal: String) -> [String] {
+        let pattern = #/\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:to|into|file)\s+)*(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(/[^\s]+))/#.ignoresCase()
+        let punctuation = CharacterSet(charactersIn: ".,;:)]\"'")
+        var seen = Set<String>()
+        return goal.matches(of: pattern).compactMap { match in
+            guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
+            let path = String(raw).trimmingCharacters(in: punctuation)
+            let file = path as NSString
+            var directory: ObjCBool = false
+            guard file.lastPathComponent.contains("."), seen.insert(path).inserted,
+                  FileManager.default.fileExists(atPath: file.deletingLastPathComponent, isDirectory: &directory),
+                  directory.boolValue else { return nil }
+            return path
+        }
+    }
+
+    private struct OutputState: Equatable {
+        let exists: Bool
+        let mtime: Date?
+        let size: UInt64?
+
+        init(path: String) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+            exists = attributes?[.type] as? FileAttributeType == .typeRegular
+            mtime = attributes?[.modificationDate] as? Date
+            size = (attributes?[.size] as? NSNumber)?.uint64Value
+        }
+    }
+
+    private struct CompletionEvidence {
+        let outputs: [(path: String, before: OutputState)]
+        let needsDraft: Bool
+        var performedMailComposeAction = false
+        var writeTargets = Set<String>()
+        var unverifiedDoneRejections = 0
+
+        init(goal: String) {
+            outputs = AgentSession.goalOutputFilePaths(from: goal).map { ($0, OutputState(path: $0)) }
+            let lower = goal.lowercased()
+            needsDraft = lower.contains("draft email")
+                || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
+        }
+
+        mutating func record(_ action: DesktopAction, in context: WindowContextSnapshot) {
+            guard needsDraft || !outputs.isEmpty else { return }
+            let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
+            let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
+            if mail {
+                switch action {
+                case .typeText, .paste, .hotkey, .click, .doubleClick, .rightClick:
+                    performedMailComposeAction = true
+                default: break
+                }
+            }
+            if terminal, case let .typeText(text, _) = action {
+                if text.contains(#/(?:^|[;&|\n])\s*open\s+-a\s+(?:Mail|"Mail"|'Mail')\s+["']?[^\s"';&|\-]/#) {
+                    performedMailComposeAction = true
+                }
+                // A read such as "wc -l report.csv > count.txt" only writes count.txt.
+                let redirect = #/(?:>>?|\btee\s+(?:-a\s+)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/#
+                for match in text.matches(of: redirect) {
+                    if let target = match.1 ?? match.2 ?? match.3,
+                       outputs.contains(where: { $0.path == target }) {
+                        writeTargets.insert(String(target))
+                    }
+                }
+            }
+            if case let .hotkey(keys) = action, !mail, !terminal {
+                let keys = Set(keys.map { $0.lowercased() })
+                if keys.contains("s"), !keys.isDisjoint(with: ["cmd", "command"]) {
+                    for output in outputs where context.windowTitle.contains((output.path as NSString).lastPathComponent) {
+                        writeTargets.insert(output.path)
+                    }
+                }
+            }
+        }
+
+        func failure(summary: String) -> String? {
+            let lower = summary.lowercased()
+            guard !["does not exist", "not found", "missing file", "cannot find"].contains(where: lower.contains) else {
+                return nil
+            }
+            for (path, before) in outputs {
+                let current = OutputState(path: path)
+                if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
+                    return "Goal requires writing \(path), which does not exist (or is empty/unchanged) on disk. Explicitly cd to the exact goal directory, write \(path), and verify it before calling done."
+                }
+            }
+            if needsDraft && lower.contains("draft") && !performedMailComposeAction {
+                return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
+            }
+            return nil
+        }
+    }
+
     private func runSessionLoop(
         transcript: inout SessionTranscript,
         autoDenyConfirmations: Bool
@@ -590,6 +685,7 @@ public actor AgentSession {
         var consecutiveBlockedZoomSteps = 0
         var consecutiveAllRefusedTurns = 0
         var emptyPlanRelookCount = 0
+        var evidence = CompletionEvidence(goal: goal)
         var pendingOverrideHint: String?
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
@@ -1921,8 +2017,29 @@ public actor AgentSession {
                     } else {
                         rawEffectiveSummary = summary
                     }
-                    let effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
+                    var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
                     endedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    if interactionMode == .act, reviewMode != .dryRun, activeSteeringDirectives.isEmpty,
+                       !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary) {
+                        evidence.unverifiedDoneRejections += 1
+                        if evidence.unverifiedDoneRejections <= 2 && step < config.maxSteps {
+                            let rejection = "rejected premature done: \(reason)"
+                            let duration = elapsedMs(since: stepStart)
+                            await auditLogger.append(sessionID: sessionID, step: step, action: rejection,
+                                                     risk: .low, verdict: "rejected", durationMs: duration)
+                            transcript.append(TranscriptStep(
+                                step: step, actionSummary: rejection, risk: RiskLevel.low.rawValue,
+                                verdict: "rejected", frameChanged: frameChangedSincePreviousCapture,
+                                latencyMs: duration, steeringDirectives: actionSteering
+                            ))
+                            pendingOverrideHint = "VERIFICATION FAILED: \(reason)"
+                            history.append("Step \(step): Rejected premature done — \(reason)")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                        endedIncomplete = true
+                        effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
+                    }
                     completedExplicitly = !endedIncomplete
                     let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
@@ -2382,6 +2499,7 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
+                    evidence.record(action, in: axSnapshot.windowContext)
                     await capturer.invalidateCachedFrame()
                     let streamEpoch = await capturer.currentFrameEpoch()
                     if streamEpoch > postMutatingEpoch {
