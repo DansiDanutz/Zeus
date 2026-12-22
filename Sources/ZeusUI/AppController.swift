@@ -1077,7 +1077,7 @@ public final class AppController: ObservableObject {
     public func promoteWorkflowSuggestion(_ suggestion: WorkflowSuggestion) {
         addWorkflow(
             name: suggestion.name,
-            prompt: suggestion.goalPattern,
+            prompt: suggestion.runnablePrompt,
             mode: config.interactionMode,
             reviewMode: nil
         )
@@ -1799,6 +1799,7 @@ public final class AppController: ObservableObject {
                 await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
             }
             let shouldStopStream = await MainActor.run { () -> Bool in
+                self.refreshWorkflowSuggestions()
                 guard self.laneCoordinator.removeLane(id: laneID) != nil else { return false }
                 self.laneCoordinator.discardPrompts(for: session)
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)

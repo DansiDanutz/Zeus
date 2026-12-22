@@ -1695,6 +1695,7 @@ public struct SettingsView: View {
 
                     Button("Reset") {
                         try? controller.learningStore.reset()
+                        controller.refreshWorkflowSuggestions()
                         uiState.refreshLearningMemory(using: controller.learningStore)
                     }
                     .disabled(uiState.learningMemory.playbooks.isEmpty && uiState.learningMemory.uiAnchors.isEmpty && uiState.learningMemory.lessons.isEmpty)
@@ -1720,6 +1721,7 @@ public struct SettingsView: View {
                                 Spacer()
                                 Button("Remove") {
                                     try? controller.learningStore.deleteLesson(id: lesson.id)
+                                    controller.refreshWorkflowSuggestions()
                                     uiState.refreshLearningMemory(using: controller.learningStore)
                                 }
                                 .buttonStyle(.borderless)
@@ -1738,12 +1740,20 @@ public struct SettingsView: View {
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(ZeusTheme.guide.opacity(0.20)))
                                     .foregroundStyle(ZeusTheme.guide)
-                                Text("[\(pb.appName) · \(pb.successCount)×] \(pb.goalPattern)")
-                                    .font(.system(size: 11.5))
-                                    .lineLimit(2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(pb.goalPattern).font(.system(size: 11.5)).lineLimit(2)
+                                    Text("\(pb.appName) · \(pb.successCount)× · \(Int((pb.successRate * 100).rounded()))% success · \(pb.steps.count) steps")
+                                    Text("Last used: \(pb.lastUsedISO8601.prefix(16)) UTC")
+                                    if let sid = pb.sourceSessionID {
+                                        Text("Session: \(sid.prefix(8))")
+                                    }
+                                    Text("Steps: \(pb.steps.prefix(5).joined(separator: " → "))").lineLimit(3)
+                                }
+                                .font(.caption)
                                 Spacer()
                                 Button("Remove") {
                                     try? controller.learningStore.deletePlaybook(id: pb.id)
+                                    controller.refreshWorkflowSuggestions()
                                     uiState.refreshLearningMemory(using: controller.learningStore)
                                 }
                                 .buttonStyle(.borderless)
@@ -1784,7 +1794,7 @@ public struct SettingsView: View {
                                     Text(suggestion.name)
                                         .font(.system(size: 12, weight: .semibold))
                                         .lineLimit(1)
-                                    Text("\(suggestion.appName) · \(suggestion.steps.count) steps")
+                                    Text("\(suggestion.appName) · \(suggestion.steps.count) steps · \(Int((suggestion.successRate * 100).rounded()))% success")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(ZeusTheme.textSecondary)
                                 }
