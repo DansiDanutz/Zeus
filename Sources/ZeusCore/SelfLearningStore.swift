@@ -13,6 +13,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
     public var failureCount: Int
     public var avgLatencyMs: Int
     public var lastUsedISO8601: String
+    public var sampleGoal: String? = nil
+    public var sourceSessionID: String? = nil
 
     public var successRate: Double {
         let total = successCount + failureCount
@@ -32,7 +34,9 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         successCount: Int = 1,
         failureCount: Int = 0,
         avgLatencyMs: Int = 0,
-        lastUsedISO8601: String = ISO8601DateFormatter().string(from: Date())
+        lastUsedISO8601: String = ISO8601DateFormatter().string(from: Date()),
+        sampleGoal: String? = nil,
+        sourceSessionID: String? = nil
     ) {
         self.id = id
         self.appBundleIDs = appBundleIDs.isEmpty ? [appBundleID].filter { !$0.isEmpty } : appBundleIDs
@@ -46,6 +50,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         self.failureCount = failureCount
         self.avgLatencyMs = avgLatencyMs
         self.lastUsedISO8601 = lastUsedISO8601
+        self.sampleGoal = sampleGoal
+        self.sourceSessionID = sourceSessionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -62,7 +68,9 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
             successCount: try values.decode(Int.self, forKey: .successCount),
             failureCount: try values.decode(Int.self, forKey: .failureCount),
             avgLatencyMs: try values.decode(Int.self, forKey: .avgLatencyMs),
-            lastUsedISO8601: try values.decode(String.self, forKey: .lastUsedISO8601)
+            lastUsedISO8601: try values.decode(String.self, forKey: .lastUsedISO8601),
+            sampleGoal: try values.decodeIfPresent(String.self, forKey: .sampleGoal),
+            sourceSessionID: try values.decodeIfPresent(String.self, forKey: .sourceSessionID)
         )
         if !values.contains(.appBundleIDs) {
             (goalPattern, steps) = SelfLearningStore.distillPlaybookTemplate(goal: goalPattern, steps: steps)
@@ -116,6 +124,7 @@ public struct LearnedLesson: Codable, Sendable, Equatable, Identifiable {
     public var source: String
     public var confidence: Double
     public var createdAtISO8601: String
+    public var sourceSessionID: String? = nil
 
     public init(
         id: String = UUID().uuidString,
@@ -123,7 +132,8 @@ public struct LearnedLesson: Codable, Sendable, Equatable, Identifiable {
         rule: String,
         source: String,
         confidence: Double = 0.85,
-        createdAtISO8601: String = ISO8601DateFormatter().string(from: Date())
+        createdAtISO8601: String = ISO8601DateFormatter().string(from: Date()),
+        sourceSessionID: String? = nil
     ) {
         self.id = id
         self.appBundleID = appBundleID
@@ -131,6 +141,7 @@ public struct LearnedLesson: Codable, Sendable, Equatable, Identifiable {
         self.source = source
         self.confidence = confidence
         self.createdAtISO8601 = createdAtISO8601
+        self.sourceSessionID = sourceSessionID
     }
 }
 
@@ -142,6 +153,9 @@ public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
     public var steps: [String]
     public var successCount: Int
     public var successRate: Double
+    public var runnablePrompt: String
+    public var lastUsedISO8601: String? = nil
+    public var sourceSessionID: String? = nil
 
     public init(
         id: String,
@@ -150,7 +164,10 @@ public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
         appName: String,
         steps: [String],
         successCount: Int,
-        successRate: Double
+        successRate: Double,
+        runnablePrompt: String? = nil,
+        lastUsedISO8601: String? = nil,
+        sourceSessionID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -159,6 +176,25 @@ public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
         self.steps = steps
         self.successCount = successCount
         self.successRate = successRate
+        self.runnablePrompt = runnablePrompt ?? goalPattern
+        self.lastUsedISO8601 = lastUsedISO8601
+        self.sourceSessionID = sourceSessionID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id),
+            name: try values.decode(String.self, forKey: .name),
+            goalPattern: try values.decode(String.self, forKey: .goalPattern),
+            appName: try values.decode(String.self, forKey: .appName),
+            steps: try values.decode([String].self, forKey: .steps),
+            successCount: try values.decode(Int.self, forKey: .successCount),
+            successRate: try values.decode(Double.self, forKey: .successRate),
+            runnablePrompt: try values.decodeIfPresent(String.self, forKey: .runnablePrompt),
+            lastUsedISO8601: try values.decodeIfPresent(String.self, forKey: .lastUsedISO8601),
+            sourceSessionID: try values.decodeIfPresent(String.self, forKey: .sourceSessionID)
+        )
     }
 }
 
@@ -196,8 +232,8 @@ public struct MemoryGuidance: Sendable, Equatable {
         playbooks.isEmpty && anchors.isEmpty && lessons.isEmpty
     }
 
-    public func formattedPromptSection() -> String {
-        guard !isEmpty else { return "" }
+    public func formattedPromptSection(includePlaybooks: Bool = true) -> String {
+        guard !lessons.isEmpty || !anchors.isEmpty || (includePlaybooks && !playbooks.isEmpty) else { return "" }
         var lines: [String] = []
         lines.append("[LEARNED SELF-MEMORY & USER PREFERENCES]")
 
@@ -209,7 +245,7 @@ public struct MemoryGuidance: Sendable, Equatable {
             }
         }
 
-        if !playbooks.isEmpty {
+        if includePlaybooks && !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
             lines.append("Reuse shortcut: follow the workflow directly, skip exploratory retries, combine inspection and writing in one command when applicable, and substitute the current goal’s paths and arguments.")
             lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
@@ -374,7 +410,8 @@ public final class SelfLearningStore: @unchecked Sendable {
         steeringDirectives: [String] = [],
         recoveredFromStuckLoop: Bool = false,
         appBundleIDs: [String]? = nil,
-        appNames: [String]? = nil
+        appNames: [String]? = nil,
+        sourceSessionID: String? = nil
     ) -> String? {
         let (cleanGoal, cleanSteps) = Self.distillPlaybookTemplate(goal: goal, steps: steps)
         guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
@@ -391,7 +428,9 @@ public final class SelfLearningStore: @unchecked Sendable {
                 appBundleID: bundle, appName: displayApp,
                 appBundleIDs: appBundleIDs ?? [], appNames: (appNames ?? []).map(Self.sanitizeText),
                 goalPattern: cleanGoal, keywords: goalTokens.sorted(), steps: cleanSteps,
-                avgLatencyMs: avgLatencyMs, lastUsedISO8601: nowISO
+                avgLatencyMs: avgLatencyMs, lastUsedISO8601: nowISO,
+                sampleGoal: String(Self.redactSecrets(goal).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200)),
+                sourceSessionID: sourceSessionID
             )
             let scope = Set(template.appBundleIDs.map { $0.lowercased() })
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
@@ -409,6 +448,8 @@ public final class SelfLearningStore: @unchecked Sendable {
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
                     existing.steps = template.steps
+                    existing.sampleGoal = template.sampleGoal
+                    existing.sourceSessionID = sourceSessionID
                     existing.goalPattern = template.goalPattern
                     existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
                     existing.appBundleID = template.appBundleID
@@ -443,7 +484,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                             rule: formattedRule,
                             source: "steering",
                             confidence: 0.90,
-                            createdAtISO8601: nowISO
+                            createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
                         )
                     )
                     recordedLessons += 1
@@ -459,7 +500,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                             rule: rule,
                             source: "recovery",
                             confidence: 0.85,
-                            createdAtISO8601: nowISO
+                            createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
                         )
                     )
                 }
@@ -555,16 +596,25 @@ public final class SelfLearningStore: @unchecked Sendable {
                     if lhs.successCount != rhs.successCount { return lhs.successCount > rhs.successCount }
                     return lhs.lastUsedISO8601 > rhs.lastUsedISO8601
                 }
-                .map { pb in
-                    let trimmedName = String(pb.goalPattern.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                .compactMap { pb in
+                    let sample = pb.sampleGoal?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let prompt = sample.isEmpty || sample.contains("<input_dir") ? pb.goalPattern : sample
+                    let cleanName = prompt.replacing(/<input_dir(?:_[0-9]+)?>/, with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedName = cleanName.isEmpty ? pb.appName : String(cleanName.prefix(48))
+                    guard !existingKeys.contains(sample.lowercased()),
+                          !existingKeys.contains(trimmedName.lowercased()) else { return nil }
                     return WorkflowSuggestion(
                         id: pb.id,
-                        name: trimmedName.isEmpty ? pb.appName : trimmedName,
+                        name: trimmedName,
                         goalPattern: pb.goalPattern,
                         appName: pb.appName,
                         steps: pb.steps,
                         successCount: pb.successCount,
-                        successRate: pb.successRate
+                        successRate: pb.successRate,
+                        runnablePrompt: prompt,
+                        lastUsedISO8601: pb.lastUsedISO8601,
+                        sourceSessionID: pb.sourceSessionID
                     )
                 }
         }
@@ -610,6 +660,80 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
     }
 
+    public enum MemoryCommand: Sendable, Equatable {
+        case forget(query: String)
+        case inspect
+    }
+
+    // Keep the requested category separate from words inside the target (e.g. "rule about workflows").
+    private static func memoryTarget(_ query: String) -> (category: String, target: String)? {
+        let pattern = /^(?:all )?(?:that |this |the |my |your )?(?:learned |stored |saved )?(rules?|lessons?|preferences?|memory|memories|playbooks?|workflows?)(?: (?:about |for )?(.+))?$/
+        guard let match = query.wholeMatch(of: pattern) else { return nil }
+        return (String(match.1), match.2.map(String.init) ?? "")
+    }
+
+    public static func parseMemoryCommand(_ goal: String) -> MemoryCommand? {
+        let text = goal.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacing(/\s+/, with: " ").replacing(/^please\s/, with: "")
+            .replacing(/[.?!]+$/, with: "")
+        if text.wholeMatch(of: /what did you learn|what have you learned|what rules do you remember|show (?:me )?what you learned|list (?:my )?learned (?:rules|playbooks|workflows)/) != nil {
+            return .inspect
+        }
+        guard let match = text.prefixMatch(of: /(forget|remove|delete|clear) (.+)/) else { return nil }
+        let query = String(match.2)
+        let shorthand = match.1 == "forget" && query.contains(/^(?:that |my |all(?: |$)|everything(?: you learned)?$)/)
+        return memoryTarget(query) != nil || shorthand ? .forget(query: query) : nil
+    }
+
+    public func forgetMatchingMemory(query: String) throws -> (removedLessons: [LearnedLesson], removedPlaybooks: [LearnedPlaybook]) {
+        try lock.withLock {
+            var memory = loadUnlocked()
+            let text = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacing(/^(?:please )?(?:forget|remove|delete|clear)\s/, with: "")
+                .replacing(/[.?!]+$/, with: "")
+            let parsed = Self.memoryTarget(text)
+            let category = parsed?.category ?? ""
+            let target = parsed?.target ?? text.replacing(/^(?:that|my)\s/, with: "")
+            let everything = text == "everything" || text == "everything you learned"
+            let all = everything || text == "all" || (text.hasPrefix("all ") && target.isEmpty)
+            let books = category.hasPrefix("playbook") || category.hasPrefix("workflow")
+            let both = everything || category == "memory" || category == "memories"
+            let phrase = target.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”‘’'"))
+            let tokens = Self.tokenize(phrase)
+            func matches(_ value: String) -> Bool {
+                if all { return true }
+                guard !tokens.isEmpty else { return false }
+                if phrase != target { return value.lowercased().contains(phrase) }
+                return tokens.isSubset(of: Self.tokenize(value))
+            }
+            let lessons = memory.lessons.filter {
+                (!books || both) && matches($0.rule + " " + ($0.appBundleID ?? ""))
+            }
+            let playbooks = memory.playbooks.filter {
+                (books || both || (!all && lessons.isEmpty)) &&
+                    matches([$0.goalPattern, $0.sampleGoal ?? "", $0.appName, $0.appBundleID].joined(separator: " "))
+            }
+            if !lessons.isEmpty || !playbooks.isEmpty {
+                memory.lessons.removeAll { lessons.contains($0) }
+                memory.playbooks.removeAll { playbooks.contains($0) }
+                memory.updatedAtISO8601 = ISO8601DateFormatter().string(from: Date())
+                try saveUnlocked(memory)
+            }
+            return (lessons, playbooks)
+        }
+    }
+
+    public func describeLearnedMemory() -> String {
+        let memory = load()
+        var lines = memory.lessons.map { "Rule [\($0.appBundleID ?? "global")]: \($0.rule)" }
+        for pb in memory.playbooks {
+            let session = pb.sourceSessionID.map { " · Session: \($0.prefix(8))" } ?? ""
+            let rate = Int((pb.successRate * 100).rounded())
+            lines.append("Playbook [\(pb.appName)]: \(pb.goalPattern) · \(pb.successCount)× · \(rate)% success · \(pb.steps.count) steps · Last used: \(pb.lastUsedISO8601)\(session)")
+        }
+        return lines.isEmpty ? "No learned rules or playbooks are stored." : lines.joined(separator: "\n")
+    }
+
     // MARK: - Sanitization & Helpers
 
     /// Rejects transient fragments or complaints so only actionable, durable preferences persist.
@@ -619,11 +743,13 @@ public final class SelfLearningStore: @unchecked Sendable {
             return false
         }
         let lower = trimmed.lowercased()
-        let markers = [
-            "always ", "never ", "prefer ", "don't ", "do not ",
-            "instead of ", "from now on", "remember to ", "by default", "use ",
-        ]
-        return markers.contains { lower.contains($0) }
+        let future = ["from now on", "in the future", "going forward", "always ", "by default", "every time"]
+        if future.contains(where: lower.contains) { return true }
+        let transient = [" only", "for this ", "this note", "this time", "this run", "this task", "this file",
+                         "this email", "this draft", "just this", "for now", "right now", "this once", "today", "stop,", "stop "]
+        guard !lower.hasPrefix("skip "), !transient.contains(where: lower.contains) else { return false }
+        return ["never ", "prefer ", "remember to ", "whenever ", "instead of ", "don't ", "do not "]
+            .contains(where: lower.contains)
     }
 
     public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
@@ -637,14 +763,16 @@ public final class SelfLearningStore: @unchecked Sendable {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         if sentences.contains(where: {
-            $0.contains(/^(?:not completed|step budget reached)(?:$|\s*[:\-—,])/ )
-                || $0.contains(/^incomplete(?:$|\s*[:\-—])/)
+            $0.contains(/^(?:not completed|not finished|not done|step budget reached)(?:$|\s*[:\-—,])/ )
+                || $0.contains(/^(?:incomplete|unfinished)(?:$|\s*[:\-—])/)
         }) {
             return true
         }
-        return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished)\b/)
-            || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished)\b/)
-            || unquoted.contains(/\b(?:task|goal|run|workflow|request|it)\s+(?:is|was|remains)\s+(?:not completed|incomplete)\b/)
+        return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished|verified|created|written)\b/)
+            || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished|verified|created|written)\b/)
+            || unquoted.contains(/\b(?:is|was|remains)\s+(?:not completed|not finished|incomplete|unfinished)\b/)
+            || unquoted.contains(/\bnear the step limit\b/)
+            || unquoted.contains(/\bstill need to (?:check|read|verify|create|write|finish|complete)\b/)
             || unquoted.contains(/\b(?:could not|couldn't|did not|didn't|unable to|cannot|can't|failed to)\s+(?:complete|finish)\b/)
             || unquoted.contains(/\btoo few steps(?:\s+(?:left|remaining))?\s+to\s+(?:complete|finish)\b/)
             || unquoted.contains(/\bstep budget\s+(?:reached|exhausted)\b/)

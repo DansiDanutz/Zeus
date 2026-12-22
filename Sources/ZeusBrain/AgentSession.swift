@@ -459,11 +459,38 @@ public actor AgentSession {
             reviewMode: reviewMode
         )
 
-        let result = await runSessionLoop(
-            transcript: &transcript,
-            autoDenyConfirmations: autoDenyConfirmations
-        )
-        await inputDriver.releaseAllHeld()
+        let command = config.selfLearningEnabled ? SelfLearningStore.parseMemoryCommand(goal) : nil
+        let result: Result<String, Error>
+        if let command {
+            do {
+                let summary: String
+                switch command {
+                case .inspect:
+                    summary = learningStore.describeLearnedMemory()
+                case .forget(let query):
+                    if reviewMode == .dryRun {
+                        summary = "Dry run: no memory removed."
+                    } else {
+                        let removed = try learningStore.forgetMatchingMemory(query: query)
+                        var parts: [String] = []
+                        let rules = removed.removedLessons.count
+                        let books = removed.removedPlaybooks.count
+                        if rules > 0 { parts.append("\(rules) learned rule\(rules == 1 ? "" : "s")") }
+                        if books > 0 { parts.append("\(books) playbook\(books == 1 ? "" : "s")") }
+                        summary = parts.isEmpty ? "No matching learned rule or playbook found."
+                            : "Forgot " + parts.joined(separator: " and ") + "."
+                    }
+                }
+                transcript.append(TranscriptStep(step: 1, actionSummary: summary, risk: RiskLevel.low.rawValue,
+                                                 verdict: "done", frameChanged: false, latencyMs: 0))
+                result = .success(summary)
+            } catch {
+                result = .failure(error)
+            }
+        } else {
+            result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
+            await inputDriver.releaseAllHeld()
+        }
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
@@ -478,7 +505,12 @@ public actor AgentSession {
             try? SQLiteHistoryStore(url: url).upsert(transcript)
         }
 
-        if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
+        if command != nil {
+            switch result {
+            case .success(let summary): eventContinuation.yield(.completed(summary: summary))
+            case .failure(let error): eventContinuation.yield(.failed(error: error.localizedDescription))
+            }
+        } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
             let isSuccess = completedExplicitly
             let executedSteps = transcript.steps.filter {
                 $0.verdict == "executed"
@@ -499,7 +531,8 @@ public actor AgentSession {
                 steeringDirectives: allSteering,
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
                 appBundleIDs: observedApps.map(\.id),
-                appNames: observedApps.map(\.name)
+                appNames: observedApps.map(\.name),
+                sourceSessionID: sessionID
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
             }
@@ -962,6 +995,19 @@ public actor AgentSession {
                 pendingAnchor = nil
             }
 
+            let steeringNow = pendingSteering
+            pendingSteering.removeAll()
+            // Mode changes are already represented by interactionMode on every request.
+            for directive in steeringNow where !directive.isEmpty {
+                guard !InteractionMode.allCases.contains(where: {
+                    directive == "Switched interaction mode to \($0.displayName)."
+                }) else { continue }
+                activeSteeringDirectives.append(directive)
+            }
+            if activeSteeringDirectives.count > 8 {
+                activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
+            }
+
             let guidanceSection: String?
             if config.selfLearningEnabled {
                 let guidance = learningStore.retrieveGuidance(
@@ -969,7 +1015,7 @@ public actor AgentSession {
                     appBundleID: axSnapshot.windowContext.frontmostBundleID,
                     windowTitle: axSnapshot.windowContext.windowTitle
                 )
-                guidanceSection = guidance.isEmpty ? nil : guidance.formattedPromptSection()
+                guidanceSection = guidance.formattedPromptSection(includePlaybooks: activeSteeringDirectives.isEmpty)
             } else {
                 guidanceSection = nil
             }
@@ -987,18 +1033,6 @@ public actor AgentSession {
                 eventContinuation.yield(.setOfMarksUpdated(axSnapshot.elements))
             }
 
-            let steeringNow = pendingSteering
-            pendingSteering.removeAll()
-            // Mode changes are already represented by interactionMode on every request.
-            for directive in steeringNow where !directive.isEmpty {
-                guard !InteractionMode.allCases.contains(where: {
-                    directive == "Switched interaction mode to \($0.displayName)."
-                }) else { continue }
-                activeSteeringDirectives.append(directive)
-            }
-            if activeSteeringDirectives.count > 8 {
-                activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
-            }
             let planEpoch = interruptionEpoch
             var planInvalidated = false
 

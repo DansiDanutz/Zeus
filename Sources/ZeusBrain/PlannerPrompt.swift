@@ -33,6 +33,7 @@ public enum PlannerPrompt {
             Zeus's own HUD and annotation overlays are excluded from screenshots by design (`sharingType = .none`).
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
             - For multi-file inspection, data processing, or generating files (CSV, JSON, text), prefer Terminal over browsing files one by one in Finder.
+            - When the user forbids Terminal and asks to read/write files in TextEdit, open the input folder once via Cmd+O → Cmd+Shift+G and open multiple files together, create new plain-text files with Cmd+N → Cmd+Shift+T and save via Cmd+S → Cmd+Shift+G, and never rely on pre-existing Mail drafts from earlier runs.
             - For macOS Mail drafts with attachments, prefer opening Mail’s compose window and pressing Cmd+Shift+A (File > Attach Files), or running `open -a Mail "/abs/path/to/file"` inside Terminal. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
             - Never call `ask_user` for contents of local files, Terminal output, or data you already created on this Mac—reuse `[EARLIER SESSION ACTIONS]`, switch back to Terminal (`open_app`), or read the file directly.
             - Check a stated input path or file once with `ls` or `test -e`. If missing, never search other folders or apps. Immediately report it missing via `done`, or use `ask_user` if the user must choose an alternative.
@@ -169,7 +170,7 @@ public enum PlannerPrompt {
         }
         if !steeringDirectives.isEmpty {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
-            lines.append("These rules override conflicting parts of the original goal. When two rules conflict, the newer rule overrides the older one. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule.")
+            lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
         }
         lines.append("STEP: \(step) of \(maxSteps)")
         lines.append("")
