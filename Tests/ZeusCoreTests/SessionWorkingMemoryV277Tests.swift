@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import ZeusBrain
 import ZeusCore
@@ -117,5 +118,117 @@ struct SessionWorkingMemoryV277Tests {
         #expect(hint.contains("open_app") && hint.contains("Terminal"))
         #expect(hint.contains("never call `ask_user` for local files or output you already created"))
         #expect(PlannerPrompt.systemPrompt(interactionMode: .act).contains("Never call `ask_user` for contents of local files"))
+    }
+}
+
+private enum FocusScenario: CaseIterable, Sendable {
+    case sheet, firstAction, crossApp, missingBundle, destructive, confirmed
+}
+
+private actor SheetPlanner: VisionPlannerClient {
+    let scenario: FocusScenario
+    let driver: DryRunInputDriver
+    nonisolated let reads = OSAllocatedUnfairLock(initialState: Int?.none)
+    private(set) var requests: [PlannerRequest] = []
+
+    init(_ scenario: FocusScenario, driver: DryRunInputDriver) {
+        self.scenario = scenario
+        self.driver = driver
+    }
+
+    nonisolated func snapshot() -> AccessibilitySnapshot {
+        // After planning, the hotkey has one preflight read. Typing has a safety
+        // read, a preflight read and finally the dispatch read where focus shifts.
+        let shifted = reads.withLock { count in
+            guard let n = count else { return false }
+            count = n + 1
+            return n + 1 >= (scenario == .firstAction ? 3 : 4)
+        }
+        let otherApp = shifted && scenario == .crossApp
+        let bundle = otherApp ? "net.whatsapp.WhatsApp" : "com.apple.mail"
+        let title = scenario == .destructive ? "Delete Permanently?" : "Go to the folder"
+        let context = WindowContextSnapshot(
+            frontmostAppName: otherApp ? "WhatsApp" : "Mail",
+            frontmostBundleID: shifted && scenario == .missingBundle ? "" : bundle,
+            windowTitle: shifted ? title : "Open", focusedRole: shifted ? "AXComboBox" : "AXOutline",
+            windowNumber: shifted ? 102 : 101
+        )
+        return AccessibilitySnapshot(windowContext: context, elements: [])
+    }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        requests.append(request)
+        var calls: [ToolCallPayload] = []
+        if request.step == 1 {
+            reads.withLock { $0 = 0 }
+            if scenario != .firstAction {
+                calls.append(ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","g"]}"#))
+            }
+        } else if request.step == 2 {
+            let operations = await driver.recordedOperations
+            #expect(operations == ["hotkey(cmd+shift+g)"])
+            #expect(request.history.contains { $0.contains("Deferred remaining queued") })
+            #expect(request.formattedUserText().contains("Deferred remaining queued"))
+            #expect(request.windowContext.windowNumber == 102)
+            #expect(request.priorTurns.isEmpty && request.earlierSessionActions.isEmpty)
+        }
+        if request.step <= 2 {
+            let args = scenario == .firstAction ? #"{"text":"hello"}"# : #"{"text":"/tmp/out/reconciliation.csv","submit":true}"#
+            calls.append(ToolCallPayload(name: "type_text", argumentsJSON: args))
+        } else {
+            calls.append(ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#))
+        }
+        return PlannerResponse(toolCalls: calls, assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+}
+
+extension SessionWorkingMemoryV277Tests {
+    @Test(arguments: FocusScenario.allCases)
+    fileprivate func focusShift(_ scenario: FocusScenario) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audit = dir.appendingPathComponent("audit.jsonl")
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = scenario == .confirmed ? .always : .safe
+        config.provider = .deepseek
+        config.decision2Enabled = false
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.preferBackgroundAXClicks = false
+        config.includeAccessibilityContext = true
+        config.deepSeekFastMode = true
+        config.useStreamingCommands = false
+        config.maxSteps = 3
+        config.speedProfile = .fastest
+        let driver = DryRunInputDriver()
+        let planner = SheetPlanner(scenario, driver: driver)
+        let confirmations = OSAllocatedUnfairLock(initialState: 0)
+        let session = AgentSession(goal: "Fill the file chooser", config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: driver, auditLogger: AuditLogger(logURL: audit),
+            contextProvider: { _ in planner.snapshot() }, sessionsDirectory: dir,
+            confirmationHandler: { _ in confirmations.withLock { $0 += 1 }; return true },
+            screenLockChecker: { false })
+        let result = await session.run()
+        let operations = await driver.recordedOperations
+        let steps = await planner.requests.map(\.step)
+        #expect(steps == (scenario == .sheet ? [1, 2, 3] : [1]))
+        if scenario == .sheet {
+            _ = try result.get()
+            #expect(operations == ["hotkey(cmd+shift+g)", "type(/tmp/out/reconciliation.csv, submit:true)"])
+            let log = try String(contentsOf: audit, encoding: .utf8)
+            #expect(log.contains("Mid-batch same-app focus shift in Mail"))
+            #expect(log.contains("deferred"))
+        } else {
+            guard case let .failure(error) = result, case let AgentSessionError.blocked(reason) = error else {
+                Issue.record("Expected blocked focus shift, got \(result)")
+                return
+            }
+            #expect(reason == "Focus changed before input.")
+            #expect(operations == (scenario == .firstAction ? [] : ["hotkey(cmd+shift+g)"]))
+            if scenario == .confirmed { #expect(confirmations.withLock { $0 } == 2) }
+        }
     }
 }

@@ -2042,6 +2042,7 @@ public actor AgentSession {
                 }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
 
+                var awaitedConfirmationInAction = false
                 switch verdict {
                 case let .block(reason):
                     let duration = elapsedMs(since: stepStart)
@@ -2126,6 +2127,7 @@ public actor AgentSession {
                         logicalY: logicalY
                     ))
                     let choice = await reviewAction(reason, autoDeny: autoDenyConfirmations)
+                    awaitedConfirmationInAction = true
                     switch choice {
                     case .deny:
                         let duration = elapsedMs(since: stepStart)
@@ -2262,7 +2264,11 @@ public actor AgentSession {
                             }
                         }
                         let execStart = ContinuousClock.now
-                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step, expected: safetyContext, observedHit: observedHit)
+                        let emittedAnnotation = try await executeResolvedAction(
+                            action: action, resolution: resolution, step: step,
+                            expected: safetyContext, observedHit: observedHit,
+                            allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction
+                        )
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -2306,6 +2312,22 @@ public actor AgentSession {
                         break
                     }
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                } catch let shift as MidBatchFocusShiftError {
+                    let duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(
+                        sessionID: sessionID, step: step, action: safeSummary, risk: risk,
+                        verdict: "deferred", durationMs: duration,
+                        note: "Mid-batch same-app focus shift in \(shift.appName); re-observing"
+                    )
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "deferred: \(safeSummary)", risk: risk.rawValue,
+                        verdict: "skipped", logicalX: logicalX, logicalY: logicalY,
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): Deferred remaining queued action(s) after focus shifted within \(shift.appName) mid-batch — re-observing safely.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
                 } catch {
                     if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                         return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
@@ -2900,10 +2922,15 @@ public actor AgentSession {
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
     }
 
+    private struct MidBatchFocusShiftError: Error {
+        let appName: String
+    }
+
     @discardableResult
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
-        expected: WindowContextSnapshot, observedHit: String?
+        expected: WindowContextSnapshot, observedHit: String?,
+        allowMidBatchSameAppReobserve: Bool = false
     ) async throws -> ScreenAnnotation? {
         let epoch = interruptionEpoch
         func runLockedInput(_ operation: @escaping @Sendable () async throws -> Void) async throws {
@@ -2920,6 +2947,16 @@ public actor AgentSession {
                 if Self.requiresLiveWindowContextOnFastPath(action) {
                     let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
+                        // Classifying Return with only a title invokes SafetyGate's private
+                        // destructive-dialog check even if the new focus is a text field.
+                        if allowMidBatchSameAppReobserve,
+                           !current.frontmostBundleID.isEmpty,
+                           current.frontmostBundleID == expected.frontmostBundleID,
+                           SafetyGate.classifyRisk(action: .hotkey(keys: ["return"]),
+                                                   context: WindowContextSnapshot(windowTitle: current.windowTitle)) == .low {
+                            throw MidBatchFocusShiftError(appName: current.frontmostAppName.isEmpty
+                                ? expected.frontmostAppName : current.frontmostAppName)
+                        }
                         throw AgentSessionError.blocked("Focus changed before input.")
                     }
                 }
