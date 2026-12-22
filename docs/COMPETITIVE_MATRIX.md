@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.11 No-Terminal streaming GUI workflow & input-read verification
+
+**Zeus v2.7.11** ships PR #68 addressing **`v2.7.10-001` / `v2.7.10-002` (H08)**: delivers `[NO-TERMINAL GUI WORKFLOW]` guidance inside `frameUserMessage` for both streaming and non-streaming planners when a goal explicitly forbids Terminal/shell (leaving `streamingSystemPrompt` unchanged), verifies that no-Terminal sessions referencing read/inspect/reconcile input paths perform an open (`Cmd+O`) or path reference before accepting `done`, provides TextEdit-specific missing-output guidance, and grants a `40`-step floor for no-Terminal file/draft handoffs when `configuredMaxSteps >= 20`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.10 Multi-app GUI step budget & TextEdit workflow guidance
 
 **Zeus v2.7.10** ships PR #66 addressing **`v2.7.9-002` (H08)**: raises default `ZeusConfig.maxSteps` to `30` and grants at least `32` steps to qualifying multi-app file+draft and no-Terminal GUI handoffs when `configuredMaxSteps >= 20` (preserving explicit limits `< 20`, stuck-loop guards, and `costBudgetUSD`), classifies relative and absolute output paths for step budgeting without changing completion-evidence checks, and updates Act-mode TextEdit direct-open, truncated-window inspection, and plain-text Save guidance. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).

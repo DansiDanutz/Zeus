@@ -4,6 +4,14 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.11] — No-Terminal streaming GUI workflow & input-read completion verification
+
+- **No-Terminal streaming GUI workflow rules, input-read guard & 40-step handoff floor (PR #68 — H08 `v2.7.10-001` / `v2.7.10-002`)**:
+  - Added shared `PlannerPrompt.goalForbidsTerminal(_:)` and injected a concise `[NO-TERMINAL GUI WORKFLOW]` section into `PlannerPrompt.frameUserMessage(...)` only when the goal explicitly forbids Terminal/shell (zero overhead on ordinary goals; delivered identically to streaming and non-streaming planners while keeping `streamingSystemPrompt` untouched and `< 1,500` chars). Instructs the planner to ignore/close (`Cmd+Opt+W`) stale TextEdit windows and Mail drafts, open exact goal files/subfolders via `Cmd+O → Cmd+Shift+G` without double-clicking folders, inspect frontmost windows via title + `focused_field` + `Cmd+W` without clicking stacked windows, convert new documents with `Cmd+Shift+T` before pasting, stop the turn after `Cmd+S → Cmd+Shift+G` so the folder switches before typing the `Save As` filename, and create fresh Mail drafts (`Cmd+N`).
+  - Added `AgentSession.goalInputPaths(from:excluding:)` restricting input-path extraction to existing paths governed by an in-clause read/inspect/reconcile verb (ignoring delete/move/rename/copy/write/attach targets and excluding standardized output files/parent directories) with whitespace-aware sentence boundaries.
+  - Updated `AgentSession.CompletionEvidence` to reject premature `done` in no-Terminal sessions when stated goal input paths were neither opened (`Cmd+O` outside Mail) nor referenced, return TextEdit-specific save guidance (without `cd`) for missing no-Terminal outputs, and scope the Mail draft reminder to `needsDraft`.
+  - Extended `AgentSession.effectiveStepLimit` to a `40`-step floor when `forbidsTerminal && (hasOutputFiles || needsDraft)` (preserving `32` for plain multi-app/no-Terminal tasks and explicit shorter limits `< 20`), with unit and end-to-end regression coverage in `NoTerminalInputReadV2711Tests`.
+
 ## [2.7.10] — Multi-app GUI step budget extension & TextEdit workflow guidance
 
 - **Multi-app GUI handoff step budget & TextEdit prompt guidance (PR #66 — `v2.7.9-002` / H08)**:
