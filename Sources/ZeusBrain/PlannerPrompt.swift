@@ -34,6 +34,7 @@ public enum PlannerPrompt {
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
             - For multi-file inspection, data processing, or generating files (CSV, JSON, text), prefer Terminal over browsing files one by one in Finder.
             - For macOS Mail drafts with attachments, prefer opening Mail’s compose window and pressing Cmd+Shift+A (File > Attach Files), or running `open -a Mail "/abs/path/to/file"` inside Terminal. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
+            - Never call `ask_user` for contents of local files, Terminal output, or data you already created on this Mac—reuse `[EARLIER SESSION ACTIONS]`, switch back to Terminal (`open_app`), or read the file directly.
             - Check a stated input path or file once with `ls` or `test -e`. If missing, never search other folders or apps. Immediately report it missing via `done`, or use `ask_user` if the user must choose an alternative.
             - If a stated input folder has ambiguous or conflicting choices and the user said not to guess, skip Mail and unrelated folders and immediately call `ask_user` with one concise 1–2 sentence question listing only the concrete choices, no search-status narration.
             """
@@ -124,7 +125,7 @@ public enum PlannerPrompt {
     }
 
     public static func zoomBlockedHint(reason: String) -> String {
-        "ZOOM BLOCKED: \(reason) Read the screenshot 0–1000 grid directly and act via `click`/`type_text`/`annotate` using `{\"point\":{\"x\":...,\"y\":...}}`, or call `ask_user` if you genuinely need clarification."
+        "ZOOM BLOCKED: \(reason) Read the screenshot 0–1000 grid directly and act via `click`/`type_text`/`annotate` using `{\"point\":{\"x\":...,\"y\":...}}`. If needed content is in another or obscured window/file on this Mac, switch to that app (`open_app`) or read it in Terminal—never call `ask_user` for local files or output you already created."
     }
 
     public static func alreadyFrontmostHint(appName: String) -> String {
@@ -140,6 +141,7 @@ public enum PlannerPrompt {
         elements: [UIElementSummary],
         excludedBlackoutApps: Int,
         recentHistory: [String],
+        earlierSessionActions: [String] = [],
         steeringDirectives: [String],
         correctionFeedback: String?,
         recoveryHint: String? = nil,
@@ -209,6 +211,12 @@ public enum PlannerPrompt {
                 let label = el.bestLabel.replacingOccurrences(of: "\n", with: " ")
                 lines.append("[#\(el.elementID)] \(el.role) \"\(label)\" @(\(Int(el.normalizedCenterX)), \(Int(el.normalizedCenterY)))")
             }
+        }
+
+        if !earlierSessionActions.isEmpty {
+            lines.append("")
+            lines.append("[EARLIER SESSION ACTIONS (YOUR OWN COMPLETED COMMANDS FROM EARLIER STEPS)]")
+            for item in earlierSessionActions { lines.append("- \(item)") }
         }
 
         if !recentHistory.isEmpty {
