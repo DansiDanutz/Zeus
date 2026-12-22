@@ -626,11 +626,22 @@ public final class SelfLearningStore: @unchecked Sendable {
         return markers.contains { lower.contains($0) }
     }
 
+    private static let incompleteDonePhrases = [
+        "not completed", "too few steps", "could not complete", "couldn't complete",
+        "did not complete", "did not finish", "unable to complete", "cannot complete",
+        "can't complete", "step budget reached", "failed to complete"
+    ]
+
+    public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
+        let lower = summary.lowercased()
+        return incompleteDonePhrases.contains { lower.contains($0) }
+    }
+
     /// Rejects apology responses, stuck-loop playbooks, and meta-complaints from entering long-term memory.
     public static func isHealthyPlaybook(goal: String, steps: [String]) -> Bool {
         guard !steps.isEmpty else { return false }
         let lowerSteps = steps.map { $0.lowercased() }
-        let failurePhrases = ["cannot draw", "can't draw", "unable to", "limitation", "sorry", "failed"]
+        let failurePhrases = incompleteDonePhrases + ["cannot draw", "can't draw", "unable to", "limitation", "sorry", "failed"]
         if lowerSteps.contains(where: { step in failurePhrases.contains(where: { step.contains($0) }) }) {
             return false
         }
