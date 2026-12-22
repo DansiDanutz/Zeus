@@ -426,6 +426,20 @@ public actor LiveScreenStream: ScreenCapturing {
             }
         }
 
+        func appendForTesting(_ sample: RawFrameSample) {
+            let resumedWaiters: [CheckedContinuation<Void, Never>] = stateLock.withLock { state in
+                state.buffer.append(sample)
+                state.nextSampleID = max(state.nextSampleID, sample.epoch + 1)
+                state.totalReceived &+= 1
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in resumedWaiters {
+                waiter.resume()
+            }
+        }
+
         func latestSample() -> RawFrameSample? {
             stateLock.withLock { $0.buffer.latest }
         }
@@ -570,10 +584,12 @@ public actor LiveScreenStream: ScreenCapturing {
     private var cachedSampleID: UInt64?
     private var cachedMaxDimension: Int = 1280
     private var cachedFrame: CapturedFrame?
+    private var stalledEpoch: UInt64?
 
     private var stalenessThreshold: Duration = .milliseconds(1500)
 
     var hasCachedFrameOrBarrier: Bool { cachedFrame != nil || cachedSampleID != nil }
+    var isStalled: Bool { stalledEpoch != nil }
 
     func seedForTesting(_ sample: RawFrameSample, stalenessThreshold: Duration) {
         precondition(relay == nil)
@@ -582,12 +598,18 @@ public actor LiveScreenStream: ScreenCapturing {
         )
         seeded.seedForTesting(sample)
         relay = seeded
+        stalledEpoch = nil
         self.stalenessThreshold = stalenessThreshold
     }
 
-    private func captureAfterStall(maxDimension: Int) async throws -> CapturedFrame {
+    func appendForTesting(_ sample: RawFrameSample) {
+        relay?.appendForTesting(sample)
+    }
+
+    private func captureAfterStall(stalledEpoch epoch: UInt64, maxDimension: Int) async throws -> CapturedFrame {
         cachedFrame = nil
         cachedSampleID = nil
+        stalledEpoch = max(stalledEpoch ?? 0, epoch)
         return try await fallbackCapture(
             maxDimension, activeConfiguration.blackoutBundleIDs,
             activeConfiguration.displayID, activeConfiguration.incognitoShieldEnabled
@@ -737,6 +759,7 @@ public actor LiveScreenStream: ScreenCapturing {
         self.cachedSampleID = nil
         self.cachedMaxDimension = config.maxDimension
         self.cachedFrame = nil
+        self.stalledEpoch = nil
     }
 
     /// Detects newly opened/closed blackout-app, private, or vault windows (or changes to
@@ -753,6 +776,7 @@ public actor LiveScreenStream: ScreenCapturing {
         }
         cachedFrame = nil
         cachedSampleID = nil
+        stalledEpoch = nil
         relay?.beginFilterRefresh()
         if let activeStream = streamBox?.stream {
             do {
@@ -888,16 +912,23 @@ public actor LiveScreenStream: ScreenCapturing {
                 if activeRelay.lastError() != nil {
                     await stop()
                 } else {
-                    // Respect any post-action barrier reactively, then return the latest healthy stream frame
-                    // (even if desktop pixels were idle) instead of falling back to slow cold screenshot capture.
-                    if let seenID = cachedSampleID, activeRelay.currentEpoch() <= seenID {
-                        await activeRelay.waitForSampleSignal(afterEpoch: seenID, timeoutMs: 80)
+                    // Respect any post-action barrier or stalled epoch reactively, then return the latest
+                    // healthy stream frame (even if desktop pixels were idle) instead of falling back to slow
+                    // cold screenshot capture.
+                    let barrierEpoch = max(cachedSampleID ?? 0, stalledEpoch ?? 0)
+                    if barrierEpoch > 0, activeRelay.currentEpoch() <= barrierEpoch {
+                        await activeRelay.waitForSampleSignal(afterEpoch: barrierEpoch, timeoutMs: 80)
                     }
 
                     if let sample = activeRelay.latestSample() {
-                        if let seenID = cachedSampleID, activeRelay.currentEpoch() <= seenID,
-                           sample.timestamp.duration(to: .now) > stalenessThreshold {
-                            return try await captureAfterStall(maxDimension: resolvedDim)
+                        if let stalled = stalledEpoch {
+                            if sample.epoch <= stalled {
+                                return try await captureAfterStall(stalledEpoch: stalled, maxDimension: resolvedDim)
+                            }
+                            stalledEpoch = nil
+                        } else if let seenID = cachedSampleID, activeRelay.currentEpoch() <= seenID,
+                                  sample.timestamp.duration(to: .now) > stalenessThreshold {
+                            return try await captureAfterStall(stalledEpoch: sample.epoch, maxDimension: resolvedDim)
                         }
                         if let cached = cachedFrame, sample.epoch == cachedSampleID, cachedMaxDimension == resolvedDim {
                             return cached
@@ -1012,8 +1043,12 @@ public actor LiveScreenStream: ScreenCapturing {
         if let sample = chosenSample ?? evaluator.latestAfterEpoch ?? activeRelay.latestSample(),
            activeRelay.lastError() == nil {
             if evaluator.latestAfterEpoch == nil, sample.epoch <= afterEpoch,
-               sample.timestamp.duration(to: .now) > stalenessThreshold {
-                return try await captureAfterStall(maxDimension: resolvedDim)
+               (sample.timestamp.duration(to: .now) > stalenessThreshold
+                || (stalledEpoch.map { sample.epoch <= $0 } ?? false)) {
+                return try await captureAfterStall(stalledEpoch: sample.epoch, maxDimension: resolvedDim)
+            }
+            if let stalled = stalledEpoch, sample.epoch > stalled {
+                stalledEpoch = nil
             }
             let scaledImage = ScreenCaptureUtilities.downscale(sample.cgImage, maxDimension: resolvedDim)
             let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
@@ -1058,6 +1093,7 @@ public actor LiveScreenStream: ScreenCapturing {
         activeExcludedWindowIDs = []
         cachedSampleID = nil
         cachedFrame = nil
+        stalledEpoch = nil
 
         if let activeStreamBox {
             if let activeRelay {

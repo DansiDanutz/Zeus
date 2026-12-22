@@ -134,5 +134,25 @@ struct LiveScreenStreamV271Tests {
         #expect(frame.epoch == (stale ? 7 : 4))
         #expect(await recorder.dimensions == (stale ? [1280] : []))
         #expect(await stream.hasCachedFrameOrBarrier == !stale)
+        #expect(await stream.isStalled == stale)
+        if stale {
+            // A subsequent capture without invalidateCachedFrame() (or after clearFrameBarrier())
+            // must stay on the fallback screenshot until a newer stream sample arrives.
+            await stream.clearFrameBarrier()
+            let repeated = try await stream.capture()
+            #expect(repeated.epoch == 7)
+            #expect(await recorder.dimensions == [1280, 1280])
+            #expect(await stream.isStalled)
+
+            let recovered = RawFrameSample(
+                epoch: 5, timestamp: .now,
+                cgImage: try #require(context.makeImage()), baseGeometry: Self.geometry
+            )
+            await stream.appendForTesting(recovered)
+            let warm = try await stream.capture()
+            #expect(warm.epoch == 5)
+            #expect(await recorder.dimensions == [1280, 1280])
+            #expect(await !stream.isStalled)
+        }
     }
 }
