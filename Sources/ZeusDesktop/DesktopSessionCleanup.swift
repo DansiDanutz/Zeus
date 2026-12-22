@@ -30,7 +30,15 @@ public struct DesktopBrowserTabSnapshot: Sendable, Equatable {
         self.title = title
     }
 
-    fileprivate var normalizedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    fileprivate var normalizedTitle: String { Self.normalizeTitle(title) }
+
+    static func normalizeTitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.replacing(
+            #/\s+-\s+High memory usage\s+-\s+[0-9.,]+\s*[KMGT]?B$/#,
+            with: ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 public struct RunningAppSnapshot: Sendable, Equatable {
@@ -176,7 +184,13 @@ public extension DesktopCleanupPlan {
                     skipped.append("\(app.bundleID) #\(number) ambiguous tab changes")
                     continue
                 }
-                tabs.append(contentsOf: unmatched.reversed())
+                for tab in unmatched.reversed() {
+                    if tab.normalizedTitle.isEmpty {
+                        skipped.append("\(app.bundleID) #\(number) untitled tab")
+                    } else {
+                        tabs.append(tab)
+                    }
+                }
             }
             if observed || windows.count + tabs.count > previousCount { touched.append(app) }
         }
@@ -246,8 +260,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         for target in windows where DesktopCleanupPlan.browserBundleIDs.contains(target.bundleID) {
             guard let rows, let window = resolveAXWindow(for: target, rows: rows),
                   let elements = axTabs(in: window) else { continue }
-            let titles = elements.compactMap(tabTitle)
-            guard titles.count == elements.count else { continue }
+            let titles = elements.map { tabTitle($0) ?? "" }
             capturedNumbers.insert(target.windowNumber)
             for (index, title) in titles.enumerated() {
                 tabs.append(.init(windowNumber: target.windowNumber, ownerPID: target.ownerPID,
@@ -382,7 +395,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     }
 
     private func axTabs(in window: AXUIElement) -> [AXUIElement]? {
-        func search(_ element: AXUIElement, depth: Int) -> [AXUIElement]? {
+        func searchTabGroup(_ element: AXUIElement, depth: Int) -> [AXUIElement]? {
             guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXWebArea",
                   let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
             if role == "AXTabGroup" {
@@ -391,15 +404,32 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                     guard let childRole = attribute(child, kAXRoleAttribute) as? String else { return nil }
                     if childRole == "AXRadioButton" || childRole == "AXTab" { tabs.append(child) }
                 }
-                return tabs.isEmpty ? nil : tabs
+                if !tabs.isEmpty { return tabs }
             }
-            guard depth < 6 else { return nil }
+            guard depth < 12 else { return nil }
             for child in children {
-                if let tabs = search(child, depth: depth + 1) { return tabs }
+                if let tabs = searchTabGroup(child, depth: depth + 1) { return tabs }
             }
             return nil
         }
-        return search(window, depth: 0)
+        if let grouped = searchTabGroup(window, depth: 0) { return grouped }
+
+        var directTabs = [AXUIElement]()
+        func collectTabButtons(_ element: AXUIElement, depth: Int) {
+            guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXWebArea" else { return }
+            let subrole = attribute(element, kAXSubroleAttribute) as? String
+            if subrole == "AXTabButton" || role == "AXTab" {
+                directTabs.append(element)
+                return
+            }
+            guard depth < 12,
+                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            for child in children {
+                collectTabButtons(child, depth: depth + 1)
+            }
+        }
+        collectTabButtons(window, depth: 0)
+        return directTabs.isEmpty ? nil : directTabs
     }
 
     private func tabTitle(_ tab: AXUIElement) -> String? {
@@ -433,9 +463,25 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             return true
         }
         var actions: CFArray?
-        guard AXUIElementCopyActionNames(tab, &actions) == .success,
-              (actions as? [String])?.contains("AXClose") == true else { return false }
-        return AXUIElementPerformAction(tab, "AXClose" as CFString) == .success
+        let actionNames = AXUIElementCopyActionNames(tab, &actions) == .success ? (actions as? [String] ?? []) : []
+        if actionNames.contains("AXClose"),
+           AXUIElementPerformAction(tab, "AXClose" as CFString) == .success {
+            return true
+        }
+        // Inactive Chrome tabs only materialize their Close AXButton once selected via AXPress.
+        if actionNames.contains(kAXPressAction as String),
+           AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success {
+            var revealedClose: AXUIElement?
+            _ = confirmed {
+                revealedClose = findCloseButton(tab, depth: 0)
+                return revealedClose != nil
+            }
+            if let revealedClose,
+               AXUIElementPerformAction(revealedClose, kAXPressAction as CFString) == .success {
+                return true
+            }
+        }
+        return false
     }
 
     private func close(_ target: DesktopBrowserTabSnapshot, baseline: [DesktopBrowserTabSnapshot]) -> String? {
@@ -447,7 +493,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
 
         // Verify every baseline tab title is still present live (a pre-existing tab may have renamed since planning).
         var liveRemaining = Dictionary(grouping: baseline, by: \.normalizedTitle).mapValues(\.count)
-        let liveTitles = live.map { tabTitle($0)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        let liveTitles = live.map { DesktopBrowserTabSnapshot.normalizeTitle(tabTitle($0) ?? "") }
         for liveTitle in liveTitles where liveRemaining[liveTitle, default: 0] > 0 {
             liveRemaining[liveTitle, default: 0] -= 1
         }

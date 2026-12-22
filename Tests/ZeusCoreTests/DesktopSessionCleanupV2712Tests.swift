@@ -54,6 +54,13 @@ struct DesktopSessionCleanupV2712Tests {
         let fresh = browserPlan(old, new, newWindow: true, observed: false, openedURL: true)
         #expect(fresh.windowsToClose.map(\.windowNumber) == [2])
         #expect(fresh.tabsToClose.isEmpty && fresh.appsToTerminate.isEmpty)
+        let chromeMem = browserPlan(["Inbox", "Docs"], ["Inbox - High memory usage - 1.1 GB", "Docs", "Example Domain"])
+        #expect(chromeMem.tabsToClose.map(\.title) == ["Example Domain"])
+        let siblingUntitled = browserPlan(["Inbox", ""], ["Inbox", "", "Example Domain"])
+        #expect(siblingUntitled.tabsToClose.map(\.title) == ["Example Domain"])
+        let newUntitled = browserPlan(["Inbox"], ["Inbox", ""])
+        #expect(newUntitled.tabsToClose.isEmpty)
+        #expect(newUntitled.skippedReasons == ["com.apple.Safari #1 untitled tab"])
     }
 
     @Test func tabReport() throws {
