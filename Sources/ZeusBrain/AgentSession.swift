@@ -619,6 +619,18 @@ public actor AgentSession {
         }
     }
 
+    private static func csvStartsWithBlankLine(at path: String) -> Bool {
+        guard path.lowercased().hasSuffix(".csv"),
+              let handle = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 4), !head.isEmpty else { return false }
+        let bytes = (head.count >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF)
+            ? head.dropFirst(3)
+            : head[...]
+        guard let first = bytes.first else { return false }
+        return first == 0x0A || first == 0x0D
+    }
+
     private struct OutputState: Equatable {
         let exists: Bool
         let mtime: Date?
@@ -715,9 +727,16 @@ public actor AgentSession {
                 let current = OutputState(path: path)
                 if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
                     if forbidsTerminal {
-                        return "Missing, empty or unchanged output. Save \(path) in TextEdit via Cmd+N → Cmd+Shift+T → Cmd+S → Cmd+Shift+G and verify it before calling done."
+                        return "Missing, empty or unchanged output. Save \(path) in TextEdit via Cmd+N → Cmd+Shift+T → Cmd+A → paste → Cmd+S → Cmd+Shift+G and verify it before calling done."
                     }
                     return "Goal requires writing \(path), which does not exist (or is empty/unchanged) on disk. Explicitly cd to the exact goal directory, write \(path), and verify it before calling done."
+                }
+                if AgentSession.csvStartsWithBlankLine(at: path) {
+                    let reattach = (needsDraft && performedMailComposeAction) ? " and re-attach the updated file to your Mail draft" : ""
+                    if forbidsTerminal {
+                        return "Output CSV \(path) starts with a leading blank line. In TextEdit, press Cmd+A to select all, paste the exact CSV starting on line 1 (no leading newline), save (Cmd+S)\(reattach), and verify before calling done."
+                    }
+                    return "Output CSV \(path) starts with a leading blank line. Rewrite \(path) starting directly on line 1 (no leading newline)\(reattach) and verify before calling done."
                 }
             }
             if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
