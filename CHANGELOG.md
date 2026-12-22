@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.13] — Browser tab-level cleanup, TextEdit cleanup hardening & no-Terminal read memory
+
+- **Browser tab-level post-task cleanup, TextEdit close hardening & no-Terminal read continuity (PR #73)**:
+  - Added AX-based browser tab-level cleanup in `Sources/ZeusDesktop/DesktopSessionCleanup.swift` (`DesktopBrowserTabSnapshot`, paired `capturedTabWindowNumbers` guard, `DesktopCleanupPlan.browserBundleIDs`, `DesktopCleanupReport.closedTabs`) and tracked `openedURLInSession` across `.openURL` and Terminal `open https://...`/`http://...` in `AgentSession.swift`. Closes only net-new tabs right-to-left via public AX close buttons (depth 2, skipping `AXWebArea`) or `AXClose` action (zero private SPI, zero `osascript`, zero blind `Cmd+W`), preserving pre-existing browser windows/tabs and skipping any window conservatively with `"ambiguous tab changes"` whenever a baseline tab title changed or disappeared.
+  - Hardened `LiveDesktopCleanupManager.close(_:)` for TextEdit and animated macOS windows: raised confirmation polling timeout to `1.0 s` (`25 × 40 ms`, early exit on close), skipped `AXSheet`/`AXDialog`/`AXSystemDialog` subroles and disabled close buttons, cancelled open or post-close Save sheets safely via `kAXCancelButtonAttribute`/`"Cancel"` (never clicking `"Don't Save"`), and left unsaved windows intact.
+  - Fixed H08 `v2.7.12` (`CFF86867`) `Cmd+W`-batching and eviction re-read loop: updated `[NO-TERMINAL GUI WORKFLOW]` in `PlannerPrompt.swift` to issue only one `Cmd+W` per turn and stop to observe the next window, and recorded redacted `[windowTitle: preview]` snippets (up to 320 chars, 4,000-char digest cap) for non-secure `AXTextArea` windows in `AgentSession.sessionTurnActionLog` during no-Terminal sessions so read invoices remain available after `priorTurns.suffix(3)` eviction. Added regression coverage in `DesktopSessionCleanupV2712Tests` and `NoTerminalInputReadV2711Tests`.
+
 ## [2.7.12] — Post-task desktop cleanup & CSV leading-blank-line guard
 
 - **Post-task desktop cleanup preserving pre-existing windows and apps (PR #71)**:
