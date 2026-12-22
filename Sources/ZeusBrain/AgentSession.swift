@@ -587,6 +587,23 @@ public actor AgentSession {
         }
     }
 
+    static func goalInputPaths(from goal: String, excluding outputPaths: [String]) -> [String] {
+        let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
+        let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
+        let excluded = Set(outputPaths.flatMap { [$0, ($0 as NSString).deletingLastPathComponent] })
+        var seen = Set<String>()
+        return goal.matches(of: pattern).compactMap { match in
+            guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
+            let trimmed = String(raw).trimmingCharacters(in: punctuation)
+            let path = URL(fileURLWithPath: trimmed, isDirectory: false).standardizedFileURL.path
+            guard (path as NSString).pathComponents.count >= 3, !excluded.contains(path),
+                  seen.insert(path).inserted,
+                  let type = try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType,
+                  type == .typeDirectory || type == .typeRegular else { return nil }
+            return path
+        }
+    }
+
     private struct OutputState: Equatable {
         let exists: Bool
         let mtime: Date?
@@ -603,12 +620,18 @@ public actor AgentSession {
     private struct CompletionEvidence {
         let outputs: [(path: String, before: OutputState)]
         let needsDraft: Bool
+        let forbidsTerminal: Bool
+        let inputPaths: [String]
+        var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
 
         init(goal: String) {
-            outputs = AgentSession.goalOutputFilePaths(from: goal).map { ($0, OutputState(path: $0)) }
+            let paths = AgentSession.goalOutputFilePaths(from: goal)
+            forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
+            inputPaths = forbidsTerminal ? AgentSession.goalInputPaths(from: goal, excluding: paths) : []
+            outputs = paths.map { ($0, OutputState(path: $0)) }
             let lower = goal.lowercased()
             let otherClients = [
                 "outlook", "gmail", "thunderbird", "spark", "airmail", "superhuman",
@@ -622,9 +645,22 @@ public actor AgentSession {
         }
 
         mutating func record(_ action: DesktopAction, in context: WindowContextSnapshot) {
-            guard needsDraft || !outputs.isEmpty else { return }
+            guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
+            if !inputPaths.isEmpty && !openedOrReferencedInputPath {
+                switch action {
+                case let .typeText(text, _), let .paste(text):
+                    openedOrReferencedInputPath = inputPaths.contains { path in
+                        text.contains(path) || text.contains(path.split(separator: "/").suffix(2).joined(separator: "/"))
+                    }
+                case let .hotkey(keys) where !mail:
+                    let keys = Set(keys.map { $0.lowercased() })
+                    openedOrReferencedInputPath = keys.contains("o") && !keys.isDisjoint(with: ["cmd", "command"])
+                        && keys.isDisjoint(with: ["shift", "opt", "option", "alt", "ctrl", "control"])
+                default: break
+                }
+            }
             if mail {
                 switch action {
                 case .typeText, .paste, .hotkey, .click, .doubleClick, .rightClick:
@@ -663,8 +699,14 @@ public actor AgentSession {
             for (path, before) in outputs {
                 let current = OutputState(path: path)
                 if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
+                    if forbidsTerminal {
+                        return "Missing, empty or unchanged output. Save \(path) in TextEdit via Cmd+N → Cmd+Shift+T → Cmd+S → Cmd+Shift+G and verify it before calling done."
+                    }
                     return "Goal requires writing \(path), which does not exist (or is empty/unchanged) on disk. Explicitly cd to the exact goal directory, write \(path), and verify it before calling done."
                 }
+            }
+            if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
+                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly, and attach it to a fresh Mail draft before calling done."
             }
             if needsDraft && lower.contains("draft") && !performedMailComposeAction {
                 return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
@@ -684,9 +726,7 @@ public actor AgentSession {
     ) -> Int {
         let base = max(1, configuredMaxSteps)
         guard base >= 20 else { return base }
-        let forbidsTerminal = goal.lowercased().contains(
-            /\b(?:(?:do not|don['’]t)\s+(?:open|use)|without(?:\s+using)?|no)\s+(?:the\s+)?(?:terminal|shell)\b/
-        )
+        let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
         return (hasOutputFiles && needsDraft) || forbidsTerminal ? max(base, 32) : base
     }
 

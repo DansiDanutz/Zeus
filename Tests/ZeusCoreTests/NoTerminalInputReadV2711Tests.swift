@@ -1,0 +1,139 @@
+import Foundation
+import Testing
+@testable import ZeusBrain
+import ZeusCore
+import ZeusDesktop
+
+struct NoTerminalInputReadV2711Tests {
+    @Test func workflowOnlyForRestrictedGoals() {
+        func frame(_ goal: String) -> String {
+            PlannerPrompt.frameUserMessage(goal: goal, step: 1, maxSteps: 32,
+                geometry: DisplayGeometry(logicalWidth: 1000, logicalHeight: 500, imageWidth: 320, imageHeight: 160),
+                windowContext: WindowContextSnapshot(frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "Old window", focusedRole: "AXTextArea"),
+                elements: [], excludedBlackoutApps: 0, recentHistory: [], steeringDirectives: [], correctionFeedback: nil)
+        }
+        let marker = "[NO-TERMINAL GUI WORKFLOW]"
+        for goal in ["Do not open Terminal", "DON’T USE THE SHELL", "don't open terminal", "without using Terminal", "no shell"] {
+            #expect(PlannerPrompt.goalForbidsTerminal(goal))
+            #expect(frame(goal).contains(marker))
+        }
+        for goal in ["Open Terminal", "Do not use Mail", "no shellfish", "Read notes"] {
+            #expect(!PlannerPrompt.goalForbidsTerminal(goal))
+            #expect(!frame(goal).contains(marker))
+        }
+        #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: .act).count < 1_500)
+    }
+
+    @Test func inputPaths() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inputs = dir.appendingPathComponent("inputs")
+        let file = inputs.appendingPathComponent("input file.csv")
+        let out = dir.appendingPathComponent("out")
+        let output = out.appendingPathComponent("reconciliation.csv")
+        for folder in [inputs, out] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data().write(to: file)
+        try Data().write(to: output)
+        let goal = """
+        Read \(inputs.path)/, "\(file.path)" and `\(inputs.path)`. Save \(output.path) in \(out.path)/.
+        Ignore / /Users /tmp \(dir.path)/missing.
+        """
+        #expect(AgentSession.goalInputPaths(from: goal, excluding: [output.path]) == [inputs.path, file.path])
+    }
+
+    // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
+    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen"])
+    func completion(scenario: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inputs = dir.appendingPathComponent("inputs")
+        let output = dir.appendingPathComponent("out/reconciliation.csv")
+        try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let goal = "No Terminal. Read \(inputs.path)/. Write \(output.path). Create a draft email in Mail."
+        var config = ZeusConfig()
+        config.maxSteps = 6
+        config.interactionMode = .act
+        config.provider = .demo
+        config.reviewMode = .never
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.decision2Enabled = false
+        config.speedProfile = .fastest
+        let planner = InputPlanner(scenario, output)
+        let session = AgentSession(goal: goal, config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                let mail = scenario == "mailOpen" || scenario == "missing" || FileManager.default.fileExists(atPath: output.path)
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: mail ? "Mail" : "TextEdit",
+                    windowTitle: "Old window", focusedRole: "AXTextArea"), elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false })
+        let result = await session.run(autoDenyConfirmations: true)
+        let transcript = try #require(await session.lastTranscript)
+        if scenario == "open" || scenario == "reference" {
+            _ = try result.get()
+            #expect(transcript.outcome == "completed")
+            #expect(!transcript.steps.contains { $0.verdict == "rejected" })
+        } else {
+            #expect(transcript.outcome == "stopped")
+            #expect(transcript.steps.contains { $0.verdict == "rejected" })
+            let hint = await planner.hint
+            #expect(hint.contains("VERIFICATION FAILED"))
+            if scenario == "missing" {
+                #expect(hint.contains("Cmd+S → Cmd+Shift+G"))
+                #expect(!hint.contains("cd "))
+            } else {
+                #expect(hint.contains(inputs.path))
+                #expect(hint.contains("never opened or read"))
+            }
+        }
+    }
+}
+
+private actor InputPlanner: VisionPlannerClient {
+    let scenario: String
+    let output: URL
+    private(set) var hint = ""
+
+    init(_ scenario: String, _ output: URL) {
+        self.scenario = scenario
+        self.output = output
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if let recovery = request.recoveryHint { hint = recovery }
+        let call: ToolCallPayload
+        switch request.step {
+        case 1:
+            switch scenario {
+            case "open", "mailOpen":
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","o"]}"#)
+            case "modified":
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","o"]}"#)
+            case "reference":
+                let run = output.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                call = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"\#(run)/inputs"}"#)
+            default:
+                call = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"id,status"}"#)
+            }
+        case 2:
+            if scenario != "missing" { try Data("id,status\n1,MATCHED".utf8).write(to: output) }
+            call = ToolCallPayload(name: "open_app", argumentsJSON: #"{"name":"Mail"}"#)
+        case 3:
+            call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+        default:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"CSV written and draft created."}"#)
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
+}
