@@ -22,7 +22,10 @@ struct StopEarlyPlanningV273Tests {
 
     @Test func streamingActStopsEarlyAndKeepsMailGuidance() {
         let prompt = PlannerPrompt.streamingSystemPrompt(interactionMode: .act)
-        #expect(prompt.contains("Missing/ambiguous stated input: check once, never search elsewhere, ask/done briefly."))
+        #expect(prompt.contains("Missing input: check once, never search elsewhere, done/ask."))
+        #expect(prompt.contains("Ambiguous: ask only."))
+        #expect(prompt.contains("commands only"))
+        #expect(prompt.contains("canvas draw 16"))
         #expect(prompt.contains("press cmd+shift+a"))
         #expect(prompt.contains("avoid osascript"))
         #expect(prompt.contains("verify attachment before done"))
@@ -36,7 +39,8 @@ struct StopEarlyPlanningV273Tests {
             #expect(!prompt.contains("test -e"))
             #expect(!prompt.contains("never search other folders"))
             #expect(!prompt.contains("skip Mail and unrelated folders"))
-            #expect(!prompt.contains("Missing/ambiguous stated input"))
+            #expect(!prompt.contains("Missing input:"))
+            #expect(!prompt.contains("Ambiguous: ask only."))
             #expect(!prompt.contains("press cmd+shift+a"))
         }
     }
