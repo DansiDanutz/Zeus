@@ -586,7 +586,7 @@ public final class OverlayWindowController {
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
         if controller.isShowingQuestionAnswerCard {
             let visible = safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main)
-            return min(Self.maxQuestionHUDWidth, visible.width - 32, round(width))
+            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth, visible.width - 32, round(width)))
         }
         return min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
     }

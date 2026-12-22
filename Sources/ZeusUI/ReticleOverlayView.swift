@@ -831,13 +831,14 @@ public struct ReticleOverlayView: View {
     ) -> some View {
         let isQA = controller.isActiveGoalQuestion
         if isQA {
-            let width = min(max(520, annotation.width), min(Self.questionAnswerCardMaxWidth, max(320, screenSize.width - 64)))
+            let maxCardWidth = min(Self.questionAnswerCardMaxWidth, max(320, screenSize.width - 64))
+            let width = min(max(720, annotation.width), maxCardWidth)
             let height = min(560, max(240, screenSize.height - 160))
             let answer = (try? AttributedString(
                 markdown: annotation.label, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             )) ?? AttributedString(cleanMarkdownText(annotation.label))
             let card = QuestionAnswerCard(
-                answer: answer, accent: accent, width: width, bodyLimit: height - 108,
+                answer: answer, accent: accent, width: width, bodyLimit: max(120, height - 108),
                 icon: annotation.iconName ?? "bolt.fill", step: annotation.stepNumber
             )
             let point = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)

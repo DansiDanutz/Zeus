@@ -85,4 +85,31 @@ struct QuestionAnswerCardV2714Tests {
         controller.liveReplyText = ""
         #expect(!controller.isLiveReplyQuestionAnswer)
     }
+
+    @Test func nonAnswerEventsAndClarificationResume() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let controller = AppController(
+            configStore: ConfigStore(configURL: dir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+        controller.config.voiceSpeakBackEnabled = false
+
+        controller.receiveLiveInputTranscript("What is due?")
+        controller.handle(event: .paused(reason: "Waiting for page"))
+        #expect(!controller.isShowingQuestionAnswerCard)
+        controller.handle(event: .askedUser(question: "Which invoice?"))
+        #expect(!controller.isShowingQuestionAnswerCard)
+
+        controller.pendingQuestionOriginalGoal = "What is the total?"
+        controller.pendingQuestion = "Which month?"
+        let merged = controller.consumeSessionGoal("October")
+        #expect(AppController.isQuestionGoal(AppController.originalGoal(from: merged)))
+
+        controller.receiveLiveInputTranscript("What is due?")
+        controller.handle(event: .spoke("The balance is $42"))
+        #expect(controller.isShowingQuestionAnswerCard)
+        #expect(controller.preferredPillWidth == 760)
+    }
 }

@@ -115,6 +115,10 @@ public final class AppController: ObservableObject {
         return text.contains("?") || matches(#"^(?:what|who|where|when|why|how|which|whose|is|are|was|were|do|does|did|has|have|had)\b"#)
     }
 
+    public nonisolated static func originalGoal(from goal: String) -> String {
+        goal.components(separatedBy: "\n\n[USER ANSWER TO YOUR CLARIFICATION QUESTION").first ?? goal
+    }
+
     public func showLiveReply(_ text: String, isQuestionAnswer: Bool) {
         isLiveReplyQuestionAnswer = isQuestionAnswer
         liveReplyText = isQuestionAnswer ? String(text.prefix(1_200)) : text
@@ -172,7 +176,7 @@ public final class AppController: ObservableObject {
     @Published public var pendingQuestion: String? {
         didSet { if pendingQuestion == nil { pendingQuestionOriginalGoal = nil } }
     }
-    private var pendingQuestionOriginalGoal: String?
+    var pendingQuestionOriginalGoal: String?
     @Published public var bufferedVoicePreview: String = ""
     @Published public var lastHeardTranscript: String = ""
 
@@ -1534,7 +1538,7 @@ public final class AppController: ObservableObject {
         onResignHUDFocus?()
 
         if pendingQuestion == nil, let session = activeSession, isRunning {
-            isActiveGoalQuestion = Self.isQuestionGoal(prompt)
+            isActiveGoalQuestion = Self.isQuestionGoal(Self.originalGoal(from: session.goal) + "\n" + prompt)
             Task {
                 await session.steer(prompt)
             }
@@ -1686,8 +1690,8 @@ public final class AppController: ObservableObject {
         turnAssembler.reset()
 
         let priorTurns = Array(conversationTurns.suffix(8))
-        isActiveGoalQuestion = Self.isQuestionGoal(goal)
         let sessionGoal = consumeSessionGoal(goal)
+        isActiveGoalQuestion = Self.isQuestionGoal(Self.originalGoal(from: sessionGoal))
 
         var runConfig = config
         if sessionGoal != goal { runConfig.fastCommandRoutingEnabled = false }
@@ -1740,7 +1744,12 @@ public final class AppController: ObservableObject {
 
         companionClearTask?.cancel()
         stopGlideScroll()
-        if !canAddConcurrentLane { laneCoordinator.resetPrompts() }
+        if !canAddConcurrentLane {
+            laneCoordinator.resetPrompts()
+            if isShowingQuestionAnswerCard {
+                dismissLiveReply()
+            }
+        }
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
@@ -2568,7 +2577,6 @@ public final class AppController: ObservableObject {
     }
 
     private func processVoiceTranscript(_ rawText: String) {
-        isActiveGoalQuestion = Self.isQuestionGoal(rawText)
         decisionUtteranceEpoch &+= 1
         let utteranceEpoch = decisionUtteranceEpoch
         let intent = VoiceIntentRouter.classify(
@@ -2784,13 +2792,13 @@ public final class AppController: ObservableObject {
     }
 
     /// Silent Act by default: ONLY speaks audio when `config.voiceSpeakBackEnabled == true`.
-    private func speakUpdate(_ text: String) {
+    private func speakUpdate(_ text: String, isQuestionAnswer: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
         if !sanitized.isEmpty { lastSpokenText = sanitized }
-        if isActiveGoalQuestion || (!config.voiceSpeakBackEnabled && !sanitized.isEmpty) {
-            showLiveReply(isActiveGoalQuestion ? trimmed : sanitized, isQuestionAnswer: isActiveGoalQuestion)
+        if isQuestionAnswer || (!config.voiceSpeakBackEnabled && !sanitized.isEmpty) {
+            showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer)
             liveReplyTurnSealed = true
             hasPendingLiveReplyTurn = false
         }
@@ -3932,7 +3940,10 @@ public final class AppController: ObservableObject {
 
         case let .spoke(utterance):
             appendLog("🔊 \(utterance)")
-            speakUpdate(utterance)
+            let isQuestion = (session == nil || session === activeSession)
+                ? isActiveGoalQuestion
+                : Self.isQuestionGoal(Self.originalGoal(from: session!.goal))
+            speakUpdate(utterance, isQuestionAnswer: isQuestion)
 
         case let .askedUser(question):
             let hasOtherLanes = activeLanes.count > 1
@@ -3942,8 +3953,7 @@ public final class AppController: ObservableObject {
                 liveActionVerb = ""
                 statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
             }
-            pendingQuestionOriginalGoal = (session ?? activeSession)?.goal
-                .components(separatedBy: "\n\n[USER ANSWER TO YOUR CLARIFICATION QUESTION").first
+            pendingQuestionOriginalGoal = (session ?? activeSession).map { Self.originalGoal(from: $0.goal) }
             pendingQuestion = question
             appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
             appendLog("? \(question)")
@@ -3993,7 +4003,10 @@ public final class AppController: ObservableObject {
             if config.showCompanionPointer {
                 buddy.setDone(ok: true, verb: "Done")
             }
-            speakUpdate(summary)
+            let isQuestion = (session == nil || session === activeSession)
+                ? isActiveGoalQuestion
+                : Self.isQuestionGoal(Self.originalGoal(from: session!.goal))
+            speakUpdate(summary, isQuestionAnswer: isQuestion)
             scheduleCompanionClear()
 
         case let .failed(error):
