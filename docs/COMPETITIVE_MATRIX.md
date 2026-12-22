@@ -1,8 +1,8 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.7 Evicted session working memory & mid-batch sheet focus recovery
+## Zeus v2.7.8 Learning hygiene, inspectable workflows, NL forget, steering stop & pre-done verification
 
-**Zeus v2.7.7** ships PR #60 fixing cold **H04 (`v2.7.6-005` & `v2.7.6-006`)**: preserves evicted executed commands across multi-app workflows in a secret-redacted, bounded (`<= 2,400` chars) `earlierSessionActions` digest without widening `priorTurns.suffix(3)`, updates `zoomBlockedHint` and Act guidance so Zeus never asks the user for local files or already-created output, and defers trailing batch actions to re-observe on non-destructive same-app mid-batch sheet transitions (e.g. Mail `Cmd+Shift+G`) while preserving all fail-closed focus guards. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.8** ships PR #62 addressing **L05, L07, L10, L11, H08, H14, and `v2.7.7-019`**: filters transient one-off steers from durable lessons, promotes concrete runnable workflow prompts with visible success rates, adds natural-language memory forget/inspect commands and full playbook provenance (steps, success rate, last used, `sourceSessionID`) in Settings, marks `"Not finished"` summaries as `stopped`, suppresses learned playbooks once live steering pivots a task, and verifies goal-stated output files and Mail compose activity before accepting `done`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
 
