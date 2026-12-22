@@ -40,7 +40,9 @@ struct QuestionAnswerCardV2714Tests {
             "Type the answer 42 in the box", "Click the button that says What is New",
             "What is the total? Save it to a file", "What is due\nThen please export it",
             "Hey Zeus, open Safari", "In Safari, click Reload", "Type \"what is love?\" in the box",
-            "Click 'What's New?'", "Open my shopping list", "Open Google Translate"
+            "Click 'What's New?'", "Open my shopping list", "Open Google Translate",
+            "What is the total, and save it to a file", "What is the total and save it to a file",
+            "What is due, then draft an email", "Where is the file, and can you delete it?"
         ] {
             #expect(!AppController.isQuestionGoal(goal), "\(goal)")
         }

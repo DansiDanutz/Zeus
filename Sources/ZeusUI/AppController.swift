@@ -51,6 +51,12 @@ private enum QuestionGoalPattern {
         + #"|(?:do|have)\s+(?:i|we|you|they|any|these|those)\b)"#
     /// Requires whitespace after a period so “notes.edit” is a file name, not a new sentence.
     static let laterSentence = #"(?:[;\n]\s*|[.!?]\s+)(?:(?:and|then|also|now)[\s,]+)*"#
+    /// Comma- or sequence-separated imperative clauses (“What is the total, and save it to a file”).
+    static let laterImperativeClause = #"(?:(?:[;\n]\s*|[.!?]\s+|,\s*)(?:(?:and|then|also|now)[\s,]+)*"#
+        + #"|\b(?:(?:and\s+)?then|also)\s+"#
+        + #"|\band\s+(?:please\s+|(?:can|could|would|will)\s+you\s+)(?:please\s+)?)"#
+    /// How-to / comparison questions may coordinate two verbs with bare “and” (“How do I copy and export?”).
+    static let informationalCoordination = #"^(?:how\s+(?:do|can|could|should|would|to)\b|what(?:'s|\s+is)\s+the\s+difference\s+between\b)"#
     static let politeness = #"(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"#
     static let requestClause = #"(?:^|[.,;:!?\n]\s*|\b(?:and|then|also)\s+)"# + politeness
     static let deliverableVerb = #"(?:write|create|save|export|compose|send|draft|delete|move|rename|reconcile"#
@@ -153,9 +159,16 @@ public final class AppController: ObservableObject {
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: .regularExpression) != nil
         }
-        // “How do I copy and export a chart?” is informational; “What is due? Save it.” is not.
+        // “How do I copy and export a chart?” is informational; “What is the total, and save it to a file” is a task.
         if matches("^" + Pattern.interrogative) {
-            return !matches(Pattern.laterSentence + Pattern.politeness + Pattern.deliverableVerb)
+            if matches(Pattern.laterImperativeClause + Pattern.politeness + Pattern.deliverableVerb) {
+                return false
+            }
+            if !matches(Pattern.informationalCoordination)
+                && matches(#"\band\s+"# + Pattern.politeness + Pattern.deliverableVerb) {
+                return false
+            }
+            return true
         }
         if matches(Pattern.requestClause + Pattern.deliverableVerb) { return false }
         if matches(Pattern.informationRequest)
