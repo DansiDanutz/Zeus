@@ -746,7 +746,7 @@ extension SelfLearningStore {
         let escaped = text.replacing(#/"~?/[^"\n]+"|'~?/[^'\n]+'/#) {
             $0.output.replacingOccurrences(of: " ", with: "\\ ")
         }
-        let path = #/(^|[^\w/])(~?/(?:\\ |[^\s"'`<>|;&(),])+)/#
+        let path = #/(^|[^\w/.])(~?/(?:\\ |[^\s"'`<>|;&(),])+)/#
         let result = escaped.replacing(path) { match in
             let value = String(match.2)
             let separator = String(match.1)
@@ -755,15 +755,24 @@ extension SelfLearningStore {
             let prefix = escaped[..<match.2.startIndex].lowercased()
             let lower = value.lowercased()
             let file = (lower as NSString).pathExtension != ""
-            let placeholder: String
-            if lower.contains(/\/inputs?(?:\/|$)/) || prefix.contains(/\b(?:read|cat|from|cd|ls|source|input)\s*["']?$/) {
-                placeholder = file ? "<input_file>" : "<input_dir>"
+            let base: String
+            if lower.contains(/\/inputs?(?:\/|$)/) || prefix.contains(/\b(?:read|cat|from|cd|ls|source|input|copy|cp|move|mv)\s*["']?$/) {
+                base = file ? "input_file" : "input_dir"
             } else if lower.contains(/\/out(?:puts?)?(?:\/|$)/)
                         || prefix.contains(/(?:>|\b(?:write|save|attach|export|output)(?:\s+(?:as|to))?)\s*["']?$/)
                         || lower.contains(/\.(?:csv|tsv|pdf|txt|json|xlsx|docx|md)$/) {
-                placeholder = "<output_file>"
+                base = "output_file"
             } else {
-                placeholder = "<path>"
+                base = "path"
+            }
+            let usedPlaceholders = Set(paths.values)
+            var placeholder = "<\(base)>"
+            if usedPlaceholders.contains(placeholder) {
+                var index = 2
+                while usedPlaceholders.contains("<\(base)_\(index)>") {
+                    index += 1
+                }
+                placeholder = "<\(base)_\(index)>"
             }
             paths[value] = placeholder
             return separator + placeholder
@@ -797,7 +806,10 @@ extension SelfLearningStore {
             let discovery = step.contains(/^(?:type |paste )?["']?(?:clear\s*;\s*)?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
                 && !hasOutputRedirect
                 && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
-            if discovery && previousDiscovery { result.removeLast() }
+            if discovery, previousDiscovery, let prev = result.last,
+               isRedundantDiscoveryRetry(previous: prev, current: step) {
+                result.removeLast()
+            }
             if result.last != step { result.append(step) }
             previousDiscovery = discovery
         }
@@ -821,10 +833,65 @@ extension SelfLearningStore {
         return table
     }()
 
+    private static func normalizeDiscoveryCommand(_ step: String) -> String {
+        var text = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = text.range(of: #"^(?:type|paste)\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"\s*\+\s*Enter$"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'").union(.whitespaces))
+        if let range = text.range(of: #"^clear\s*;\s*"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func cdTargetPrefix(_ command: String) -> (dir: String, hasTrailingCommand: Bool)? {
+        guard let match = command.wholeMatch(of: #/(?i)cd\s+(\S+)(?:\s*(?:&&|;)\s*(.+))?/#) else {
+            return nil
+        }
+        return (String(match.1), match.2 != nil)
+    }
+
+    private static func isRedundantDiscoveryRetry(previous: String, current: String) -> Bool {
+        let prev = normalizeDiscoveryCommand(previous)
+        let curr = normalizeDiscoveryCommand(current)
+        if let prevCD = cdTargetPrefix(prev) {
+            if let currCD = cdTargetPrefix(curr), prevCD.dir == currCD.dir {
+                return true
+            }
+            if !prevCD.hasTrailingCommand {
+                return false
+            }
+        }
+        func discoveryTokens(_ command: String) -> Set<String> {
+            let ignored: Set<String> = ["type", "paste", "enter", "clear", "la", "l", "a"]
+            return Set(
+                command.lowercased()
+                    .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._/<>-")).inverted)
+                    .filter { !$0.isEmpty && !ignored.contains($0) && !$0.hasPrefix("-") }
+            )
+        }
+        func fileArgs(_ tokens: Set<String>) -> Set<String> {
+            tokens.filter { $0 != "." && $0 != ".." && ($0.contains(".") || $0.contains("/") || $0.contains("<")) }
+        }
+        let prevTokens = discoveryTokens(prev)
+        let currTokens = discoveryTokens(curr)
+        guard !prevTokens.isEmpty, !currTokens.isEmpty else { return false }
+        let prevFiles = fileArgs(prevTokens)
+        let currFiles = fileArgs(currTokens)
+        if !prevFiles.isEmpty && !currFiles.isEmpty && prevFiles != currFiles && !prevFiles.isSubset(of: currFiles) {
+            return false
+        }
+        return prevTokens.isSubset(of: currTokens) || jaccardSimilarity(prevTokens, currTokens) >= 0.60
+    }
+
     public static func canonicalTokens(_ text: String) -> Set<String> {
         var paths: [String: String] = [:]
         let clean = scrub(text, paths: &paths)
-            .replacing(/<(?:input_dir|input_file|output_file|path|id)>|\[REDACTED\]/, with: " ")
+            .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
         return Set(tokenize(clean).compactMap { token in
             guard token.contains(where: \.isLetter) else { return nil }
             if let word = synonyms[token] { return word }

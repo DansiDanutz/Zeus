@@ -113,6 +113,39 @@ struct ReusablePlaybookL03Tests {
         #expect(template.steps[3] == "type \"open -a Mail <output_file>\" + Enter")
     }
 
+    @Test func distinctPathsKeepDistinctPlaceholders() {
+        let template = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Copy /tmp/source.txt to /tmp/destination.txt and save /tmp/out/a.csv and /tmp/out/b.csv",
+            steps: [
+                "type \"cp /tmp/source.txt /tmp/destination.txt\" + Enter",
+                "type \"open -a Mail /tmp/out/a.csv\" + Enter",
+                "type \"open -a Mail /tmp/out/b.csv\" + Enter",
+            ]
+        )
+        #expect(template.goalPattern == "Copy <input_file> to <output_file> and save <output_file_2> and <output_file_3>")
+        #expect(template.steps == [
+            "type \"cp <input_file> <output_file>\" + Enter",
+            "type \"open -a Mail <output_file_2>\" + Enter",
+            "type \"open -a Mail <output_file_3>\" + Enter",
+        ])
+    }
+
+    @Test func complementaryDiscoveryStepsArePreserved() {
+        let steps = [
+            "open app \"Terminal\"",
+            "type \"cd /tmp/work\" + Enter",
+            "type \"cat invoices.csv\" + Enter",
+            "type \"cat ledger.csv\" + Enter",
+        ]
+        let template = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: steps)
+        #expect(template.steps == [
+            "open app \"Terminal\"",
+            "type \"cd <input_dir>\" + Enter",
+            "type \"cat invoices.csv\" + Enter",
+            "type \"cat ledger.csv\" + Enter",
+        ])
+    }
+
     @Test func observedApps() async throws {
         final class Planner: VisionPlannerClient {
             let mail = Mutex(false)
