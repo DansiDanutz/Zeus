@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.1 acceptance-triage reliability fixes
+
+**Zeus v2.7.1** ships three focused reliability fixes (#43–#45) from the `v2.7.0-001` acceptance run: detached `CGImage` copies and `stalledEpoch`-persistent staleness fallback for `LiveScreenStream` plus `1280px` default capture width, accurate `asked_user` session outcomes (instead of `completed`) with amber badge styling in History Console, and Act-mode Mail attachment guidance (`press cmd+shift+a` / Terminal `open -a Mail`, avoiding `osascript` Mail TCC prompts, and verifying attachment before `done`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.0 safety hardening & standalone collaborator architecture
 
 **Zeus v2.7.0** lands eight focused PRs (#34–#41) with zero extension-only file slicing: OS window identity (`frontmostPID` + `windowNumber`) enforced in `SafetyGate`, an 18-test offline `ZeusVoice` reliability suite, explicit `VoiceSessionStateMachine` and `LanePromptPolicy` value-type boundaries, and standalone dependency-injected collaborators (`HistoryConsoleController`, `RemoteDesktopManager`, `TaskLaneCoordinator`, `VoiceSessionManager`, plus `Sendable` `ActionTargetResolver`, `PostActionSettler`, and `StuckLoopDetector` composed in `AgentSession`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).

@@ -4,6 +4,12 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.1] — LiveScreenStream IOSurface pool fix, accurate asked_user outcome & Mail attachment guidance
+
+- **Release `SCStream` IOSurface buffers & detect stale live frames (PR #45)**: Detached `CGImage` bitmaps from `CVPixelBuffer` immediately inside `ScreenCaptureUtilities.detachedCGImage(from:)` instead of returning zero-copy `VTCreateCGImageFromCVPixelBuffer` images that pinned all `queueDepth = 4` surfaces in the 16-slot ring buffer; bumped `queueDepth` to `6`; added `stalledEpoch`-persistent staleness fallback in `LiveScreenStream.latestFrame` / `waitForSettledFrame` (surviving `clearFrameBarrier()` until a strictly newer sample arrives); raised default non-grid capture width from `960` to `1280` for ultrawide readability; invalidated cached frames on stagnant epoch + AX focus change; added `LiveScreenStreamV271Tests`.
+- **Record `asked_user` session outcome instead of `completed` (PR #43)**: Updated `SessionTranscript.finalize(with:askedUser:endedAt:)` and `AgentSession` (`endedByAskUser`) so sessions ending via `.askUser` record `"asked_user"` rather than `"completed"`, styled `"asked_user"` with an amber attention badge (`"asked user"`) in `HistoryConsoleView`, and added `SessionOutcomeV271Tests` (covering `.askUser`, `.done`, `maxSteps`, and `SQLiteHistoryStore` round-trip).
+- **Act-mode Mail draft & attachment guidance (PR #44)**: Updated `PlannerPrompt.systemPrompt(.act)` to prefer Mail's compose window `Cmd+Shift+A` (or `open -a Mail "/abs/path/to/file"` inside Terminal) over `osascript` targeting Mail, verify the attachment visually before `done`, and never click Send on draft-only requests; added compact `press cmd+shift+a` guidance in `streamingSystemPrompt(.act)` while keeping both streaming prompts under 1,500 chars; added `MailAttachmentGuidanceV271Tests`.
+
 ## [2.7.0] — OS window identity, ZeusVoice reliability suite & standalone collaborator architecture
 
 - **OS window identity in `SafetyGate` (PR #34)**: Added backward-compatible `frontmostPID` and `windowNumber` fields to `WindowContextSnapshot`, resolved window numbers strictly via public `CGWindowListCopyWindowInfo` (`AccessibilityInspector.resolveWindowNumber`), tightened `SafetyGate.targetIsStable` to reject changed process or window identity while preserving title/focus/click-label fallbacks, added `WindowIdentityV3Tests`, and widened `AuditHighFixRuntimeTests.overlappingRequestsKeepTheirOriginalOwner()` timeout from `5 s` to `30 s`.
