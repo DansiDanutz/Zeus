@@ -432,6 +432,8 @@ public actor AgentSession {
 
         completedExplicitly = false
         endedByAskUser = false
+        observedApps = []
+        pendingOpenedApp = nil
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
         activePlanner = planner

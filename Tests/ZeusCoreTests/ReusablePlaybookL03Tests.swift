@@ -97,6 +97,22 @@ struct ReusablePlaybookL03Tests {
         #expect(saved.playbooks.first?.successCount == 2)
     }
 
+    @Test func clearShellDiscoveryLoopDoesNotCollapseAsWrite() {
+        let steps = [
+            "open app \"Terminal\"",
+            "type \"clear; ls -la . invoices; for f in invoices/*; do echo \\\"=== $f\\\"; cat \\\"$f\\\"; done; echo LEDGER; cat *.csv\" + Enter",
+            "type \"clear; ls invoices; for f in invoices/*; do echo \\\"=== $f\\\"; cat \\\"$f\\\"; done; echo LEDGER; cat *.csv\" + Enter",
+            "type \"clear; mkdir -p ../out; printf '%s\\n' invoice_id,vendor,invoice_date,invoice_amount_eur,ledger_amount_eur,variance_eur,status 'INV-1042,Northwind…\" + Enter",
+            "type \"open -a Mail /Users/alice/Runs/v2.7.1-004/out/reconciliation.csv\" + Enter",
+        ]
+        let template = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: steps)
+        #expect(template.steps.count == 4)
+        #expect(template.steps[1].contains("clear; ls invoices;"))
+        #expect(!template.steps[1].contains("write computed output"))
+        #expect(template.steps[2] == "write computed output to <output_file>")
+        #expect(template.steps[3] == "type \"open -a Mail <output_file>\" + Enter")
+    }
+
     @Test func observedApps() async throws {
         final class Planner: VisionPlannerClient {
             let mail = Mutex(false)

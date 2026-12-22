@@ -38,7 +38,7 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         self.appBundleIDs = appBundleIDs.isEmpty ? [appBundleID].filter { !$0.isEmpty } : appBundleIDs
         self.appNames = appNames.isEmpty ? [appName].filter { !$0.isEmpty } : appNames
         self.appBundleID = self.appBundleIDs.last ?? appBundleID
-        self.appName = self.appNames.joined(separator: " → ")
+        self.appName = self.appNames.isEmpty ? appName : self.appNames.joined(separator: " → ")
         self.goalPattern = goalPattern
         self.keywords = keywords
         self.steps = steps
@@ -393,7 +393,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
             if let idx = memory.playbooks.firstIndex(where: { pb in
-                pb.appBundleIDs.contains { scope.contains($0.lowercased()) } &&
+                (scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }) &&
                     Self.jaccardSimilarity(Set(pb.keywords), goalTokens) >= 0.50
             }) {
                 var existing = memory.playbooks[idx]
@@ -788,13 +788,15 @@ extension SelfLearningStore {
             if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
             // Typed summaries can be clipped before the redirect or heredoc terminator.
             let literalRows = raw.contains(/^(?:type|paste)\s+["']?[^,\n]+,[^,\n]+,[^,\n]*\d/)
-            let shellWrite = raw.contains(/\b(?:printf|echo)\s/) &&
-                (raw.count > 80 || raw.contains(",") || raw.contains(">"))
+            let hasOutputRedirect = raw.contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let shellWrite = (raw.contains(/\bprintf\b/) && (hasOutputRedirect || raw.contains(",") || raw.contains(/\bmkdir\b/)))
+                || (raw.contains(/\becho\b/) && (hasOutputRedirect || (raw.count > 80 && !raw.contains(/\b(?:for|cat|ls|head|tail|find|grep|awk)\b/))))
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            let discovery = step.contains(/^(?:type |paste )?["']?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
-                && !step.contains(/(?:>>?\s*<output_file>|\bopen\s|\b(?:echo|printf|cp|mv)\s)/)
+            let discovery = step.contains(/^(?:type |paste )?["']?(?:clear\s*;\s*)?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
+                && !hasOutputRedirect
+                && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
             if discovery && previousDiscovery { result.removeLast() }
             if result.last != step { result.append(step) }
             previousDiscovery = discovery
