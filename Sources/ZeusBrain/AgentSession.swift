@@ -562,6 +562,31 @@ public actor AgentSession {
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
         var appendOnlyTurns: [AppendOnlyTurn] = []
+        var sessionTurnActionLog: [(step: Int, appName: String, text: String, inAppendOnlyTurns: Bool)] = []
+
+        func earlierSessionActionsDigest(activeCount: Int, step: Int) -> [String] {
+            var turnsToSkip = activeCount
+            var remaining = 2400
+            var items: [String] = []
+            for entry in sessionTurnActionLog.reversed() {
+                // Skip everything through the oldest turn still in the hot window.
+                if turnsToSkip > 0 {
+                    if entry.inAppendOnlyTurns { turnsToSkip -= 1 }
+                    continue
+                }
+                if activeCount == 0 && entry.step >= step - 6 && entry.text.count <= 120 { continue }
+                let item = "Step \(entry.step) (\(entry.appName)): \(entry.text)"
+                if item.count > remaining {
+                    items.append(String(item.prefix(remaining - 1)) + "…")
+                    break
+                }
+                items.append(item)
+                remaining -= item.count
+                if remaining == 0 { break }
+            }
+            return items.reversed()
+        }
+
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         await capturer.clearFrameBarrier()
 
@@ -1014,6 +1039,7 @@ public actor AgentSession {
             let encodedFrameMime = (stepUseGrid && frame.cgImage != nil) ? "image/jpeg" : frame.mimeType
             var sentUserTextForTurn: String?
             var nonStreamingAssistantText: String?
+            var toolCallReplay: String?
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
@@ -1051,6 +1077,9 @@ public actor AgentSession {
                     conversationContext: conversationContext,
                     useStreamingCommands: streaming,
                     priorTurns: (config.deepSeekFastMode && attempt == 0) ? activePriorTurns : [],
+                    earlierSessionActions: earlierSessionActionsDigest(
+                        activeCount: attempt == 0 ? activePriorTurns.count : 0, step: step
+                    ),
                     preEncodedFrameData: encodedFrameData,
                     preEncodedFrameMimeType: encodedFrameMime,
                     omitImageBecauseUnchanged: attempt == 0 ? omitImageBecauseUnchanged : false,
@@ -1539,7 +1568,9 @@ public actor AgentSession {
                     }
                     sentUserTextForTurn = req.formattedUserText()
                     nonStreamingAssistantText = response.assistantText
-                        ?? response.toolCalls.map { "\($0.name)(\($0.argumentsJSON))" }.joined(separator: "\n")
+                    if response.assistantText == nil {
+                        toolCallReplay = response.toolCalls.map { "\($0.name)(\($0.argumentsJSON))" }.joined(separator: "\n")
+                    }
                     firstActionMs = stepStart.elapsedMilliseconds
                     stepTTFTMs = response.ttftMs
                     stepUsage = response.usage
@@ -1670,6 +1701,7 @@ public actor AgentSession {
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
             var containsSecureInput = false
+            var executedCommands: [String] = []
             var nonMoveMutatingInStep = false
             var postMutatingEpoch: UInt64 = 0
             var strokesInTurn = 0
@@ -2010,6 +2042,7 @@ public actor AgentSession {
                 }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
 
+                var awaitedConfirmationInAction = false
                 switch verdict {
                 case let .block(reason):
                     let duration = elapsedMs(since: stepStart)
@@ -2094,6 +2127,7 @@ public actor AgentSession {
                         logicalY: logicalY
                     ))
                     let choice = await reviewAction(reason, autoDeny: autoDenyConfirmations)
+                    awaitedConfirmationInAction = true
                     switch choice {
                     case .deny:
                         let duration = elapsedMs(since: stepStart)
@@ -2230,7 +2264,11 @@ public actor AgentSession {
                             }
                         }
                         let execStart = ContinuousClock.now
-                        let emittedAnnotation = try await executeResolvedAction(action: action, resolution: resolution, step: step, expected: safetyContext, observedHit: observedHit)
+                        let emittedAnnotation = try await executeResolvedAction(
+                            action: action, resolution: resolution, step: step,
+                            expected: safetyContext, observedHit: observedHit,
+                            allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction
+                        )
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -2274,6 +2312,22 @@ public actor AgentSession {
                         break
                     }
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                } catch let shift as MidBatchFocusShiftError {
+                    let duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(
+                        sessionID: sessionID, step: step, action: safeSummary, risk: risk,
+                        verdict: "deferred", durationMs: duration,
+                        note: "Mid-batch same-app focus shift in \(shift.appName); re-observing"
+                    )
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "deferred: \(safeSummary)", risk: risk.rawValue,
+                        verdict: "skipped", logicalX: logicalX, logicalY: logicalY,
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): Deferred remaining queued action(s) after focus shifted within \(shift.appName) mid-batch — re-observing safely.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
                 } catch {
                     if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                         return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
@@ -2322,6 +2376,12 @@ public actor AgentSession {
                 if let blockedZoomReason {
                     pendingOverrideHint = PlannerPrompt.zoomBlockedHint(reason: blockedZoomReason)
                 } else if !skippedRedundantExecution {
+                    switch report {
+                    case let .typeText(text, _), let .paste(text):
+                        executedCommands.append("\(report.toolName) " + String(SelfLearningStore.redactSecretsPreservingLines(text).prefix(1200)))
+                    default:
+                        executedCommands.append(safeSummary)
+                    }
                     let isSensitive = safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"
                     let cleanLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !isSensitive,
@@ -2511,21 +2571,30 @@ public actor AgentSession {
                     history.append("Step \(step) [Verifier]: \(reason)")
                 }
             }
-            if config.deepSeekFastMode,
-               !containsSecureInput,
-               !isContextualFastPath,
-               !planInvalidated,
-               !stepUsedZoomCrop,
-               interruptionEpoch == planEpoch,
-               let turnUserText = sentUserTextForTurn,
-               let rawAssistant = streamMeta.rawAssistantText ?? nonStreamingAssistantText,
-               !rawAssistant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                appendOnlyTurns.append(AppendOnlyTurn(
-                    userText: turnUserText,
-                    frameJPEGData: encodedFrameData,
-                    frameMimeType: encodedFrameMime,
-                    assistantText: rawAssistant
-                ))
+            if !containsSecureInput,
+               !axSnapshot.windowContext.isSecureTextFieldFocused,
+               axSnapshot.windowContext.focusedRole != "AXSecureTextField",
+               !isContextualFastPath, !planInvalidated, !stepUsedZoomCrop,
+               interruptionEpoch == planEpoch, !executedCommands.isEmpty {
+                let assistant = streamMeta.rawAssistantText ?? nonStreamingAssistantText
+                let text = SelfLearningStore.redactSecretsPreservingLines(
+                    executedCommands.joined(separator: "\n")
+                )
+                // Keep JSON replay separate from the decoded multiline writes in the digest.
+                var appendTurn = false
+                if config.deepSeekFastMode, let turnUserText = sentUserTextForTurn,
+                   let replay = assistant ?? toolCallReplay,
+                   !replay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    appendTurn = true
+                    appendOnlyTurns.append(AppendOnlyTurn(
+                        userText: turnUserText,
+                        frameJPEGData: encodedFrameData,
+                        frameMimeType: encodedFrameMime,
+                        assistantText: SelfLearningStore.redactSecretsPreservingLines(replay)
+                    ))
+                }
+                let app = axSnapshot.windowContext.frontmostAppName
+                sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), text, appendTurn))
             }
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
@@ -2852,10 +2921,15 @@ public actor AgentSession {
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
     }
 
+    private struct MidBatchFocusShiftError: Error {
+        let appName: String
+    }
+
     @discardableResult
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
-        expected: WindowContextSnapshot, observedHit: String?
+        expected: WindowContextSnapshot, observedHit: String?,
+        allowMidBatchSameAppReobserve: Bool = false
     ) async throws -> ScreenAnnotation? {
         let epoch = interruptionEpoch
         func runLockedInput(_ operation: @escaping @Sendable () async throws -> Void) async throws {
@@ -2872,6 +2946,16 @@ public actor AgentSession {
                 if Self.requiresLiveWindowContextOnFastPath(action) {
                     let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
+                        // Classifying Return with only a title invokes SafetyGate's private
+                        // destructive-dialog check even if the new focus is a text field.
+                        if allowMidBatchSameAppReobserve,
+                           !current.frontmostBundleID.isEmpty,
+                           current.frontmostBundleID == expected.frontmostBundleID,
+                           SafetyGate.classifyRisk(action: .hotkey(keys: ["return"]),
+                                                   context: WindowContextSnapshot(windowTitle: current.windowTitle)) == .low {
+                            throw MidBatchFocusShiftError(appName: current.frontmostAppName.isEmpty
+                                ? expected.frontmostAppName : current.frontmostAppName)
+                        }
                         throw AgentSessionError.blocked("Focus changed before input.")
                     }
                 }
@@ -3134,5 +3218,16 @@ public enum AgentSessionError: Error, LocalizedError, Sendable {
         case let .providerRefused(reason):
             "The model refused the request: \(reason)"
         }
+    }
+}
+
+private extension SelfLearningStore {
+    static func redactSecretsPreservingLines(_ text: String) -> String {
+        // The redactor flattens line breaks. Restore formatting only when nothing was masked.
+        let redacted = redactSecrets(text)
+        let flattened = text.replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return redacted == flattened ? text : redacted
     }
 }

@@ -148,6 +148,7 @@ public struct PlannerRequest: Sendable {
     public let conversationContext: [ConversationTurn]
     public let useStreamingCommands: Bool
     public let priorTurns: [AppendOnlyTurn]
+    public let earlierSessionActions: [String]
     public let preEncodedFrameData: Data?
     public let preEncodedFrameMimeType: String?
     public let omitImageBecauseUnchanged: Bool
@@ -179,6 +180,7 @@ public struct PlannerRequest: Sendable {
         conversationContext: [ConversationTurn] = [],
         useStreamingCommands: Bool = false,
         priorTurns: [AppendOnlyTurn] = [],
+        earlierSessionActions: [String] = [],
         preEncodedFrameData: Data? = nil,
         preEncodedFrameMimeType: String? = nil,
         omitImageBecauseUnchanged: Bool = false,
@@ -209,6 +211,7 @@ public struct PlannerRequest: Sendable {
         self.conversationContext = conversationContext
         self.useStreamingCommands = useStreamingCommands
         self.priorTurns = priorTurns
+        self.earlierSessionActions = earlierSessionActions
         self.preEncodedFrameData = preEncodedFrameData
         self.preEncodedFrameMimeType = preEncodedFrameMimeType
         self.omitImageBecauseUnchanged = omitImageBecauseUnchanged
@@ -596,6 +599,7 @@ func frameText(for request: PlannerRequest) -> String {
         elements: request.elements,
         excludedBlackoutApps: request.frame.excludedAppCount,
         recentHistory: effectiveHistory,
+        earlierSessionActions: request.earlierSessionActions,
         steeringDirectives: request.steeringDirectives,
         correctionFeedback: request.correctionFeedback,
         recoveryHint: request.recoveryHint,
