@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.13 Browser tab-level cleanup, TextEdit close hardening & no-Terminal read memory
+
+**Zeus v2.7.13** ships PR #73: extends post-task desktop cleanup to close net-new browser tabs inside pre-existing browser windows via public AX close actions (requiring paired before/after tab captures and skipping windows conservatively on ambiguous title renames), tracks `.openURL` and Terminal URL opens, hardens TextEdit window closing with 1.0 s confirmation polling and modal-sheet Cancel handling, prevents `Cmd+W` batching in no-Terminal GUI mode, and preserves redacted non-secure `AXTextArea` snippets in `earlierSessionActions` across turn eviction. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.12 Post-task desktop cleanup & CSV leading-blank-line guard
 
 **Zeus v2.7.12** ships PR #70 and PR #71: prevents and rejects saved `.csv` outputs starting with a leading blank line (`v2.7.11-001` H08), and adds opt-out post-task desktop cleanup (`DesktopSessionCleanup`, `ZeusConfig.autoCleanupOpenedWindows`, `SessionTranscript.cleanupSummary`) that snapshots baseline apps and window IDs at Act session start, closes only newly opened clean windows in observed/launched apps via public AX/CoreGraphics APIs, gracefully terminates only apps Zeus explicitly launched, preserves pre-existing apps/windows, unsaved `AXEdited` windows, and requested Mail drafts, and coordinates safely with `ConcurrentTaskArbiter`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
