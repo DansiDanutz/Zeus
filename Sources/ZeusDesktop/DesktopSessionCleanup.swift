@@ -386,13 +386,26 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     }
 
     private func requestTabClose(_ tab: AXUIElement) -> Bool {
-        let children = attribute(tab, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        for child in children where attribute(child, kAXRoleAttribute) as? String == "AXButton" {
-            let isClose = attribute(child, kAXSubroleAttribute) as? String == "AXCloseButton"
-                || [kAXDescriptionAttribute, kAXTitleAttribute, "AXIdentifier"].contains {
-                    (attribute(child, $0) as? String)?.localizedCaseInsensitiveContains("close") == true
+        func findCloseButton(_ element: AXUIElement, depth: Int) -> AXUIElement? {
+            let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            for child in children {
+                let role = attribute(child, kAXRoleAttribute) as? String
+                if role == "AXWebArea" { continue }
+                if role == "AXButton" {
+                    let isClose = attribute(child, kAXSubroleAttribute) as? String == "AXCloseButton"
+                        || [kAXDescriptionAttribute, kAXTitleAttribute, "AXIdentifier"].contains {
+                            (attribute(child, $0) as? String)?.localizedCaseInsensitiveContains("close") == true
+                        }
+                    if isClose { return child }
+                } else if depth < 2, let nested = findCloseButton(child, depth: depth + 1) {
+                    return nested
                 }
-            if isClose, AXUIElementPerformAction(child, kAXPressAction as CFString) == .success { return true }
+            }
+            return nil
+        }
+        if let closeButton = findCloseButton(tab, depth: 0),
+           AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success {
+            return true
         }
         var actions: CFArray?
         guard AXUIElementCopyActionNames(tab, &actions) == .success,
