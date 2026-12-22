@@ -1952,6 +1952,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var preferAXFirstOnDemandVision: Bool
     public var escalateModelOnStuck: Bool
     public var gazeTrackingEnabled: Bool
+    public var autoCleanupOpenedWindows: Bool = true
     public var allowConcurrentLanes: Bool
 
     public static let customInstructionsMaxBytes = 32_768
@@ -2028,6 +2029,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         preferAXFirstOnDemandVision: Bool = false,
         escalateModelOnStuck: Bool = true,
         gazeTrackingEnabled: Bool = false,
+        autoCleanupOpenedWindows: Bool = true,
         allowConcurrentLanes: Bool = true
     ) {
         self.provider = provider
@@ -2101,6 +2103,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.preferAXFirstOnDemandVision = preferAXFirstOnDemandVision
         self.escalateModelOnStuck = escalateModelOnStuck
         self.gazeTrackingEnabled = gazeTrackingEnabled
+        self.autoCleanupOpenedWindows = autoCleanupOpenedWindows
         self.allowConcurrentLanes = allowConcurrentLanes
     }
 
@@ -2177,6 +2180,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         preferAXFirstOnDemandVision = try container.decodeIfPresent(Bool.self, forKey: .preferAXFirstOnDemandVision) ?? false
         escalateModelOnStuck = try container.decodeIfPresent(Bool.self, forKey: .escalateModelOnStuck) ?? true
         gazeTrackingEnabled = try container.decodeIfPresent(Bool.self, forKey: .gazeTrackingEnabled) ?? false
+        autoCleanupOpenedWindows = try container.decodeIfPresent(Bool.self, forKey: .autoCleanupOpenedWindows) ?? true
         allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
     }
 
