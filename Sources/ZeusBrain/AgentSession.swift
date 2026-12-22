@@ -2577,9 +2577,8 @@ public actor AgentSession {
                !isContextualFastPath, !planInvalidated, !stepUsedZoomCrop,
                interruptionEpoch == planEpoch, !executedCommands.isEmpty {
                 let assistant = streamMeta.rawAssistantText ?? nonStreamingAssistantText
-                let raw = assistant?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let text = SelfLearningStore.redactSecretsPreservingLines(
-                    raw.isEmpty ? executedCommands.joined(separator: "\n") : raw
+                    executedCommands.joined(separator: "\n")
                 )
                 // Keep JSON replay separate from the decoded multiline writes in the digest.
                 var appendTurn = false

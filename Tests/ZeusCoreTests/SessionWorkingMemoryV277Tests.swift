@@ -19,7 +19,11 @@ EOF
 private actor MemoryPlanner: VisionPlannerClient {
     private(set) var requests: [PlannerRequest] = []
     let writes: [Int: String]
-    init(_ writes: [Int: String]) { self.writes = writes }
+    let explanatoryReply: String?
+    init(_ writes: [Int: String], explanatoryReply: String? = nil) {
+        self.writes = writes
+        self.explanatoryReply = explanatoryReply
+    }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         requests.append(request)
@@ -28,7 +32,7 @@ private actor MemoryPlanner: VisionPlannerClient {
         if let text = writes[request.step] {
             let data = try JSONEncoder().encode(["text": text])
             call = ToolCallPayload(name: "type_text", argumentsJSON: String(decoding: data, as: UTF8.self))
-            reply = request.deepSeekFastMode ? "type \(text)" : nil
+            reply = explanatoryReply ?? (request.deepSeekFastMode ? "type \(text)" : nil)
         } else if request.step == request.maxSteps {
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#)
             reply = "done"
@@ -43,7 +47,7 @@ private actor MemoryPlanner: VisionPlannerClient {
 }
 
 struct SessionWorkingMemoryV277Tests {
-    private func run(_ writes: [Int: String], steps: Int = 8, fast: Bool = true, secure: Bool = false) async -> [PlannerRequest] {
+    private func run(_ writes: [Int: String], steps: Int = 8, fast: Bool = true, secure: Bool = false, explanatoryReply: String? = nil) async -> [PlannerRequest] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         var config = ZeusConfig()
@@ -58,7 +62,7 @@ struct SessionWorkingMemoryV277Tests {
         config.useStreamingCommands = fast
         config.maxSteps = steps
         config.speedProfile = .fastest
-        let planner = MemoryPlanner(writes)
+        let planner = MemoryPlanner(writes, explanatoryReply: explanatoryReply)
         let session = AgentSession(goal: "Fill the field and move the pointer", config: config, planner: planner,
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
@@ -111,6 +115,14 @@ struct SessionWorkingMemoryV277Tests {
         let frames = await run([1: write], steps: 2, fast: false)
         try #require(frames.count == 2)
         #expect(frames[1].earlierSessionActions.joined().contains(write))
+    }
+
+    @Test func digestPrefersExecutedCommandsOverExplanatoryProse() async throws {
+        let frames = await run([4: csv], steps: 8, fast: true, explanatoryReply: "I will create the reconciliation file.")
+        try #require(frames.count == 8)
+        let digest = frames[7].earlierSessionActions.joined()
+        #expect(digest.contains(csv))
+        #expect(!digest.contains("I will create the reconciliation file."))
     }
 
     @Test func localRecovery() {
