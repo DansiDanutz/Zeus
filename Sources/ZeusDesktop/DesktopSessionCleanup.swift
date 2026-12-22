@@ -1,0 +1,272 @@
+import AppKit
+import ApplicationServices
+
+public struct DesktopWindowSnapshot: Sendable, Equatable {
+    public let windowNumber: UInt32
+    public let ownerPID: Int32
+    public let title: String
+    public let bundleID: String
+
+    public init(windowNumber: UInt32, ownerPID: Int32, title: String, bundleID: String) {
+        self.windowNumber = windowNumber
+        self.ownerPID = ownerPID
+        self.title = title
+        self.bundleID = bundleID
+    }
+}
+
+public struct RunningAppSnapshot: Sendable, Equatable {
+    public let pid: Int32
+    public let bundleID: String
+    public let appName: String
+
+    public init(pid: Int32, bundleID: String, appName: String) {
+        self.pid = pid
+        self.bundleID = bundleID
+        self.appName = appName
+    }
+}
+
+public struct DesktopWorkspaceSnapshot: Sendable, Equatable {
+    public let capturedAt: Date
+    public let captureAvailable: Bool
+    public let runningApps: [RunningAppSnapshot]
+    public let windows: [DesktopWindowSnapshot]
+
+    public init(capturedAt: Date = Date(), captureAvailable: Bool, runningApps: [RunningAppSnapshot], windows: [DesktopWindowSnapshot]) {
+        self.capturedAt = capturedAt
+        self.captureAvailable = captureAvailable
+        self.runningApps = runningApps
+        self.windows = windows
+    }
+}
+
+public struct DesktopCleanupPlan: Sendable, Equatable {
+    public let windowsToClose: [DesktopWindowSnapshot]
+    public let appsToTerminate: [RunningAppSnapshot]
+    public let skippedReasons: [String]
+
+    public init(windowsToClose: [DesktopWindowSnapshot], appsToTerminate: [RunningAppSnapshot], skippedReasons: [String] = []) {
+        self.windowsToClose = windowsToClose
+        self.appsToTerminate = appsToTerminate
+        self.skippedReasons = skippedReasons
+    }
+}
+
+public struct DesktopCleanupReport: Codable, Sendable, Equatable {
+    public let closedWindows: [String]
+    public let terminatedApps: [String]
+    public let skippedReasons: [String]
+
+    public init(closedWindows: [String] = [], terminatedApps: [String] = [], skippedReasons: [String] = []) {
+        self.closedWindows = closedWindows
+        self.terminatedApps = terminatedApps
+        self.skippedReasons = skippedReasons
+    }
+}
+
+public extension DesktopWorkspaceSnapshot {
+    var preExistingPIDs: Set<Int32> { Set(runningApps.map(\.pid)) }
+    var preExistingBundleIDs: Set<String> { Set(runningApps.map(\.bundleID)) }
+    var windowNumbersByPID: [Int32: Set<UInt32>] {
+        Dictionary(grouping: windows, by: \.ownerPID).mapValues { Set($0.map(\.windowNumber)) }
+    }
+    var windowNumbersByBundleID: [String: Set<UInt32>] {
+        Dictionary(grouping: windows, by: \.bundleID).mapValues { Set($0.map(\.windowNumber)) }
+    }
+}
+
+public extension DesktopCleanupPlan {
+    static func build(before: DesktopWorkspaceSnapshot, after: DesktopWorkspaceSnapshot,
+                      observedBundleIDs: Set<String>, observedAppNames: Set<String>,
+                      launchedAppNames: Set<String>, preserveBundleIDs: Set<String>) -> Self {
+        guard before.captureAvailable, after.captureAvailable else {
+            return Self(windowsToClose: [], appsToTerminate: [], skippedReasons: ["window snapshot unavailable"])
+        }
+        let protected = preserveBundleIDs.union([
+            "dev.danslab.zeus", "com.t3tools.t3code", "com.apple.loginwindow", "com.apple.dock",
+            "com.apple.SystemUIServer", "com.apple.ControlCenter", "com.apple.WindowManager",
+            "com.apple.NotificationCenter"
+        ])
+        let names = Set(observedAppNames.union(launchedAppNames).map { $0.lowercased() })
+        let touched = after.runningApps.filter {
+            !protected.contains($0.bundleID) && (observedBundleIDs.contains($0.bundleID)
+                || names.contains($0.appName.lowercased()))
+        }
+        let byPID = before.windowNumbersByPID
+        let byBundle = before.windowNumbersByBundleID
+        let pids = before.preExistingPIDs
+        let bundles = before.preExistingBundleIDs
+        let windows = after.windows.filter { window in
+            window.windowNumber > 0 &&
+            touched.contains { $0.pid == window.ownerPID && $0.bundleID == window.bundleID } &&
+            byPID[window.ownerPID]?.contains(window.windowNumber) != true &&
+            byBundle[window.bundleID]?.contains(window.windowNumber) != true
+        }
+        let launched = Set(launchedAppNames.map { $0.lowercased() })
+        let apps = touched.filter {
+            $0.bundleID != "com.apple.finder"
+                && !pids.contains($0.pid)
+                && !bundles.contains($0.bundleID)
+                && (launched.contains($0.appName.lowercased()) || launched.contains($0.bundleID.lowercased()))
+        }
+        return Self(windowsToClose: windows, appsToTerminate: apps)
+    }
+}
+
+public extension DesktopCleanupReport {
+    var didMutateDesktop: Bool { !closedWindows.isEmpty || !terminatedApps.isEmpty }
+    var summary: String {
+        "Desktop cleanup closed \(closedWindows.count) windows and terminated \(terminatedApps.count) apps."
+            + (skippedReasons.isEmpty ? "" : " Skipped " + skippedReasons.joined(separator: ", "))
+    }
+}
+
+public protocol DesktopCleanupManaging: Sendable {
+    func captureSnapshot() -> DesktopWorkspaceSnapshot
+    func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
+                        observedAppNames: Set<String>, launchedAppNames: Set<String>,
+                        preserveBundleIDs: Set<String>) -> DesktopCleanupReport
+}
+
+public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
+    public init() {}
+    public func captureSnapshot() -> DesktopWorkspaceSnapshot {
+        .init(captureAvailable: false, runningApps: [], windows: [])
+    }
+    public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
+                               observedAppNames: Set<String>, launchedAppNames: Set<String>,
+                               preserveBundleIDs: Set<String>) -> DesktopCleanupReport { .init() }
+}
+
+public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
+    public init() {}
+
+    // Include hidden and minimized windows only in the protection set.
+    public func captureSnapshot() -> DesktopWorkspaceSnapshot {
+        snapshot(options: [.excludeDesktopElements])
+    }
+
+    private func snapshot(options: CGWindowListOption) -> DesktopWorkspaceSnapshot {
+        let captured = Date()
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app -> RunningAppSnapshot? in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier else { return nil }
+            return .init(pid: app.processIdentifier, bundleID: id, appName: app.localizedName ?? id)
+        }
+        let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
+        let windows = (rows ?? []).compactMap { row -> DesktopWindowSnapshot? in
+            guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let number = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  number > 0,
+                  let app = apps.first(where: { $0.pid == pid }) else { return nil }
+            return .init(windowNumber: number, ownerPID: pid,
+                         title: row[kCGWindowName as String] as? String ?? "", bundleID: app.bundleID)
+        }
+        return .init(capturedAt: captured, captureAvailable: rows != nil, runningApps: apps, windows: windows)
+    }
+
+    public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
+                               observedAppNames: Set<String>, launchedAppNames: Set<String>,
+                               preserveBundleIDs: Set<String>) -> DesktopCleanupReport {
+        let after = snapshot(options: [.optionOnScreenOnly, .excludeDesktopElements])
+        let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: observedBundleIDs,
+            observedAppNames: observedAppNames, launchedAppNames: launchedAppNames, preserveBundleIDs: preserveBundleIDs)
+        var skipped = plan.skippedReasons
+        var closed = [String]()
+        var terminated = [String]()
+        var keep = Set(before.windows.map(\.ownerPID))
+        for window in plan.windowsToClose {
+            let label = "\(window.bundleID) #\(window.windowNumber)"
+            if let reason = close(window) {
+                keep.insert(window.ownerPID)
+                skipped.append("\(label) \(reason)")
+            } else {
+                closed.append(label)
+            }
+        }
+        for app in plan.appsToTerminate where !keep.contains(app.pid) {
+            guard let running = NSRunningApplication(processIdentifier: app.pid),
+                  !running.isTerminated else { continue }
+            // Never quit through a sheet, a hidden document or a failed close.
+            let axApp = AXUIElementCreateApplication(app.pid)
+            let hasNoWindows = confirmed {
+                (attribute(axApp, kAXWindowsAttribute) as? [AXUIElement])?.isEmpty == true
+            }
+            guard running.bundleIdentifier == app.bundleID, hasNoWindows, running.terminate() else {
+                skipped.append("\(app.appName) could not safely quit")
+                continue
+            }
+            if confirmed({ running.isTerminated }) {
+                terminated.append(app.appName)
+            } else {
+                skipped.append("\(app.appName) quit unconfirmed")
+            }
+        }
+        return .init(closedWindows: closed, terminatedApps: terminated, skippedReasons: skipped)
+    }
+
+    // AX presses and graceful termination requests can succeed before the UI changes.
+    private func confirmed(_ predicate: () -> Bool) -> Bool {
+        for _ in 0..<10 {
+            if predicate() { return true }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return predicate()
+    }
+
+    private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    private func frame(_ window: AXUIElement) -> CGRect? {
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard let p = attribute(window, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
+              let s = attribute(window, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
+    private func close(_ target: DesktopWindowSnapshot) -> String? {
+        let pid = target.ownerPID
+        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == target.bundleID,
+              let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
+              let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return "unavailable" }
+        // Require a one-to-one exact frame match (disambiguated by exact title if stacked windows share bounds).
+        let matches = windows.filter { window in
+            guard let bounds = frame(window) else { return false }
+            let sameFrame = rows.filter { row in
+                guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                      (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                      let dict = row[kCGWindowBounds as String] as? [String: Any] else { return false }
+                return CGRect(dictionaryRepresentation: dict as CFDictionary) == bounds
+            }
+            let title = attribute(window, kAXTitleAttribute) as? String ?? ""
+            let candidates: [[String: Any]]
+            if sameFrame.count > 1 && !title.isEmpty {
+                candidates = sameFrame.filter { ($0[kCGWindowName as String] as? String) == title }
+            } else {
+                candidates = sameFrame
+            }
+            return candidates.count == 1 && AccessibilityInspector.resolveWindowNumber(
+                ownerPID: pid, windowTitle: title, windowBounds: bounds, windowInfoList: candidates
+            ) == target.windowNumber
+        }
+        guard matches.count == 1, let window = matches.first else { return "unresolved" }
+        if attribute(window, "AXEdited") as? Bool == true { return "unsaved changes" }
+        guard let button = attribute(window, kAXCloseButtonAttribute),
+              CFGetTypeID(button) == AXUIElementGetTypeID(),
+              AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
+        else { return "close failed" }
+        let closed = confirmed {
+            let remaining = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.windowNumber) as? [[String: Any]]
+            return remaining?.isEmpty == true
+        }
+        return closed ? nil : "close unconfirmed"
+    }
+}

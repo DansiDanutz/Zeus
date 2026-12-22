@@ -85,6 +85,10 @@ public actor AgentSession {
     private let planner: VisionPlannerClient
     private let capturer: ScreenCapturing
     private let inputDriver: DesktopInputDriver
+    private let desktopCleanupManager: any DesktopCleanupManaging
+    private var workspaceBefore: DesktopWorkspaceSnapshot?
+    private var launchedAppNames: Set<String> = []
+    private var didRunDesktopCleanup = false
     private let auditLogger: AuditLogger
     private let contextProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private let ocrProvider: @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem]
@@ -171,7 +175,8 @@ public actor AgentSession {
         openNotificationCenterProvider: @escaping @Sendable () -> Bool = { AccessibilityInspector.openNotificationCenter() },
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
-        prefetchedPlan: SpeculativePreplan? = nil
+        prefetchedPlan: SpeculativePreplan? = nil,
+        desktopCleanupManager: (any DesktopCleanupManaging)? = nil
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -189,6 +194,14 @@ public actor AgentSession {
         self.needsVisionImage = !config.preferAXFirstOnDemandVision
         self.capturer = capturer
         self.inputDriver = inputDriver
+        if let desktopCleanupManager {
+            self.desktopCleanupManager = desktopCleanupManager
+        } else if config.autoCleanupOpenedWindows && config.interactionMode == .act &&
+                    config.reviewMode != .dryRun && config.provider != .demo && !(inputDriver is DryRunInputDriver) {
+            self.desktopCleanupManager = LiveDesktopCleanupManager()
+        } else {
+            self.desktopCleanupManager = NoOpDesktopCleanupManager()
+        }
         self.auditLogger = auditLogger
         self.contextProvider = contextProvider
         self.ocrProvider = ocrProvider
@@ -436,6 +449,9 @@ public actor AgentSession {
         endedIncomplete = false
         endedByAskUser = false
         observedApps = []
+        launchedAppNames = []
+        workspaceBefore = nil
+        didRunDesktopCleanup = false
         pendingOpenedApp = nil
         expectedLaunchedAppName = nil
         expectedLaunchThroughStep = 0
@@ -490,6 +506,9 @@ public actor AgentSession {
         } else {
             result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
             await inputDriver.releaseAllHeld()
+            if case let .failure(error) = result, case .stopped = error as? AgentSessionError {
+                await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
+            }
         }
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
         lastTranscript = transcript
@@ -768,11 +787,73 @@ public actor AgentSession {
         return (hasOutputFiles && needsDraft) || forbidsTerminal ? max(base, 32) : base
     }
 
+    static func isOpenOnlyGoal(_ goal: String) -> Bool {
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let match = text.wholeMatch(of: #/(?:please +)?(?:open|launch|start) +(.+)/#) else { return false }
+        let target = match.1
+        if target.wholeMatch(of: #/https?://\S+/#) != nil { return true }
+        return target.wholeMatch(of: #/[\w.'’-]+(?: +[\w.'’-]+){0,5}[!?]?/#) != nil
+            && !target.contains(/\b(and|then|to|with|for|reconcile|write|search|summarize|create|read|type|draft|save|find|check|run)\b/)
+    }
+
+    private var cleanupEligible: Bool {
+        config.autoCleanupOpenedWindows && interactionMode == .act && reviewMode != .dryRun
+            && !Self.isOpenOnlyGoal(goal)
+    }
+
+    private func cleanupDesktop(transcript: inout SessionTranscript, needsDraft: Bool) async {
+        guard cleanupEligible, !endedByAskUser, !usedFastPathOnly, !didRunDesktopCleanup,
+              let workspaceBefore else { return }
+        didRunDesktopCleanup = true
+        let start = Date()
+        let manager = desktopCleanupManager
+        let observedIDs = Set(observedApps.map(\.id))
+        let observedNames = Set(observedApps.map(\.name))
+        let launchedNames = launchedAppNames
+        let preserved: Set<String> = needsDraft ? ["com.apple.mail"] : []
+        let currentLaneID = laneID ?? sessionID
+        let report: DesktopCleanupReport
+        if let arbiter = taskArbiter {
+            if await arbiter.hasOtherActiveLanes(excluding: currentLaneID) {
+                report = DesktopCleanupReport(skippedReasons: ["concurrent task lane active"])
+            } else {
+                do {
+                    report = try await arbiter.withInputLock(laneID: currentLaneID) {
+                        if await arbiter.hasOtherActiveLanes(excluding: currentLaneID) {
+                            return DesktopCleanupReport(skippedReasons: ["concurrent task lane active"])
+                        }
+                        return manager.performCleanup(
+                            before: workspaceBefore, observedBundleIDs: observedIDs,
+                            observedAppNames: observedNames, launchedAppNames: launchedNames,
+                            preserveBundleIDs: preserved)
+                    }
+                } catch {
+                    report = DesktopCleanupReport(skippedReasons: ["cleanup skipped while cancelling"])
+                }
+            }
+        } else {
+            report = manager.performCleanup(
+                before: workspaceBefore, observedBundleIDs: observedIDs,
+                observedAppNames: observedNames, launchedAppNames: launchedNames,
+                preserveBundleIDs: preserved)
+        }
+        let summary = SessionTranscript.sanitize(report.summary)
+        transcript.cleanupSummary = summary
+        guard report.didMutateDesktop || !report.skippedReasons.isEmpty else { return }
+        let step = (transcript.steps.last?.step ?? 0) + 1
+        let duration = Int(Date().timeIntervalSince(start) * 1000)
+        transcript.append(TranscriptStep(step: step, actionSummary: summary, risk: RiskLevel.low.rawValue,
+            verdict: "cleanup", frameChanged: report.didMutateDesktop, latencyMs: duration))
+        await auditLogger.append(sessionID: sessionID, step: step, action: summary, risk: .low,
+                                 verdict: "cleanup", durationMs: duration)
+    }
+
     private func runSessionLoop(
         transcript: inout SessionTranscript,
         autoDenyConfirmations: Bool
     ) async -> Result<String, Error> {
         eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
+        if cleanupEligible { workspaceBefore = desktopCleanupManager.captureSnapshot() }
         var previousFrame: CapturedFrame?
         var previousFrameEpoch: UInt64 = 0
         var previousFocusedValue: String?
@@ -1816,6 +1897,7 @@ public actor AgentSession {
                 } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty {
                     let summary = "Highlighted \(activeAnnotations.count) target(s) on screen."
                     completedExplicitly = true
+                    await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
                 } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && step < totalSteps && emptyPlanRelookCount < 1 && !planInvalidated {
@@ -2170,6 +2252,7 @@ public actor AgentSession {
                     if endedIncomplete {
                         eventContinuation.yield(.stopped(reason: effectiveSummary))
                     } else {
+                        await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
                         eventContinuation.yield(.completed(summary: effectiveSummary))
                     }
                     if var stream = commandStream, !streamMeta.completed {
@@ -2679,7 +2762,9 @@ public actor AgentSession {
                 if action.isMutating && !skippedRedundantExecution {
                     // An open action targets the next window, not the one in the pre-action snapshot.
                     switch action {
-                    case let .openApp(name): pendingOpenedApp = name
+                    case let .openApp(name):
+                        pendingOpenedApp = name
+                        launchedAppNames.insert(name)
                     case .openURL, .move: break
                     default: observeApp(axSnapshot.windowContext)
                     }
@@ -2687,6 +2772,10 @@ public actor AgentSession {
                     switch action {
                     case let .typeText(text, submit) where submit:
                         if let name = Self.launchedAppName(fromTypedCommand: text) {
+                            if axSnapshot.windowContext.frontmostBundleID == "com.apple.Terminal" ||
+                                axSnapshot.windowContext.frontmostAppName == "Terminal" {
+                                launchedAppNames.insert(name)
+                            }
                             expectedLaunchedAppName = name
                             expectedLaunchThroughStep = step + 2
                             openedAppInTurn = true

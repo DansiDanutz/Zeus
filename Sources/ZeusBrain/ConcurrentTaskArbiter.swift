@@ -20,6 +20,10 @@ public actor ConcurrentTaskArbiter {
         activeLanes.count
     }
 
+    public func hasOtherActiveLanes(excluding laneID: String) -> Bool {
+        activeLanes.keys.contains { $0 != laneID }
+    }
+
     var inputWaiterCountForTesting: Int { inputWaiters.count }
 
     /// Number of lanes parked on `targetApp`. Tests use it to know a waiter is really waiting.

@@ -1,0 +1,198 @@
+import Foundation
+import os
+import Testing
+@testable import ZeusBrain
+import ZeusCore
+import ZeusDesktop
+
+struct DesktopSessionCleanupV2712Tests {
+    private func snapshot(_ apps: [RunningAppSnapshot], _ numbers: [UInt32]) -> DesktopWorkspaceSnapshot {
+        .init(captureAvailable: true, runningApps: apps, windows: apps.flatMap { app in
+            numbers.map { DesktopWindowSnapshot(windowNumber: UInt32(app.pid) * 10 + $0,
+                ownerPID: app.pid, title: "Same title", bundleID: app.bundleID) }
+        })
+    }
+
+    @Test func planProtectsExistingAndUnrelatedApps() {
+        let apps = ["Terminal", "TextEdit", "Safari", "Preview", "Music", "finder", "mail",
+                    "Zeus", "T3"].enumerated().map { index, name in
+            RunningAppSnapshot(pid: Int32(index + 1), bundleID: name == "Zeus" ? "dev.danslab.zeus" :
+                name == "T3" ? "com.t3tools.t3code" : "com.apple." + name, appName: name)
+        }
+        let plan = DesktopCleanupPlan.build(before: snapshot(Array(apps.prefix(3)), [1]),
+            after: snapshot(apps, [1, 2]), observedBundleIDs: Set(apps.dropFirst(5).map(\.bundleID)),
+            observedAppNames: ["terminal", "TEXTEDIT", "Safari", "Music"], launchedAppNames: ["preview"],
+            preserveBundleIDs: ["com.apple.mail"])
+        #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 52, 61, 62])
+        // Music was started after baseline and observed, but NOT launched by Zeus -> never terminated.
+        #expect(plan.appsToTerminate == [apps[3]])
+    }
+
+    @Test func protectsRelaunchedBundleAndReusedPID() {
+        let old = RunningAppSnapshot(pid: 7, bundleID: "original", appName: "Original")
+        let current = [RunningAppSnapshot(pid: 8, bundleID: "original", appName: "Original"),
+                       RunningAppSnapshot(pid: 7, bundleID: "other", appName: "Other")]
+        let before = snapshot([old], [1])
+        let after = DesktopWorkspaceSnapshot(captureAvailable: true, runningApps: current,
+            windows: current.map { .init(windowNumber: 71, ownerPID: $0.pid, title: "", bundleID: $0.bundleID) })
+        let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: ["original", "other"],
+                                            observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [])
+        #expect(plan.windowsToClose.isEmpty)
+        #expect(plan.appsToTerminate.isEmpty)
+    }
+
+    @Test func unavailableSnapshot() {
+        let empty = NoOpDesktopCleanupManager().captureSnapshot()
+        let live = snapshot([.init(pid: 1, bundleID: "test", appName: "Test")], [1])
+        for (before, after) in [(empty, live), (live, empty)] {
+            let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: ["test"],
+                observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [])
+            #expect(plan == DesktopCleanupPlan(windowsToClose: [], appsToTerminate: [],
+                                               skippedReasons: ["window snapshot unavailable"]))
+        }
+    }
+
+    @Test func openOnly() {
+        for goal in ["Open Notes", "Launch Calculator", "Open https://example.com", "Please open Google Chrome"] {
+            #expect(AgentSession.isOpenOnlyGoal(goal))
+        }
+        for goal in ["Open Notes and write a memo", "Launch Safari to search", "Open Mail, summarize it",
+                     "Reconcile files", "Open https://example.com then summarize", "Open Terminal; run ls"] {
+            #expect(!AgentSession.isOpenOnlyGoal(goal))
+        }
+    }
+
+    @Test func persistence() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var config = try decoder.decode(ZeusConfig.self, from: Data("{}".utf8))
+        #expect(config.autoCleanupOpenedWindows)
+        config.autoCleanupOpenedWindows = false
+        let restored = try decoder.decode(ZeusConfig.self, from: encoder.encode(config))
+        #expect(!restored.autoCleanupOpenedWindows)
+        var transcript = SessionTranscript(sessionID: "test", goal: "test", provider: .demo, model: "test",
+                                            interactionMode: .act, reviewMode: .never)
+        let legacy = try decoder.decode(SessionTranscript.self, from: encoder.encode(transcript))
+        #expect(legacy.cleanupSummary == nil)
+        transcript.cleanupSummary = "Closed one window"
+        let decoded = try decoder.decode(SessionTranscript.self, from: encoder.encode(transcript))
+        #expect(decoded == transcript)
+    }
+
+    @Test(arguments: ["completed", "stopped", "ask", "guide", "dry", "disabled", "open"])
+    func lifecycle(_ scenario: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.interactionMode = scenario == "guide" ? .guide : .act
+        config.reviewMode = scenario == "dry" ? .dryRun : .never
+        config.provider = .demo
+        config.autoCleanupOpenedWindows = scenario != "disabled"
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableVisualActionVerifier = false
+        config.maxSteps = scenario == "stopped" ? 1 : 3
+        config.speedProfile = .fastest
+        let manager = CleanupSpy()
+        let goal = scenario == "open" ? "Open Notes" :
+            scenario == "completed" ? "Create a Mail draft" : "Inspect this document"
+        let session = AgentSession(goal: goal, config: config, planner: CleanupPlanner(scenario: scenario),
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Mail",
+                    frontmostBundleID: "com.apple.mail", windowTitle: "Inbox", focusedRole: "AXTextArea"), elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false },
+            desktopCleanupManager: manager)
+        async let result = session.run(autoDenyConfirmations: true)
+        var completed = false
+        for await event in session.events {
+            if case .completed = event, scenario == "completed" {
+                #expect(manager.calls == [["com.apple.mail"]])
+                completed = true
+            }
+        }
+        _ = await result
+        let transcript = try #require(await session.lastTranscript)
+        if scenario == "completed" || scenario == "stopped" {
+            #expect(transcript.outcome == scenario)
+            #expect(completed == (scenario == "completed"))
+            #expect(manager.calls.count == 1)
+            #expect(transcript.cleanupSummary == manager.report.summary)
+            #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
+            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == 1)
+        } else {
+            if scenario == "ask" { #expect(transcript.outcome == "asked_user") }
+            #expect(manager.calls.isEmpty)
+            #expect(transcript.cleanupSummary == nil)
+        }
+    }
+
+    @Test func skipsCleanupWhenAnotherConcurrentLaneIsActive() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.autoCleanupOpenedWindows = true
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableVisualActionVerifier = false
+        config.maxSteps = 3
+        config.speedProfile = .fastest
+        let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 3)
+        let acquiredOther = await arbiter.tryAcquireLane(id: "other-lane", targetApp: "com.apple.Notes")
+        #expect(acquiredOther)
+        let manager = CleanupSpy()
+        let session = AgentSession(goal: "Inspect this document", config: config,
+            planner: CleanupPlanner(scenario: "completed"),
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Notes",
+                    frontmostBundleID: "com.apple.Notes", windowTitle: "Note", focusedRole: "AXTextArea"), elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false },
+            taskArbiter: arbiter, desktopCleanupManager: manager)
+        _ = await session.run(autoDenyConfirmations: true)
+        let transcript = try #require(await session.lastTranscript)
+        #expect(transcript.outcome == "completed")
+        #expect(manager.calls.isEmpty)
+        #expect(transcript.cleanupSummary?.contains("concurrent task lane active") == true)
+        #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
+        await arbiter.releaseLane(id: "other-lane")
+    }
+}
+
+private struct CleanupSpy: DesktopCleanupManaging {
+    private let recorded = OSAllocatedUnfairLock(initialState: [Set<String>]())
+    var calls: [Set<String>] { recorded.withLock { $0 } }
+    let report = DesktopCleanupReport(closedWindows: ["Terminal #1"])
+    func captureSnapshot() -> DesktopWorkspaceSnapshot {
+        .init(captureAvailable: true, runningApps: [], windows: [])
+    }
+    func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
+                        observedAppNames: Set<String>, launchedAppNames: Set<String>,
+                        preserveBundleIDs: Set<String>) -> DesktopCleanupReport {
+        recorded.withLock { $0.append(preserveBundleIDs) }
+        return report
+    }
+}
+
+private struct CleanupPlanner: VisionPlannerClient {
+    let scenario: String
+    func ping() async throws -> PingResult { throw CancellationError() }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        let call: ToolCallPayload
+        if scenario == "ask" {
+            call = .init(name: "ask_user", argumentsJSON: #"{"question":"Which folder?"}"#)
+        } else if request.step == 1 && ["completed", "stopped"].contains(scenario) {
+            call = .init(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+        } else {
+            call = .init(name: "done", argumentsJSON: #"{"summary":"Finished."}"#)
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "demo", latencyMs: 1)
+    }
+}

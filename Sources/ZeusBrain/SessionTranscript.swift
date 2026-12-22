@@ -60,6 +60,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
     public var endedAt: String?
     public var outcome: String
     public var finalSummary: String?
+    public var cleanupSummary: String?
     public var steps: [TranscriptStep]
     public var latencyTraces: [LatencyTrace]
     public var totalInputTokens: Int
@@ -77,6 +78,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         endedAt: String? = nil,
         outcome: String = "running",
         finalSummary: String? = nil,
+        cleanupSummary: String? = nil,
         steps: [TranscriptStep] = [],
         latencyTraces: [LatencyTrace] = [],
         totalInputTokens: Int = 0,
@@ -93,6 +95,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         self.endedAt = endedAt
         self.outcome = outcome
         self.finalSummary = finalSummary.map { Self.sanitize($0) }
+        self.cleanupSummary = cleanupSummary.map { Self.sanitize($0) }
         self.steps = steps
         self.latencyTraces = latencyTraces
         self.totalInputTokens = max(0, totalInputTokens)
@@ -112,6 +115,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
         outcome = try c.decode(String.self, forKey: .outcome)
         finalSummary = try c.decodeIfPresent(String.self, forKey: .finalSummary)
+        cleanupSummary = try c.decodeIfPresent(String.self, forKey: .cleanupSummary).map { Self.sanitize($0) }
         steps = try c.decodeIfPresent([TranscriptStep].self, forKey: .steps) ?? []
         latencyTraces = try c.decodeIfPresent([LatencyTrace].self, forKey: .latencyTraces) ?? []
         totalInputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalInputTokens) ?? 0)
