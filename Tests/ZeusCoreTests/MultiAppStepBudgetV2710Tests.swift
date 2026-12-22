@@ -12,7 +12,7 @@ struct MultiAppStepBudgetV2710Tests {
         #expect(try JSONDecoder().decode(ZeusConfig.self, from: Data("{}".utf8)).maxSteps == 30)
         let prompt = PlannerPrompt.systemPrompt(interactionMode: .act)
         #expect(prompt.contains("Cmd+O → Cmd+Shift+G, type the exact full file path"))
-        #expect(prompt.contains("focused_field (scroll first if the document is truncated"))
+        #expect(prompt.contains("if prefixed with …/truncated, scroll and inspect the earlier visible sections on screen"))
         #expect(prompt.contains("before pressing Cmd+W"))
         for mode in InteractionMode.allCases {
             #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: mode).count < 1_500)
