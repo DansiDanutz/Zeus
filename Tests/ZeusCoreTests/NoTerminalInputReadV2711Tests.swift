@@ -202,7 +202,7 @@ private actor EvictedTextEditPlanner: VisionPlannerClient {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         lastEarlierActions = request.earlierSessionActions
         let call = request.step < 5
-            ? ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","w"]}"#)
+            ? ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"Note \#(request.step)"}"#)
             : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Reviewed open invoices."}"#)
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
     }
