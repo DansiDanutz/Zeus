@@ -267,6 +267,7 @@ public final class OverlayWindowController {
     private static let maxQuestionHUDWidth: CGFloat = 800
     private static let maxQuestionHUDHeight: CGFloat = 680
     private var replyCancellable: AnyCancellable?
+    private var lastPresentedQAReply: String = ""
     private var layoutCancellable: AnyCancellable?
     private var programmaticResizeDepth: Int = 0
     private var lastMeasuredSwiftUIHeight: CGFloat = OverlayWindowController.minHUDHeight
@@ -437,7 +438,10 @@ public final class OverlayWindowController {
             replyCancellable = controller.$isLiveReplyQuestionAnswer
                 .combineLatest(controller.$liveReplyText)
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in self?.resizeHUDToFit(animated: false) }
+                .sink { [weak self] _ in
+                    self?.resizeHUDToFit(animated: false)
+                    self?.presentNewQuestionAnswer()
+                }
             layoutCancellable = controller.objectWillChange
                 .throttle(for: .milliseconds(32), scheduler: DispatchQueue.main, latest: true)
                 .sink { [weak self] _ in
@@ -478,6 +482,19 @@ public final class OverlayWindowController {
         anchoredTopY = targetOrigin.y + current.height
         let targetFrame = NSRect(origin: targetOrigin, size: current.size)
         applyHUDFrame(targetFrame, animated: !ZeusTheme.shouldReduceMotion)
+    }
+
+    /// Brings a hidden HUD back once per new answer, without taking focus, so it can be hidden again.
+    private func presentNewQuestionAnswer() {
+        guard controller.isShowingQuestionAnswerCard else {
+            lastPresentedQAReply = ""
+            return
+        }
+        guard controller.liveReplyText != lastPresentedQAReply else { return }
+        lastPresentedQAReply = controller.liveReplyText
+        if hudPanel?.isVisible == false {
+            hudPanel?.orderFrontRegardless()
+        }
     }
 
     private func resizeHUDToFit(animated: Bool) {

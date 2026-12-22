@@ -43,6 +43,25 @@ public struct CommandBarView: View {
     public static let questionAnswerHeaderFontSize: CGFloat = 18
     public static let questionAnswerCardWidth: CGFloat = 760
     public static let questionAnswerMaxScrollHeight: CGFloat = 460
+    /// Pill row, sheet padding and the answer card's own chrome.
+    private static let questionAnswerChromeHeight: CGFloat = 184
+    /// Drawer header, tallest conversation list, footer and their gaps.
+    private static let historyDrawerReservedHeight: CGFloat = 190
+    private static let historyDrawerSpacing: CGFloat = 7
+
+    static func activityLogHeight(stepCount: Int) -> CGFloat {
+        min(88.0, max(28.0, CGFloat(stepCount) * 18.0 + 14.0))
+    }
+
+    /// Scroll height left for the answer. `expandedStepCount` is 0 when the activity log is collapsed.
+    static func questionAnswerBodyLimit(
+        hudHeight: CGFloat, isDrawerOpen: Bool, expandedStepCount: Int
+    ) -> CGFloat {
+        let activity = expandedStepCount > 0
+            ? activityLogHeight(stepCount: expandedStepCount) + historyDrawerSpacing : 0
+        let drawer = isDrawerOpen ? historyDrawerReservedHeight + activity : 0
+        return min(questionAnswerMaxScrollHeight, max(48, hudHeight - questionAnswerChromeHeight - drawer))
+    }
 
     public static func measuredReplyTextHeight(
         _ text: String, width: CGFloat = 366, fontSize: CGFloat = normalReplyFontSize,
@@ -842,7 +861,12 @@ public struct CommandBarView: View {
         let size = controller.questionHUDSize
         return QuestionAnswerCard(
             answer: AttributedString(text), accent: ZeusTheme.auraCyan,
-            width: size.width - 24, bodyLimit: min(Self.questionAnswerMaxScrollHeight, max(48, size.height - 184)),
+            width: size.width - 24,
+            bodyLimit: Self.questionAnswerBodyLimit(
+                hudHeight: size.height,
+                isDrawerOpen: controller.isHistoryDrawerOpen,
+                expandedStepCount: controller.isActivityExpanded ? controller.stepLogs.count : 0
+            ),
             dismiss: controller.dismissLiveReply
         )
     }
@@ -910,7 +934,7 @@ public struct CommandBarView: View {
     }
 
     private var historyDrawerSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: Self.historyDrawerSpacing) {
             // Drawer control header (New Chat / Steps / Clear Drawings / Hide)
             HStack(spacing: 7) {
                 Button {
@@ -1088,7 +1112,7 @@ public struct CommandBarView: View {
                     }
                     .padding(6)
                 }
-                .frame(height: min(88.0, max(28.0, CGFloat(controller.stepLogs.count) * 18.0 + 14.0)))
+                .frame(height: Self.activityLogHeight(stepCount: controller.stepLogs.count))
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(ZeusTheme.obsidianNight.opacity(0.72))

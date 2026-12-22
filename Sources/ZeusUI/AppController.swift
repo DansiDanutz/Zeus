@@ -44,6 +44,45 @@ public struct ReticleHighlight: Identifiable, Sendable {
     }
 }
 
+/// Regular-expression pieces behind `AppController.isQuestionGoal(_:)`. All expect lowercased text.
+private enum QuestionGoalPattern {
+    static let interrogative = #"(?:(?:what|who|where|why|how|which|whose|is|are|was|were|did|does|has|had)\b"#
+        + #"|when(?:'s|\s+(?:is|are|was|were|do|does|did|has|have|had|will|would|can|could|should))\b"#
+        + #"|(?:do|have)\s+(?:i|we|you|they|any|these|those)\b)"#
+    /// Requires whitespace after a period so “notes.edit” is a file name, not a new sentence.
+    static let laterSentence = #"(?:[;\n]\s*|[.!?]\s+)(?:(?:and|then|also|now)[\s,]+)*"#
+    static let politeness = #"(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"#
+    static let requestClause = #"(?:^|[.,;:!?\n]\s*|\b(?:and|then|also)\s+)"# + politeness
+    static let deliverableVerb = #"(?:write|create|save|export|compose|send|draft|delete|move|rename|reconcile"#
+        + #"|draw|annotate|point|forget|remember|remove|make|edit|update)\b"#
+    static let informationRequest = #"\b(?:(?:tell|show|give|read)\s+me|explain|summari[sz]e|describe|compare"#
+        + #"|look\s+up|find\s+out|check\s+(?:whether|if|how)|answer\s+(?:the|my|this)\s+question)\b"#
+    /// Also nouns or app names (“shopping list”, “Google Translate”), so only verbs at a clause start count.
+    static let informationClauseVerb = #"(?:list|translate)\b"#
+    static let actionVerb = #"(?:open|click|press|tap|close|play|turn|scroll|type|fill|search|launch|start"#
+        + #"|stop|switch)\b"#
+    static let embeddedQuestion = #"\b(?:what\s+is|how\s+(?:many|much))\b"#
+
+    /// Text that must not influence classification: URLs, quoted literals, then wake/app prefixes.
+    private static let noise = [
+        #"https?://\S+"#,
+        #""[^"]*""#,
+        #"“[^”]*”"#,
+        #"(?<!\w)'[^'\n]+(?:\b'\b[^'\n]+)*'(?!\w)"#,
+        #"^\s*(?:(?:hey|hi|ok|okay),?\s+zeus\b|zeus(?=\s*,))[\s,.:;!-]*"#,
+        #"^\s*in\s+[^,.;:!?\n]{1,40},\s*"#
+    ]
+
+    static func strippingNoise(from goal: String) -> String {
+        let normalized = goal.lowercased()
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "’", with: "'")
+        return noise
+            .reduce(normalized) { $0.replacingOccurrences(of: $1, with: " ", options: .regularExpression) }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 @MainActor
 public final class AppController: ObservableObject {
     @Published public var config: ZeusConfig {
@@ -92,6 +131,8 @@ public final class AppController: ObservableObject {
     @Published public var isLiveReplyQuestionAnswer = false
     @Published public var isActiveGoalQuestion = false
     private var sessionQuestionFlags: [ObjectIdentifier: Bool] = [:]
+    /// Latest answer card per question session. It outranks the model's closing summary.
+    private var sessionCardAnswers: [ObjectIdentifier: String] = [:]
 
     func isQuestionSession(_ session: AgentSession?) -> Bool {
         guard let session else { return isActiveGoalQuestion }
@@ -104,22 +145,26 @@ public final class AppController: ObservableObject {
         isLiveReplyQuestionAnswer && !liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Whether `goal` asks for information (40pt answer card) rather than for an action or file.
     public nonisolated static func isQuestionGoal(_ goal: String) -> Bool {
-        let text = goal.lowercased()
-            .replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        typealias Pattern = QuestionGoalPattern
+        let text = Pattern.strippingNoise(from: goal)
         guard !text.isEmpty else { return false }
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: .regularExpression) != nil
         }
-        // Match imperative clauses, leaving informational questions like “How do I save?” alone.
-        let request = #"(?:^|[.,;:!?\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"#
-        if matches(request + #"(?:write|create|save|export|compose|send|draft|delete|move|rename|reconcile|draw|annotate|point|forget|remember|remove|make|edit|update)\b"#) {
-            return false
+        // “How do I copy and export a chart?” is informational; “What is due? Save it.” is not.
+        if matches("^" + Pattern.interrogative) {
+            return !matches(Pattern.laterSentence + Pattern.politeness + Pattern.deliverableVerb)
         }
-        if matches(#"\b(?:tell\s+me|explain|what\s+is|how\s+(?:many|much)|answer)\b"#) { return true }
-        if matches(request + #"open\b"#) && !matches(#"\b(?:what|who|where|when|why|how|which|whose)\b"#) { return false }
-        return text.contains("?") || matches(#"^(?:what|who|where|when|why|how|which|whose|is|are|was|were|do|does|did|has|have|had)\b"#)
+        if matches(Pattern.requestClause + Pattern.deliverableVerb) { return false }
+        if matches(Pattern.informationRequest)
+            || matches(Pattern.requestClause + Pattern.informationClauseVerb)
+            || matches(Pattern.laterSentence + Pattern.interrogative) {
+            return true
+        }
+        if matches(Pattern.requestClause + Pattern.actionVerb) { return false }
+        return text.contains("?") || matches(Pattern.embeddedQuestion)
     }
 
     public nonisolated static func originalGoal(from goal: String) -> String {
@@ -156,7 +201,15 @@ public final class AppController: ObservableObject {
         didSet { refreshTakeoverGuardActivation() }
     }
     @Published public var reticleHighlight: ReticleHighlight?
-    @Published public var annotations: [ScreenAnnotation] = []
+    @Published public var annotations: [ScreenAnnotation] = [] {
+        didSet {
+            // Every removal path (erase, expiry, eviction, clear) lands here.
+            let retained = questionAnnotationIDs.intersection(annotations.map(\.id))
+            if retained != questionAnnotationIDs { questionAnnotationIDs = retained }
+        }
+    }
+    /// Annotations drawn as the 40pt answer card, fixed when each card is added.
+    @Published public var questionAnnotationIDs: Set<String> = []
     @Published public var inkCanvas = InkCanvasState()
     @Published public var isHistoryConsoleOpen: Bool = false {
         didSet { historyConsoleController.update(\.isOpen, to: isHistoryConsoleOpen) }
@@ -1547,6 +1600,8 @@ public final class AppController: ObservableObject {
         if pendingQuestion == nil, let session = activeSession, isRunning {
             let updated = Self.isQuestionGoal(Self.originalGoal(from: session.goal) + "\n" + prompt)
             sessionQuestionFlags[ObjectIdentifier(session)] = updated
+            // A card drawn before the new directive no longer answers the whole request.
+            sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
             isActiveGoalQuestion = updated
             Task {
                 await session.steer(prompt)
@@ -1757,6 +1812,7 @@ public final class AppController: ObservableObject {
         if !canAddConcurrentLane {
             laneCoordinator.resetPrompts()
             sessionQuestionFlags.removeAll()
+            sessionCardAnswers.removeAll()
             if isShowingQuestionAnswerCard {
                 dismissLiveReply()
             }
@@ -1840,6 +1896,7 @@ public final class AppController: ObservableObject {
                     self.appendLog("Task refused: concurrent lane capacity reached.")
                     self.laneCoordinator.removeLane(id: laneID)
                     self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
+                    self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
                     self.isRunning = !self.activeLanes.isEmpty
                     self.syncAggregatePausedState()
                     if let remaining = self.activeLanes.values.first {
@@ -1885,6 +1942,7 @@ public final class AppController: ObservableObject {
                 guard self.laneCoordinator.removeLane(id: laneID) != nil else { return false }
                 self.laneCoordinator.discardPrompts(for: session)
                 self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
+                self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
                     self.activeSession = remaining.session
@@ -1896,6 +1954,7 @@ public final class AppController: ObservableObject {
                     self.isPaused = false
                     self.showingParallelPrompt = false
                     self.activeSession = nil
+                    self.isActiveGoalQuestion = false
                     self.liveActionVerb = ""
                     self.scheduleCompanionClear()
                     if self.isLiveVoiceMode {
@@ -2814,7 +2873,9 @@ public final class AppController: ObservableObject {
         guard !trimmed.isEmpty else { return }
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
         if !sanitized.isEmpty { lastSpokenText = sanitized }
-        if isQuestionAnswer || (!config.voiceSpeakBackEnabled && !sanitized.isEmpty) {
+        // Status text must not replace an answer the user is still reading.
+        let showsStatus = !config.voiceSpeakBackEnabled && !sanitized.isEmpty && !isShowingQuestionAnswerCard
+        if isQuestionAnswer || showsStatus {
             showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer)
             liveReplyTurnSealed = true
             hasPendingLiveReplyTurn = false
@@ -3087,6 +3148,7 @@ public final class AppController: ObservableObject {
         }
         activeSession = nil
         sessionQuestionFlags.removeAll()
+        sessionCardAnswers.removeAll()
         isRunning = false
         isPaused = false
         statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
@@ -3314,7 +3376,7 @@ public final class AppController: ObservableObject {
         _ annotation: ScreenAnnotation,
         companionClearDelayMs: Int = 2200
     ) -> Int {
-        addAnnotation(annotation)
+        addAnnotation(annotation, isQuestionAnswer: false)
         if config.showCompanionPointer {
             companionClearTask?.cancel()
             let pt = CGPoint(x: annotation.logicalX, y: annotation.logicalY)
@@ -3710,6 +3772,11 @@ public final class AppController: ObservableObject {
                 laneCoordinator.discardPrompts(for: session)
                 if activeLanes.count > 1 {
                     appendLog("Lane finished: \(event)")
+                    if case let .completed(summary) = event, isQuestionSession(session) {
+                        let answer = sessionCardAnswers[ObjectIdentifier(session)] ?? summary
+                        appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
+                        speakUpdate(answer, isQuestionAnswer: true)
+                    }
                     if pendingConfirmation == nil && pendingReview == nil {
                         liveActionVerb = ""
                         statusLabel = "Running…"
@@ -3773,7 +3840,12 @@ public final class AppController: ObservableObject {
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
         case let .annotated(annotation):
-            addAnnotation(annotation, isQuestionAnswer: isQuestionSession(session))
+            let isQuestion = isQuestionSession(session)
+            if let session, isQuestion, annotation.style == .card {
+                let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { sessionCardAnswers[ObjectIdentifier(session)] = trimmed }
+            }
+            addAnnotation(annotation, isQuestionAnswer: isQuestion)
             appendLog("Highlight: \(annotation.label)")
 
         case let .annotationErased(targetID):
@@ -4011,14 +4083,16 @@ public final class AppController: ObservableObject {
             isPaused = false
             liveActionVerb = ""
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Done"
-            appendConversationTurn(ConversationTurn(role: .assistant, text: summary, isQuestion: false))
+            let cardAnswer = session.flatMap { sessionCardAnswers[ObjectIdentifier($0)] }
+            let answer = cardAnswer ?? summary
+            appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
             appendLog("✓ \(summary)")
             playCueKind("done")
             triggerDonePill(message: "Done")
             if config.showCompanionPointer {
                 buddy.setDone(ok: true, verb: "Done")
             }
-            speakUpdate(summary, isQuestionAnswer: isQuestionSession(session))
+            speakUpdate(answer, isQuestionAnswer: cardAnswer != nil || isQuestionSession(session))
             scheduleCompanionClear()
 
         case let .failed(error):
@@ -4201,6 +4275,7 @@ public final class AppController: ObservableObject {
         }
         refreshLastAnswerCardText()
         if annotation.style == .card && (isQuestionAnswer ?? isActiveGoalQuestion) {
+            questionAnnotationIDs.insert(annotation.id)
             let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 showLiveReply(trimmed, isQuestionAnswer: true)

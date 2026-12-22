@@ -14,7 +14,14 @@ struct QuestionAnswerCardV2714Tests {
             "Is it ready", "Are we done", "Did it work", "Has it shipped",
             "Check INV-1043.txt and tell me the amount due", "Explain the graph",
             "Open https://example.com in a new tab and tell me the page's main heading.",
-            "Please answer the question", "Check how many remain"
+            "Please answer the question", "Check how many remain",
+            "Summarize this page", "In Safari, what's the page title", "In Safari, what’s the page title",
+            "Hey Zeus, what's on my calendar today", "OK Zeus, in Notes, which note is newest",
+            "Open https://example.org and give me the main heading",
+            "How do I copy and export a chart?", "What's the difference between copy and move?",
+            "Do I have unread mail", "Have they replied", "When's the meeting", "What is in notes.edit",
+            "Translate \"delete\" to French", "List the files in Downloads", "Can I delete this file?",
+            "Open Safari. What's the page title", "Open Safari\nWhat's the page title"
         ] {
             #expect(AppController.isQuestionGoal(goal), "\(goal)")
         }
@@ -27,7 +34,13 @@ struct QuestionAnswerCardV2714Tests {
             "Save a note", "Forget this rule", "Remember this rule", "Draw a rectangle",
             "Can you save a CSV and draft an email?", "Could you please delete it?",
             "Move the document", "Rename the file", "Export the answer", "Point at the menu",
-            "Tell me the total and create a report", "Can you open Safari?"
+            "Tell me the total and create a report", "Can you open Safari?",
+            "Can you click the Submit button?", "Do a search for flights to Paris",
+            "Have Finder empty the Trash", "When the download finishes, click Install",
+            "Type the answer 42 in the box", "Click the button that says What is New",
+            "What is the total? Save it to a file", "What is due\nThen please export it",
+            "Hey Zeus, open Safari", "In Safari, click Reload", "Type \"what is love?\" in the box",
+            "Click 'What's New?'", "Open my shopping list", "Open Google Translate"
         ] {
             #expect(!AppController.isQuestionGoal(goal), "\(goal)")
         }
@@ -158,6 +171,157 @@ struct QuestionAnswerCardV2714Tests {
 
         controller.isActiveGoalQuestion = true
         controller.handle(event: .completed(summary: "Saved"), from: taskSession)
+        #expect(controller.isShowingQuestionAnswerCard)
+        #expect(controller.liveReplyText == "42")
+
+        controller.dismissLiveReply()
+        controller.handle(event: .completed(summary: "Saved"), from: taskSession)
         #expect(!controller.isShowingQuestionAnswerCard)
+        #expect(controller.liveReplyText == "Saved")
+    }
+
+    @Test func completionSummaryDoesNotReplaceCardAnswer() throws {
+        try withController { controller in
+            let session = makeSession("What is the total?", controller)
+            controller.handle(event: .annotated(card("  The total is $42  ")), from: session)
+            controller.handle(event: .annotated(card("   ")), from: session)
+            controller.handle(event: .completed(summary: "Answered the question"), from: session)
+            #expect(controller.liveReplyText == "The total is $42")
+            #expect(controller.isShowingQuestionAnswerCard)
+            #expect(controller.conversationTurns.last?.text == "The total is $42")
+        }
+    }
+
+    @Test func taskCardDoesNotReplaceCompletionSummary() throws {
+        try withController { controller in
+            let session = makeSession("Save the report", controller)
+            controller.handle(event: .annotated(card("Saving")), from: session)
+            controller.handle(event: .completed(summary: "Saved"), from: session)
+            #expect(controller.liveReplyText == "Saved")
+            #expect(!controller.isShowingQuestionAnswerCard)
+            #expect(controller.conversationTurns.last?.text == "Saved")
+        }
+    }
+
+    @Test func emergencyStopForgetsCardAnswers() throws {
+        try withController { controller in
+            let session = makeSession("What is the total?", controller)
+            controller.installActiveLaneForTesting(id: "question", session: session)
+            controller.handle(event: .annotated(card("Old answer")), from: session)
+            controller.emergencyStop()
+            controller.handle(event: .completed(summary: "New answer"), from: session)
+            #expect(controller.liveReplyText == "New answer")
+        }
+    }
+
+    @Test func concurrentQuestionLaneKeepsItsAnswer() throws {
+        try withController { controller in
+            let carded = makeSession("What is the total?", controller)
+            let plain = makeSession("Who owns this?", controller)
+            let task = makeSession("Save the report", controller)
+            controller.installActiveLaneForTesting(id: "carded", session: carded)
+            controller.installActiveLaneForTesting(id: "plain", session: plain)
+            controller.installActiveLaneForTesting(id: "task", session: task)
+
+            controller.handle(event: .completed(summary: "Ada"), from: plain)
+            #expect(controller.liveReplyText == "Ada")
+            #expect(controller.isShowingQuestionAnswerCard)
+            #expect(controller.conversationTurns.last?.text == "Ada")
+
+            controller.handle(event: .annotated(card("$42")), from: carded)
+            controller.handle(event: .completed(summary: "Done"), from: carded)
+            #expect(controller.liveReplyText == "$42")
+            #expect(controller.conversationTurns.last?.text == "$42")
+            #expect(controller.isRunning)
+
+            controller.handle(event: .completed(summary: "Saved"), from: task)
+            #expect(controller.liveReplyText == "$42")
+            #expect(controller.isShowingQuestionAnswerCard)
+            #expect(controller.conversationTurns.map(\.text) == ["Ada", "$42"])
+        }
+    }
+
+    @Test func questionAnnotationIDsFollowEachCard() throws {
+        try withController { controller in
+            let question = makeSession("What is the total?", controller)
+            let task = makeSession("Save the report", controller)
+            let answer = card("$42", name: "answer")
+            let status = card("Saving")
+            controller.handle(event: .annotated(answer), from: question)
+            controller.handle(event: .annotated(status), from: task)
+            controller.isActiveGoalQuestion = false
+            #expect(controller.questionAnnotationIDs == [answer.id])
+
+            let label = ScreenAnnotation(style: .label, logicalX: 1, logicalY: 1, label: "Total")
+            controller.handle(event: .annotated(label), from: question)
+            #expect(controller.questionAnnotationIDs == [answer.id])
+
+            let replacement = card("$43", name: "answer")
+            controller.handle(event: .annotated(replacement), from: question)
+            #expect(controller.questionAnnotationIDs == [replacement.id])
+
+            controller.handle(event: .annotationErased(id: "answer"), from: question)
+            #expect(controller.questionAnnotationIDs.isEmpty)
+
+            controller.handle(event: .annotated(answer), from: question)
+            controller.removeAnnotation(id: answer.id)
+            #expect(controller.questionAnnotationIDs.isEmpty)
+
+            controller.handle(event: .annotated(answer), from: question)
+            for index in 0..<12 {
+                controller.handle(event: .annotated(card("Status \(index)")), from: task)
+            }
+            #expect(controller.annotations.count == 12)
+            #expect(controller.questionAnnotationIDs.isEmpty)
+
+            controller.handle(event: .annotated(answer), from: question)
+            controller.clearAnnotations()
+            #expect(controller.questionAnnotationIDs.isEmpty)
+        }
+    }
+
+    @Test func externalCardNeverOpensQuestionAnswerCard() throws {
+        try withController { controller in
+            controller.config.showCompanionPointer = false
+            controller.isActiveGoalQuestion = true
+            #expect(controller.applyExternalAnnotation(card("From MCP")) == 1)
+            #expect(controller.questionAnnotationIDs.isEmpty)
+            #expect(!controller.isShowingQuestionAnswerCard)
+            #expect(controller.liveReplyText.isEmpty)
+        }
+    }
+
+    @Test func openDrawerShrinksAnswerBody() {
+        func limit(_ height: CGFloat, drawer: Bool, steps: Int = 0) -> CGFloat {
+            CommandBarView.questionAnswerBodyLimit(hudHeight: height, isDrawerOpen: drawer, expandedStepCount: steps)
+        }
+        #expect(limit(680, drawer: false) == CommandBarView.questionAnswerMaxScrollHeight)
+        #expect(limit(680, drawer: false, steps: 40) == CommandBarView.questionAnswerMaxScrollHeight)
+        #expect(limit(680, drawer: true) == 306)
+        #expect(limit(680, drawer: true, steps: 40) == 211)
+        #expect(limit(300, drawer: true, steps: 40) == 48)
+    }
+
+    private func withController(_ body: @MainActor (AppController) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let controller = AppController(
+            configStore: ConfigStore(configURL: dir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+        controller.config.voiceSpeakBackEnabled = false
+        try body(controller)
+    }
+
+    private func makeSession(_ goal: String, _ controller: AppController) -> AgentSession {
+        AgentSession(
+            goal: goal, config: controller.config, planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver()
+        )
+    }
+
+    private func card(_ label: String, name: String? = nil) -> ScreenAnnotation {
+        ScreenAnnotation(style: .card, logicalX: 500, logicalY: 260, label: label, annotationID: name)
     }
 }
