@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.12 Post-task desktop cleanup & CSV leading-blank-line guard
+
+**Zeus v2.7.12** ships PR #70 and PR #71: prevents and rejects saved `.csv` outputs starting with a leading blank line (`v2.7.11-001` H08), and adds opt-out post-task desktop cleanup (`DesktopSessionCleanup`, `ZeusConfig.autoCleanupOpenedWindows`, `SessionTranscript.cleanupSummary`) that snapshots baseline apps and window IDs at Act session start, closes only newly opened clean windows in observed/launched apps via public AX/CoreGraphics APIs, gracefully terminates only apps Zeus explicitly launched, preserves pre-existing apps/windows, unsaved `AXEdited` windows, and requested Mail drafts, and coordinates safely with `ConcurrentTaskArbiter`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.11 No-Terminal streaming GUI workflow & input-read verification
 
 **Zeus v2.7.11** ships PR #68 addressing **`v2.7.10-001` / `v2.7.10-002` (H08)**: delivers `[NO-TERMINAL GUI WORKFLOW]` guidance inside `frameUserMessage` for both streaming and non-streaming planners when a goal explicitly forbids Terminal/shell (leaving `streamingSystemPrompt` unchanged), verifies that no-Terminal sessions referencing read/inspect/reconcile input paths perform an open (`Cmd+O`) or path reference before accepting `done`, provides TextEdit-specific missing-output guidance, and grants a `40`-step floor for no-Terminal file/draft handoffs when `configuredMaxSteps >= 20`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).

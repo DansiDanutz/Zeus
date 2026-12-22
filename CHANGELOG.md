@@ -4,6 +4,16 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.12] — Post-task desktop cleanup & CSV leading-blank-line guard
+
+- **Post-task desktop cleanup preserving pre-existing windows and apps (PR #71)**:
+  - Added `Sources/ZeusDesktop/DesktopSessionCleanup.swift` (`DesktopWorkspaceSnapshot`, `DesktopCleanupPlan`, `DesktopCleanupReport`, `DesktopCleanupManaging`, `LiveDesktopCleanupManager`, `NoOpDesktopCleanupManager`) using public CoreGraphics, AppKit, and Accessibility APIs (`AccessibilityInspector.resolveWindowNumber` with exact frame + title tie-breaking, zero private SPI and zero `osascript`).
+  - Captures baseline running apps and window IDs (including hidden/minimized windows) at Act session start; before returning `done` (and on `stopped` exits), closes only newly opened clean windows in observed/launched apps (skipping `AXEdited` windows with unsaved changes) and gracefully terminates only apps Zeus explicitly launched (`launchedAppNames`), while preserving pre-existing apps/windows, `Finder`, `Zeus`, `T3 Code`, system UI, and `Mail` when the goal requests a draft.
+  - Coordinated cleanup with `ConcurrentTaskArbiter` (`hasOtherActiveLanes(excluding:)` + `withInputLock`) so cleanup skips safely whenever another concurrent lane is active; falls back safely when window snapshots are unavailable; skips Guide mode, Dry-Run, `ask_user`, fast-path-only, and simple open-only goals; adds `ZeusConfig.autoCleanupOpenedWindows` (default `true`) and `SessionTranscript.cleanupSummary` (plus a `verdict: "cleanup"` transcript/audit entry that keeps self-learning playbooks unaffected), covered by `DesktopSessionCleanupV2712Tests`.
+- **CSV leading-blank-line prevention & verification (PR #70 — H08 `v2.7.11-001`)**:
+  - Updated Act-mode TextEdit guidance (`PlannerPrompt.frameUserMessage` `[NO-TERMINAL GUI WORKFLOW]` and `PlannerPrompt.systemPrompt(.act)`) to not press `Enter` after `Cmd+Shift+T` unless a Convert dialog actually appears and to press `Cmd+A` before pasting.
+  - Added BOM-aware `AgentSession.csvStartsWithBlankLine(at:)` and rejected saved `.csv` outputs starting with `\n`/`\r` inside `CompletionEvidence.failure(summary:)` (including a re-attach reminder when a Mail draft action already ran), with regression coverage in `NoTerminalInputReadV2711Tests`.
+
 ## [2.7.11] — No-Terminal streaming GUI workflow & input-read completion verification
 
 - **No-Terminal streaming GUI workflow rules, input-read guard & 40-step handoff floor (PR #68 — H08 `v2.7.10-001` / `v2.7.10-002`)**:
