@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.3 acceptance reliability, learning recall & text steering
+
+**Zeus v2.7.3** ships three focused black-box acceptance fixes (#49–#51): milestone-preserving playbook distillation with `isSubsumedExploratoryDiscovery`, full-goal secret-redacted `L04` paraphrase recall/deduplication, Terminal `open -a` launch grace, and SQLite test history isolation (#51); Act-only stop-early planning rules for missing or conflicting stated inputs (#49); and an accessible inline text-steering input in the running HUD pill (#50). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.2 reusable multi-app self-learning playbooks
 
 **Zeus v2.7.2** ships PR #47 fixing black-box acceptance test **L03 (`v2.7.1-005`)**: multi-app `LearnedPlaybook` scope (`appBundleIDs`/`appNames`), parameterized workflow distillation with unique numbered path placeholders and payload sanitization, redundant-retry pruning preserving complementary reads and standalone `cd`, domain-neutral canonical/synonym retrieval with strict anti-false-positive scoping (`L04`/`L10`), and full numbered template steps with reuse-shortcut and stale-memory re-read directives (`L09`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
