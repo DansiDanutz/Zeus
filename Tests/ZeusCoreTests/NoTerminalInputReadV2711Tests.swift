@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import ZeusBrain
 import ZeusCore
@@ -26,6 +27,7 @@ struct NoTerminalInputReadV2711Tests {
         #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))
         #expect(noTermFrame.contains("do NOT press Enter unless a Convert dialog actually appears"))
         #expect(noTermFrame.contains("press Cmd+A before pasting"))
+        #expect(noTermFrame.contains("NEVER batch multiple Cmd+W commands in one turn"))
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv", hasOutputFiles: true, needsDraft: false) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Review notes.", hasOutputFiles: false, needsDraft: false) == 32)
@@ -53,6 +55,41 @@ struct NoTerminalInputReadV2711Tests {
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Move \(file.path) to \(out.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Read \(inputs.path) and delete \(file.path)", excluding: []) == [inputs.path])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Reconcile v2.7.11 invoices in \(inputs.path)", excluding: []) == [inputs.path])
+    }
+
+    @Test func noTerminalPreservesEvictedTextEditContentInEarlierActions() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.maxSteps = 6
+        config.interactionMode = .act
+        config.provider = .demo
+        config.reviewMode = .never
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.deepSeekFastMode = true
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.decision2Enabled = false
+        config.speedProfile = .fastest
+        let planner = EvictedTextEditPlanner()
+        let stepCounter = OSAllocatedUnfairLock(initialState: 0)
+        let session = AgentSession(goal: "No Terminal. Review the open invoices in TextEdit.", config: config,
+            planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                let idx = stepCounter.withLock { $0 += 1; return $0 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: idx == 1 ? "INV-1042.txt" : "INV-\(idx).txt",
+                    focusedRole: "AXTextArea",
+                    focusedValuePreview: idx == 1 ? "Invoice number: INV-1042 Total due: 1240.00" : "Other doc \(idx)"),
+                    elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false })
+        _ = try await session.run(autoDenyConfirmations: true).get()
+        let lastEarlier = await planner.lastEarlierActions
+        #expect(lastEarlier.contains { $0.contains("INV-1042.txt") && $0.contains("1240.00") })
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
@@ -154,6 +191,19 @@ private actor InputPlanner: VisionPlannerClient {
         default:
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"CSV written and draft created."}"#)
         }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
+}
+
+private actor EvictedTextEditPlanner: VisionPlannerClient {
+    private(set) var lastEarlierActions: [String] = []
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        lastEarlierActions = request.earlierSessionActions
+        let call = request.step < 5
+            ? ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","w"]}"#)
+            : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Reviewed open invoices."}"#)
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
     }
 }

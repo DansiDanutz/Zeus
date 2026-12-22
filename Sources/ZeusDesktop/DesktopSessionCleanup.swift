@@ -305,11 +305,30 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
 
     // AX presses and graceful termination requests can succeed before the UI changes.
     private func confirmed(_ predicate: () -> Bool) -> Bool {
-        for _ in 0..<10 {
+        for _ in 0..<25 {
             if predicate() { return true }
-            Thread.sleep(forTimeInterval: 0.02)
+            Thread.sleep(forTimeInterval: 0.04)
         }
         return predicate()
+    }
+
+    private func dismissModalSheet(on window: AXUIElement) -> Bool {
+        guard let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement],
+              let sheet = sheets.first else { return true }
+        if let cancel = attribute(sheet, kAXCancelButtonAttribute),
+           CFGetTypeID(cancel) == AXUIElementGetTypeID(),
+           AXUIElementPerformAction(cancel as! AXUIElement, kAXPressAction as CFString) == .success {
+            return confirmed { (attribute(window, kAXSheetsAttribute) as? [AXUIElement])?.isEmpty != false }
+        }
+        let children = attribute(sheet, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        for child in children where attribute(child, kAXRoleAttribute) as? String == "AXButton" {
+            let title = (attribute(child, kAXTitleAttribute) as? String ?? "").lowercased()
+            if title == "cancel",
+               AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
+                return confirmed { (attribute(window, kAXSheetsAttribute) as? [AXUIElement])?.isEmpty != false }
+            }
+        }
+        return false
     }
 
     private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -434,14 +453,32 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return "unavailable" }
         guard let window = resolveAXWindow(for: target, rows: rows) else { return "unresolved" }
+        if let subrole = attribute(window, kAXSubroleAttribute) as? String,
+           ["AXSheet", "AXDialog", "AXSystemDialog"].contains(subrole) {
+            return "sheet/dialog"
+        }
         if attribute(window, "AXEdited") as? Bool == true { return "unsaved changes" }
+        if let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement], !sheets.isEmpty {
+            guard dismissModalSheet(on: window) else { return "has open sheet" }
+        }
         guard let button = attribute(window, kAXCloseButtonAttribute),
-              CFGetTypeID(button) == AXUIElementGetTypeID(),
-              AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
-        else { return "close failed" }
+              CFGetTypeID(button) == AXUIElementGetTypeID() else { return "close failed" }
+        let closeButton = button as! AXUIElement
+        if attribute(closeButton, kAXEnabledAttribute) as? Bool == false { return "close disabled" }
+        guard AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success else { return "close failed" }
+        var promptedToSave = false
         let closed = confirmed {
             let remaining = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.windowNumber) as? [[String: Any]]
-            return remaining?.isEmpty == true
+            if remaining?.isEmpty == true { return true }
+            if let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement], !sheets.isEmpty {
+                promptedToSave = true
+                return true
+            }
+            return false
+        }
+        if promptedToSave {
+            _ = dismissModalSheet(on: window)
+            return "unsaved changes"
         }
         return closed ? nil : "close unconfirmed"
     }

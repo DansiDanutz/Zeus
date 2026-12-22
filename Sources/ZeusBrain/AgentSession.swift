@@ -882,7 +882,7 @@ public actor AgentSession {
 
         func earlierSessionActionsDigest(activeCount: Int, step: Int) -> [String] {
             var turnsToSkip = activeCount
-            var remaining = 2400
+            var remaining = evidence.forbidsTerminal ? 4000 : 2400
             var items: [String] = []
             for entry in sessionTurnActionLog.reversed() {
                 // Skip everything through the oldest turn still in the hot window.
@@ -2971,7 +2971,16 @@ public actor AgentSession {
                     ))
                 }
                 let app = axSnapshot.windowContext.frontmostAppName
-                sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), text, appendTurn))
+                var loggedText = text
+                if evidence.forbidsTerminal,
+                   axSnapshot.windowContext.focusedRole == "AXTextArea",
+                   !axSnapshot.windowContext.windowTitle.isEmpty,
+                   !axSnapshot.windowContext.focusedValuePreview.isEmpty {
+                    let title = SelfLearningStore.redactSecrets(axSnapshot.windowContext.windowTitle)
+                    let preview = SelfLearningStore.redactSecrets(String(axSnapshot.windowContext.focusedValuePreview.prefix(320)))
+                    loggedText = "[\(title): \(preview)] | \(text)"
+                }
+                sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), loggedText, appendTurn))
             }
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
