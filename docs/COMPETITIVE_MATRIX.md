@@ -1,8 +1,8 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.8 Learning hygiene, inspectable workflows, NL forget, steering stop & pre-done verification
+## Zeus v2.7.9 Clarification goal resume, Save/target-miss recovery & compound NL forget
 
-**Zeus v2.7.8** ships PR #62 addressing **L05, L07, L10, L11, H08, H14, and `v2.7.7-019`**: filters transient one-off steers from durable lessons, promotes concrete runnable workflow prompts with visible success rates, adds natural-language memory forget/inspect commands and full playbook provenance (steps, success rate, last used, `sourceSessionID`) in Settings, marks `"Not finished"` summaries as `stopped`, suppresses learned playbooks once live steering pivots a task, and verifies goal-stated output files and Mail compose activity before accepting `done`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.9** ships PR #64 addressing **`v2.7.8-002`, `v2.7.8-006`, `v2.7.8-011`, and `BC309C25`**: preserves the asking lane's root goal when replying to `ask_user` and persists steering lessons only after verified completion, passes executed+deferred action context on mid-batch focus shifts (`Cmd+Shift+G`) and recovers from up to two consecutive target-query misses instead of failing fatally, and handles multi-sentence forget requests while preserving action tokens and explicit rule scope. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
 

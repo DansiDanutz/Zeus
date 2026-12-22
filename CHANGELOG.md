@@ -4,6 +4,14 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.9] — Clarification goal resume, Save/target-miss recovery & compound NL forget
+
+- **Clarification resume, Save-dialog & query-miss recovery, and compound forget (PR #64 — `v2.7.8-002`, `v2.7.8-006`, `v2.7.8-011`, `BC309C25`)**:
+  - **`v2.7.8-002` (`ask_user` resume & lesson hygiene)**: Tracked the asking lane's root goal in `AppController.pendingQuestionOriginalGoal` so replying to a clarification resumes the full original goal plus the user's answer (without re-asking or nesting infinitely), and restricted steering lesson persistence in `AgentSession` to verified completed sessions (`isSuccess && !endedByAskUser`).
+  - **`v2.7.8-006` (L05 TextEdit Save recovery)**: Included both executed and deferred actions in `MidBatchFocusShiftError` `history` (`"Deferred"`) and `pendingOverrideHint` so TextEdit's `Cmd+Shift+G` "Go to the folder" dialog retains folder-path context, and refined Act-mode TextEdit `Cmd+Shift+T` / `Cmd+Shift+G` Save/Open guidance in `PlannerPrompt.systemPrompt(.act)`.
+  - **`v2.7.8-011` (H08 target-miss recovery)**: Made `targetResolver.resolveActionTargets` query misses non-fatal for the first two consecutive misses by recording `rejected`, appending `"Deferred"` history, and injecting `TARGET NOT FOUND` guidance (coordinates / `[#N]` / `Cmd+Shift+G`) before failing on the third consecutive miss.
+  - **`BC309C25` (L10 compound forget phrasing)**: Split multi-sentence forget requests into clauses and matched canonicalized non-action boilerplate tokens in `SelfLearningStore.forgetMatchingMemory` while preserving action verbs (e.g. `saving`/`write`) and explicit `category` scoping.
+
 ## [2.7.8] — Learning hygiene, inspectable/runnable workflows, NL forget, steering stop & pre-done completion verification
 
 - **Seven-gate acceptance wave (PR #62 — L05, L07, L10, L11, H08, H14 & `v2.7.7-019`)**:
