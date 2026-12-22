@@ -132,7 +132,10 @@ public final class AppController: ObservableObject {
     @Published public var companionPoint: CGPoint?
     @Published public var activeFallbackNotice: String?
     @Published public var conversationTurns: [ConversationTurn] = []
-    @Published public var pendingQuestion: String?
+    @Published public var pendingQuestion: String? {
+        didSet { if pendingQuestion == nil { pendingQuestionOriginalGoal = nil } }
+    }
+    private var pendingQuestionOriginalGoal: String?
     @Published public var bufferedVoicePreview: String = ""
     @Published public var lastHeardTranscript: String = ""
 
@@ -1603,6 +1606,19 @@ public final class AppController: ObservableObject {
         stepLogs.removeAll()
     }
 
+    func consumeSessionGoal(_ goal: String) -> String {
+        appendConversationTurn(ConversationTurn(role: .user, text: goal))
+        defer { pendingQuestion = nil }
+        guard let originalGoal = pendingQuestionOriginalGoal, let asked = pendingQuestion else { return goal }
+        return """
+        \(originalGoal)
+
+        [USER ANSWER TO YOUR CLARIFICATION QUESTION ("\(asked)")]
+        \(goal)
+        Continue and complete the original goal using this answer. Do NOT re-ask this question.
+        """
+    }
+
     public func startSession(
         goal: String,
         useFakeDemo: Bool = false,
@@ -1619,7 +1635,6 @@ public final class AppController: ObservableObject {
             conversationTurns.removeAll()
         }
         lastTurnTimestamp = Date()
-        pendingQuestion = nil
         bufferedVoicePreview = ""
         livePartialTranscript = ""
         donePillResetTask?.cancel()
@@ -1630,9 +1645,10 @@ public final class AppController: ObservableObject {
         turnAssembler.reset()
 
         let priorTurns = Array(conversationTurns.suffix(8))
-        appendConversationTurn(ConversationTurn(role: .user, text: goal))
+        let sessionGoal = consumeSessionGoal(goal)
 
         var runConfig = config
+        if sessionGoal != goal { runConfig.fastCommandRoutingEnabled = false }
         if let forcedMode { runConfig.interactionMode = forcedMode }
         if let forcedReview { runConfig.reviewMode = forcedReview }
 
@@ -1706,7 +1722,7 @@ public final class AppController: ObservableObject {
             ? SyntheticScreenCapture()
             : liveScreenStream
 
-        let prePlan = parkedPreplan
+        let prePlan = sessionGoal == goal ? parkedPreplan : nil
         parkedPreplan = nil
         let preFrame = parkedPrefetchedFrame
         parkedPrefetchedFrame = nil
@@ -1724,7 +1740,7 @@ public final class AppController: ObservableObject {
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
         let session = AgentSession(
-            goal: goal,
+            goal: sessionGoal,
             config: runConfig,
             planner: planner,
             capturer: capturer,
@@ -2958,6 +2974,7 @@ public final class AppController: ObservableObject {
     ///   "stop"). `false` when the caller only clears the current run before starting another
     ///   and an open duplex live session should stay connected.
     public func emergencyStop(endLiveSession: Bool = true) {
+        pendingQuestion = nil
         // A duplex live session clicks and types from its own queue, outside the task lanes
         // cancelled below, and the model can start the next action by itself. A kill switch
         // has to end that session; local Live Voice only listens, so it keeps running.
@@ -3884,6 +3901,8 @@ public final class AppController: ObservableObject {
                 liveActionVerb = ""
                 statusLabel = isLiveVoiceMode ? "Live Voice · Reply" : "Waiting for reply"
             }
+            pendingQuestionOriginalGoal = (session ?? activeSession)?.goal
+                .components(separatedBy: "\n\n[USER ANSWER TO YOUR CLARIFICATION QUESTION").first
             pendingQuestion = question
             appendConversationTurn(ConversationTurn(role: .assistant, text: question, isQuestion: true))
             appendLog("? \(question)")
