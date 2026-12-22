@@ -431,6 +431,7 @@ public actor AgentSession {
         }
 
         completedExplicitly = false
+        endedByAskUser = false
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
         activePlanner = planner
@@ -456,7 +457,7 @@ public actor AgentSession {
             autoDenyConfirmations: autoDenyConfirmations
         )
         await inputDriver.releaseAllHeld()
-        transcript.finalize(with: result)
+        transcript.finalize(with: result, askedUser: endedByAskUser)
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
             _ = try? transcript.attachFrames(stepFrameData, in: sessionsDirectory)
@@ -502,6 +503,7 @@ public actor AgentSession {
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
     private var completedExplicitly: Bool = false
+    private var endedByAskUser: Bool = false
     private var usedFastPathOnly: Bool = false
 
     private struct StreamMeta {
@@ -1842,6 +1844,7 @@ public actor AgentSession {
                         commandStream = nil
                     }
                     recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
+                    endedByAskUser = true
                     return .success(question)
                 }
 
