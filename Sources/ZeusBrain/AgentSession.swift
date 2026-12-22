@@ -520,6 +520,7 @@ public actor AgentSession {
     ) async -> Result<String, Error> {
         eventContinuation.yield(.started(sessionID: sessionID, goal: goal, mode: interactionMode))
         var previousFrame: CapturedFrame?
+        var previousFrameEpoch: UInt64 = 0
         var previousFocusedValue: String?
         var previousBundleID: String = ""
         var previousWindowTitle: String = ""
@@ -697,7 +698,7 @@ public actor AgentSession {
             }
 
             let stepUseGrid = config.showVLMCoordinateGrid || Self.goalNeedsCoordinateGrid(goal)
-            let captureDim = stepUseGrid ? 1280 : 960
+            let captureDim = 1280
             let stepStart = ContinuousClock.now
             let captureStart = ContinuousClock.now
             let frame: CapturedFrame
@@ -836,6 +837,9 @@ public actor AgentSession {
             let pixelDelta = previousFrame.map { frame.normalizedDifference(from: $0) } ?? 1.0
             let pixelChanged = previousFrame != nil && pixelDelta > 0.015
             let focusedChanged = previousFocusedValue.map { axSnapshot.windowContext.focusedValuePreview != $0 } ?? false
+            if frame.epoch > 0, previousFrameEpoch > 0, frame.epoch == previousFrameEpoch, focusedChanged {
+                await capturer.invalidateCachedFrame()
+            }
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
             stuckLoop.observeStep(
@@ -2007,6 +2011,7 @@ public actor AgentSession {
                     history.append("Step \(step): [DRY RUN] \(safeSummary)")
                     eventContinuation.yield(.stepCompleted(step: step, summary: "[Dry Run] \(safeSummary)", frameChanged: false, durationMs: duration))
                     previousFrame = frame
+                    previousFrameEpoch = frame.epoch
                     continue
 
                 case let .confirm(reason):
@@ -2318,6 +2323,7 @@ public actor AgentSession {
             }
 
             previousFrame = frame
+            previousFrameEpoch = frame.epoch
             previousFocusedValue = axSnapshot.windowContext.focusedValuePreview
             previousBundleID = axSnapshot.windowContext.frontmostBundleID
             previousWindowTitle = axSnapshot.windowContext.windowTitle
