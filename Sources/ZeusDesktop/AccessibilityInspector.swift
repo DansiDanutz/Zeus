@@ -286,12 +286,24 @@ public enum AccessibilityInspector {
         let role = secureAwareRole(role: focusedRole, subrole: focusedSubrole)
         let isSecure = role == secureTextFieldRole
         var preview = ""
-        if !isSecure,
-           let rawVal = focusedValue()?
-               .replacingOccurrences(of: "\n", with: " ↵ ")
-               .trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawVal.isEmpty {
-            preview = rawVal.count > 180 ? "…" + String(rawVal.suffix(180)) : rawVal
+        if !isSecure, let raw = focusedValue() {
+            let maxPreviewChars = (role == "AXTextArea") ? 3000 : 180
+            // Skip Terminal's blank rows before bounding the work on scrollback.
+            var end = raw.endIndex
+            while end > raw.startIndex {
+                let previous = raw.index(before: end)
+                guard raw[previous].isWhitespace else { break }
+                end = previous
+            }
+            let start = raw.index(end, offsetBy: -2 * maxPreviewChars, limitedBy: raw.startIndex) ?? raw.startIndex
+            let normalized = String(raw[start..<end])
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .replacingOccurrences(of: "\n", with: " ↵ ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let sanitized = SelfLearningStore.redactSecrets(normalized)
+            preview = start > raw.startIndex || sanitized.count > maxPreviewChars
+                ? "…" + String(sanitized.suffix(maxPreviewChars)) : sanitized
         }
         return WindowContextSnapshot(
             frontmostAppName: appName,

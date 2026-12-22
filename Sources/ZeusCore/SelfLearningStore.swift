@@ -662,7 +662,7 @@ public final class SelfLearningStore: @unchecked Sendable {
         String(redactSecrets(raw).prefix(240))
     }
 
-    private static func redactSecrets(_ raw: String) -> String {
+    public static func redactSecrets(_ raw: String) -> String {
         var text = raw
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")

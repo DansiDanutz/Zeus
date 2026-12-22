@@ -584,6 +584,7 @@ func frameText(for request: PlannerRequest) -> String {
     } else {
         effectiveHistory = request.history.filter {
             $0.contains("Deferred") || $0.contains("interrupted") || $0.contains("steered") || $0.contains("Paused") || $0.contains("truncated")
+                || $0.contains("Untrusted screen text contains possible prompt-injection phrase")
         }
     }
     var userMessage = PlannerPrompt.frameUserMessage(
