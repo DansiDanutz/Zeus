@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.2 reusable multi-app self-learning playbooks
+
+**Zeus v2.7.2** ships PR #47 fixing black-box acceptance test **L03 (`v2.7.1-005`)**: multi-app `LearnedPlaybook` scope (`appBundleIDs`/`appNames`), parameterized workflow distillation with unique numbered path placeholders and payload sanitization, redundant-retry pruning preserving complementary reads and standalone `cd`, domain-neutral canonical/synonym retrieval with strict anti-false-positive scoping (`L04`/`L10`), and full numbered template steps with reuse-shortcut and stale-memory re-read directives (`L09`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.1 acceptance-triage reliability fixes
 
 **Zeus v2.7.1** ships three focused reliability fixes (#43–#45) from the `v2.7.0-001` acceptance run: detached `CGImage` copies and `stalledEpoch`-persistent staleness fallback for `LiveScreenStream` plus `1280px` default capture width, accurate `asked_user` session outcomes (instead of `completed`) with amber badge styling in History Console, and Act-mode Mail attachment guidance (`press cmd+shift+a` / Terminal `open -a Mail`, avoiding `osascript` Mail TCC prompts, and verifying attachment before `done`). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
