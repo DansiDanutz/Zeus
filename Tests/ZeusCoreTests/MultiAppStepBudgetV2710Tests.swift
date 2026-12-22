@@ -12,7 +12,8 @@ struct MultiAppStepBudgetV2710Tests {
         #expect(try JSONDecoder().decode(ZeusConfig.self, from: Data("{}".utf8)).maxSteps == 30)
         let prompt = PlannerPrompt.systemPrompt(interactionMode: .act)
         #expect(prompt.contains("Cmd+O → Cmd+Shift+G, type the exact full file path"))
-        #expect(prompt.contains("focused_field and press Cmd+W"))
+        #expect(prompt.contains("focused_field (scroll first if the document is truncated"))
+        #expect(prompt.contains("before pressing Cmd+W"))
         for mode in InteractionMode.allCases {
             #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: mode).count < 1_500)
         }
@@ -27,6 +28,10 @@ struct MultiAppStepBudgetV2710Tests {
         #expect(limit(20, "Save notes", output: true) == 20)
         #expect(limit(20, "Draft a reply", draft: true) == 20)
         #expect(limit(20, "Save and attach", output: true, draft: true) == 32)
+        let relativeGoal = "Save the results to out/reconciliation.csv, then create a draft email in Mail"
+        #expect(AgentSession.goalRequestsOutputFile(relativeGoal))
+        #expect(!AgentSession.goalRequestsOutputFile("Summarize notes"))
+        #expect(limit(20, relativeGoal, output: AgentSession.goalRequestsOutputFile(relativeGoal), draft: true) == 32)
         for goal in [guiGoal, "don't open Terminal", "without Terminal", "no Terminal", "do not use shell"] {
             #expect(limit(20, goal) == 32)
         }

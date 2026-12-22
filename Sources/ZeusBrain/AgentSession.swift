@@ -673,6 +673,12 @@ public actor AgentSession {
         }
     }
 
+    static func goalRequestsOutputFile(_ goal: String) -> Bool {
+        goal.lowercased().contains(
+            /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
+        )
+    }
+
     static func effectiveStepLimit(
         configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool
     ) -> Int {
@@ -881,7 +887,8 @@ public actor AgentSession {
 
         let totalSteps = Self.effectiveStepLimit(
             configuredMaxSteps: config.maxSteps, goal: goal,
-            hasOutputFiles: !evidence.outputs.isEmpty, needsDraft: evidence.needsDraft
+            hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
+            needsDraft: evidence.needsDraft
         )
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
