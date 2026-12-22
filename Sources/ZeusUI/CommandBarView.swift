@@ -452,9 +452,12 @@ public struct CommandBarView: View {
                     Text("(\(controller.activeLaneCount) lanes)")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(ZeusTheme.auraCyan)
+                        .fixedSize()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 96, alignment: .leading)
+
+            steerInput
 
             if controller.canStartParallelTask {
                 Button {
@@ -514,6 +517,44 @@ public struct CommandBarView: View {
                 controller.emergencyStop()
             }
         }
+    }
+
+    // Inline with the acting row: the HUD panel stays 52pt without a sheet, so a second row would be clipped.
+    private var steerInput: some View {
+        HStack(spacing: 4) {
+            TextField(
+                "Steer running task…",
+                text: $controller.inputText,
+                onEditingChanged: { editing in
+                    controller.setPillFocused(editing)
+                }
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(ZeusTheme.textPrimary)
+            .frame(minWidth: 72, maxWidth: .infinity)
+            .accessibilityLabel("Steer running task")
+            .onSubmit {
+                controller.submitOrSteer()
+            }
+
+            Button {
+                controller.submitOrSteer()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(hasInputText ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasInputText)
+            .accessibilityLabel("Send steering correction")
+            .help("Send a mid-run correction to Zeus")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 3)
+        .padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ZeusTheme.pillFieldFill))
     }
 
     // 4. DONE PILL (Crisp Green Checkmark Pill Collapsing Back to Idle after 2.2s)
