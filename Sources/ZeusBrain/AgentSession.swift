@@ -87,6 +87,7 @@ public actor AgentSession {
     private let inputDriver: DesktopInputDriver
     private let desktopCleanupManager: any DesktopCleanupManaging
     private var workspaceBefore: DesktopWorkspaceSnapshot?
+    private var openedURLInSession = false
     private var launchedAppNames: Set<String> = []
     private var didRunDesktopCleanup = false
     private let auditLogger: AuditLogger
@@ -450,6 +451,7 @@ public actor AgentSession {
         endedByAskUser = false
         observedApps = []
         launchedAppNames = []
+        openedURLInSession = false
         workspaceBefore = nil
         didRunDesktopCleanup = false
         pendingOpenedApp = nil
@@ -810,6 +812,7 @@ public actor AgentSession {
         let observedIDs = Set(observedApps.map(\.id))
         let observedNames = Set(observedApps.map(\.name))
         let launchedNames = launchedAppNames
+        let openedURL = openedURLInSession
         let preserved: Set<String> = needsDraft ? ["com.apple.mail"] : []
         let currentLaneID = laneID ?? sessionID
         let report: DesktopCleanupReport
@@ -825,7 +828,7 @@ public actor AgentSession {
                         return manager.performCleanup(
                             before: workspaceBefore, observedBundleIDs: observedIDs,
                             observedAppNames: observedNames, launchedAppNames: launchedNames,
-                            preserveBundleIDs: preserved)
+                            preserveBundleIDs: preserved, openedURL: openedURL)
                     }
                 } catch {
                     report = DesktopCleanupReport(skippedReasons: ["cleanup skipped while cancelling"])
@@ -835,7 +838,7 @@ public actor AgentSession {
             report = manager.performCleanup(
                 before: workspaceBefore, observedBundleIDs: observedIDs,
                 observedAppNames: observedNames, launchedAppNames: launchedNames,
-                preserveBundleIDs: preserved)
+                preserveBundleIDs: preserved, openedURL: openedURL)
         }
         let summary = SessionTranscript.sanitize(report.summary)
         transcript.cleanupSummary = summary
@@ -2765,17 +2768,20 @@ public actor AgentSession {
                     case let .openApp(name):
                         pendingOpenedApp = name
                         launchedAppNames.insert(name)
-                    case .openURL, .move: break
+                    case .openURL: openedURLInSession = true
+                    case .move: break
                     default: observeApp(axSnapshot.windowContext)
                     }
                     sentInputInTurn = true
                     switch action {
                     case let .typeText(text, submit) where submit:
+                        let terminal = axSnapshot.windowContext.frontmostBundleID == "com.apple.Terminal"
+                            || axSnapshot.windowContext.frontmostAppName == "Terminal"
+                        if terminal, text.contains(#/(?:^|[;&|\n])\s*open\s+(?:-[a-zA-Z]+\s+)*["']?https?:///#) {
+                            openedURLInSession = true
+                        }
                         if let name = Self.launchedAppName(fromTypedCommand: text) {
-                            if axSnapshot.windowContext.frontmostBundleID == "com.apple.Terminal" ||
-                                axSnapshot.windowContext.frontmostAppName == "Terminal" {
-                                launchedAppNames.insert(name)
-                            }
+                            if terminal { launchedAppNames.insert(name) }
                             expectedLaunchedAppName = name
                             expectedLaunchThroughStep = step + 2
                             openedAppInTurn = true

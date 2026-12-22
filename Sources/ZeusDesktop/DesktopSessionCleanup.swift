@@ -15,6 +15,24 @@ public struct DesktopWindowSnapshot: Sendable, Equatable {
     }
 }
 
+public struct DesktopBrowserTabSnapshot: Sendable, Equatable {
+    public let windowNumber: UInt32
+    public let ownerPID: Int32
+    public let bundleID: String
+    public let index: Int
+    public let title: String
+
+    public init(windowNumber: UInt32, ownerPID: Int32, bundleID: String, index: Int, title: String) {
+        self.windowNumber = windowNumber
+        self.ownerPID = ownerPID
+        self.bundleID = bundleID
+        self.index = index
+        self.title = title
+    }
+
+    fileprivate var normalizedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
 public struct RunningAppSnapshot: Sendable, Equatable {
     public let pid: Int32
     public let bundleID: String
@@ -33,20 +51,36 @@ public struct DesktopWorkspaceSnapshot: Sendable, Equatable {
     public let runningApps: [RunningAppSnapshot]
     public let windows: [DesktopWindowSnapshot]
 
-    public init(capturedAt: Date = Date(), captureAvailable: Bool, runningApps: [RunningAppSnapshot], windows: [DesktopWindowSnapshot]) {
+    public let browserTabs: [DesktopBrowserTabSnapshot]
+    public let capturedTabWindowNumbers: Set<UInt32>
+
+    public init(capturedAt: Date = Date(), captureAvailable: Bool, runningApps: [RunningAppSnapshot], windows: [DesktopWindowSnapshot],
+                browserTabs: [DesktopBrowserTabSnapshot] = [], capturedTabWindowNumbers: Set<UInt32> = []) {
         self.capturedAt = capturedAt
         self.captureAvailable = captureAvailable
         self.runningApps = runningApps
         self.windows = windows
+        self.browserTabs = browserTabs
+        self.capturedTabWindowNumbers = capturedTabWindowNumbers
     }
 }
 
 public struct DesktopCleanupPlan: Sendable, Equatable {
+    public static let browserBundleIDs: Set<String> = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.canary",
+        "com.brave.Browser", "company.thebrowser.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera", "org.chromium.Chromium", "org.mozilla.firefox", "com.kagi.kagimacOS",
+        "app.zen-browser.zen"
+    ]
+
+    public let tabsToClose: [DesktopBrowserTabSnapshot]
     public let windowsToClose: [DesktopWindowSnapshot]
     public let appsToTerminate: [RunningAppSnapshot]
     public let skippedReasons: [String]
 
-    public init(windowsToClose: [DesktopWindowSnapshot], appsToTerminate: [RunningAppSnapshot], skippedReasons: [String] = []) {
+    public init(windowsToClose: [DesktopWindowSnapshot], appsToTerminate: [RunningAppSnapshot],
+                tabsToClose: [DesktopBrowserTabSnapshot] = [], skippedReasons: [String] = []) {
+        self.tabsToClose = tabsToClose
         self.windowsToClose = windowsToClose
         self.appsToTerminate = appsToTerminate
         self.skippedReasons = skippedReasons
@@ -54,14 +88,25 @@ public struct DesktopCleanupPlan: Sendable, Equatable {
 }
 
 public struct DesktopCleanupReport: Codable, Sendable, Equatable {
+    public let closedTabs: [String]
     public let closedWindows: [String]
     public let terminatedApps: [String]
     public let skippedReasons: [String]
 
-    public init(closedWindows: [String] = [], terminatedApps: [String] = [], skippedReasons: [String] = []) {
+    public init(closedWindows: [String] = [], closedTabs: [String] = [],
+                terminatedApps: [String] = [], skippedReasons: [String] = []) {
+        self.closedTabs = closedTabs
         self.closedWindows = closedWindows
         self.terminatedApps = terminatedApps
         self.skippedReasons = skippedReasons
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        closedWindows = try values.decode([String].self, forKey: .closedWindows)
+        closedTabs = try values.decodeIfPresent([String].self, forKey: .closedTabs) ?? []
+        terminatedApps = try values.decode([String].self, forKey: .terminatedApps)
+        skippedReasons = try values.decode([String].self, forKey: .skippedReasons)
     }
 }
 
@@ -79,7 +124,8 @@ public extension DesktopWorkspaceSnapshot {
 public extension DesktopCleanupPlan {
     static func build(before: DesktopWorkspaceSnapshot, after: DesktopWorkspaceSnapshot,
                       observedBundleIDs: Set<String>, observedAppNames: Set<String>,
-                      launchedAppNames: Set<String>, preserveBundleIDs: Set<String>) -> Self {
+                      launchedAppNames: Set<String>, preserveBundleIDs: Set<String>,
+                      openedURL: Bool = false) -> Self {
         guard before.captureAvailable, after.captureAvailable else {
             return Self(windowsToClose: [], appsToTerminate: [], skippedReasons: ["window snapshot unavailable"])
         }
@@ -89,19 +135,44 @@ public extension DesktopCleanupPlan {
             "com.apple.NotificationCenter"
         ])
         let names = Set(observedAppNames.union(launchedAppNames).map { $0.lowercased() })
-        let touched = after.runningApps.filter {
-            !protected.contains($0.bundleID) && (observedBundleIDs.contains($0.bundleID)
-                || names.contains($0.appName.lowercased()))
-        }
         let byPID = before.windowNumbersByPID
         let byBundle = before.windowNumbersByBundleID
         let pids = before.preExistingPIDs
         let bundles = before.preExistingBundleIDs
-        let windows = after.windows.filter { window in
-            window.windowNumber > 0 &&
-            touched.contains { $0.pid == window.ownerPID && $0.bundleID == window.bundleID } &&
-            byPID[window.ownerPID]?.contains(window.windowNumber) != true &&
-            byBundle[window.bundleID]?.contains(window.windowNumber) != true
+        let oldTabs = Dictionary(grouping: before.browserTabs, by: \.windowNumber)
+        let currentTabs = Dictionary(grouping: after.browserTabs, by: \.windowNumber)
+        var windows = [DesktopWindowSnapshot]()
+        var tabs = [DesktopBrowserTabSnapshot]()
+        var touched = [RunningAppSnapshot]()
+        for app in after.runningApps where !protected.contains(app.bundleID) {
+            let observed = observedBundleIDs.contains(app.bundleID) || names.contains(app.appName.lowercased())
+            let browser = browserBundleIDs.contains(app.bundleID)
+            guard observed || (openedURL && browser) else { continue }
+            let previousCount = windows.count + tabs.count
+            for window in after.windows where window.ownerPID == app.pid && window.bundleID == app.bundleID {
+                let number = window.windowNumber
+                guard number > 0 else { continue }
+                guard byPID[app.pid]?.contains(number) == true || byBundle[app.bundleID]?.contains(number) == true else {
+                    windows.append(window)
+                    continue
+                }
+                guard browser, before.capturedTabWindowNumbers.contains(number),
+                      after.capturedTabWindowNumbers.contains(number),
+                      let old = oldTabs[number], let current = currentTabs[number],
+                      !old.isEmpty, current.count > old.count,
+                      (old + current).allSatisfy({ $0.ownerPID == app.pid && $0.bundleID == app.bundleID })
+                else { continue }
+
+                // Consume duplicate titles from the left. A renamed tab must never increase the close budget.
+                var remaining = Dictionary(grouping: old, by: \.normalizedTitle).mapValues(\.count)
+                let unmatched = current.sorted { $0.index < $1.index }.filter { tab in
+                    guard remaining[tab.normalizedTitle, default: 0] > 0 else { return true }
+                    remaining[tab.normalizedTitle, default: 0] -= 1
+                    return false
+                }
+                tabs.append(contentsOf: unmatched.reversed().prefix(current.count - old.count))
+            }
+            if observed || windows.count + tabs.count > previousCount { touched.append(app) }
         }
         let launched = Set(launchedAppNames.map { $0.lowercased() })
         let apps = touched.filter {
@@ -110,14 +181,15 @@ public extension DesktopCleanupPlan {
                 && !bundles.contains($0.bundleID)
                 && (launched.contains($0.appName.lowercased()) || launched.contains($0.bundleID.lowercased()))
         }
-        return Self(windowsToClose: windows, appsToTerminate: apps)
+        return Self(windowsToClose: windows, appsToTerminate: apps, tabsToClose: tabs)
     }
 }
 
 public extension DesktopCleanupReport {
-    var didMutateDesktop: Bool { !closedWindows.isEmpty || !terminatedApps.isEmpty }
+    var didMutateDesktop: Bool { !closedWindows.isEmpty || !closedTabs.isEmpty || !terminatedApps.isEmpty }
     var summary: String {
-        "Desktop cleanup closed \(closedWindows.count) windows and terminated \(terminatedApps.count) apps."
+        let tabs = closedTabs.isEmpty ? "" : ", \(closedTabs.count) tabs"
+        return "Desktop cleanup closed \(closedWindows.count) windows\(tabs) and terminated \(terminatedApps.count) apps."
             + (skippedReasons.isEmpty ? "" : " Skipped " + skippedReasons.joined(separator: ", "))
     }
 }
@@ -126,7 +198,7 @@ public protocol DesktopCleanupManaging: Sendable {
     func captureSnapshot() -> DesktopWorkspaceSnapshot
     func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                         observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                        preserveBundleIDs: Set<String>) -> DesktopCleanupReport
+                        preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport
 }
 
 public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
@@ -136,7 +208,7 @@ public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
     }
     public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                                observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                               preserveBundleIDs: Set<String>) -> DesktopCleanupReport { .init() }
+                               preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport { .init() }
 }
 
 public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
@@ -163,15 +235,30 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             return .init(windowNumber: number, ownerPID: pid,
                          title: row[kCGWindowName as String] as? String ?? "", bundleID: app.bundleID)
         }
-        return .init(capturedAt: captured, captureAvailable: rows != nil, runningApps: apps, windows: windows)
+        var tabs = [DesktopBrowserTabSnapshot]()
+        var capturedNumbers = Set<UInt32>()
+        for target in windows where DesktopCleanupPlan.browserBundleIDs.contains(target.bundleID) {
+            guard let rows, let window = resolveAXWindow(for: target, rows: rows),
+                  let elements = axTabs(in: window) else { continue }
+            let titles = elements.compactMap(tabTitle)
+            guard titles.count == elements.count else { continue }
+            capturedNumbers.insert(target.windowNumber)
+            for (index, title) in titles.enumerated() {
+                tabs.append(.init(windowNumber: target.windowNumber, ownerPID: target.ownerPID,
+                                  bundleID: target.bundleID, index: index, title: title))
+            }
+        }
+        return .init(capturedAt: captured, captureAvailable: rows != nil, runningApps: apps, windows: windows,
+                     browserTabs: tabs, capturedTabWindowNumbers: capturedNumbers)
     }
 
     public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                                observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                               preserveBundleIDs: Set<String>) -> DesktopCleanupReport {
+                               preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport {
         let after = snapshot(options: [.optionOnScreenOnly, .excludeDesktopElements])
         let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: observedBundleIDs,
-            observedAppNames: observedAppNames, launchedAppNames: launchedAppNames, preserveBundleIDs: preserveBundleIDs)
+            observedAppNames: observedAppNames, launchedAppNames: launchedAppNames, preserveBundleIDs: preserveBundleIDs,
+            openedURL: openedURL)
         var skipped = plan.skippedReasons
         var closed = [String]()
         var terminated = [String]()
@@ -183,6 +270,16 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 skipped.append("\(label) \(reason)")
             } else {
                 closed.append(label)
+            }
+        }
+        var closedTabs = [String]()
+        for tab in plan.tabsToClose {
+            let label = "\(tab.bundleID) tab \"\(tab.title)\""
+            let baseline = before.browserTabs.filter { $0.windowNumber == tab.windowNumber }
+            if let reason = close(tab, baseline: baseline) {
+                skipped.append("\(label) \(reason)")
+            } else {
+                closedTabs.append(label)
             }
         }
         for app in plan.appsToTerminate where !keep.contains(app.pid) {
@@ -203,7 +300,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 skipped.append("\(app.appName) quit unconfirmed")
             }
         }
-        return .init(closedWindows: closed, terminatedApps: terminated, skippedReasons: skipped)
+        return .init(closedWindows: closed, closedTabs: closedTabs, terminatedApps: terminated, skippedReasons: skipped)
     }
 
     // AX presses and graceful termination requests can succeed before the UI changes.
@@ -231,12 +328,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         return CGRect(origin: point, size: size)
     }
 
-    private func close(_ target: DesktopWindowSnapshot) -> String? {
+    private func resolveAXWindow(for target: DesktopWindowSnapshot, rows: [[String: Any]]) -> AXUIElement? {
         let pid = target.ownerPID
         guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == target.bundleID,
-              let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
-              let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
-        else { return "unavailable" }
+              let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement]
+        else { return nil }
         // Require a one-to-one exact frame match (disambiguated by exact title if stacked windows share bounds).
         let matches = windows.filter { window in
             guard let bounds = frame(window) else { return false }
@@ -257,7 +353,74 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 ownerPID: pid, windowTitle: title, windowBounds: bounds, windowInfoList: candidates
             ) == target.windowNumber
         }
-        guard matches.count == 1, let window = matches.first else { return "unresolved" }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private func axTabs(in window: AXUIElement) -> [AXUIElement]? {
+        func search(_ element: AXUIElement, depth: Int) -> [AXUIElement]? {
+            guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXWebArea",
+                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+            if role == "AXTabGroup" {
+                var tabs = [AXUIElement]()
+                for child in children {
+                    guard let childRole = attribute(child, kAXRoleAttribute) as? String else { return nil }
+                    if childRole == "AXRadioButton" || childRole == "AXTab" { tabs.append(child) }
+                }
+                return tabs.isEmpty ? nil : tabs
+            }
+            guard depth < 6 else { return nil }
+            for child in children {
+                if let tabs = search(child, depth: depth + 1) { return tabs }
+            }
+            return nil
+        }
+        return search(window, depth: 0)
+    }
+
+    private func tabTitle(_ tab: AXUIElement) -> String? {
+        for key in [kAXTitleAttribute, kAXDescriptionAttribute] {
+            if let title = (attribute(tab, key) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty { return title }
+        }
+        return nil
+    }
+
+    private func requestTabClose(_ tab: AXUIElement) -> Bool {
+        let children = attribute(tab, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        for child in children where attribute(child, kAXRoleAttribute) as? String == "AXButton" {
+            let isClose = attribute(child, kAXSubroleAttribute) as? String == "AXCloseButton"
+                || [kAXDescriptionAttribute, kAXTitleAttribute, "AXIdentifier"].contains {
+                    (attribute(child, $0) as? String)?.localizedCaseInsensitiveContains("close") == true
+                }
+            if isClose, AXUIElementPerformAction(child, kAXPressAction as CFString) == .success { return true }
+        }
+        var actions: CFArray?
+        guard AXUIElementCopyActionNames(tab, &actions) == .success,
+              (actions as? [String])?.contains("AXClose") == true else { return false }
+        return AXUIElementPerformAction(tab, "AXClose" as CFString) == .success
+    }
+
+    private func close(_ target: DesktopBrowserTabSnapshot, baseline: [DesktopBrowserTabSnapshot]) -> String? {
+        let snapshot = DesktopWindowSnapshot(windowNumber: target.windowNumber, ownerPID: target.ownerPID,
+                                             title: "", bundleID: target.bundleID)
+        guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let window = resolveAXWindow(for: snapshot, rows: rows),
+              let live = axTabs(in: window), live.count > 1, live.count > baseline.count else { return "tab unresolved" }
+
+        // If a duplicate disappeared since planning, never fall back to a protected copy.
+        let title = target.normalizedTitle
+        let matches = live.indices.filter { tabTitle(live[$0]) == title }
+        let protectedCount = baseline.filter { $0.normalizedTitle == title }.count
+        let extras = matches.dropFirst(protectedCount)
+        guard let index = extras.contains(target.index) ? target.index : extras.last else { return "tab unresolved" }
+        guard requestTabClose(live[index]) else { return "tab close unavailable" }
+        return confirmed { (axTabs(in: window)?.count ?? live.count) < live.count } ? nil : "tab close unconfirmed"
+    }
+
+    private func close(_ target: DesktopWindowSnapshot) -> String? {
+        guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return "unavailable" }
+        guard let window = resolveAXWindow(for: target, rows: rows) else { return "unresolved" }
         if attribute(window, "AXEdited") as? Bool == true { return "unsaved changes" }
         guard let button = attribute(window, kAXCloseButtonAttribute),
               CFGetTypeID(button) == AXUIElementGetTypeID(),

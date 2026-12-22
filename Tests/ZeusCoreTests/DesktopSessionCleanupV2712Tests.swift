@@ -13,6 +13,55 @@ struct DesktopSessionCleanupV2712Tests {
         })
     }
 
+    private func browserPlan(_ old: [String], _ new: [String], captured: Bool = true,
+                             newWindow: Bool = false, observed: Bool = true, openedURL: Bool = false,
+                             protected: Bool = false) -> DesktopCleanupPlan {
+        let app = RunningAppSnapshot(pid: 8, bundleID: "com.apple.Safari", appName: "Safari")
+        func workspace(_ titles: [String], number: UInt32, read: Bool) -> DesktopWorkspaceSnapshot {
+            .init(captureAvailable: true, runningApps: [app],
+                  windows: [.init(windowNumber: number, ownerPID: app.pid, title: "", bundleID: app.bundleID)],
+                  browserTabs: titles.enumerated().map {
+                      .init(windowNumber: number, ownerPID: app.pid, bundleID: app.bundleID, index: $0.offset, title: $0.element)
+                  }, capturedTabWindowNumbers: read ? [number] : [])
+        }
+        return .build(before: workspace(old, number: 1, read: captured),
+                      after: workspace(new, number: newWindow ? 2 : 1, read: true),
+                      observedBundleIDs: observed ? [app.bundleID] : [], observedAppNames: [],
+                      launchedAppNames: [], preserveBundleIDs: protected ? [app.bundleID] : [], openedURL: openedURL)
+    }
+
+    @Test func browserTabs() {
+        let old = ["Inbox", "Docs"]
+        let new = old + ["Search A", "Search B"]
+        let plan = browserPlan(old, new)
+        #expect(plan.tabsToClose.map(\.title) == ["Search B", "Search A"])
+        #expect(plan.windowsToClose.isEmpty && plan.appsToTerminate.isEmpty)
+        #expect(browserPlan(["GitHub", "GitHub"], ["GitHub", "GitHub", "GitHub"]).tabsToClose.map(\.index) == [2])
+        #expect(browserPlan(old, ["Inbox (1)", "Docs", "Search"]).tabsToClose.map(\.title) == ["Search"])
+        #expect(browserPlan(old, ["Search", " Inbox ", "Docs"]).tabsToClose.map(\.index) == [0])
+        #expect(browserPlan(old, ["Search", "Docs"]).tabsToClose.isEmpty)
+        #expect(browserPlan(old, ["Search"]).tabsToClose.isEmpty)
+        #expect(browserPlan(old, new, captured: false).tabsToClose.isEmpty)
+        #expect(browserPlan([], new).tabsToClose.isEmpty)
+        #expect(browserPlan(old, new, observed: false).tabsToClose.isEmpty)
+        #expect(browserPlan(old, new, observed: false, openedURL: true).tabsToClose == plan.tabsToClose)
+        #expect(browserPlan(old, new, openedURL: true, protected: true).tabsToClose.isEmpty)
+        let fresh = browserPlan(old, new, newWindow: true, observed: false, openedURL: true)
+        #expect(fresh.windowsToClose.map(\.windowNumber) == [2])
+        #expect(fresh.tabsToClose.isEmpty && fresh.appsToTerminate.isEmpty)
+    }
+
+    @Test func tabReport() throws {
+        let legacy = Data(#"{"closedWindows":[],"terminatedApps":[],"skippedReasons":[]}"#.utf8)
+        let old = try JSONDecoder().decode(DesktopCleanupReport.self, from: legacy)
+        #expect(old.closedTabs.isEmpty && !old.didMutateDesktop)
+        #expect(old.summary == "Desktop cleanup closed 0 windows and terminated 0 apps.")
+        let report = DesktopCleanupReport(closedTabs: ["Search"], skippedReasons: ["unresolved"])
+        #expect(report.didMutateDesktop)
+        #expect(report.summary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps. Skipped unresolved")
+        #expect(try JSONDecoder().decode(DesktopCleanupReport.self, from: JSONEncoder().encode(report)) == report)
+    }
+
     @Test func planProtectsExistingAndUnrelatedApps() {
         let apps = ["Terminal", "TextEdit", "Safari", "Preview", "Music", "finder", "mail",
                     "Zeus", "T3"].enumerated().map { index, name in
@@ -79,7 +128,7 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(decoded == transcript)
     }
 
-    @Test(arguments: ["completed", "stopped", "ask", "guide", "dry", "disabled", "open"])
+    @Test(arguments: ["completed", "stopped", "ask", "guide", "dry", "disabled", "open", "url"])
     func lifecycle(_ scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -115,7 +164,10 @@ struct DesktopSessionCleanupV2712Tests {
         }
         _ = await result
         let transcript = try #require(await session.lastTranscript)
-        if scenario == "completed" || scenario == "stopped" {
+        if scenario == "url" {
+            #expect(manager.urls.withLock { $0 } == [true])
+            #expect(transcript.cleanupSummary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps.")
+        } else if scenario == "completed" || scenario == "stopped" {
             #expect(transcript.outcome == scenario)
             #expect(completed == (scenario == "completed"))
             #expect(manager.calls.count == 1)
@@ -169,15 +221,17 @@ struct DesktopSessionCleanupV2712Tests {
 private struct CleanupSpy: DesktopCleanupManaging {
     private let recorded = OSAllocatedUnfairLock(initialState: [Set<String>]())
     var calls: [Set<String>] { recorded.withLock { $0 } }
+    let urls = OSAllocatedUnfairLock(initialState: [Bool]())
     let report = DesktopCleanupReport(closedWindows: ["Terminal #1"])
     func captureSnapshot() -> DesktopWorkspaceSnapshot {
         .init(captureAvailable: true, runningApps: [], windows: [])
     }
     func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                         observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                        preserveBundleIDs: Set<String>) -> DesktopCleanupReport {
+                        preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport {
+        urls.withLock { $0.append(openedURL) }
         recorded.withLock { $0.append(preserveBundleIDs) }
-        return report
+        return openedURL ? .init(closedTabs: ["Search"]) : report
     }
 }
 
@@ -186,7 +240,9 @@ private struct CleanupPlanner: VisionPlannerClient {
     func ping() async throws -> PingResult { throw CancellationError() }
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         let call: ToolCallPayload
-        if scenario == "ask" {
+        if scenario == "url" && request.step == 1 {
+            call = .init(name: "open_url", argumentsJSON: #"{"url":"https://example.com"}"#)
+        } else if scenario == "ask" {
             call = .init(name: "ask_user", argumentsJSON: #"{"question":"Which folder?"}"#)
         } else if request.step == 1 && ["completed", "stopped"].contains(scenario) {
             call = .init(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
