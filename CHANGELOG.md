@@ -4,6 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.5] — Prevent Gemini Decision 2 self-trigger on synthetic local prompt-injection warnings
+
+- **Filter synthetic local injection warnings from Decision 2 `previousAction` (PR #56)**: Fixed `v2.7.4-001` false-positive `score=0.75` block at Step 4 by excluding Zeus's own synthetic `"Untrusted screen text contains possible prompt-injection phrase"` lines from `previousActionNote` sent to `Decision2Judging.judgeStep` (while preserving the warning in `history` for the Vision Planner) and guarding Decision 2 shortcut auto-dispatch with `localInjectionHit == nil` while keeping the Decision 2 blocking threshold unchanged for genuine UI-element / window-title attacks.
+
 ## [2.7.4] — Lossless AXTextArea terminal preview, Terminal-over-Finder planning & incomplete-done memory guard
 
 - **3,000-char `AXTextArea` `focusedValuePreview` with secret redaction & prompt-injection scanning (PR #53)**: Fixed cold acceptance failure **`v2.7.3-001`** (`INV-1042` vs `INV-1842` pixel ambiguity on downscaled ultrawide Terminal screenshots) by raising `AccessibilityInspector.windowContext` `focusedValuePreview` cap from `180` to `3,000` characters for `AXTextArea` (preserving `180` for single-line fields and keeping `AXSecureTextField` strictly unread) with O(`maxPreviewChars`) backwards tail-slicing after skipping Terminal's trailing blank rows and secret redaction via `SelfLearningStore.redactSecrets`; extended `AgentSession.localInjectionHit` to scan non-secure `focusedValuePreview` even when Decision 2 is active and preserved prompt-injection warnings in DeepSeek fast-mode history filtering.
