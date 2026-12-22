@@ -705,7 +705,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             let books = category.hasPrefix("playbook") || category.hasPrefix("workflow")
             let both = everything || category == "memory" || category == "memories"
             let phrase = target.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”‘’'"))
-            let filler = Self.canonicalTokens("always never putting put saved stored learned remove delete forget rule rules lesson lessons preference preferences longer applies apply so it no")
+            let filler: Set<String> = ["always", "never", "rule", "lesson", "preference", "prefer", "learned", "forget"]
             // Playbook canonicalization normally strips absolute paths and numbers.
             // Keep those distinctions when deleting a user's saved memory.
             func memoryTokens(_ text: String) -> Set<String> {

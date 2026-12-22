@@ -68,6 +68,17 @@ struct ClarificationAndRecoveryV279Tests {
         #expect(quoted.removedLessons.map(\.rule) == ["Keep notes in Notes/Archive."])
     }
 
+    @Test func forgetPreservesActionTokens() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        _ = try store.teachLesson("Prefer saving invoices as CSV.")
+        _ = try store.teachLesson("Prefer emailing invoices as PDF.")
+        let removed = try store.forgetMatchingMemory(query: "the rule about saving invoices.")
+        #expect(removed.removedLessons.map(\.rule) == ["Prefer saving invoices as CSV."])
+        #expect(store.load().lessons.map(\.rule) == ["Prefer emailing invoices as PDF."])
+    }
+
     @Test(arguments: RecoveryScript.allCases)
     fileprivate func recovery(_ script: RecoveryScript) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
