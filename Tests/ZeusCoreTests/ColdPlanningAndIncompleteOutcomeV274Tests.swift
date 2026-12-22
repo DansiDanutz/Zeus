@@ -54,6 +54,12 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
         Not completed: I am at step 18 of 20, too few steps to finish. I have not verified any invoice or ledger amounts, written reconciliation.csv, or created the email draft. Nothing was sent. To finish, rerun with a larger step budget, starting from the inputs folder (invoices and ledger.csv).
         """
         #expect(SelfLearningStore.isIncompleteDoneSummary(regression))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I have not completed the task."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I haven’t finished the reconciliation."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I couldn’t complete the task."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I didn’t finish."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I can’t complete this."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("Incomplete: stopped before drafting email."))
         #expect(SelfLearningStore.isIncompleteDoneSummary("I couldn't complete the task before running out of turns."))
         #expect(SelfLearningStore.isIncompleteDoneSummary("Step budget reached: 20 of 20 steps."))
         for phrase in [
@@ -70,6 +76,8 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
             "The file missing-invoice.txt does not exist.",
             "Created reconciliation.csv containing all rows marked 'not completed'.",
             "Filtered 4 invoices with status not completed into report.csv.",
+            "Incomplete rows were written to report.csv.",
+            "Created reconciliation.csv containing all rows marked ‘not completed’.",
             "Exported rows labeled \"failed to complete\" to report.csv."
         ] {
             #expect(!SelfLearningStore.isIncompleteDoneSummary(summary))
@@ -120,7 +128,21 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
             taskQueueStore: TaskQueueStore(fileURL: directory.appendingPathComponent("tasks.json")),
             screenLockChecker: { false }
         )
-        _ = await session.run(autoDenyConfirmations: true)
+        let result = await session.run(autoDenyConfirmations: true)
+        if outcome == "stopped" {
+            guard case let .failure(error) = result,
+                  case let .stopped(reason) = error as? AgentSessionError else {
+                Issue.record("Expected AgentSessionError.stopped for incomplete summary, got \(result)")
+                return
+            }
+            #expect(reason == summary)
+        } else {
+            guard case let .success(returned) = result else {
+                Issue.record("Expected .success for completed summary, got \(result)")
+                return
+            }
+            #expect(returned == summary)
+        }
         let transcript = try SessionTranscript.load(sessionID: sessionID, from: directory)
         #expect(transcript.outcome == outcome)
         #expect(transcript.finalSummary == summary)

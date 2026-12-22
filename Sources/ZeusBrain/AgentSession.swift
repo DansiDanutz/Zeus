@@ -1853,12 +1853,19 @@ public actor AgentSession {
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.completed(summary: effectiveSummary))
+                    if endedIncomplete {
+                        eventContinuation.yield(.stopped(reason: effectiveSummary))
+                    } else {
+                        eventContinuation.yield(.completed(summary: effectiveSummary))
+                    }
                     if var stream = commandStream, !streamMeta.completed {
                         await drainStreamMeta(&stream, meta: &streamMeta)
                         commandStream = nil
                     }
                     recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
+                    if endedIncomplete {
+                        return .failure(AgentSessionError.stopped(effectiveSummary))
+                    }
                     return .success(effectiveSummary)
                 }
 

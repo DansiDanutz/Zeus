@@ -628,17 +628,24 @@ public final class SelfLearningStore: @unchecked Sendable {
 
     public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
         var unquoted = summary
-            .replacing(#/"[^"\n]*"|`[^`\n]*`|“[^”\n]*”|‘[^’\n]*’/#, with: " ")
-            .replacing(#/(?:^|[^\w])'[^'\n]+'(?=$|[^\w])/#, with: " ")
+            .replacing(#/(\w)[\u{2018}\u{2019}](\w)/#) { "\($0.1)'\($0.2)" }
+            .replacing(#/"[^"\n]*"|`[^`\n]*`|“[^”\n]*”/#, with: " ")
+            .replacing(#/(?:^|[^\w])['\u{2018}][^'\u{2019}\n]+['\u{2019}](?=$|[^\w])/#, with: " ")
             .lowercased()
         unquoted = unquoted.replacing(#/[ \t]+/#, with: " ")
-        let clauses = unquoted.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n"))
+        let sentences = unquoted.components(separatedBy: CharacterSet(charactersIn: ".!?;\n"))
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        if clauses.contains(where: { $0.contains(/^(?:not completed|incomplete|step budget reached)\b/) }) {
+        if sentences.contains(where: {
+            $0.contains(/^(?:not completed|step budget reached)(?:$|\s*[:\-—,])/ )
+                || $0.contains(/^incomplete(?:$|\s*[:\-—])/)
+        }) {
             return true
         }
-        return unquoted.contains(/\b(?:could not|couldn't|did not|didn't|unable to|cannot|can't|failed to)\s+(?:complete|finish)\b/)
+        return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished)\b/)
+            || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished)\b/)
+            || unquoted.contains(/\b(?:task|goal|run|workflow|request|it)\s+(?:is|was|remains)\s+(?:not completed|incomplete)\b/)
+            || unquoted.contains(/\b(?:could not|couldn't|did not|didn't|unable to|cannot|can't|failed to)\s+(?:complete|finish)\b/)
             || unquoted.contains(/\btoo few steps(?:\s+(?:left|remaining))?\s+to\s+(?:complete|finish)\b/)
             || unquoted.contains(/\bstep budget\s+(?:reached|exhausted)\b/)
     }
