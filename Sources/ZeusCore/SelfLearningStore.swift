@@ -626,23 +626,32 @@ public final class SelfLearningStore: @unchecked Sendable {
         return markers.contains { lower.contains($0) }
     }
 
-    private static let incompleteDonePhrases = [
-        "not completed", "too few steps", "could not complete", "couldn't complete",
-        "did not complete", "did not finish", "unable to complete", "cannot complete",
-        "can't complete", "step budget reached", "failed to complete"
-    ]
-
     public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
-        let lower = summary.lowercased()
-        return incompleteDonePhrases.contains { lower.contains($0) }
+        var unquoted = summary
+            .replacing(#/"[^"\n]*"|`[^`\n]*`|“[^”\n]*”|‘[^’\n]*’/#, with: " ")
+            .replacing(#/(?:^|[^\w])'[^'\n]+'(?=$|[^\w])/#, with: " ")
+            .lowercased()
+        unquoted = unquoted.replacing(#/[ \t]+/#, with: " ")
+        let clauses = unquoted.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if clauses.contains(where: { $0.contains(/^(?:not completed|incomplete|step budget reached)\b/) }) {
+            return true
+        }
+        return unquoted.contains(/\b(?:could not|couldn't|did not|didn't|unable to|cannot|can't|failed to)\s+(?:complete|finish)\b/)
+            || unquoted.contains(/\btoo few steps(?:\s+(?:left|remaining))?\s+to\s+(?:complete|finish)\b/)
+            || unquoted.contains(/\bstep budget\s+(?:reached|exhausted)\b/)
     }
 
     /// Rejects apology responses, stuck-loop playbooks, and meta-complaints from entering long-term memory.
     public static func isHealthyPlaybook(goal: String, steps: [String]) -> Bool {
         guard !steps.isEmpty else { return false }
         let lowerSteps = steps.map { $0.lowercased() }
-        let failurePhrases = incompleteDonePhrases + ["cannot draw", "can't draw", "unable to", "limitation", "sorry", "failed"]
-        if lowerSteps.contains(where: { step in failurePhrases.contains(where: { step.contains($0) }) }) {
+        let failurePhrases = ["cannot draw", "can't draw", "unable to", "limitation", "sorry", "failed"]
+        if lowerSteps.contains(where: { step in
+            (step.hasPrefix("done:") && isIncompleteDoneSummary(String(step.dropFirst(5))))
+                || failurePhrases.contains(where: { step.contains($0) })
+        }) {
             return false
         }
 

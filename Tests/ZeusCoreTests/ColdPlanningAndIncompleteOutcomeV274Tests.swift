@@ -54,17 +54,34 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
         Not completed: I am at step 18 of 20, too few steps to finish. I have not verified any invoice or ledger amounts, written reconciliation.csv, or created the email draft. Nothing was sent. To finish, rerun with a larger step budget, starting from the inputs folder (invoices and ledger.csv).
         """
         #expect(SelfLearningStore.isIncompleteDoneSummary(regression))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("I couldn't complete the task before running out of turns."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary("Step budget reached: 20 of 20 steps."))
         for phrase in [
-            "not completed", "too few steps", "could not complete", "couldn't complete",
+            "not completed", "too few steps to finish", "could not complete", "couldn't complete",
             "did not complete", "did not finish", "unable to complete", "cannot complete",
             "can't complete", "step budget reached", "failed to complete"
         ] {
             #expect(SelfLearningStore.isIncompleteDoneSummary(phrase.uppercased()))
             #expect(!SelfLearningStore.isHealthyPlaybook(goal: "Reconcile", steps: ["done: " + phrase]))
         }
-        for summary in ["Draft saved, not sent", "Nothing was sent", "The file missing-invoice.txt does not exist."] {
+        for summary in [
+            "Draft saved, not sent",
+            "Nothing was sent",
+            "The file missing-invoice.txt does not exist.",
+            "Created reconciliation.csv containing all rows marked 'not completed'.",
+            "Filtered 4 invoices with status not completed into report.csv.",
+            "Exported rows labeled \"failed to complete\" to report.csv."
+        ] {
             #expect(!SelfLearningStore.isIncompleteDoneSummary(summary))
         }
+        #expect(SelfLearningStore.isHealthyPlaybook(
+            goal: "Export status rows",
+            steps: ["open app Terminal", "done: Created reconciliation.csv containing all rows marked 'not completed'."]
+        ))
+        #expect(!SelfLearningStore.isHealthyPlaybook(
+            goal: "Export status rows",
+            steps: ["open app Finder", "done: Not completed: I am at step 18 of 20, too few steps to finish."]
+        ))
     }
 
     @Test(arguments: [
