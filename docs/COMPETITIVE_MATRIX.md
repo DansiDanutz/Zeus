@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.5 Decision 2 prompt-injection feedback-loop fix
+
+**Zeus v2.7.5** ships PR #56 fixing the `v2.7.4-001` Decision 2 self-trigger false positive: excludes Zeus's synthetic local prompt-injection warning lines from `Decision2Judging.judgeStep`'s `previousAction` input (preserving the warning for the Vision Planner) and disables Decision 2 shortcut auto-dispatch during passive local injection detection without relaxing Decision 2's blocking threshold. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
 
 **Zeus v2.7.4** ships two cold-acceptance reliability fixes (#53–#54): 3,000-character lossless `AXTextArea` `focusedValuePreview` with O(`maxPreviewChars`) scrollback slicing, secret redaction, and prompt-injection scanning across fast/full planner paths (#53); plus Act-only Terminal-over-Finder guidance for multi-file/CSV tasks and quoted/apostrophe/subject-aware `isIncompleteDoneSummary` guards propagating `.stopped` outcomes so incomplete `done(...)` runs never poison `memory.json` (#54). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
