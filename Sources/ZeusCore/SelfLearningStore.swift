@@ -277,10 +277,14 @@ public final class SelfLearningStore: @unchecked Sendable {
 
             let scoredPlaybooks: [(LearnedPlaybook, Double)] = memory.playbooks.compactMap { pb in
                 let pbTokens = Set(pb.keywords)
-                let overlap = Self.jaccardSimilarity(goalTokens, pbTokens)
+                let shared = goalTokens.intersection(pbTokens).count
+                let jaccard = Self.jaccardSimilarity(goalTokens, pbTokens, shared: shared)
+                let overlap = Self.overlapCoefficient(goalTokens, pbTokens, shared: shared)
                 let sameApp = !normalizedBundle.isEmpty && pb.appBundleIDs.contains { $0.lowercased() == normalizedBundle }
-                let score = (sameApp ? 0.65 : 0.0) + overlap * 1.4 + pb.successRate * 0.35
-                guard overlap >= 0.22 || (sameApp && overlap >= 0.12) else { return nil }
+                guard jaccard >= 0.22 || (sameApp && jaccard >= 0.12)
+                    || (overlap >= 0.50 && shared >= (sameApp ? 2 : 3)) else { return nil }
+                let similarity = max(jaccard, shared >= 3 ? overlap * 0.85 : (sameApp && shared >= 2 ? overlap * 0.70 : 0))
+                let score = (sameApp ? 0.65 : 0.0) + similarity * 1.4 + pb.successRate * 0.35
                 return (pb, score)
             }
             .sorted { $0.1 > $1.1 }
@@ -382,7 +386,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
-            let goalTokens = Self.canonicalTokens(cleanGoal)
+            let goalTokens = Self.canonicalTokens(goal)
             let template = LearnedPlaybook(
                 appBundleID: bundle, appName: displayApp,
                 appBundleIDs: appBundleIDs ?? [], appNames: (appNames ?? []).map(Self.sanitizeText),
@@ -393,15 +397,20 @@ public final class SelfLearningStore: @unchecked Sendable {
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
             if let idx = memory.playbooks.firstIndex(where: { pb in
-                (scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }) &&
-                    Self.jaccardSimilarity(Set(pb.keywords), goalTokens) >= 0.50
+                let inScope = scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }
+                guard inScope else { return false }
+                let keywords = Set(pb.keywords)
+                let shared = keywords.intersection(goalTokens).count
+                return Self.jaccardSimilarity(keywords, goalTokens, shared: shared) >= 0.45
+                    || (shared >= 4 && Self.overlapCoefficient(keywords, goalTokens, shared: shared) >= 0.65
+                        && Self.diceSimilarity(keywords, goalTokens, shared: shared) >= 0.40)
             }) {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
                     existing.steps = template.steps
                     existing.goalPattern = template.goalPattern
-                    existing.keywords = template.keywords
+                    existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
                     existing.appBundleID = template.appBundleID
                     existing.appBundleIDs = template.appBundleIDs
                     existing.appName = template.appName
@@ -650,6 +659,10 @@ public final class SelfLearningStore: @unchecked Sendable {
     }
 
     public static func sanitizeText(_ raw: String) -> String {
+        String(redactSecrets(raw).prefix(240))
+    }
+
+    private static func redactSecrets(_ raw: String) -> String {
         var text = raw
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -670,7 +683,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "[REDACTED]")
             }
         }
-        return String(text.prefix(240))
+        return text
     }
 
     public static func tokenize(_ text: String) -> Set<String> {
@@ -685,12 +698,20 @@ public final class SelfLearningStore: @unchecked Sendable {
         return Set(tokens)
     }
 
-    private static func jaccardSimilarity(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
-        guard !lhs.isEmpty && !rhs.isEmpty else { return 0 }
-        let intersection = lhs.intersection(rhs).count
-        let union = lhs.union(rhs).count
-        guard union > 0 else { return 0 }
-        return Double(intersection) / Double(union)
+    private static func overlapCoefficient(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int) -> Double {
+        guard shared > 0 else { return 0 }
+        return Double(shared) / Double(min(lhs.count, rhs.count))
+    }
+
+    private static func diceSimilarity(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int) -> Double {
+        guard shared > 0 else { return 0 }
+        return Double(2 * shared) / Double(lhs.count + rhs.count)
+    }
+
+    private static func jaccardSimilarity(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int? = nil) -> Double {
+        let intersection = shared ?? lhs.intersection(rhs).count
+        guard intersection > 0 else { return 0 }
+        return Double(intersection) / Double(lhs.count + rhs.count - intersection)
     }
 
     private func prune(_ memory: inout SelfLearningMemory) {
@@ -746,15 +767,15 @@ extension SelfLearningStore {
         let escaped = text.replacing(#/"~?/[^"\n]+"|'~?/[^'\n]+'/#) {
             $0.output.replacingOccurrences(of: " ", with: "\\ ")
         }
-        let path = #/(^|[^\w/.])(~?/(?:\\ |[^\s"'`<>|;&(),])+)/#
+        let path = #/(^|[^\w/.])(~?/(?:\\ |[\w.~-])(?:\\ |[^\s"'`<>|;&(),{}])*)/#
         let result = escaped.replacing(path) { match in
             let value = String(match.2)
             let separator = String(match.1)
-            if value.hasPrefix("//") { return separator + value }
+            if value.hasPrefix("//") || value == "/dev/null" { return separator + value }
             if let known = paths[value] { return separator + known }
             let prefix = escaped[..<match.2.startIndex].lowercased()
             let lower = value.lowercased()
-            let file = (lower as NSString).pathExtension != ""
+            let file = lower.contains(/\.[a-z][a-z0-9]{0,5}$/)
             let base: String
             if lower.contains(/\/inputs?(?:\/|$)/) || prefix.contains(/\b(?:read|cat|from|cd|ls|source|input|copy|cp|move|mv)\s*["']?$/) {
                 base = file ? "input_file" : "input_dir"
@@ -786,42 +807,65 @@ extension SelfLearningStore {
         let semantic = steps.contains { $0.contains(/(?i)^(?:open |hotkey |type |paste |click [#@"])/) }
         var result: [String] = []
         var previousDiscovery = false
+        var previousExploratory = false
+        var lastDiscovery: Int?
+        var milestones = Set<Int>()
         var fallback: String?
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
             guard !step.isEmpty else { continue }
-            if step.contains(/(?i)^(?:wait|inspect|scroll|glide scroll)\b/) {
+            if step.contains(/(?i)^(?:wait|inspect|zoom inspect|scroll|glide scroll)\b/) {
                 fallback = step
                 continue
             }
             if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
             // Typed summaries can be clipped before the redirect or heredoc terminator.
             let literalRows = raw.contains(/^(?:type|paste)\s+["']?[^,\n]+,[^,\n]+,[^,\n]*\d/)
-            let hasOutputRedirect = raw.contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let hasOutputRedirect = raw.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
             let shellWrite = (raw.contains(/\bprintf\b/) && (hasOutputRedirect || raw.contains(",") || raw.contains(/\bmkdir\b/)))
                 || (raw.contains(/\becho\b/) && (hasOutputRedirect || (raw.count > 80 && !raw.contains(/\b(?:for|cat|ls|head|tail|find|grep|awk)\b/))))
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            let discovery = step.contains(/^(?:type |paste )?["']?(?:clear\s*;\s*)?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
-                && !hasOutputRedirect
-                && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            let command = normalizeDiscoveryCommand(step)
+            let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
+            let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
+                && !hasOutputRedirect && !raw.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            let exploratory = discovery && command.contains(/\*|;|&&|\b(?:for|ls|file)\s|\|\s*head\b/)
             if discovery, previousDiscovery, let prev = result.last,
-               isRedundantDiscoveryRetry(previous: prev, current: step) {
+               (exploratory && previousExploratory && isSubsumedExploratoryDiscovery(previous: prev, current: step))
+               || isRedundantDiscoveryRetry(previous: prev, current: step) {
                 result.removeLast()
             }
             if result.last != step { result.append(step) }
+            if discovery { lastDiscovery = result.count - 1 }
+            if hasOutputRedirect || step.contains(/^(?:open app |write computed output |hotkey cmd\+(?:s|shift\+a)$)/)
+                || command.contains(/\bopen\s+-a\s|^(?:cp|mv|tee)\s/) {
+                milestones.insert(result.count - 1)
+            }
             previousDiscovery = discovery
+            previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        if result.count > 10 { result = Array(result.prefix(5) + result.suffix(5)) }
+        if let lastDiscovery { milestones.insert(lastDiscovery) }
+        if result.contains("hotkey cmd+s") {
+            while let tail = result.last, tail.contains(/^(?:hotkey (?:escape|cmd\+y)|right-click #\d+)$/) {
+                result.removeLast()
+            }
+        }
+        // Keep the original order, reserving slots for transitions, writes and the final read.
+        if result.count > 10 {
+            let extras = result.indices.filter { !milestones.contains($0) }.prefix(max(0, 10 - milestones.count))
+            result = milestones.union(extras).sorted().prefix(10).map { result[$0] }
+        }
         return (pattern, result)
     }
 
     private static let synonyms: [String: String] = {
         let groups = [
+            "missing absent omitted", "supplier vendor payables payable", "flag mark highlight report", "amount total sum",
             "invoice bill", "reconcile reconciling reconciled compare comparing compared audit match matching matched",
-            "ledger sheet register accounting", "email mail draft message", "attach attachment attached attaching",
+            "ledger sheet register accounting", "email mail draft message unsent", "attach attachment attached attaching",
             "note document memo file", "write writing save saving saved export create creating generate prepare preparing",
             "folder directory directories", "duplicate repeated copy copies", "exception discrepancy discrepancies mismatch mismatches variance",
         ]
@@ -853,6 +897,45 @@ extension SelfLearningStore {
             return nil
         }
         return (String(match.1), match.2 != nil)
+    }
+
+    private static func isSubsumedExploratoryDiscovery(previous: String, current: String) -> Bool {
+        let prev = normalizeDiscoveryCommand(previous)
+        let curr = normalizeDiscoveryCommand(current)
+        if cdTargetPrefix(prev) != nil { return false }
+        func targets(_ command: String) -> Set<String> {
+            let parts = command.components(separatedBy: CharacterSet(charactersIn: " \t\n;&|\"'"))
+            return Set(parts.compactMap { raw in
+                let token = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                guard !token.isEmpty,
+                      !token.hasPrefix("-"),
+                      !token.hasPrefix("$"),
+                      !token.contains("{"),
+                      !token.contains("}"),
+                      token != ".",
+                      token != "..",
+                      token != "/dev/null",
+                      token != "2>/dev/null" else {
+                    return nil
+                }
+                let isTarget = token.contains("/") || token.contains("*") || token.contains("<")
+                    || token.contains(/\.[a-zA-Z0-9]{1,5}$/)
+                return isTarget ? token : nil
+            })
+        }
+        let prevTargets = targets(prev)
+        let currTargets = targets(curr)
+        if prevTargets.isEmpty { return true }
+        if prevTargets.isSubset(of: currTargets) { return true }
+        let pureListing = prev.contains(/^(?:ls|find|file)\b/)
+            && !prev.contains(/\b(?:cat|head|tail|grep|sed|awk|for)\b/)
+        if pureListing && !currTargets.isEmpty {
+            return prevTargets.allSatisfy { p in
+                let prefix = p.hasSuffix("/") ? p : p + "/"
+                return currTargets.contains { $0 == p || $0.hasPrefix(prefix) }
+            }
+        }
+        return false
     }
 
     private static func isRedundantDiscoveryRetry(previous: String, current: String) -> Bool {
@@ -888,19 +971,35 @@ extension SelfLearningStore {
         return prevTokens.isSubset(of: currTokens) || jaccardSimilarity(prevTokens, currTokens) >= 0.60
     }
 
+    private static let grammaticalFiller: Set<String> = [
+        "against", "all", "also", "any", "are", "as", "be", "both", "but", "can", "do", "does",
+        "each", "every", "has", "have", "if", "its", "just", "more", "must", "no", "not", "one",
+        "only", "other", "per", "same", "should", "than", "that", "then", "there", "these", "they",
+        "use", "using", "when", "where", "which", "whose", "will", "without", "you", "your",
+    ]
+
     public static func canonicalTokens(_ text: String) -> Set<String> {
         var paths: [String: String] = [:]
-        let clean = scrub(text, paths: &paths)
+        let clean = scrub(redactSecrets(text), paths: &paths)
             .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
         return Set(tokenize(clean).compactMap { token in
-            guard token.contains(where: \.isLetter) else { return nil }
+            guard !grammaticalFiller.contains(token), token.contains(where: \.isLetter) else { return nil }
             if let word = synonyms[token] { return word }
             let singular = token.count > 3 && token.hasSuffix("s") && !token.hasSuffix("ss")
                 ? String(token.dropLast()) : token
             if let word = synonyms[singular] { return word }
-            if singular.count > 5 && singular.hasSuffix("ing") { return String(singular.dropLast(3)) }
-            if singular.count > 4 && singular.hasSuffix("ed") { return String(singular.dropLast(2)) }
-            return singular
+            var stem: String
+            if singular.count > 5 && singular.hasSuffix("ing") {
+                stem = String(singular.dropLast(3))
+            } else if singular.count > 4 && singular.hasSuffix("ed") {
+                stem = String(singular.dropLast(2))
+            } else {
+                return singular
+            }
+            if stem.count >= 4, let last = stem.last, "bdgmnpt".contains(last), stem.dropLast().last == last {
+                stem.removeLast()
+            }
+            return synonyms[stem] ?? stem
         })
     }
 }
