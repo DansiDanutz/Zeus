@@ -48,7 +48,8 @@ public struct ReticleHighlight: Identifiable, Sendable {
 private enum QuestionGoalPattern {
     static let interrogative = #"(?:(?:what|who|where|why|how|which|whose|is|are|was|were|did|does|has|had)\b"#
         + #"|when(?:'s|\s+(?:is|are|was|were|do|does|did|has|have|had|will|would|can|could|should))\b"#
-        + #"|(?:do|have)\s+(?:i|we|you|they|any|these|those)\b)"#
+        + #"|do\s+(?:i|we|you|they|any|all|both|these|those|the|my|our|your|his|her|their)\b"#
+        + #"|have\s+(?:i|we|you|they|any|these|those)\b)"#
     /// Requires whitespace after a period so “notes.edit” is a file name, not a new sentence.
     static let laterSentence = #"(?:[;\n]\s*|[.!?]\s+)(?:(?:and|then|also|now)[\s,]+)*"#
     /// Comma- or sequence-separated imperative clauses (“What is the total, and save it to a file”).
@@ -61,10 +62,10 @@ private enum QuestionGoalPattern {
     static let requestClause = #"(?:^|[.,;:!?\n]\s*|\b(?:and|then|also)\s+)"# + politeness
     static let deliverableVerb = #"(?:write|create|save|export|compose|send|draft|delete|move|rename|reconcile"#
         + #"|draw|annotate|point|forget|remember|remove|make|edit|update)\b"#
-    static let informationRequest = #"\b(?:(?:tell|show|give|read)\s+me|explain|summari[sz]e|describe|compare"#
+    static let informationRequest = #"\b(?:(?:tell|show|give|read)\s+me"#
         + #"|look\s+up|find\s+out|check\s+(?:whether|if|how)|answer\s+(?:the|my|this)\s+question)\b"#
-    /// Also nouns or app names (“shopping list”, “Google Translate”), so only verbs at a clause start count.
-    static let informationClauseVerb = #"(?:list|translate)\b"#
+    /// Single-word verbs that can also name UI buttons or apps (“Compare button”, “shopping list”, “Google Translate”), so only clause starts count.
+    static let informationClauseVerb = #"(?:explain|summari[sz]e|describe|compare|list|translate)\b"#
     static let actionVerb = #"(?:open|click|press|tap|close|play|turn|scroll|type|fill|search|launch|start"#
         + #"|stop|switch)\b"#
     static let embeddedQuestion = #"\b(?:what\s+is|how\s+(?:many|much))\b"#
@@ -135,6 +136,8 @@ public final class AppController: ObservableObject {
         }
     }
     @Published public var isLiveReplyQuestionAnswer = false
+    @Published public private(set) var liveReplySequence: UInt64 = 0
+    @Published public var isHUDVisible: Bool = true
     @Published public var isActiveGoalQuestion = false
     private var sessionQuestionFlags: [ObjectIdentifier: Bool] = [:]
     /// Latest answer card per question session. It outranks the model's closing summary.
@@ -184,9 +187,12 @@ public final class AppController: ObservableObject {
         goal.components(separatedBy: "\n\n[USER ANSWER TO YOUR CLARIFICATION QUESTION").first ?? goal
     }
 
-    public func showLiveReply(_ text: String, isQuestionAnswer: Bool) {
+    public func showLiveReply(_ text: String, isQuestionAnswer: Bool, isNewReply: Bool = true) {
         isLiveReplyQuestionAnswer = isQuestionAnswer
         liveReplyText = isQuestionAnswer ? String(text.prefix(1_200)) : text
+        if isNewReply && !liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            liveReplySequence = liveReplySequence == .max ? 1 : liveReplySequence + 1
+        }
     }
 
     private var liveReplyTurnSealed: Bool = true
@@ -680,10 +686,11 @@ public final class AppController: ObservableObject {
             turnSealed: liveReplyTurnSealed
         )
         guard !merged.isEmpty else { return }
+        let isNewTurn = liveReplyTurnSealed
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        showLiveReply(merged, isQuestionAnswer: isActiveGoalQuestion)
+        showLiveReply(merged, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn)
         lastSpokenText = merged
     }
 
@@ -701,10 +708,11 @@ public final class AppController: ObservableObject {
             let sep = (liveReplyText.last?.isWhitespace == true) ? "" : "\n"
             updated = String((liveReplyText + sep + banner).prefix(1_200))
         }
+        let isNewTurn = liveReplyTurnSealed || liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        showLiveReply(updated, isQuestionAnswer: isActiveGoalQuestion)
+        showLiveReply(updated, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn)
         lastSpokenText = updated
     }
 
@@ -2881,7 +2889,7 @@ public final class AppController: ObservableObject {
     }
 
     /// Silent Act by default: ONLY speaks audio when `config.voiceSpeakBackEnabled == true`.
-    private func speakUpdate(_ text: String, isQuestionAnswer: Bool = false) {
+    private func speakUpdate(_ text: String, isQuestionAnswer: Bool = false, isNewReply: Bool = true) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
@@ -2889,7 +2897,7 @@ public final class AppController: ObservableObject {
         // Status text must not replace an answer the user is still reading.
         let showsStatus = !config.voiceSpeakBackEnabled && !sanitized.isEmpty && !isShowingQuestionAnswerCard
         if isQuestionAnswer || showsStatus {
-            showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer)
+            showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer, isNewReply: isNewReply)
             liveReplyTurnSealed = true
             hasPendingLiveReplyTurn = false
         }
@@ -3786,9 +3794,13 @@ public final class AppController: ObservableObject {
                 if activeLanes.count > 1 {
                     appendLog("Lane finished: \(event)")
                     if case let .completed(summary) = event, isQuestionSession(session) {
-                        let answer = sessionCardAnswers[ObjectIdentifier(session)] ?? summary
+                        let cardAnswer = sessionCardAnswers[ObjectIdentifier(session)]
+                        let answer = cardAnswer ?? summary
+                        let alreadyDisplayed = cardAnswer.map {
+                            isShowingQuestionAnswerCard && liveReplyText == String($0.prefix(1_200))
+                        } ?? false
                         appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
-                        speakUpdate(answer, isQuestionAnswer: true)
+                        speakUpdate(answer, isQuestionAnswer: true, isNewReply: !alreadyDisplayed)
                     }
                     if pendingConfirmation == nil && pendingReview == nil {
                         liveActionVerb = ""
@@ -4098,6 +4110,9 @@ public final class AppController: ObservableObject {
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Done"
             let cardAnswer = session.flatMap { sessionCardAnswers[ObjectIdentifier($0)] }
             let answer = cardAnswer ?? summary
+            let alreadyDisplayed = cardAnswer.map {
+                isShowingQuestionAnswerCard && liveReplyText == String($0.prefix(1_200))
+            } ?? false
             appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
             appendLog("✓ \(summary)")
             playCueKind("done")
@@ -4105,7 +4120,7 @@ public final class AppController: ObservableObject {
             if config.showCompanionPointer {
                 buddy.setDone(ok: true, verb: "Done")
             }
-            speakUpdate(answer, isQuestionAnswer: cardAnswer != nil || isQuestionSession(session))
+            speakUpdate(answer, isQuestionAnswer: cardAnswer != nil || isQuestionSession(session), isNewReply: !alreadyDisplayed)
             scheduleCompanionClear()
 
         case let .failed(error):

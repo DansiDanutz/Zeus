@@ -24,7 +24,7 @@ struct NoTerminalInputReadV2711Tests {
         }
         let noTermFrame = frame("No Terminal. Write out/reconciliation.csv")
         #expect(noTermFrame.contains("Open/activate TextEdit FIRST (open \"TextEdit\")"))
-        #expect(noTermFrame.contains("NEVER Cmd+A open unrelated notes/memos inside inputs/"))
+        #expect(noTermFrame.contains("NEVER Cmd+A open unrelated notes/memos or extra files."))
         #expect(!noTermFrame.contains("Cmd+A + Enter opens all files"))
         #expect(!PlannerPrompt.systemPrompt(interactionMode: .act).contains("to open all files inside"))
         #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))

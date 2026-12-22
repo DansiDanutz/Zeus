@@ -267,7 +267,7 @@ public final class OverlayWindowController {
     private static let maxQuestionHUDWidth: CGFloat = 800
     private static let maxQuestionHUDHeight: CGFloat = 680
     private var replyCancellable: AnyCancellable?
-    private var lastPresentedQAReply: String = ""
+    private var lastPresentedQASequence: UInt64 = 0
     private var layoutCancellable: AnyCancellable?
     private var programmaticResizeDepth: Int = 0
     private var lastMeasuredSwiftUIHeight: CGFloat = OverlayWindowController.minHUDHeight
@@ -435,8 +435,9 @@ public final class OverlayWindowController {
             }
 
             hudPanel = panel
+            controller.isHUDVisible = panel.isVisible
             replyCancellable = controller.$isLiveReplyQuestionAnswer
-                .combineLatest(controller.$liveReplyText)
+                .combineLatest(controller.$liveReplyText, controller.$liveReplySequence)
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
                     self?.resizeHUDToFit(animated: false)
@@ -484,16 +485,25 @@ public final class OverlayWindowController {
         applyHUDFrame(targetFrame, animated: !ZeusTheme.shouldReduceMotion)
     }
 
+    static func shouldPresentQuestionAnswer(
+        isShowingCard: Bool,
+        sequence: UInt64,
+        lastPresentedSequence: UInt64
+    ) -> Bool {
+        isShowingCard && sequence != 0 && sequence != lastPresentedSequence
+    }
+
     /// Brings a hidden HUD back once per new answer, without taking focus, so it can be hidden again.
     private func presentNewQuestionAnswer() {
-        guard controller.isShowingQuestionAnswerCard else {
-            lastPresentedQAReply = ""
-            return
-        }
-        guard controller.liveReplyText != lastPresentedQAReply else { return }
-        lastPresentedQAReply = controller.liveReplyText
+        guard Self.shouldPresentQuestionAnswer(
+            isShowingCard: controller.isShowingQuestionAnswerCard,
+            sequence: controller.liveReplySequence,
+            lastPresentedSequence: lastPresentedQASequence
+        ) else { return }
+        lastPresentedQASequence = controller.liveReplySequence
         if hudPanel?.isVisible == false {
             hudPanel?.orderFrontRegardless()
+            controller.isHUDVisible = true
         }
     }
 
@@ -723,19 +733,21 @@ public final class OverlayWindowController {
         setHUDGhostPassthrough(false)
         hudPanel.sharingType = .none
         hudPanel.makeKeyAndOrderFront(nil)
+        controller.isHUDVisible = true
         NSApp.activate(ignoringOtherApps: true)
     }
 
     public func hideCommandBar() {
         setHUDGhostPassthrough(false)
         hudPanel?.orderOut(nil)
+        controller.isHUDVisible = false
     }
 
     public func toggleCommandBar() {
         ensureOverlaysCreated()
         guard let hudPanel else { return }
         if hudPanel.isVisible {
-            hudPanel.orderOut(nil)
+            hideCommandBar()
         } else {
             showCommandBar()
         }

@@ -826,9 +826,11 @@ public struct ReticleOverlayView: View {
     public static let questionAnswerCardMaxWidth: CGFloat = 780
 
     /// The reticle panel floats above the HUD, so a duplicate card would cover its scroll and buttons.
-    private func isMirroredInHUD(_ annotation: ScreenAnnotation) -> Bool {
+    func isMirroredInHUD(_ annotation: ScreenAnnotation) -> Bool {
         let answer = String(annotation.label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_200))
-        return controller.isShowingQuestionAnswerCard && controller.liveReplyText == answer
+        return controller.isHUDVisible
+            && controller.isShowingQuestionAnswerCard
+            && controller.liveReplyText == answer
     }
 
     @ViewBuilder

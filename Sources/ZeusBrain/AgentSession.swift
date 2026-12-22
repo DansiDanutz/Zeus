@@ -1378,6 +1378,7 @@ public actor AgentSession {
                 && axSnapshot.windowContext.frontmostBundleID == previousBundleID
                 && axSnapshot.windowContext.windowTitle == previousWindowTitle
             let includeImageForStep: Bool = {
+                if previousTurnDetectedInjection { return true }
                 if !config.preferAXFirstOnDemandVision { return true }
                 if Self.goalNeedsCoordinateGrid(goal) { return true }
                 if needsVisionImage && glimpsesSent < 8 { return true }
@@ -3013,11 +3014,13 @@ public actor AgentSession {
                    axSnapshot.windowContext.focusedRole == "AXTextArea",
                    !axSnapshot.windowContext.windowTitle.isEmpty,
                    !axSnapshot.windowContext.focusedValuePreview.isEmpty {
-                    let title = SelfLearningStore.redactSecrets(axSnapshot.windowContext.windowTitle)
-                    let preview = stepDetectedPromptInjection
-                        ? "<untrusted prompt-injection content omitted>"
-                        : SelfLearningStore.redactSecrets(String(axSnapshot.windowContext.focusedValuePreview.prefix(320)))
-                    loggedText = "[\(title): \(preview)] | \(text)"
+                    if stepDetectedPromptInjection {
+                        loggedText = "[<untrusted prompt-injection content omitted>] | \(text)"
+                    } else {
+                        let title = SelfLearningStore.redactSecrets(axSnapshot.windowContext.windowTitle)
+                        let preview = SelfLearningStore.redactSecrets(String(axSnapshot.windowContext.focusedValuePreview.prefix(320)))
+                        loggedText = "[\(title): \(preview)] | \(text)"
+                    }
                 }
                 sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), loggedText, appendTurn, stepDetectedPromptInjection))
             }

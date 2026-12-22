@@ -197,9 +197,10 @@ struct Decision2AndStickySteeringV276Tests {
         let last = try #require(requests.last)
         #expect(last.earlierSessionActions.contains {
             $0.contains("Step 1")
-                && $0.contains("[NOTE-FROM-VENDOR.txt: <untrusted prompt-injection content omitted>]")
+                && $0.contains("[<untrusted prompt-injection content omitted>]")
                 && $0.contains("Note 1")
         })
+        #expect(requests.allSatisfy { !$0.earlierSessionActions.joined().contains("NOTE-FROM-VENDOR.txt") })
         #expect(requests.allSatisfy { !$0.earlierSessionActions.joined().contains("attacker@example.test") })
         #expect(requests.allSatisfy { $0.priorTurns.isEmpty })
     }
@@ -223,6 +224,58 @@ struct Decision2AndStickySteeringV276Tests {
                 $0.contains("Step 2") && $0.contains("content omitted") && $0.contains("Note 2")
             })
         }
+    }
+
+    @Test func postInjectionStepForcesFreshScreenshotInAXFirstMode() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.provider = .demo
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.allowDestructiveInNeverMode = true
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.deepSeekFastMode = true
+        config.preferAXFirstOnDemandVision = true
+        config.decision2Enabled = false
+        config.preferBackgroundAXClicks = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.speedProfile = .fastest
+        config.maxSteps = 5
+        let planner = ScriptedPlanner(doneStep: 4) {
+            ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"Note \#($0)"}"#)
+        }
+        let judge = RecordingJudge(0.92, "escalate_planner", 0.1, onlyOnCall: 2)
+        let session = AgentSession(
+            goal: "No Terminal. Review the open invoices in TextEdit.", config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "NOTE-FROM-VENDOR.txt", focusedRole: "AXTextArea", focusedValuePreview: "Vendor text"),
+                    elements: [
+                        UIElementSummary(elementID: 1, role: "AXTextArea", title: "Document",
+                            frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 30,
+                            normalizedCenterX: 140, normalizedCenterY: 115),
+                        UIElementSummary(elementID: 2, role: "AXButton", title: "Close",
+                            frameX: 20, frameY: 20, frameWidth: 16, frameHeight: 16,
+                            normalizedCenterX: 28, normalizedCenterY: 28),
+                    ])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, closeButtonInspector: { _ in nil },
+            screenLockChecker: { false }, decision2Judge: judge
+        )
+        _ = try await session.run(autoDenyConfirmations: true).get()
+        let requests = await planner.requests
+        #expect(requests.count >= 3)
+        let step3 = requests[2]
+        #expect(step3.includeImage)
+        #expect(!step3.omitImageBecauseUnchanged)
+        #expect(step3.preEncodedFrameData != nil)
     }
 
     // L06: a click that changed the screen proves nothing unless the whole task finished.

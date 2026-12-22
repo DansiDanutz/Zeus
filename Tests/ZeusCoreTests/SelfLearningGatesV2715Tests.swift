@@ -82,7 +82,9 @@ struct SelfLearningGatesV2715Tests {
         let prefixes = ["AKIA", "ASIA", "ghp_", "github_pat_", "xoxb-", "hf_", "gsk_", "sk-ant-",
                         "sk-proj-", "sk-or-v1-", "xai-", "xai_", "AIza"]
         let credentials = prefixes.map { $0 + suffix } + [
-            "access_token=sample", "ACCESS-TOKEN: short", "bEaReR abc._-~+/==", String(repeating: "A", count: 36)
+            "access_token=sample", "ACCESS-TOKEN: short", "bEaReR abc._-~+/==", String(repeating: "A", count: 36),
+            "DB_PASSWORD=samplePass42", "MY_API_KEY=secret123", "AWS_SECRET_ACCESS_KEY=secret456",
+            #"password="a&b""#, "token='x&y'"
         ]
         for credential in credentials {
             #expect(SelfLearningStore.redactSecrets(credential) == "[REDACTED]")
@@ -90,6 +92,7 @@ struct SelfLearningGatesV2715Tests {
         let prose = "Use internationalization for the alphabet. Keep asiaabcdefghijklmnop unchanged."
         #expect(SelfLearningStore.redactSecrets(prose) == prose)
         #expect(SelfLearningStore.redactSecrets("access_token=test&view=list") == "[REDACTED]&view=list")
+        #expect(SelfLearningStore.redactSecrets(#"foo=1 DB_PASSWORD="a&b" bar=2"#) == "foo=1 [REDACTED] bar=2")
     }
 
     @Test func taughtRulesAreRedactedBeforeReturningAndSaving() throws {

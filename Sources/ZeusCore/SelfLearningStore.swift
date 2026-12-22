@@ -844,7 +844,7 @@ public final class SelfLearningStore: @unchecked Sendable {
     // Keep provider prefixes case-sensitive. Only labels and the generic fallback ignore case.
     private static let secretPatterns: [NSRegularExpression] = [
         #"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#,
-        #"(?i)\b(?:api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*["']?[^\s&"',;]+"#,
+        #"(?i)(?<![A-Za-z0-9_])(?:[A-Za-z0-9_]*_)?(?:api[_-]?key|access[_-]?token|secret[_-]?(?:access[_-]?)?key|token|secret|password)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|["']?[^\s&"',;]+)"#,
         #"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#,
         #"\b(?:github_pat_|gh[pousr]_|hf_|xox[baprs]-|gsk_)[A-Za-z0-9_-]{10,}\b"#,
         #"\bsk-(?:ant|proj|or-v1)?-?[A-Za-z0-9_-]{8,}\b"#,

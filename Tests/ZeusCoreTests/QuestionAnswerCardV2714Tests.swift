@@ -21,7 +21,9 @@ struct QuestionAnswerCardV2714Tests {
             "How do I copy and export a chart?", "What's the difference between copy and move?",
             "Do I have unread mail", "Have they replied", "When's the meeting", "What is in notes.edit",
             "Translate \"delete\" to French", "List the files in Downloads", "Can I delete this file?",
-            "Open Safari. What's the page title", "Open Safari\nWhat's the page title"
+            "Open Safari. What's the page title", "Open Safari\nWhat's the page title",
+            "Do the invoices include tax", "Do my notes mention Bob",
+            "Compare these two prices", "Open Safari and compare the two prices"
         ] {
             #expect(AppController.isQuestionGoal(goal), "\(goal)")
         }
@@ -42,7 +44,8 @@ struct QuestionAnswerCardV2714Tests {
             "Hey Zeus, open Safari", "In Safari, click Reload", "Type \"what is love?\" in the box",
             "Click 'What's New?'", "Open my shopping list", "Open Google Translate",
             "What is the total, and save it to a file", "What is the total and save it to a file",
-            "What is due, then draft an email", "Where is the file, and can you delete it?"
+            "What is due, then draft an email", "Where is the file, and can you delete it?",
+            "Click the Compare button", "Click the Summarize button", "Open the Explain panel"
         ] {
             #expect(!AppController.isQuestionGoal(goal), "\(goal)")
         }
@@ -302,6 +305,45 @@ struct QuestionAnswerCardV2714Tests {
         #expect(limit(680, drawer: true) == 306)
         #expect(limit(680, drawer: true, steps: 40) == 211)
         #expect(limit(300, drawer: true, steps: 40) == 48)
+    }
+
+    @Test func replySequenceAndHUDMirroringRespectVisibility() throws {
+        try withController { controller in
+            controller.showLiveReply("42", isQuestionAnswer: true)
+            let first = controller.liveReplySequence
+            #expect(OverlayWindowController.shouldPresentQuestionAnswer(
+                isShowingCard: controller.isShowingQuestionAnswerCard,
+                sequence: first,
+                lastPresentedSequence: 0
+            ))
+            #expect(!OverlayWindowController.shouldPresentQuestionAnswer(
+                isShowingCard: controller.isShowingQuestionAnswerCard,
+                sequence: first,
+                lastPresentedSequence: first
+            ))
+
+            controller.showLiveReply("42", isQuestionAnswer: true)
+            let second = controller.liveReplySequence
+            #expect(second != first)
+            #expect(OverlayWindowController.shouldPresentQuestionAnswer(
+                isShowingCard: controller.isShowingQuestionAnswerCard,
+                sequence: second,
+                lastPresentedSequence: first
+            ))
+
+            controller.receiveLiveInputTranscript("What is the total?")
+            controller.receiveLiveCaptionChunk("Forty")
+            let streamStart = controller.liveReplySequence
+            #expect(streamStart != second)
+            controller.receiveLiveCaptionChunk(" two")
+            #expect(controller.liveReplySequence == streamStart)
+
+            let answerCard = card(controller.liveReplyText)
+            controller.isHUDVisible = true
+            #expect(ReticleOverlayView(controller: controller).isMirroredInHUD(answerCard))
+            controller.isHUDVisible = false
+            #expect(!ReticleOverlayView(controller: controller).isMirroredInHUD(answerCard))
+        }
     }
 
     private func withController(_ body: @MainActor (AppController) throws -> Void) throws {
