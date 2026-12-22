@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import ZeusBrain
 import ZeusCore
-import ZeusDesktop
+@testable import ZeusDesktop
 
 struct DesktopSessionCleanupV2712Tests {
     private func snapshot(_ apps: [RunningAppSnapshot], _ numbers: [UInt32]) -> DesktopWorkspaceSnapshot {
@@ -62,6 +62,24 @@ struct DesktopSessionCleanupV2712Tests {
         let newUntitled = browserPlan(["Inbox"], ["Inbox", ""])
         #expect(newUntitled.tabsToClose.isEmpty)
         #expect(newUntitled.skippedReasons == ["com.apple.Safari #1 untitled tab"])
+    }
+
+    @Test func windowTitleMatching() {
+        let chrome = "Example Domain - Google Chrome - Dan"
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: "Example Domain"))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: chrome))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "  Docs\n", axTitle: "\nDocs — Brave "))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Docs", axTitle: "Docs – Microsoft Edge"))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(
+            cgName: "796.99 | 804.48 | 808.55 | 799.…utures Trading | KuCoin Futures",
+            axTitle: "796.99 | 804.48 | 808.55 | 799.50 | BTC Futures Trading | KuCoin Futures - Google Chrome - Dan"
+        ))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Inbox (19,980) - Gmail", axTitle: chrome))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "", axTitle: ""))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: " \n", axTitle: chrome))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: ""))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "a…b", axTitle: "alphabet b"))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Example", axTitle: chrome))
     }
 
     @Test func tabReport() throws {
