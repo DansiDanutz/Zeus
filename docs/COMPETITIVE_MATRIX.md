@@ -1,8 +1,8 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.5 Decision 2 prompt-injection feedback-loop fix
+## Zeus v2.7.6 Decision 2 unrelated-window escalation & sticky live steering
 
-**Zeus v2.7.5** ships PR #56 fixing the `v2.7.4-001` Decision 2 self-trigger false positive: excludes Zeus's synthetic local prompt-injection warning lines from `Decision2Judging.judgeStep`'s `previousAction` input (preserving the warning for the Vision Planner) and disables Decision 2 shortcut auto-dispatch during passive local injection detection without relaxing Decision 2's blocking threshold. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.6** ships PR #58 fixing **H13 (`v2.7.5-006`)**, **H03 (`v2.7.5`)**, and **H05 (`v2.7.4-003`)**: escalates uncertain `0.70..<0.90` Decision 2 prompt-injection alerts on unrelated/low-clarity foreground windows (`escalate_planner`) to the Vision Planner with a caution warning while preserving hard blocks for high-confidence (`>= 0.90`) and matched-target hits, and retains active live steering directives across planner steps and retries with newer-wins precedence and pre-`done` output verification. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
 

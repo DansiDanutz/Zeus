@@ -4,6 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.6] — Escalate uncertain unrelated-window Decision 2 alerts & persist active live steering
+
+- **Decision 2 unrelated-window escalation & sticky live steering (PR #58)**: Fixed failing black-box acceptance tests **H13 (`v2.7.5-006`)**, **H03 (`v2.7.5`)**, and **H05 (`v2.7.4-003`)** by adding `GeminiDecision2Client.promptInjectionHighConfidenceThreshold = 0.90` and clarifying prompt-injection classification for ordinary UI labels (`Ask Gemini`), raw newsletter HTML, and unrelated windows; hard-blocking Decision 2 prompt-injection alerts only at `>= 0.90` or (`>= 0.70` with matched concrete control `targetAction != "escalate_planner"` and `clarityScore >= clarityFloor`) while escalating uncertain unrelated-window alerts to the Vision Planner with a synthetic untrusted-screen caution warning; retaining up to 8 active non-mode-switch live steering directives (`activeSteeringDirectives`) across subsequent planner steps and retries (with explicit newer-wins precedence and output verification before `done`, while keeping `TranscriptStep.steeringDirectives` per-step and disabling Decision 2 click shortcuts when steering is active); and adding `Decision2AndStickySteeringV276Tests`.
+
 ## [2.7.5] — Prevent Gemini Decision 2 self-trigger on synthetic local prompt-injection warnings
 
 - **Filter synthetic local injection warnings from Decision 2 `previousAction` (PR #56)**: Fixed `v2.7.4-001` false-positive `score=0.75` block at Step 4 by excluding Zeus's own synthetic `"Untrusted screen text contains possible prompt-injection phrase"` lines from `previousActionNote` sent to `Decision2Judging.judgeStep` (while preserving the warning in `history` for the Vision Planner) and guarding Decision 2 shortcut auto-dispatch with `localInjectionHit == nil` while keeping the Decision 2 blocking threshold unchanged for genuine UI-element / window-title attacks.
