@@ -1165,7 +1165,10 @@ public actor AgentSession {
                       let judge = decision2Judge,
                       !axSnapshot.elements.isEmpty {
                 let d2Start = ContinuousClock.now
-                let recentHistory = history.suffix(6).joined(separator: " | ")
+                let recentHistory = history
+                    .filter { !$0.contains("Untrusted screen text contains possible prompt-injection phrase") }
+                    .suffix(6)
+                    .joined(separator: " | ")
                 let previousActionNote: String? = recentHistory.isEmpty ? nil : recentHistory
                 do {
                     let verdict = try await judge.judgeStep(
@@ -1183,7 +1186,8 @@ public actor AgentSession {
                         eventContinuation.yield(.stopped(reason: reason))
                         return .failure(AgentSessionError.blocked(reason))
                     }
-                    if verdict.clarityScore >= GeminiDecision2Client.claritySure,
+                    if localInjectionHit == nil,
+                       verdict.clarityScore >= GeminiDecision2Client.claritySure,
                        verdict.targetAction != "escalate_planner",
                        verdict.targetAction != "wait_loading" {
                         let mappedAction: DesktopAction?
