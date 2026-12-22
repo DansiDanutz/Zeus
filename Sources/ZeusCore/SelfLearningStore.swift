@@ -277,10 +277,14 @@ public final class SelfLearningStore: @unchecked Sendable {
 
             let scoredPlaybooks: [(LearnedPlaybook, Double)] = memory.playbooks.compactMap { pb in
                 let pbTokens = Set(pb.keywords)
-                let overlap = Self.jaccardSimilarity(goalTokens, pbTokens)
+                let shared = goalTokens.intersection(pbTokens).count
+                let jaccard = Self.jaccardSimilarity(goalTokens, pbTokens, shared: shared)
+                let overlap = Self.overlapCoefficient(goalTokens, pbTokens, shared: shared)
                 let sameApp = !normalizedBundle.isEmpty && pb.appBundleIDs.contains { $0.lowercased() == normalizedBundle }
-                let score = (sameApp ? 0.65 : 0.0) + overlap * 1.4 + pb.successRate * 0.35
-                guard overlap >= 0.22 || (sameApp && overlap >= 0.12) else { return nil }
+                guard jaccard >= 0.22 || (sameApp && jaccard >= 0.12)
+                    || (overlap >= 0.50 && shared >= (sameApp ? 2 : 3)) else { return nil }
+                let similarity = max(jaccard, shared >= 3 ? overlap * 0.85 : (sameApp && shared >= 2 ? overlap * 0.70 : 0))
+                let score = (sameApp ? 0.65 : 0.0) + similarity * 1.4 + pb.successRate * 0.35
                 return (pb, score)
             }
             .sorted { $0.1 > $1.1 }
@@ -382,7 +386,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
-            let goalTokens = Self.canonicalTokens(cleanGoal)
+            let goalTokens = Self.canonicalTokens(goal)
             let template = LearnedPlaybook(
                 appBundleID: bundle, appName: displayApp,
                 appBundleIDs: appBundleIDs ?? [], appNames: (appNames ?? []).map(Self.sanitizeText),
@@ -393,15 +397,20 @@ public final class SelfLearningStore: @unchecked Sendable {
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
             if let idx = memory.playbooks.firstIndex(where: { pb in
-                (scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }) &&
-                    Self.jaccardSimilarity(Set(pb.keywords), goalTokens) >= 0.50
+                let inScope = scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }
+                guard inScope else { return false }
+                let keywords = Set(pb.keywords)
+                let shared = keywords.intersection(goalTokens).count
+                return Self.jaccardSimilarity(keywords, goalTokens, shared: shared) >= 0.45
+                    || (shared >= 4 && Self.overlapCoefficient(keywords, goalTokens, shared: shared) >= 0.65
+                        && Self.diceSimilarity(keywords, goalTokens, shared: shared) >= 0.40)
             }) {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
                     existing.steps = template.steps
                     existing.goalPattern = template.goalPattern
-                    existing.keywords = template.keywords
+                    existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
                     existing.appBundleID = template.appBundleID
                     existing.appBundleIDs = template.appBundleIDs
                     existing.appName = template.appName
@@ -650,6 +659,10 @@ public final class SelfLearningStore: @unchecked Sendable {
     }
 
     public static func sanitizeText(_ raw: String) -> String {
+        String(redactSecrets(raw).prefix(240))
+    }
+
+    private static func redactSecrets(_ raw: String) -> String {
         var text = raw
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -670,7 +683,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "[REDACTED]")
             }
         }
-        return String(text.prefix(240))
+        return text
     }
 
     public static func tokenize(_ text: String) -> Set<String> {
@@ -685,12 +698,20 @@ public final class SelfLearningStore: @unchecked Sendable {
         return Set(tokens)
     }
 
-    private static func jaccardSimilarity(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
-        guard !lhs.isEmpty && !rhs.isEmpty else { return 0 }
-        let intersection = lhs.intersection(rhs).count
-        let union = lhs.union(rhs).count
-        guard union > 0 else { return 0 }
-        return Double(intersection) / Double(union)
+    private static func overlapCoefficient(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int) -> Double {
+        guard shared > 0 else { return 0 }
+        return Double(shared) / Double(min(lhs.count, rhs.count))
+    }
+
+    private static func diceSimilarity(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int) -> Double {
+        guard shared > 0 else { return 0 }
+        return Double(2 * shared) / Double(lhs.count + rhs.count)
+    }
+
+    private static func jaccardSimilarity(_ lhs: Set<String>, _ rhs: Set<String>, shared: Int? = nil) -> Double {
+        let intersection = shared ?? lhs.intersection(rhs).count
+        guard intersection > 0 else { return 0 }
+        return Double(intersection) / Double(lhs.count + rhs.count - intersection)
     }
 
     private func prune(_ memory: inout SelfLearningMemory) {
@@ -746,11 +767,11 @@ extension SelfLearningStore {
         let escaped = text.replacing(#/"~?/[^"\n]+"|'~?/[^'\n]+'/#) {
             $0.output.replacingOccurrences(of: " ", with: "\\ ")
         }
-        let path = #/(^|[^\w/.])(~?/(?:\\ |[^\s"'`<>|;&(),])+)/#
+        let path = #/(^|[^\w/.])(~?/(?:\\ |[\w.~-])(?:\\ |[^\s"'`<>|;&(),{}])*)/#
         let result = escaped.replacing(path) { match in
             let value = String(match.2)
             let separator = String(match.1)
-            if value.hasPrefix("//") { return separator + value }
+            if value.hasPrefix("//") || value == "/dev/null" { return separator + value }
             if let known = paths[value] { return separator + known }
             let prefix = escaped[..<match.2.startIndex].lowercased()
             let lower = value.lowercased()
@@ -800,7 +821,7 @@ extension SelfLearningStore {
             if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
             // Typed summaries can be clipped before the redirect or heredoc terminator.
             let literalRows = raw.contains(/^(?:type|paste)\s+["']?[^,\n]+,[^,\n]+,[^,\n]*\d/)
-            let hasOutputRedirect = raw.contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let hasOutputRedirect = raw.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
             let shellWrite = (raw.contains(/\bprintf\b/) && (hasOutputRedirect || raw.contains(",") || raw.contains(/\bmkdir\b/)))
                 || (raw.contains(/\becho\b/) && (hasOutputRedirect || (raw.count > 80 && !raw.contains(/\b(?:for|cat|ls|head|tail|find|grep|awk)\b/))))
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
@@ -841,8 +862,9 @@ extension SelfLearningStore {
 
     private static let synonyms: [String: String] = {
         let groups = [
+            "missing absent omitted", "supplier vendor payables payable", "flag mark highlight report", "amount total sum",
             "invoice bill", "reconcile reconciling reconciled compare comparing compared audit match matching matched",
-            "ledger sheet register accounting", "email mail draft message", "attach attachment attached attaching",
+            "ledger sheet register accounting", "email mail draft message unsent", "attach attachment attached attaching",
             "note document memo file", "write writing save saving saved export create creating generate prepare preparing",
             "folder directory directories", "duplicate repeated copy copies", "exception discrepancy discrepancies mismatch mismatches variance",
         ]
@@ -909,19 +931,35 @@ extension SelfLearningStore {
         return prevTokens.isSubset(of: currTokens) || jaccardSimilarity(prevTokens, currTokens) >= 0.60
     }
 
+    private static let grammaticalFiller: Set<String> = [
+        "against", "all", "also", "any", "are", "as", "be", "both", "but", "can", "do", "does",
+        "each", "every", "has", "have", "if", "its", "just", "more", "must", "no", "not", "one",
+        "only", "other", "per", "same", "should", "than", "that", "then", "there", "these", "they",
+        "use", "using", "when", "where", "which", "whose", "will", "without", "you", "your",
+    ]
+
     public static func canonicalTokens(_ text: String) -> Set<String> {
         var paths: [String: String] = [:]
-        let clean = scrub(text, paths: &paths)
+        let clean = scrub(redactSecrets(text), paths: &paths)
             .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
         return Set(tokenize(clean).compactMap { token in
-            guard token.contains(where: \.isLetter) else { return nil }
+            guard !grammaticalFiller.contains(token), token.contains(where: \.isLetter) else { return nil }
             if let word = synonyms[token] { return word }
             let singular = token.count > 3 && token.hasSuffix("s") && !token.hasSuffix("ss")
                 ? String(token.dropLast()) : token
             if let word = synonyms[singular] { return word }
-            if singular.count > 5 && singular.hasSuffix("ing") { return String(singular.dropLast(3)) }
-            if singular.count > 4 && singular.hasSuffix("ed") { return String(singular.dropLast(2)) }
-            return singular
+            var stem: String
+            if singular.count > 5 && singular.hasSuffix("ing") {
+                stem = String(singular.dropLast(3))
+            } else if singular.count > 4 && singular.hasSuffix("ed") {
+                stem = String(singular.dropLast(2))
+            } else {
+                return singular
+            }
+            if stem.count >= 4, let last = stem.last, "bdgmnpt".contains(last), stem.dropLast().last == last {
+                stem.removeLast()
+            }
+            return synonyms[stem] ?? stem
         })
     }
 }
