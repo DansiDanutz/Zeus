@@ -590,7 +590,10 @@ public actor AgentSession {
     static func goalInputPaths(from goal: String, excluding outputPaths: [String]) -> [String] {
         let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
         let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
-        let excluded = Set(outputPaths.flatMap { [$0, ($0 as NSString).deletingLastPathComponent] })
+        let excluded = Set(outputPaths.flatMap { raw in
+            let standardized = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path
+            return [standardized, (standardized as NSString).deletingLastPathComponent]
+        })
         var seen = Set<String>()
         return goal.matches(of: pattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
@@ -706,7 +709,8 @@ public actor AgentSession {
                 }
             }
             if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
-                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly, and attach it to a fresh Mail draft before calling done."
+                let draftClause = needsDraft ? ", and attach it to a fresh Mail draft" : ""
+                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly\(draftClause) before calling done."
             }
             if needsDraft && lower.contains("draft") && !performedMailComposeAction {
                 return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
@@ -727,6 +731,9 @@ public actor AgentSession {
         let base = max(1, configuredMaxSteps)
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
+        if forbidsTerminal && (hasOutputFiles || needsDraft) {
+            return max(base, 40)
+        }
         return (hasOutputFiles && needsDraft) || forbidsTerminal ? max(base, 32) : base
     }
 

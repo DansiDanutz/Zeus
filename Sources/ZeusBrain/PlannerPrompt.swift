@@ -164,9 +164,9 @@ public enum PlannerPrompt {
             lines.append("""
             [NO-TERMINAL GUI WORKFLOW]
             Never trust, read or edit earlier runs’ TextEdit windows or Mail drafts. Ignore unrelated TextEdit windows or close them (Cmd+Opt+W).
-            Open exact USER GOAL inputs in TextEdit via Cmd+O → Cmd+Shift+G → exact path + Enter. For a folder, Cmd+A + Enter opens all files.
-            Inspect each window title (window) and focused_field. If prefixed with …, scroll and inspect earlier lines on screen. Only then Cmd+W for the next input. Check duplicate IDs across filenames (X.txt and X-copy.txt).
-            Write in a NEW TextEdit document: Cmd+N → Cmd+Shift+T (Make Plain Text) → paste. Cmd+S → Cmd+Shift+G → ONLY exact output folder path + Enter. Wait for folder switch, set filename + Enter.
+            Open exact USER GOAL inputs in TextEdit via Cmd+O → Cmd+Shift+G → exact file or subfolder path + Enter (never double-click folders). For a folder, Cmd+A + Enter opens all files.
+            Inspect each frontmost window title (window) and focused_field without clicking stacked windows. If prefixed with …, scroll and inspect earlier lines on screen. Only then press Cmd+W to reveal the next input. Check duplicate IDs across filenames (X.txt and X-copy.txt).
+            Write in a NEW TextEdit document: press Cmd+N then Cmd+Shift+T (Make Plain Text; press Enter if prompted) BEFORE pasting. Then Cmd+S → Cmd+Shift+G → ONLY exact output folder path + Enter and STOP THE TURN so the folder switches; on the next turn focus Save As, type ONLY the exact filename + Enter, and verify the window title matches.
             Mail: Cmd+N for a fresh draft, fill To/Subject/Body, attach via Cmd+Shift+A → Cmd+Shift+G → exact output file path + Enter. Visually verify attachment chip. Never click Send. Do not draw annotations unless asked.
             """)
         }

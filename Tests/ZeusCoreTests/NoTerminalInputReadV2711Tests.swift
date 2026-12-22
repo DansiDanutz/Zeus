@@ -22,6 +22,10 @@ struct NoTerminalInputReadV2711Tests {
             #expect(!PlannerPrompt.goalForbidsTerminal(goal))
             #expect(!frame(goal).contains(marker))
         }
+        #expect(frame("No Terminal. Write out/reconciliation.csv").contains("STOP THE TURN so the folder switches"))
+        #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 40)
+        #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv", hasOutputFiles: true, needsDraft: false) == 40)
+        #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Review notes.", hasOutputFiles: false, needsDraft: false) == 32)
         #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: .act).count < 1_500)
     }
 
