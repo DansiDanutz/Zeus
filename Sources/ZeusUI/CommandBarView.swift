@@ -1195,7 +1195,19 @@ struct QuestionAnswerCard: View {
             .foregroundStyle(ZeusTheme.textPrimary)
             Divider().overlay(accent.opacity(0.55))
             if measuredHeight > bodyLimit {
-                ScrollView { content }.frame(height: bodyLimit)
+                if dismiss != nil {
+                    ScrollView { content }.frame(height: bodyLimit)
+                } else {
+                    content
+                        .frame(maxHeight: max(48, bodyLimit - 28), alignment: .top)
+                        .clipped()
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.and.down.text.horizontal")
+                        Text("Full answer in Zeus bar — scroll or copy")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(accent)
+                }
             } else {
                 content
             }

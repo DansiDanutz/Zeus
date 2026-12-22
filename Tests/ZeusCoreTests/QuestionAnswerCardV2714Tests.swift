@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import ZeusBrain
 import ZeusCore
 import ZeusDesktop
 @testable import ZeusUI
@@ -111,5 +112,52 @@ struct QuestionAnswerCardV2714Tests {
         controller.handle(event: .spoke("The balance is $42"))
         #expect(controller.isShowingQuestionAnswerCard)
         #expect(controller.preferredPillWidth == 760)
+    }
+
+    @Test func annotationOverflowMirrorAndPerSessionClassification() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let controller = AppController(
+            configStore: ConfigStore(configURL: dir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+        controller.config.voiceSpeakBackEnabled = false
+
+        let longAnswer = String(repeating: "Detailed answer line. ", count: 25)
+        let card = ScreenAnnotation(style: .card, logicalX: 500, logicalY: 260, label: longAnswer)
+        controller.isActiveGoalQuestion = true
+        controller.handle(event: .annotated(card))
+        #expect(controller.isShowingQuestionAnswerCard)
+        #expect(controller.liveReplyText == longAnswer.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        controller.dismissLiveReply()
+        controller.isActiveGoalQuestion = false
+        controller.handle(event: .annotated(card))
+        #expect(!controller.isShowingQuestionAnswerCard)
+
+        let questionSession = AgentSession(
+            goal: "What is the total?",
+            config: controller.config,
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver()
+        )
+        let taskSession = AgentSession(
+            goal: "Save the report",
+            config: controller.config,
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver()
+        )
+        controller.isActiveGoalQuestion = false
+        #expect(controller.isQuestionSession(questionSession))
+        #expect(!controller.isQuestionSession(taskSession))
+        controller.handle(event: .completed(summary: "42"), from: questionSession)
+        #expect(controller.isShowingQuestionAnswerCard)
+
+        controller.isActiveGoalQuestion = true
+        controller.handle(event: .completed(summary: "Saved"), from: taskSession)
+        #expect(!controller.isShowingQuestionAnswerCard)
     }
 }
