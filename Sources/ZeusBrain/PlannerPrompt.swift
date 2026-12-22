@@ -32,7 +32,7 @@ public enum PlannerPrompt {
             You can click, double-click, right-click, drag, scroll, type, press hotkeys, open apps, or draw visual annotations (`annotate`).
             Zeus's own HUD and annotation overlays are excluded from screenshots by design (`sharingType = .none`).
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
-            - For macOS Mail drafts with attachments, prefer `open -a Mail "/abs/path/to/file"` or Cmd+Shift+A in Mail’s compose window. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
+            - For macOS Mail drafts with attachments, prefer opening Mail’s compose window and pressing Cmd+Shift+A (File > Attach Files), or running `open -a Mail "/abs/path/to/file"` inside Terminal. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
             """
         case .guide:
             modeDirective = """
@@ -82,7 +82,7 @@ public enum PlannerPrompt {
         let mode: String
         switch interactionMode {
         case .act:
-            mode = "MODE ACT: control desktop. Mail: open -a Mail /path or Cmd+Shift+A (avoid osascript); verify attachment before done."
+            mode = "MODE ACT: control desktop. Mail attach: press cmd+shift+a in Mail (avoid osascript; verify attachment before done)."
         case .guide:
             mode = "MODE GUIDE: annotate, say, answer, ask or done only; never click, type, press or open."
         }
