@@ -319,19 +319,19 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     }
 
     private func dismissModalSheet(on window: AXUIElement) -> Bool {
-        guard let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement],
+        guard let sheets = attribute(window, "AXSheets") as? [AXUIElement],
               let sheet = sheets.first else { return true }
         if let cancel = attribute(sheet, kAXCancelButtonAttribute),
            CFGetTypeID(cancel) == AXUIElementGetTypeID(),
            AXUIElementPerformAction(cancel as! AXUIElement, kAXPressAction as CFString) == .success {
-            return confirmed { (attribute(window, kAXSheetsAttribute) as? [AXUIElement])?.isEmpty != false }
+            return confirmed { (attribute(window, "AXSheets") as? [AXUIElement])?.isEmpty != false }
         }
         let children = attribute(sheet, kAXChildrenAttribute) as? [AXUIElement] ?? []
         for child in children where attribute(child, kAXRoleAttribute) as? String == "AXButton" {
             let title = (attribute(child, kAXTitleAttribute) as? String ?? "").lowercased()
             if title == "cancel",
                AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
-                return confirmed { (attribute(window, kAXSheetsAttribute) as? [AXUIElement])?.isEmpty != false }
+                return confirmed { (attribute(window, "AXSheets") as? [AXUIElement])?.isEmpty != false }
             }
         }
         return false
@@ -472,7 +472,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             return "sheet/dialog"
         }
         if attribute(window, "AXEdited") as? Bool == true { return "unsaved changes" }
-        if let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement], !sheets.isEmpty {
+        if let sheets = attribute(window, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
             guard dismissModalSheet(on: window) else { return "has open sheet" }
         }
         guard let button = attribute(window, kAXCloseButtonAttribute),
@@ -484,7 +484,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         let closed = confirmed {
             let remaining = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.windowNumber) as? [[String: Any]]
             if remaining?.isEmpty == true { return true }
-            if let sheets = attribute(window, kAXSheetsAttribute) as? [AXUIElement], !sheets.isEmpty {
+            if let sheets = attribute(window, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
                 promptedToSave = true
                 return true
             }
