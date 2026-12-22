@@ -141,7 +141,7 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(decoded == transcript)
     }
 
-    @Test(arguments: ["completed", "stopped", "blocked", "ask", "guide", "dry", "disabled", "open", "url"])
+    @Test(arguments: ["completed", "stopped", "blocked", "failed", "ask", "guide", "dry", "disabled", "open", "url"])
     func lifecycle(_ scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -184,13 +184,13 @@ struct DesktopSessionCleanupV2712Tests {
         if scenario == "url" {
             #expect(manager.urls.withLock { $0 } == [true])
             #expect(transcript.cleanupSummary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps.")
-        } else if ["completed", "stopped", "blocked"].contains(scenario) {
+        } else if ["completed", "stopped", "blocked", "failed"].contains(scenario) {
             #expect(transcript.outcome == scenario)
             #expect(completed == (scenario == "completed"))
             #expect(manager.calls.count == 1)
             #expect(transcript.cleanupSummary == manager.report.summary)
             #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
-            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == (scenario == "blocked" ? 0 : 1))
+            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == (["blocked", "failed"].contains(scenario) ? 0 : 1))
         } else {
             if scenario == "ask" { #expect(transcript.outcome == "asked_user") }
             #expect(manager.calls.isEmpty)
@@ -267,6 +267,7 @@ private struct CleanupPlanner: VisionPlannerClient {
     let scenario: String
     func ping() async throws -> PingResult { throw CancellationError() }
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if scenario == "failed" { throw AgentSessionError.providerRefused("policy") }
         let call: ToolCallPayload
         if scenario == "url" && request.step == 1 {
             call = .init(name: "open_url", argumentsJSON: #"{"url":"https://example.com"}"#)

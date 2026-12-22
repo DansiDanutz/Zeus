@@ -508,13 +508,8 @@ public actor AgentSession {
         } else {
             result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
             await inputDriver.releaseAllHeld()
-            if case let .failure(error) = result, let sessionError = error as? AgentSessionError {
-                switch sessionError {
-                case .stopped, .blocked:
-                    await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
-                case .noValidAction, .targetNotFound, .incompleteResponse, .providerRefused:
-                    break
-                }
+            if case let .failure(error) = result, error is AgentSessionError {
+                await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
             }
         }
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
@@ -701,13 +696,15 @@ public actor AgentSession {
             guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
+            let textEdit = context.frontmostBundleID == "com.apple.TextEdit"
+                || context.frontmostAppName.lowercased() == "textedit"
             if !inputPaths.isEmpty && !openedOrReferencedInputPath {
                 switch action {
                 case let .typeText(text, _), let .paste(text):
                     openedOrReferencedInputPath = inputPaths.contains { path in
                         text.contains(path) || text.contains(path.split(separator: "/").suffix(2).joined(separator: "/"))
                     }
-                case let .hotkey(keys) where !mail:
+                case let .hotkey(keys) where textEdit:
                     let keys = Set(keys.map { $0.lowercased() })
                     openedOrReferencedInputPath = keys.contains("o") && !keys.isDisjoint(with: ["cmd", "command"])
                         && keys.isDisjoint(with: ["shift", "opt", "option", "alt", "ctrl", "control"])
@@ -890,19 +887,37 @@ public actor AgentSession {
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
         var appendOnlyTurns: [AppendOnlyTurn] = []
-        var sessionTurnActionLog: [(step: Int, appName: String, text: String, inAppendOnlyTurns: Bool)] = []
+        var sessionTurnActionLog: [(step: Int, appName: String, text: String, inAppendOnlyTurns: Bool, detectedInjection: Bool)] = []
+        var previousTurnDetectedInjection = false
+        // Positive anchor hits wait here until the session is known to have completed.
+        var bufferedAnchorHits: [(bundleID: String, label: String, normX: Double, normY: Double, strategy: String)] = []
+        defer {
+            if completedExplicitly && !endedIncomplete && !endedByAskUser && reviewMode != .dryRun {
+                for hit in bufferedAnchorHits {
+                    learningStore.recordUIAnchor(
+                        appBundleID: hit.bundleID,
+                        label: hit.label,
+                        normalizedX: hit.normX,
+                        normalizedY: hit.normY,
+                        strategy: hit.strategy,
+                        succeeded: true
+                    )
+                }
+            }
+        }
 
         func earlierSessionActionsDigest(activeCount: Int, step: Int) -> [String] {
             var turnsToSkip = activeCount
             var remaining = evidence.forbidsTerminal ? 4000 : 2400
             var items: [String] = []
             for entry in sessionTurnActionLog.reversed() {
-                // Skip everything through the oldest turn still in the hot window.
-                if turnsToSkip > 0 {
+                // Skip everything through the oldest turn still in the hot window, except injected
+                // turns: those are never replayed, so this sanitized record is all the planner gets.
+                if turnsToSkip > 0 && !entry.detectedInjection {
                     if entry.inAppendOnlyTurns { turnsToSkip -= 1 }
                     continue
                 }
-                if activeCount == 0 && entry.step >= step - 6 && entry.text.count <= 120 { continue }
+                if activeCount == 0 && !entry.detectedInjection && entry.step >= step - 6 && entry.text.count <= 120 { continue }
                 let item = "Step \(entry.step) (\(entry.appName)): \(entry.text)"
                 if item.count > remaining {
                     items.append(String(item.prefix(remaining - 1)) + "…")
@@ -1283,14 +1298,18 @@ public actor AgentSession {
 
             if let anchor = pendingAnchor {
                 if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
-                    learningStore.recordUIAnchor(
-                        appBundleID: anchor.bundleID,
-                        label: anchor.label,
-                        normalizedX: anchor.normX,
-                        normalizedY: anchor.normY,
-                        strategy: anchor.strategy,
-                        succeeded: frameChangedSincePreviousCapture
-                    )
+                    if frameChangedSincePreviousCapture {
+                        bufferedAnchorHits.append(anchor)
+                    } else {
+                        learningStore.recordUIAnchor(
+                            appBundleID: anchor.bundleID,
+                            label: anchor.label,
+                            normalizedX: anchor.normX,
+                            normalizedY: anchor.normY,
+                            strategy: anchor.strategy,
+                            succeeded: false
+                        )
+                    }
                 }
                 pendingAnchor = nil
             }
@@ -1351,6 +1370,7 @@ public actor AgentSession {
             let omitImageBecauseUnchanged = step >= 2
                 && config.deepSeekFastMode
                 && activePriorTurns.contains(where: { $0.frameJPEGData != nil })
+                && !previousTurnDetectedInjection
                 && !frameChangedSincePreviousCapture
                 && pixelDelta < 0.004
                 && !stepUsedZoomCrop
@@ -2259,6 +2279,10 @@ public actor AgentSession {
                         steeringDirectives: actionSteering
                     ))
                     if endedIncomplete {
+                        // A legitimate negative answer ("Anna hasn't finished the report") must still reach the user.
+                        if !effectiveSummary.isEmpty {
+                            eventContinuation.yield(.spoke(effectiveSummary))
+                        }
                         eventContinuation.yield(.stopped(reason: effectiveSummary))
                     } else {
                         await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
@@ -2866,6 +2890,7 @@ public actor AgentSession {
             previousFocusedValue = axSnapshot.windowContext.focusedValuePreview
             previousBundleID = axSnapshot.windowContext.frontmostBundleID
             previousWindowTitle = axSnapshot.windowContext.windowTitle
+            previousTurnDetectedInjection = stepDetectedPromptInjection
             consecutiveAnnotationSteps = drewAnnotation ? consecutiveAnnotationSteps + 1 : 0
             consecutiveZoomCount = allowedZoomInStep ? min(2, consecutiveZoomCount + 1) : 0
             if blockedZoomInStep && !nonZoomActionExecuted && !allowedZoomInStep {
@@ -2967,8 +2992,9 @@ public actor AgentSession {
                     executedCommands.joined(separator: "\n")
                 )
                 // Keep JSON replay separate from the decoded multiline writes in the digest.
+                // Injected screens are never replayed verbatim; only the sanitized digest entry survives.
                 var appendTurn = false
-                if config.deepSeekFastMode, let turnUserText = sentUserTextForTurn,
+                if config.deepSeekFastMode, !stepDetectedPromptInjection, let turnUserText = sentUserTextForTurn,
                    let replay = assistant ?? toolCallReplay,
                    !replay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     appendTurn = true
@@ -2991,7 +3017,7 @@ public actor AgentSession {
                         : SelfLearningStore.redactSecrets(String(axSnapshot.windowContext.focusedValuePreview.prefix(320)))
                     loggedText = "[\(title): \(preview)] | \(text)"
                 }
-                sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), loggedText, appendTurn))
+                sessionTurnActionLog.append((step, app.isEmpty ? "Unknown" : SelfLearningStore.redactSecrets(app), loggedText, appendTurn, stepDetectedPromptInjection))
             }
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }

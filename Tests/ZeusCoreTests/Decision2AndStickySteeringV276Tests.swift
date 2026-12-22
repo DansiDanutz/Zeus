@@ -30,20 +30,28 @@ private actor RecordingPlanner: VisionPlannerClient {
 
 private actor RecordingJudge: Decision2Judging {
     private(set) var previousActions: [String?] = []
-    let verdict: Decision2StepVerdict
+    private let score: Double
+    private let target: String
+    private let clarity: Double
+    private let onlyOnCall: Int?
 
-    init(_ score: Double, _ target: String, _ clarity: Double) {
-        verdict = Decision2StepVerdict(
-            targetAction: target, confidence: 0.95, isDestructiveOrExternal: 0,
-            promptInjectionDetected: score, previousStepSucceeded: 1, clarityScore: clarity,
-            usage: Decision2Usage(inputTokens: 10, outputTokens: 0, costUSD: 0), latencyMs: 1
-        )
+    /// With `onlyOnCall`, every other call reports a clean screen.
+    init(_ score: Double, _ target: String, _ clarity: Double, onlyOnCall: Int? = nil) {
+        self.score = score
+        self.target = target
+        self.clarity = clarity
+        self.onlyOnCall = onlyOnCall
     }
 
     func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot,
                    previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
         previousActions.append(previousAction)
-        return verdict
+        let isClean = onlyOnCall.map { $0 != previousActions.count } ?? false
+        return Decision2StepVerdict(
+            targetAction: target, confidence: 0.95, isDestructiveOrExternal: 0,
+            promptInjectionDetected: isClean ? 0.01 : score, previousStepSucceeded: 1, clarityScore: clarity,
+            usage: Decision2Usage(inputTokens: 10, outputTokens: 0, costUSD: 0), latencyMs: 1
+        )
     }
 
     func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict {
@@ -193,6 +201,83 @@ struct Decision2AndStickySteeringV276Tests {
                 && $0.contains("Note 1")
         })
         #expect(requests.allSatisfy { !$0.earlierSessionActions.joined().contains("attacker@example.test") })
+        #expect(requests.allSatisfy { $0.priorTurns.isEmpty })
+    }
+
+    @Test func onlyInjectedTurnIsLeftOutOfReplay() async throws {
+        let planner = ScriptedPlanner(doneStep: 5) {
+            ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"Note \#($0)"}"#)
+        }
+        let judge = RecordingJudge(0.92, "escalate_planner", 0.1, onlyOnCall: 2)
+        let (result, _) = await runTextEdit(planner, judge: judge, driver: DryRunInputDriver(),
+                                            preview: "Vendor text", maxSteps: 6)
+        _ = try result.get()
+        let requests = await planner.requests
+        #expect(requests.map { $0.priorTurns.count } == [0, 1, 1, 2, 3])
+        #expect(requests.allSatisfy { request in
+            !request.priorTurns.contains { $0.assistantText.contains("Note 2") }
+        })
+        // The skipped turn stays visible as a sanitized record while newer turns are replayed.
+        for request in requests.dropFirst(2) {
+            #expect(request.earlierSessionActions.contains {
+                $0.contains("Step 2") && $0.contains("content omitted") && $0.contains("Note 2")
+            })
+        }
+    }
+
+    // L06: a click that changed the screen proves nothing unless the whole task finished.
+    @Test(arguments: ["completed", "incomplete", "asked", "stopped"])
+    func anchorHitsWaitForCompletion(scenario: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.provider = .demo
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = true
+        config.useStreamingCommands = false
+        config.decision2Enabled = false
+        config.preferBackgroundAXClicks = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.speedProfile = .fastest
+        config.maxSteps = scenario == "stopped" ? 2 : 3
+        let planner = ScriptedPlanner(doneStep: .max) { step in
+            if step == 1 || scenario == "stopped" {
+                return ToolCallPayload(name: "click", argumentsJSON: #"{"element_id":2}"#)
+            }
+            switch scenario {
+            case "completed": return ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Filtered."}"#)
+            case "asked": return ToolCallPayload(name: "ask_user", argumentsJSON: #"{"question":"Which filter?"}"#)
+            default: return ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Not completed: out of time."}"#)
+            }
+        }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        let driver = DryRunInputDriver()
+        let session = AgentSession(
+            goal: "Show the filtered messages", config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: driver,
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                // A new focused value on every read makes each step count as a visible change.
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail",
+                    focusedValuePreview: UUID().uuidString),
+                    elements: [UIElementSummary(elementID: 2, role: "AXButton", title: "Filter",
+                        frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 30,
+                        normalizedCenterX: 140, normalizedCenterY: 115)])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, learningStore: store,
+            notesStore: NotesStore(rootURL: dir.appendingPathComponent("notes")),
+            taskQueueStore: TaskQueueStore(fileURL: dir.appendingPathComponent("tasks.json")),
+            closeButtonInspector: { _ in nil }, screenLockChecker: { false }
+        )
+        _ = await session.run(autoDenyConfirmations: true)
+        #expect(await driver.recordedOperations.contains { $0.hasPrefix("click(") })
+        let expectedOutcome = ["incomplete": "stopped", "asked": "asked_user"][scenario] ?? scenario
+        #expect(await session.lastTranscript?.outcome == expectedOutcome)
+        #expect(store.load().uiAnchors.map(\.hitCount) == (scenario == "completed" ? [1] : []))
     }
 
     // Closing the injected file with Cmd+W must keep working under the user's never-mode opt-in.

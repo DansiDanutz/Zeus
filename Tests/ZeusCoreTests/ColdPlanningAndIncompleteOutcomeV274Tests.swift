@@ -94,6 +94,7 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
 
     @Test(arguments: [
         ("Not completed: I am at step 18 of 20, too few steps to finish.", "stopped", 0),
+        ("Anna hasn't finished the report.", "stopped", 0),
         ("reconciliation.csv written; draft saved and not sent.", "completed", 1)
     ])
     func doneOutcome(summary: String, outcome: String, count: Int) async throws {
@@ -143,6 +144,11 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
             }
             #expect(returned == summary)
         }
+        var spoken: [String] = []
+        for await event in session.events {
+            if case let .spoke(text) = event { spoken.append(text) }
+        }
+        #expect(spoken == (outcome == "stopped" ? [summary] : []))
         let transcript = try SessionTranscript.load(sessionID: sessionID, from: directory)
         #expect(transcript.outcome == outcome)
         #expect(transcript.finalSummary == summary)
