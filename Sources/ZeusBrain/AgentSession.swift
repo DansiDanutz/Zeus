@@ -80,7 +80,7 @@ public struct SpeculativePreplan: Sendable {
 
 public actor AgentSession {
     public let sessionID: String
-    public let goal: String
+    public nonisolated let goal: String
     private let config: ZeusConfig
     private let planner: VisionPlannerClient
     private let capturer: ScreenCapturing
@@ -528,7 +528,7 @@ public actor AgentSession {
                 succeeded: isSuccess,
                 steps: executedSteps.map(\.actionSummary),
                 avgLatencyMs: avgLatency,
-                steeringDirectives: allSteering,
+                steeringDirectives: (isSuccess && !endedByAskUser) ? allSteering : [],
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
                 appBundleIDs: observedApps.map(\.id),
                 appNames: observedApps.map(\.name),
@@ -694,6 +694,7 @@ public actor AgentSession {
         var emptyPlanRelookCount = 0
         var evidence = CompletionEvidence(goal: goal)
         var pendingOverrideHint: String?
+        var consecutiveTargetResolutionFailures = 0
         var dryRunPreviewedSummaries: [String] = []
         var lastDryRunAction: DesktopAction?
         var pendingAnchor: (bundleID: String, label: String, normX: Double, normY: Double, strategy: String)?
@@ -2122,6 +2123,27 @@ public actor AgentSession {
                         axElements: axSnapshot.elements
                     )
                 } catch {
+                    if case AgentSessionError.targetNotFound = error,
+                       consecutiveTargetResolutionFailures < 2, step < config.maxSteps {
+                        consecutiveTargetResolutionFailures += 1
+                        let duration = elapsedMs(since: stepStart)
+                        let summary = SessionTranscript.sanitize(report.summary)
+                        let reason = SessionTranscript.sanitize(error.localizedDescription)
+                        await auditLogger.append(
+                            sessionID: sessionID, step: step, action: summary, risk: .low,
+                            verdict: "rejected", durationMs: duration, note: reason
+                        )
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: "\(summary) [target not found: \(reason)]",
+                            risk: RiskLevel.low.rawValue, verdict: "rejected",
+                            frameChanged: frameChangedSincePreviousCapture, latencyMs: duration,
+                            steeringDirectives: actionSteering
+                        ))
+                        history.append("Step \(step): Deferred \(summary) — target not found: \(reason)")
+                        pendingOverrideHint = "TARGET NOT FOUND: \(reason) Do NOT repeat the same query label. Target via visible 0..1000 coordinates, an indexed [#N] element_id from [ACCESSIBILITY ELEMENTS], or press Cmd+Shift+G in Open/Save dialogs to type the full path directly."
+                        planInvalidated = true
+                        break turnLoop
+                    }
                     transcript.append(TranscriptStep(
                         step: step,
                         actionSummary: "\(report.summary) [error: \(error.localizedDescription)]",
@@ -2482,7 +2504,9 @@ public actor AgentSession {
                         verdict: "skipped", logicalX: logicalX, logicalY: logicalY,
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    history.append("Step \(step): Deferred remaining queued action(s) after focus shifted within \(shift.appName) mid-batch — re-observing safely.")
+                    let executedBeforeShift = executedCommands.joined(separator: "; ")
+                    history.append("Step \(step): Executed [\(executedBeforeShift)] then Deferred remaining queued action [\(safeSummary)] because focus shifted within \(shift.appName) mid-batch — inspect the newly focused dialog/field and continue from the deferred action.")
+                    pendingOverrideHint = "MID-BATCH FOCUS SHIFT: Executed [\(executedBeforeShift)] in \(shift.appName), which opened/focused a new dialog or field, so [\(safeSummary)] was deferred. Check the new focused field (e.g. Go to Folder expects a folder path, not a filename) and continue from the deferred action."
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
@@ -2535,6 +2559,7 @@ public actor AgentSession {
                 if let blockedZoomReason {
                     pendingOverrideHint = PlannerPrompt.zoomBlockedHint(reason: blockedZoomReason)
                 } else if !skippedRedundantExecution {
+                    consecutiveTargetResolutionFailures = 0
                     switch report {
                     case let .typeText(text, _), let .paste(text):
                         executedCommands.append("\(report.toolName) " + String(SelfLearningStore.redactSecretsPreservingLines(text).prefix(1200)))

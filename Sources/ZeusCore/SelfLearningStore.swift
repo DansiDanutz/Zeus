@@ -688,23 +688,35 @@ public final class SelfLearningStore: @unchecked Sendable {
     public func forgetMatchingMemory(query: String) throws -> (removedLessons: [LearnedLesson], removedPlaybooks: [LearnedPlaybook]) {
         try lock.withLock {
             var memory = loadUnlocked()
-            let text = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let request = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacing(/^(?:please )?(?:forget|remove|delete|clear)\s/, with: "")
                 .replacing(/[.?!]+$/, with: "")
+            // Keep quoted targets and filenames intact. A follow-up instruction like
+            // "Remove that saved preference" describes the operation, not the rule.
+            let boundary = request.matches(of: /"[^"]*"|“[^”]*”|'[^']*'|‘[^’]*’|[.!?]\s+|[\n;]/)
+                .first { ".!?\n;".contains($0.output.first ?? " ") }
+            let text = String(request[..<(boundary?.range.lowerBound ?? request.endIndex)])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let parsed = Self.memoryTarget(text)
             let category = parsed?.category ?? ""
             let target = parsed?.target ?? text.replacing(/^(?:that|my)\s/, with: "")
             let everything = text == "everything" || text == "everything you learned"
-            let all = everything || text == "all" || (text.hasPrefix("all ") && target.isEmpty)
+            let all = request == text && (everything || text == "all" || (text.hasPrefix("all ") && target.isEmpty))
             let books = category.hasPrefix("playbook") || category.hasPrefix("workflow")
             let both = everything || category == "memory" || category == "memories"
             let phrase = target.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”‘’'"))
-            let tokens = Self.tokenize(phrase)
+            let filler = Self.canonicalTokens("always never rule rules lesson lessons preference preferences prefer learned forget")
+            // Playbook canonicalization normally strips absolute paths and numbers.
+            // Keep those distinctions when deleting a user's saved memory.
+            func memoryTokens(_ text: String) -> Set<String> {
+                Self.canonicalTokens(text.replacingOccurrences(of: "/", with: " "))
+                    .union(Self.tokenize(text).filter { $0.allSatisfy(\.isNumber) })
+            }
+            let tokens = memoryTokens(phrase).subtracting(filler)
             func matches(_ value: String) -> Bool {
                 if all { return true }
-                guard !tokens.isEmpty else { return false }
-                if phrase != target { return value.lowercased().contains(phrase) }
-                return tokens.isSubset(of: Self.tokenize(value))
+                if phrase != target { return !phrase.isEmpty && value.lowercased().contains(phrase) }
+                return !tokens.isEmpty && tokens.isSubset(of: memoryTokens(value))
             }
             let lessons = memory.lessons.filter {
                 (!books || both) && matches($0.rule + " " + ($0.appBundleID ?? ""))
