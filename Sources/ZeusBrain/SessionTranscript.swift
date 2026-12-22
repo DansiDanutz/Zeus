@@ -136,10 +136,16 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         self.endedAt = Self.iso8601String(from: endedAt)
     }
 
-    public mutating func finalize(with result: Result<String, Error>, endedAt: Date = Date()) {
+    public mutating func finalize(
+        with result: Result<String, Error>,
+        askedUser: Bool = false,
+        endedAt: Date = Date()
+    ) {
         switch result {
         case let .success(summary):
-            finalize(outcome: "completed", summary: summary, endedAt: endedAt)
+            // A session that ends by asking for help is not a completed task.
+            let endedByQuestion = askedUser || steps.last?.verdict == "ask_user"
+            finalize(outcome: endedByQuestion ? "asked_user" : "completed", summary: summary, endedAt: endedAt)
         case let .failure(error):
             let resolvedOutcome: String
             if let sessionError = error as? AgentSessionError {

@@ -122,7 +122,7 @@ public struct HistoryConsoleView: View {
                     Spacer(minLength: 2)
                 }
                 HStack(spacing: 6) {
-                    Text(session.outcome)
+                    Text(outcomeLabel(session.outcome))
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(outcomeColor(session.outcome))
                     Text("· \(session.stepCount) steps")
@@ -160,7 +160,7 @@ public struct HistoryConsoleView: View {
                         .foregroundStyle(ZeusTheme.textPrimary)
                         .lineLimit(2)
                     HStack(spacing: 8) {
-                        badge(transcript.outcome, color: outcomeColor(transcript.outcome))
+                        badge(outcomeLabel(transcript.outcome), color: outcomeColor(transcript.outcome))
                         badge("\(transcript.provider.rawValue) · \(transcript.model)", color: ZeusTheme.auraCyan)
                         badge("\(steps.count) steps", color: ZeusTheme.textSecondary)
                     }
@@ -365,11 +365,15 @@ public struct HistoryConsoleView: View {
             .lineLimit(1)
     }
 
+    private func outcomeLabel(_ outcome: String) -> String {
+        outcome.replacingOccurrences(of: "_", with: " ")
+    }
+
     private func outcomeColor(_ outcome: String) -> Color {
         switch outcome.lowercased() {
         case "completed": ZeusTheme.doneEmerald
         case "running": ZeusTheme.auraCyan
-        case "stopped": ZeusTheme.dryRun
+        case "stopped", "asked_user": ZeusTheme.dryRun
         case "failed", "blocked": ZeusTheme.warning
         default: ZeusTheme.textSecondary
         }
