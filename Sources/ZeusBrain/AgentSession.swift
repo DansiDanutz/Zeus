@@ -2236,7 +2236,8 @@ public actor AgentSession {
                         rawEffectiveSummary = summary
                     }
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
-                    endedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    endedIncomplete = modelSummaryEndedIncomplete
                     if interactionMode == .act, reviewMode != .dryRun, activeSteeringDirectives.isEmpty,
                        !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary) {
                         evidence.unverifiedDoneRejections += 1
@@ -2279,8 +2280,9 @@ public actor AgentSession {
                         steeringDirectives: actionSteering
                     ))
                     if endedIncomplete {
-                        // A legitimate negative answer ("Anna hasn't finished the report") must still reach the user.
-                        if !effectiveSummary.isEmpty {
+                        // Only surface summaries the model itself wrote (e.g. "Anna hasn't finished the report"),
+                        // never internal CompletionEvidence rejection messages ("Not completed: ...").
+                        if modelSummaryEndedIncomplete && !effectiveSummary.isEmpty {
                             eventContinuation.yield(.spoke(effectiveSummary))
                         }
                         eventContinuation.yield(.stopped(reason: effectiveSummary))
