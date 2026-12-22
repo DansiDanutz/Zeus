@@ -1966,7 +1966,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         voiceHotkey: String = "ctrl+space",
         commandHotkey: String = "opt+space",
         borrowSystemShortcuts: Bool = false,
-        maxSteps: Int = 20,
+        maxSteps: Int = 30,
         includeAccessibilityContext: Bool = true,
         includeOCRContext: Bool = false,
         showSetOfMarksOverlay: Bool = false,
@@ -2115,7 +2115,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         voiceHotkey = try container.decodeIfPresent(String.self, forKey: .voiceHotkey) ?? "ctrl+space"
         commandHotkey = try container.decodeIfPresent(String.self, forKey: .commandHotkey) ?? "opt+space"
         borrowSystemShortcuts = try container.decodeIfPresent(Bool.self, forKey: .borrowSystemShortcuts) ?? false
-        maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 20
+        maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 30
         includeAccessibilityContext = try container.decodeIfPresent(Bool.self, forKey: .includeAccessibilityContext) ?? true
         includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
         showSetOfMarksOverlay = try container.decodeIfPresent(Bool.self, forKey: .showSetOfMarksOverlay) ?? false
