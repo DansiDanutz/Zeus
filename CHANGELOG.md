@@ -4,6 +4,17 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.14] — Chrome tab cleanup & dedicated 40pt Question-Answer Card
+
+- **Chrome browser tab-level cleanup & unreadable-baseline safety (PR #75 — `v2.7.13-001`)**:
+  - Raised `LiveDesktopCleanupManager.axTabs(in:)` traversal depth to `12` (covering Chrome's depth-7 `AXTabGroup`) and added direct `AXTabButton`/`AXTab` discovery (skipping `AXWebArea`), plus `DesktopBrowserTabSnapshot.normalizeTitle(_:)` to strip Chrome's dynamic `" - High memory usage - <size>"` suffix during planning and live verification.
+  - Updated `requestTabClose(_:restoringSelectionFrom:)` so inactive Chrome tabs that omit their `Close` `AXButton` until selected are activated via `AXPress`, polled until `AXButton(Close)` materializes, and closed cleanly via public AX (restoring the previous tab selection if closing fails; zero `osascript`, zero blind `Cmd+W`).
+  - Refused tab cleanup conservatively (`"unreadable baseline tab title"` / skipping baseline capture) whenever any baseline tab in a window has an unreadable empty title so a pre-existing tab whose title later loads is never mistaken for a newly opened tab, with regression tests in `DesktopSessionCleanupV2712Tests`.
+- **Dedicated 40pt Question-Answer Card across both answer surfaces (PR #76)**:
+  - Added deterministic `AppController.isQuestionGoal(_:)`, `originalGoal(from:)`, and per-session `sessionQuestionFlags` / `isQuestionSession(_:)` (preserving Q&A classification across clarification replies, question steers, and concurrent lane switches while excluding file-write, draft, reconcile, delete, draw, and open-only commands).
+  - Added shared `QuestionAnswerCard` with **40pt** semibold body (`3.2×` `12.5pt`), **18pt** `ANSWER` header, generous padding, continuous rounded corners, cyan-to-gold gradient border, copy/dismiss buttons, accessibility labels, and scrollable overflow cap across both `CommandBarView.liveReplyCard` (`760pt` wide) and `ReticleOverlayView.floatingAnswerCardAnnotation` (`720–780pt` wide, screen-clamped, preserving click-through and mirroring `.card` question answers to the interactive scrollable Zeus command bar when overflowing), leaving normal `12.5pt` / `410pt` task-result cards unchanged.
+  - Updated `OverlayWindowController` to widen/heighten HUD bounds up to `800×680pt` (clamped to `visibleFrame`) only when `isShowingQuestionAnswerCard` is true, updated `CommandBarView.measuredReplyTextHeight` for font/weight/lineSpacing, and gated `speakUpdate(_:isQuestionAnswer:)` so pause/approval/clarification statuses never open the 40pt `ANSWER` card, covered by `QuestionAnswerCardV2714Tests`.
+
 ## [2.7.13] — Browser tab-level cleanup, TextEdit cleanup hardening & no-Terminal read memory
 
 - **Browser tab-level post-task cleanup, TextEdit close hardening & no-Terminal read continuity (PR #73)**:

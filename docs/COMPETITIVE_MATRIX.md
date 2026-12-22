@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.14 Chrome tab cleanup & dedicated 40pt Question-Answer Card
+
+**Zeus v2.7.14** ships PR #75 and PR #76: discovers Chrome's depth-7 `AXTabGroup` / `AXTabButton` tabs, closes inactive Chrome tabs via public AX reveal-and-close (restoring previous selection on failure), normalizes Chrome's high-memory-usage title suffix, skips windows with unreadable baseline tab titles conservatively, and adds a dedicated **40pt** Question-Answer Card across `CommandBarView` and `ReticleOverlayView` (with dynamic HUD bounds up to `800×680pt`, click-through overflow mirrored to the interactive scrollable Zeus bar, and per-session concurrent-lane Q&A tracking) while keeping normal `12.5pt` task-result cards unchanged. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.13 Browser tab-level cleanup, TextEdit close hardening & no-Terminal read memory
 
 **Zeus v2.7.13** ships PR #73: extends post-task desktop cleanup to close net-new browser tabs inside pre-existing browser windows via public AX close actions (requiring paired before/after tab captures and skipping windows conservatively on ambiguous title renames), tracks `.openURL` and Terminal URL opens, hardens TextEdit window closing with 1.0 s confirmation polling and modal-sheet Cancel handling, prevents `Cmd+W` batching in no-Terminal GUI mode, and preserves redacted non-secure `AXTextArea` snippets in `earlierSessionActions` across turn eviction. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
