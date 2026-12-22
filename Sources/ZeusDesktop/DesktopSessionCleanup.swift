@@ -151,9 +151,10 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         }
         let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
         let windows = (rows ?? []).compactMap { row -> DesktopWindowSnapshot? in
-            guard row[kCGWindowLayer as String] as? Int == 0,
-                  let pid = row[kCGWindowOwnerPID as String] as? Int32,
-                  let number = row[kCGWindowNumber as String] as? UInt32,
+            guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let number = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  number > 0,
                   let app = apps.first(where: { $0.pid == pid }) else { return nil }
             return .init(windowNumber: number, ownerPID: pid,
                          title: row[kCGWindowName as String] as? String ?? "", bundleID: app.bundleID)
@@ -184,9 +185,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             guard let running = NSRunningApplication(processIdentifier: app.pid),
                   !running.isTerminated else { continue }
             // Never quit through a sheet, a hidden document or a failed close.
-            guard running.bundleIdentifier == app.bundleID,
-                  let windows = attribute(AXUIElementCreateApplication(app.pid), kAXWindowsAttribute) as? [AXUIElement],
-                  windows.isEmpty, running.terminate() else {
+            let axApp = AXUIElementCreateApplication(app.pid)
+            let hasNoWindows = confirmed {
+                (attribute(axApp, kAXWindowsAttribute) as? [AXUIElement])?.isEmpty == true
+            }
+            guard running.bundleIdentifier == app.bundleID, hasNoWindows, running.terminate() else {
                 skipped.append("\(app.appName) could not safely quit")
                 continue
             }
@@ -230,16 +233,22 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
               let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
               let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return "unavailable" }
-        // The resolver ranks approximate matches. Only allow a one-to-one exact frame match.
+        // Require a one-to-one exact frame match (disambiguated by exact title if stacked windows share bounds).
         let matches = windows.filter { window in
             guard let bounds = frame(window) else { return false }
-            let candidates = rows.filter { row in
-                guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
-                      row[kCGWindowLayer as String] as? Int == 0,
+            let sameFrame = rows.filter { row in
+                guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                      (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                       let dict = row[kCGWindowBounds as String] as? [String: Any] else { return false }
                 return CGRect(dictionaryRepresentation: dict as CFDictionary) == bounds
             }
             let title = attribute(window, kAXTitleAttribute) as? String ?? ""
+            let candidates: [[String: Any]]
+            if sameFrame.count > 1 && !title.isEmpty {
+                candidates = sameFrame.filter { ($0[kCGWindowName as String] as? String) == title }
+            } else {
+                candidates = sameFrame
+            }
             return candidates.count == 1 && AccessibilityInspector.resolveWindowNumber(
                 ownerPID: pid, windowTitle: title, windowBounds: bounds, windowInfoList: candidates
             ) == target.windowNumber
