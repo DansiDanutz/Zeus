@@ -143,6 +143,7 @@ public extension DesktopCleanupPlan {
         let currentTabs = Dictionary(grouping: after.browserTabs, by: \.windowNumber)
         var windows = [DesktopWindowSnapshot]()
         var tabs = [DesktopBrowserTabSnapshot]()
+        var skipped = [String]()
         var touched = [RunningAppSnapshot]()
         for app in after.runningApps where !protected.contains(app.bundleID) {
             let observed = observedBundleIDs.contains(app.bundleID) || names.contains(app.appName.lowercased())
@@ -163,14 +164,19 @@ public extension DesktopCleanupPlan {
                       (old + current).allSatisfy({ $0.ownerPID == app.pid && $0.bundleID == app.bundleID })
                 else { continue }
 
-                // Consume duplicate titles from the left. A renamed tab must never increase the close budget.
+                // Require every baseline tab title to remain accounted for; if a pre-existing tab
+                // changed title, skip the window conservatively so a renamed user tab is never closed.
                 var remaining = Dictionary(grouping: old, by: \.normalizedTitle).mapValues(\.count)
                 let unmatched = current.sorted { $0.index < $1.index }.filter { tab in
                     guard remaining[tab.normalizedTitle, default: 0] > 0 else { return true }
                     remaining[tab.normalizedTitle, default: 0] -= 1
                     return false
                 }
-                tabs.append(contentsOf: unmatched.reversed().prefix(current.count - old.count))
+                guard remaining.values.allSatisfy({ $0 == 0 }), unmatched.count == current.count - old.count else {
+                    skipped.append("\(app.bundleID) #\(number) ambiguous tab changes")
+                    continue
+                }
+                tabs.append(contentsOf: unmatched.reversed())
             }
             if observed || windows.count + tabs.count > previousCount { touched.append(app) }
         }
@@ -181,7 +187,7 @@ public extension DesktopCleanupPlan {
                 && !bundles.contains($0.bundleID)
                 && (launched.contains($0.appName.lowercased()) || launched.contains($0.bundleID.lowercased()))
         }
-        return Self(windowsToClose: windows, appsToTerminate: apps, tabsToClose: tabs)
+        return Self(windowsToClose: windows, appsToTerminate: apps, tabsToClose: tabs, skippedReasons: skipped)
     }
 }
 
@@ -439,9 +445,17 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
               let window = resolveAXWindow(for: snapshot, rows: rows),
               let live = axTabs(in: window), live.count > 1, live.count > baseline.count else { return "tab unresolved" }
 
+        // Verify every baseline tab title is still present live (a pre-existing tab may have renamed since planning).
+        var liveRemaining = Dictionary(grouping: baseline, by: \.normalizedTitle).mapValues(\.count)
+        let liveTitles = live.map { tabTitle($0)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        for liveTitle in liveTitles where liveRemaining[liveTitle, default: 0] > 0 {
+            liveRemaining[liveTitle, default: 0] -= 1
+        }
+        guard liveRemaining.values.allSatisfy({ $0 == 0 }) else { return "ambiguous tab changes" }
+
         // If a duplicate disappeared since planning, never fall back to a protected copy.
         let title = target.normalizedTitle
-        let matches = live.indices.filter { tabTitle(live[$0]) == title }
+        let matches = live.indices.filter { liveTitles[$0] == title }
         let protectedCount = baseline.filter { $0.normalizedTitle == title }.count
         let extras = matches.dropFirst(protectedCount)
         guard let index = extras.contains(target.index) ? target.index : extras.last else { return "tab unresolved" }
