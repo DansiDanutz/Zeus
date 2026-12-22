@@ -434,6 +434,8 @@ public actor AgentSession {
         endedByAskUser = false
         observedApps = []
         pendingOpenedApp = nil
+        expectedLaunchedAppName = nil
+        expectedLaunchThroughStep = 0
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
         activePlanner = planner
@@ -467,7 +469,10 @@ public actor AgentSession {
         }
         _ = try? transcript.save(to: sessionsDirectory)
         if config.historyBackend == .sqlite {
-            try? SQLiteHistoryStore().upsert(transcript)
+            let url = sessionsDirectory == SessionTranscript.defaultDirectory
+                ? SQLiteHistoryStore.defaultURL
+                : sessionsDirectory.deletingLastPathComponent().appendingPathComponent("history.sqlite3")
+            try? SQLiteHistoryStore(url: url).upsert(transcript)
         }
 
         if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
@@ -505,6 +510,8 @@ public actor AgentSession {
 
     private var observedApps: [(id: String, name: String)] = []
     private var pendingOpenedApp: String?
+    private var expectedLaunchedAppName: String?
+    private var expectedLaunchThroughStep = 0
 
     private func observeApp(_ context: WindowContextSnapshot) {
         let id = context.frontmostBundleID
@@ -697,6 +704,7 @@ public actor AgentSession {
 
         let totalSteps = max(1, config.maxSteps)
         for step in 1...totalSteps {
+            if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
             await waitIfPaused()
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
@@ -891,6 +899,11 @@ public actor AgentSession {
             }
 
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
+                if let expected = expectedLaunchedAppName,
+                   Self.matchesLaunch(expected, context: axSnapshot.windowContext) {
+                    observeApp(axSnapshot.windowContext)
+                    expectedLaunchedAppName = nil
+                }
                 if let requested = pendingOpenedApp,
                    Self.isAppAlreadyFrontmost(requested: requested, context: axSnapshot.windowContext) {
                     observeApp(axSnapshot.windowContext)
@@ -2094,6 +2107,14 @@ public actor AgentSession {
                         expected: axSnapshot.windowContext,
                         current: liveSnapshot.windowContext
                     ) {
+                        if let expected = expectedLaunchedAppName,
+                           Self.matchesLaunch(expected, context: liveSnapshot.windowContext) {
+                            expectedLaunchedAppName = nil
+                            observeApp(liveSnapshot.windowContext)
+                            history.append("Step \(step): Requested app \(expected) activated. Re-observing before acting.")
+                            break
+                        }
+                        expectedLaunchedAppName = nil
                         let reason = "Active app switched from \(fromApp) to \(toApp) before acting; paused for safety."
                         await pause(reason: reason)
                         await waitIfPaused()
@@ -2281,6 +2302,13 @@ public actor AgentSession {
                     }
                     sentInputInTurn = true
                     switch action {
+                    case let .typeText(text, submit) where submit:
+                        if let name = Self.launchedAppName(fromTypedCommand: text) {
+                            expectedLaunchedAppName = name
+                            expectedLaunchThroughStep = step + 2
+                            openedAppInTurn = true
+                        }
+                        nonMoveMutatingInStep = true
                     case .openApp, .openURL:
                         openedAppInTurn = true
                         nonMoveMutatingInStep = true
@@ -2702,6 +2730,21 @@ public actor AgentSession {
             return "Keep reasoning brief and emit a valid tool call immediately (e.g. annotate or done)."
         }
         return "\(error.localizedDescription) Return valid JSON matching one of the declared tools."
+    }
+
+    static func launchedAppName(fromTypedCommand text: String) -> String? {
+        // Only accept command boundaries outside quoted arguments.
+        let launch = #/^(?:(?:[^"';&\\]|\\.|"[^"]*"|'[^']*')*?(?:&&|;))*?\s*open\s+-a\s+(?:"([^"]+)"|'([^']+)'|([\w.-]+))(?=\s|;|&|$)/#
+        guard let match = text.firstMatch(of: launch),
+              let name = match.1 ?? match.2 ?? match.3 else { return nil }
+        return String(name)
+    }
+
+    private static func matchesLaunch(_ name: String, context: WindowContextSnapshot) -> Bool {
+        // The fuzzy open-app shortcut alone would also accept MailMate for Mail.
+        isAppAlreadyFrontmost(requested: name, context: context)
+            && (context.frontmostAppName.caseInsensitiveCompare(name) == .orderedSame
+                || context.frontmostBundleID.caseInsensitiveCompare(name) == .orderedSame)
     }
 
     private static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {

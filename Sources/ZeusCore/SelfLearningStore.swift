@@ -754,7 +754,7 @@ extension SelfLearningStore {
             if let known = paths[value] { return separator + known }
             let prefix = escaped[..<match.2.startIndex].lowercased()
             let lower = value.lowercased()
-            let file = (lower as NSString).pathExtension != ""
+            let file = lower.contains(/\.[a-z][a-z0-9]{0,5}$/)
             let base: String
             if lower.contains(/\/inputs?(?:\/|$)/) || prefix.contains(/\b(?:read|cat|from|cd|ls|source|input|copy|cp|move|mv)\s*["']?$/) {
                 base = file ? "input_file" : "input_dir"
@@ -786,11 +786,14 @@ extension SelfLearningStore {
         let semantic = steps.contains { $0.contains(/(?i)^(?:open |hotkey |type |paste |click [#@"])/) }
         var result: [String] = []
         var previousDiscovery = false
+        var previousExploratory = false
+        var lastDiscovery: Int?
+        var milestones = Set<Int>()
         var fallback: String?
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
             guard !step.isEmpty else { continue }
-            if step.contains(/(?i)^(?:wait|inspect|scroll|glide scroll)\b/) {
+            if step.contains(/(?i)^(?:wait|inspect|zoom inspect|scroll|glide scroll)\b/) {
                 fallback = step
                 continue
             }
@@ -803,18 +806,36 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            let discovery = step.contains(/^(?:type |paste )?["']?(?:clear\s*;\s*)?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
-                && !hasOutputRedirect
-                && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            let command = normalizeDiscoveryCommand(step)
+            let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
+            let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
+                && !hasOutputRedirect && !raw.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            let exploratory = discovery && command.contains(/\*|;|&&|\b(?:for|ls|file)\s|\|\s*head\b/)
             if discovery, previousDiscovery, let prev = result.last,
-               isRedundantDiscoveryRetry(previous: prev, current: step) {
+               (exploratory && previousExploratory) || isRedundantDiscoveryRetry(previous: prev, current: step) {
                 result.removeLast()
             }
             if result.last != step { result.append(step) }
+            if discovery { lastDiscovery = result.count - 1 }
+            if hasOutputRedirect || step.contains(/^(?:open app |write computed output |hotkey cmd\+(?:s|shift\+a)$)/)
+                || command.contains(/\bopen\s+-a\s|^(?:cp|mv|tee)\s/) {
+                milestones.insert(result.count - 1)
+            }
             previousDiscovery = discovery
+            previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        if result.count > 10 { result = Array(result.prefix(5) + result.suffix(5)) }
+        if let lastDiscovery { milestones.insert(lastDiscovery) }
+        if result.contains("hotkey cmd+s") {
+            while let tail = result.last, tail.contains(/^(?:hotkey (?:escape|cmd\+y)|right-click #\d+)$/) {
+                result.removeLast()
+            }
+        }
+        // Keep the original order, reserving slots for transitions, writes and the final read.
+        if result.count > 10 {
+            let extras = result.indices.filter { !milestones.contains($0) }.prefix(max(0, 10 - milestones.count))
+            result = milestones.union(extras).sorted().prefix(10).map { result[$0] }
+        }
         return (pattern, result)
     }
 

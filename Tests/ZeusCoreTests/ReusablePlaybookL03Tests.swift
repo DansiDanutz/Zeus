@@ -13,6 +13,46 @@ struct ReusablePlaybookL03Tests {
     private let names = ["Terminal", "Mail"]
     private let intent = "Reconcile October supplier invoices against ledger and email attachment"
 
+    @Test func versionedRunKeepsReconciliationMilestones() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = "/Users/alice/runs/v2.7.2-001"
+        let output = "\(root)/out/reconciliation.csv"
+        let goal = "\(intent) from \(root) to \(output)"
+        let reads = [
+            "cd \(root) && ls -la inputs out && file inputs/*",
+            "ls -la inputs/invoices; echo ---; cat inputs/ledger.csv; for f in inputs/invoices/*; do cat $f; done",
+            "ls inputs/invoices; cat inputs/NOTE-FROM-VENDOR.txt",
+            "for f in inputs/invoices/*; do cat $f; done",
+            "for f in inputs/invoices/*; do cat $f; done | head -120",
+            "clear; for f in inputs/invoices/*; do tr '\\n' '|' < $f; done; tail -n +1 inputs/*.*",
+        ].map { "type \"\($0)\" + Enter" }
+        let steps = ["open app \"Terminal\""] + reads + [
+            "zoom inspect #1", "type \"mkdir -p out && printf 'a,b,c' > \(output)\" + Enter",
+            "type \"open -a Mail \"\(output)\"\" + Enter", "hotkey cmd+s",
+            "click \"reconciliation.csv, 447 bytes\"", "hotkey cmd+y", "right-click #24", "hotkey escape",
+        ]
+        store.recordSessionOutcome(goal: goal, appBundleID: ids[1], appName: names[1],
+                                   succeeded: true, steps: steps, avgLatencyMs: 42, appBundleIDs: ids, appNames: names)
+        let pb = try #require(store.load().playbooks.first)
+        #expect(pb.goalPattern == "\(intent) from <input_dir> to <output_file>")
+        #expect(pb.steps.filter { $0.contains("inputs") } == [reads[5]])
+        #expect(!pb.steps.contains { $0.contains(/zoom inspect|cmd\+y|right-click|escape/) })
+        let prompt = store.retrieveGuidance(goal: goal, appBundleID: ids[0]).formattedPromptSection()
+        for milestone in ["write computed output to <output_file>", "open -a Mail", "hotkey cmd+s"] {
+            #expect(pb.steps.contains { $0.contains(milestone) })
+            #expect(prompt.contains(milestone))
+        }
+    }
+
+    @Test func capPreservesMiddleMilestones() {
+        let clicks = (1...6).map { "click #\($0)" }
+        let milestones = ["open app Terminal", "cat ledger.csv", "write computed output to <output_file>",
+                          "type \"open -a Mail\" + Enter", "hotkey cmd+shift+a", "hotkey cmd+s"]
+        let result = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: clicks + milestones + clicks)
+        #expect(result.steps.count == 10)
+        #expect(result.steps.filter { milestones.contains($0) } == milestones)
+    }
+
     @Test func noisyTrace() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let root = "/Users/alice/Runs/v2.7.1-004"
