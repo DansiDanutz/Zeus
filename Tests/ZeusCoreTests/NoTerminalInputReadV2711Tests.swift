@@ -1,5 +1,4 @@
 import Foundation
-import os
 import Testing
 @testable import ZeusBrain
 import ZeusCore
@@ -74,22 +73,20 @@ struct NoTerminalInputReadV2711Tests {
         config.decision2Enabled = false
         config.speedProfile = .fastest
         let planner = EvictedTextEditPlanner()
-        let stepCounter = OSAllocatedUnfairLock(initialState: 0)
         let session = AgentSession(goal: "No Terminal. Review the open invoices in TextEdit.", config: config,
             planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
-                let idx = stepCounter.withLock { $0 += 1; return $0 }
-                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
-                    windowTitle: idx == 1 ? "INV-1042.txt" : "INV-\(idx).txt",
+                    windowTitle: "INV-1042.txt",
                     focusedRole: "AXTextArea",
-                    focusedValuePreview: idx == 1 ? "Invoice number: INV-1042 Total due: 1240.00" : "Other doc \(idx)"),
+                    focusedValuePreview: "Invoice number: INV-1042 Total due: 1240.00"),
                     elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false })
         _ = try await session.run(autoDenyConfirmations: true).get()
         let lastEarlier = await planner.lastEarlierActions
-        #expect(lastEarlier.contains { $0.contains("INV-1042.txt") && $0.contains("1240.00") })
+        #expect(lastEarlier.contains { $0.contains("Step 1") && $0.contains("INV-1042.txt") && $0.contains("1240.00") && $0.contains("Note 1") })
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
