@@ -610,8 +610,15 @@ public actor AgentSession {
         init(goal: String) {
             outputs = AgentSession.goalOutputFilePaths(from: goal).map { ($0, OutputState(path: $0)) }
             let lower = goal.lowercased()
-            needsDraft = lower.contains("draft email")
-                || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
+            let otherClients = [
+                "outlook", "gmail", "thunderbird", "spark", "airmail", "superhuman",
+                "fastmail", "protonmail", "proton mail", "webmail", "chrome", "safari", "firefox", "arc",
+            ]
+            let targetsOtherClient = otherClients.contains(where: lower.contains) && !lower.contains("apple mail")
+            needsDraft = !targetsOtherClient && (
+                lower.contains("draft email")
+                    || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
+            )
         }
 
         mutating func record(_ action: DesktopAction, in context: WindowContextSnapshot) {

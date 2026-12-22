@@ -710,7 +710,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 (!books || both) && matches($0.rule + " " + ($0.appBundleID ?? ""))
             }
             let playbooks = memory.playbooks.filter {
-                (books || both || (!all && lessons.isEmpty)) &&
+                (books || both || (!all && category.isEmpty && lessons.isEmpty)) &&
                     matches([$0.goalPattern, $0.sampleGoal ?? "", $0.appName, $0.appBundleID].joined(separator: " "))
             }
             if !lessons.isEmpty || !playbooks.isEmpty {
@@ -770,8 +770,7 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
         return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished|verified|created|written)\b/)
             || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished|verified|created|written)\b/)
-            || unquoted.contains(/\b(?:is|was|remains)\s+(?:not completed|not finished|incomplete|unfinished)\b/)
-            || unquoted.contains(/\bnear the step limit\b/)
+            || unquoted.contains(/\b(?:task|goal|run|workflow|request|it)\s+(?:is|was|remains)\s+(?:not completed|not finished|incomplete|unfinished)\b/)
             || unquoted.contains(/\bstill need to (?:check|read|verify|create|write|finish|complete)\b/)
             || unquoted.contains(/\b(?:could not|couldn't|did not|didn't|unable to|cannot|can't|failed to)\s+(?:complete|finish)\b/)
             || unquoted.contains(/\btoo few steps(?:\s+(?:left|remaining))?\s+to\s+(?:complete|finish)\b/)

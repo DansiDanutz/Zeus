@@ -204,6 +204,32 @@ struct LearningAndSteeringV278Tests {
         #expect(transcript.outcome == (command.contains("report.csv") ? "completed" : "stopped"))
     }
 
+    @Test func codexReviewEdgeCasesV278() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        store.recordSessionOutcome(
+            goal: "Reconcile invoices in Terminal", appBundleID: "com.apple.Terminal",
+            appName: "Terminal", succeeded: true, steps: ["type \"ls\""], avgLatencyMs: 10
+        )
+        let removed = try store.forgetMatchingMemory(query: "that rule about invoices")
+        #expect(removed.removedLessons.isEmpty)
+        #expect(removed.removedPlaybooks.isEmpty)
+        #expect(store.load().playbooks.count == 1)
+
+        #expect(!SelfLearningStore.isIncompleteDoneSummary(
+            "The source file was incomplete; I repaired it and saved the completed report."
+        ))
+        #expect(!SelfLearningStore.isIncompleteDoneSummary("Completed the report near the step limit."))
+        #expect(SelfLearningStore.isIncompleteDoneSummary(
+            "Not finished: I'm near the step limit and haven't verified the CSV or the draft."
+        ))
+
+        let outlookPlanner = PivotPlanner(script: .outlookDone)
+        let outlookTranscript = try await run("Create a draft email in Outlook", dir, store, outlookPlanner)
+        #expect(outlookTranscript.outcome == "completed")
+    }
+
     private func run(_ task: String, _ dir: URL, _ store: SelfLearningStore, _ planner: PivotPlanner,
                      steer: Bool = false) async throws -> SessionTranscript {
         var config = ZeusConfig()
@@ -246,7 +272,7 @@ struct LearningAndSteeringV278Tests {
 }
 
 private actor PivotPlanner: VisionPlannerClient {
-    enum Script: Sendable { case original, output(URL?), mail, terminal(String) }
+    enum Script: Sendable { case original, output(URL?), mail, terminal(String), outlookDone }
     nonisolated let script: Script
     nonisolated let mailOpen = OSAllocatedUnfairLock(initialState: false)
     init(script: Script = .original) { self.script = script }
@@ -274,6 +300,8 @@ private actor PivotPlanner: VisionPlannerClient {
             call = request.step == 1
                 ? ToolCallPayload(name: "type_text", argumentsJSON: String(decoding: arguments, as: UTF8.self))
                 : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft email created"}"#)
+        case .outlookDone:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Created the draft email in Outlook."}"#)
         case .mail:
             switch request.step {
             case 1:
