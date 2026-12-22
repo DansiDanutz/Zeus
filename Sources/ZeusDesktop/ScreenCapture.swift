@@ -418,6 +418,14 @@ public actor LiveScreenStream: ScreenCapturing {
             }
         }
 
+        func seedForTesting(_ sample: RawFrameSample) {
+            stateLock.withLock { state in
+                state.buffer.append(sample)
+                state.nextSampleID = sample.epoch + 1
+                state.totalReceived = 1
+            }
+        }
+
         func latestSample() -> RawFrameSample? {
             stateLock.withLock { $0.buffer.latest }
         }
@@ -562,6 +570,29 @@ public actor LiveScreenStream: ScreenCapturing {
     private var cachedSampleID: UInt64?
     private var cachedMaxDimension: Int = 1280
     private var cachedFrame: CapturedFrame?
+
+    private var stalenessThreshold: Duration = .milliseconds(1500)
+
+    var hasCachedFrameOrBarrier: Bool { cachedFrame != nil || cachedSampleID != nil }
+
+    func seedForTesting(_ sample: RawFrameSample, stalenessThreshold: Duration) {
+        precondition(relay == nil)
+        let seeded = StreamOutputRelay(
+            ringCapacity: ringCapacity, baseGeometry: sample.baseGeometry, excludedAppCount: sample.excludedAppCount
+        )
+        seeded.seedForTesting(sample)
+        relay = seeded
+        self.stalenessThreshold = stalenessThreshold
+    }
+
+    private func captureAfterStall(maxDimension: Int) async throws -> CapturedFrame {
+        cachedFrame = nil
+        cachedSampleID = nil
+        return try await fallbackCapture(
+            maxDimension, activeConfiguration.blackoutBundleIDs,
+            activeConfiguration.displayID, activeConfiguration.incognitoShieldEnabled
+        )
+    }
 
     public init(
         ringCapacity: Int = 16,
@@ -842,7 +873,7 @@ public actor LiveScreenStream: ScreenCapturing {
         let resolvedDim = max(64, min(targetMaxDimension, activeConfiguration.maxDimension))
         let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
 
-        if let activeRelay = relay, streamBox != nil {
+        if let activeRelay = relay {
             if activeRelay.lastError() != nil {
                 await stop()
             } else {
@@ -864,6 +895,10 @@ public actor LiveScreenStream: ScreenCapturing {
                     }
 
                     if let sample = activeRelay.latestSample() {
+                        if let seenID = cachedSampleID, activeRelay.currentEpoch() <= seenID,
+                           sample.timestamp.duration(to: .now) > stalenessThreshold {
+                            return try await captureAfterStall(maxDimension: resolvedDim)
+                        }
                         if let cached = cachedFrame, sample.epoch == cachedSampleID, cachedMaxDimension == resolvedDim {
                             return cached
                         }
@@ -920,7 +955,6 @@ public actor LiveScreenStream: ScreenCapturing {
             incognitoShieldEnabled: incognitoShieldEnabled
         )
         guard !refreshed,
-              streamBox != nil,
               let activeRelay = relay,
               activeRelay.lastError() == nil,
               maxDimension <= activeConfiguration.maxDimension,
@@ -977,6 +1011,10 @@ public actor LiveScreenStream: ScreenCapturing {
 
         if let sample = chosenSample ?? evaluator.latestAfterEpoch ?? activeRelay.latestSample(),
            activeRelay.lastError() == nil {
+            if evaluator.latestAfterEpoch == nil, sample.epoch <= afterEpoch,
+               sample.timestamp.duration(to: .now) > stalenessThreshold {
+                return try await captureAfterStall(maxDimension: resolvedDim)
+            }
             let scaledImage = ScreenCaptureUtilities.downscale(sample.cgImage, maxDimension: resolvedDim)
             let frame = try ScreenCaptureTargetBuilder.buildCapturedFrame(
                 from: scaledImage,
@@ -1052,7 +1090,7 @@ public actor LiveScreenStream: ScreenCapturing {
             blackoutBundleIDs: blackoutBundleIDs,
             incognitoShieldEnabled: incognitoShieldEnabled
         )
-        if streamBox != nil,
+        if relay != nil,
            maxDimension <= activeConfiguration.maxDimension,
            Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) {
             return try await latestFrame(
@@ -1187,7 +1225,7 @@ private enum ScreenCaptureTargetBuilder {
         streamConfig.scalesToFit = true
         if forStream {
             streamConfig.pixelFormat = kCVPixelFormatType_32BGRA
-            streamConfig.queueDepth = 4
+            streamConfig.queueDepth = 6
             streamConfig.minimumFrameInterval = CMTime(
                 value: 1,
                 timescale: CMTimeScale(max(1, min(60, frameRate)))
@@ -1350,16 +1388,28 @@ public enum ScreenCaptureUtilities {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return nil
         }
-        var image: CGImage?
-        let status = VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &image)
-        if status == noErr, let image {
-            return image
+        return detachedCGImage(from: pixelBuffer)
+    }
+
+    // Ring entries must never retain a surface from ScreenCaptureKit's finite pool.
+    static func detachedCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        if CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA {
+            return copyBGRAImage(from: pixelBuffer)
         }
-        return copyBGRAImage(from: pixelBuffer)
+        var image: CGImage?
+        guard VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &image) == noErr,
+              let image,
+              let context = CGContext(
+                  data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 
     private static func copyBGRAImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
