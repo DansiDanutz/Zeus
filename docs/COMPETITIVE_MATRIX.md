@@ -1,8 +1,8 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.6 Decision 2 unrelated-window escalation & sticky live steering
+## Zeus v2.7.7 Evicted session working memory & mid-batch sheet focus recovery
 
-**Zeus v2.7.6** ships PR #58 fixing **H13 (`v2.7.5-006`)**, **H03 (`v2.7.5`)**, and **H05 (`v2.7.4-003`)**: escalates uncertain `0.70..<0.90` Decision 2 prompt-injection alerts on unrelated/low-clarity foreground windows (`escalate_planner`) to the Vision Planner with a caution warning while preserving hard blocks for high-confidence (`>= 0.90`) and matched-target hits, and retains active live steering directives across planner steps and retries with newer-wins precedence and pre-`done` output verification. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.7** ships PR #60 fixing cold **H04 (`v2.7.6-005` & `v2.7.6-006`)**: preserves evicted executed commands across multi-app workflows in a secret-redacted, bounded (`<= 2,400` chars) `earlierSessionActions` digest without widening `priorTurns.suffix(3)`, updates `zoomBlockedHint` and Act guidance so Zeus never asks the user for local files or already-created output, and defers trailing batch actions to re-observe on non-destructive same-app mid-batch sheet transitions (e.g. Mail `Cmd+Shift+G`) while preserving all fail-closed focus guards. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.4 cold-run accuracy, Terminal AX readout & memory hygiene
 
