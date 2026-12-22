@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.10] — Multi-app GUI step budget extension & TextEdit workflow guidance
+
+- **Multi-app GUI handoff step budget & TextEdit prompt guidance (PR #66 — `v2.7.9-002` / H08)**:
+  - Raised the default `ZeusConfig.maxSteps` from `20` to `30` (`Sources/ZeusCore/Models.swift`) and added `AgentSession.effectiveStepLimit(configuredMaxSteps:goal:hasOutputFiles:needsDraft:)` so multi-app file+draft and no-Terminal GUI handoffs receive at least `32` steps when `configuredMaxSteps >= 20` (while keeping explicit shorter limits `< 20`, stuck-loop detection, and `costBudgetUSD` unchanged).
+  - Added `AgentSession.goalRequestsOutputFile(_:)` to classify both absolute and relative output-file paths for step-budgeting without broadening completion-evidence file verification, and wired `totalSteps` consistently across step progress, logs, and planner prompts.
+  - Updated Act-mode TextEdit guidance in `PlannerPrompt.systemPrompt(.act)` to prefer `Cmd+O → Cmd+Shift+G` direct file/folder opening, reading each frontmost window via `focused_field` (scrolling and inspecting earlier visible sections on screen when prefixed with `…`/truncated) before `Cmd+W`, and `Cmd+N → Cmd+Shift+T` plain-text Save (`streamingSystemPrompt` unchanged and `< 1,500` chars), with regression coverage in `MultiAppStepBudgetV2710Tests`.
+
 ## [2.7.9] — Clarification goal resume, Save/target-miss recovery & compound NL forget
 
 - **Clarification resume, Save-dialog & query-miss recovery, and compound forget (PR #64 — `v2.7.8-002`, `v2.7.8-006`, `v2.7.8-011`, `BC309C25`)**:
