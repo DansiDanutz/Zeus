@@ -431,6 +431,7 @@ public actor AgentSession {
         }
 
         completedExplicitly = false
+        endedIncomplete = false
         endedByAskUser = false
         observedApps = []
         pendingOpenedApp = nil
@@ -461,7 +462,7 @@ public actor AgentSession {
             autoDenyConfirmations: autoDenyConfirmations
         )
         await inputDriver.releaseAllHeld()
-        transcript.finalize(with: result, askedUser: endedByAskUser)
+        transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
             _ = try? transcript.attachFrames(stepFrameData, in: sessionsDirectory)
@@ -523,6 +524,7 @@ public actor AgentSession {
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
     private var completedExplicitly: Bool = false
+    private var endedIncomplete = false
     private var endedByAskUser: Bool = false
     private var usedFastPathOnly: Bool = false
 
@@ -1818,7 +1820,6 @@ public actor AgentSession {
                 eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
                 if case let .done(summary) = action {
-                    completedExplicitly = true
                     let rawEffectiveSummary: String
                     if reviewMode == .dryRun && !dryRunPreviewedSummaries.isEmpty {
                         let lower = summary.lowercased()
@@ -1831,6 +1832,8 @@ public actor AgentSession {
                         rawEffectiveSummary = summary
                     }
                     let effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
+                    endedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    completedExplicitly = !endedIncomplete
                     let traceTotalMs = stepStart.elapsedMilliseconds
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
@@ -1850,12 +1853,19 @@ public actor AgentSession {
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.completed(summary: effectiveSummary))
+                    if endedIncomplete {
+                        eventContinuation.yield(.stopped(reason: effectiveSummary))
+                    } else {
+                        eventContinuation.yield(.completed(summary: effectiveSummary))
+                    }
                     if var stream = commandStream, !streamMeta.completed {
                         await drainStreamMeta(&stream, meta: &streamMeta)
                         commandStream = nil
                     }
                     recordStepTrace(settledChangeMs: 0, totalStepMs: traceTotalMs)
+                    if endedIncomplete {
+                        return .failure(AgentSessionError.stopped(effectiveSummary))
+                    }
                     return .success(effectiveSummary)
                 }
 
