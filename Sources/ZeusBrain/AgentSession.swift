@@ -432,6 +432,8 @@ public actor AgentSession {
 
         completedExplicitly = false
         endedByAskUser = false
+        observedApps = []
+        pendingOpenedApp = nil
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
         activePlanner = planner
@@ -487,7 +489,9 @@ public actor AgentSession {
                 steps: executedSteps.map(\.actionSummary),
                 avgLatencyMs: avgLatency,
                 steeringDirectives: allSteering,
-                recoveredFromStuckLoop: hadStuckLoopRecovery
+                recoveredFromStuckLoop: hadStuckLoopRecovery,
+                appBundleIDs: observedApps.map(\.id),
+                appNames: observedApps.map(\.name)
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
             }
@@ -498,6 +502,15 @@ public actor AgentSession {
     public private(set) var lastTranscript: SessionTranscript?
     public private(set) var sessionTokenUsage: TokenUsage = .zero
     private var frameEpochCounter: UInt64 = 0
+
+    private var observedApps: [(id: String, name: String)] = []
+    private var pendingOpenedApp: String?
+
+    private func observeApp(_ context: WindowContextSnapshot) {
+        let id = context.frontmostBundleID
+        guard !id.isEmpty, !observedApps.contains(where: { $0.id == id }) else { return }
+        observedApps.append((id, context.frontmostAppName.isEmpty ? id : context.frontmostAppName))
+    }
 
     private var lastObservedBundleID: String = ""
     private var lastObservedAppName: String = ""
@@ -878,6 +891,11 @@ public actor AgentSession {
             }
 
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
+                if let requested = pendingOpenedApp,
+                   Self.isAppAlreadyFrontmost(requested: requested, context: axSnapshot.windowContext) {
+                    observeApp(axSnapshot.windowContext)
+                    pendingOpenedApp = nil
+                }
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
                 lastObservedAppName = axSnapshot.windowContext.frontmostAppName
             }
@@ -2255,6 +2273,12 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
+                    // An open action targets the next window, not the one in the pre-action snapshot.
+                    switch action {
+                    case let .openApp(name): pendingOpenedApp = name
+                    case .openURL, .move: break
+                    default: observeApp(axSnapshot.windowContext)
+                    }
                     sentInputInTurn = true
                     switch action {
                     case .openApp, .openURL:

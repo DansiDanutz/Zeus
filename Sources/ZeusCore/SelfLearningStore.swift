@@ -4,6 +4,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public var appBundleID: String
     public var appName: String
+    public var appBundleIDs: [String]
+    public var appNames: [String]
     public var goalPattern: String
     public var keywords: [String]
     public var steps: [String]
@@ -22,6 +24,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         id: String = UUID().uuidString,
         appBundleID: String,
         appName: String,
+        appBundleIDs: [String] = [],
+        appNames: [String] = [],
         goalPattern: String,
         keywords: [String],
         steps: [String],
@@ -31,8 +35,10 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         lastUsedISO8601: String = ISO8601DateFormatter().string(from: Date())
     ) {
         self.id = id
-        self.appBundleID = appBundleID
-        self.appName = appName
+        self.appBundleIDs = appBundleIDs.isEmpty ? [appBundleID].filter { !$0.isEmpty } : appBundleIDs
+        self.appNames = appNames.isEmpty ? [appName].filter { !$0.isEmpty } : appNames
+        self.appBundleID = self.appBundleIDs.last ?? appBundleID
+        self.appName = self.appNames.isEmpty ? appName : self.appNames.joined(separator: " → ")
         self.goalPattern = goalPattern
         self.keywords = keywords
         self.steps = steps
@@ -40,6 +46,28 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
         self.failureCount = failureCount
         self.avgLatencyMs = avgLatencyMs
         self.lastUsedISO8601 = lastUsedISO8601
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id),
+            appBundleID: try values.decode(String.self, forKey: .appBundleID),
+            appName: try values.decode(String.self, forKey: .appName),
+            appBundleIDs: try values.decodeIfPresent([String].self, forKey: .appBundleIDs) ?? [],
+            appNames: try values.decodeIfPresent([String].self, forKey: .appNames) ?? [],
+            goalPattern: try values.decode(String.self, forKey: .goalPattern),
+            keywords: try values.decode([String].self, forKey: .keywords),
+            steps: try values.decode([String].self, forKey: .steps),
+            successCount: try values.decode(Int.self, forKey: .successCount),
+            failureCount: try values.decode(Int.self, forKey: .failureCount),
+            avgLatencyMs: try values.decode(Int.self, forKey: .avgLatencyMs),
+            lastUsedISO8601: try values.decode(String.self, forKey: .lastUsedISO8601)
+        )
+        if !values.contains(.appBundleIDs) {
+            (goalPattern, steps) = SelfLearningStore.distillPlaybookTemplate(goal: goalPattern, steps: steps)
+            keywords = SelfLearningStore.canonicalTokens(goalPattern).sorted()
+        }
     }
 }
 
@@ -183,10 +211,14 @@ public struct MemoryGuidance: Sendable, Equatable {
 
         if !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
+            lines.append("Reuse shortcut: follow the workflow directly, skip exploratory retries, combine inspection and writing in one command when applicable, and substitute the current goal’s paths and arguments.")
+            lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
-                let stepSummary = pb.steps.prefix(8).joined(separator: " -> ")
-                lines.append("- Goal \"\(pb.goalPattern)\" (\(pb.appName), \(pb.successCount)x ok, \(rate)%): \(stepSummary)")
+                lines.append("- Goal \"\(pb.goalPattern)\" (apps: \(pb.appName), \(pb.successCount)x ok, \(rate)%)")
+                for (index, step) in pb.steps.prefix(10).enumerated() {
+                    lines.append("  \(index + 1). \(step)")
+                }
             }
         }
 
@@ -240,15 +272,15 @@ public final class SelfLearningStore: @unchecked Sendable {
     ) -> MemoryGuidance {
         lock.withLock {
             let memory = loadUnlocked()
-            let goalTokens = Self.tokenize(goal + " " + windowTitle)
+            let goalTokens = Self.canonicalTokens(goal)
             let normalizedBundle = appBundleID.lowercased()
 
             let scoredPlaybooks: [(LearnedPlaybook, Double)] = memory.playbooks.compactMap { pb in
                 let pbTokens = Set(pb.keywords)
                 let overlap = Self.jaccardSimilarity(goalTokens, pbTokens)
-                let sameApp = !normalizedBundle.isEmpty && pb.appBundleID.lowercased() == normalizedBundle
+                let sameApp = !normalizedBundle.isEmpty && pb.appBundleIDs.contains { $0.lowercased() == normalizedBundle }
                 let score = (sameApp ? 0.65 : 0.0) + overlap * 1.4 + pb.successRate * 0.35
-                guard sameApp || overlap >= 0.25 else { return nil }
+                guard overlap >= 0.22 || (sameApp && overlap >= 0.12) else { return nil }
                 return (pb, score)
             }
             .sorted { $0.1 > $1.1 }
@@ -336,10 +368,11 @@ public final class SelfLearningStore: @unchecked Sendable {
         steps: [String],
         avgLatencyMs: Int,
         steeringDirectives: [String] = [],
-        recoveredFromStuckLoop: Bool = false
+        recoveredFromStuckLoop: Bool = false,
+        appBundleIDs: [String]? = nil,
+        appNames: [String]? = nil
     ) -> String? {
-        let cleanGoal = Self.sanitizeText(goal)
-        let cleanSteps = steps.map { Self.sanitizeText($0) }.filter { !$0.isEmpty }
+        let (cleanGoal, cleanSteps) = Self.distillPlaybookTemplate(goal: goal, steps: steps)
         guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
             return nil
         }
@@ -349,17 +382,30 @@ public final class SelfLearningStore: @unchecked Sendable {
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
-            let goalTokens = Array(Self.tokenize(cleanGoal)).sorted()
-            let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: cleanSteps)
+            let goalTokens = Self.canonicalTokens(cleanGoal)
+            let template = LearnedPlaybook(
+                appBundleID: bundle, appName: displayApp,
+                appBundleIDs: appBundleIDs ?? [], appNames: (appNames ?? []).map(Self.sanitizeText),
+                goalPattern: cleanGoal, keywords: goalTokens.sorted(), steps: cleanSteps,
+                avgLatencyMs: avgLatencyMs, lastUsedISO8601: nowISO
+            )
+            let scope = Set(template.appBundleIDs.map { $0.lowercased() })
+            let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
-            if let idx = memory.playbooks.firstIndex(where: {
-                $0.appBundleID.lowercased() == bundle.lowercased() &&
-                    Self.jaccardSimilarity(Set($0.keywords), Set(goalTokens)) >= 0.72
+            if let idx = memory.playbooks.firstIndex(where: { pb in
+                (scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }) &&
+                    Self.jaccardSimilarity(Set(pb.keywords), goalTokens) >= 0.50
             }) {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
-                    existing.steps = Array(cleanSteps.prefix(16))
+                    existing.steps = template.steps
+                    existing.goalPattern = template.goalPattern
+                    existing.keywords = template.keywords
+                    existing.appBundleID = template.appBundleID
+                    existing.appBundleIDs = template.appBundleIDs
+                    existing.appName = template.appName
+                    existing.appNames = template.appNames
                     let total = existing.successCount + existing.failureCount
                     existing.avgLatencyMs = ((existing.avgLatencyMs * max(1, total - 1)) + avgLatencyMs) / max(1, total)
                 } else {
@@ -368,18 +414,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 existing.lastUsedISO8601 = nowISO
                 memory.playbooks[idx] = existing
             } else if succeeded && healthyPlaybook {
-                let playbook = LearnedPlaybook(
-                    appBundleID: bundle,
-                    appName: displayApp,
-                    goalPattern: String(cleanGoal.prefix(140)),
-                    keywords: goalTokens,
-                    steps: Array(cleanSteps.prefix(16)),
-                    successCount: 1,
-                    failureCount: 0,
-                    avgLatencyMs: avgLatencyMs,
-                    lastUsedISO8601: nowISO
-                )
-                memory.playbooks.append(playbook)
+                memory.playbooks.append(template)
             }
 
             // Capture only durable user steering preferences as reusable lessons.
@@ -702,5 +737,170 @@ public final class SelfLearningStore: @unchecked Sendable {
         let data = try encoder.encode(memory)
         try data.write(to: memoryURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: memoryURL.path)
+    }
+}
+
+extension SelfLearningStore {
+    private static func scrub(_ text: String, paths: inout [String: String]) -> String {
+        // Preserve spaces inside quoted filenames until the whole path can be replaced.
+        let escaped = text.replacing(#/"~?/[^"\n]+"|'~?/[^'\n]+'/#) {
+            $0.output.replacingOccurrences(of: " ", with: "\\ ")
+        }
+        let path = #/(^|[^\w/.])(~?/(?:\\ |[^\s"'`<>|;&(),])+)/#
+        let result = escaped.replacing(path) { match in
+            let value = String(match.2)
+            let separator = String(match.1)
+            if value.hasPrefix("//") { return separator + value }
+            if let known = paths[value] { return separator + known }
+            let prefix = escaped[..<match.2.startIndex].lowercased()
+            let lower = value.lowercased()
+            let file = (lower as NSString).pathExtension != ""
+            let base: String
+            if lower.contains(/\/inputs?(?:\/|$)/) || prefix.contains(/\b(?:read|cat|from|cd|ls|source|input|copy|cp|move|mv)\s*["']?$/) {
+                base = file ? "input_file" : "input_dir"
+            } else if lower.contains(/\/out(?:puts?)?(?:\/|$)/)
+                        || prefix.contains(/(?:>|\b(?:write|save|attach|export|output)(?:\s+(?:as|to))?)\s*["']?$/)
+                        || lower.contains(/\.(?:csv|tsv|pdf|txt|json|xlsx|docx|md)$/) {
+                base = "output_file"
+            } else {
+                base = "path"
+            }
+            let usedPlaceholders = Set(paths.values)
+            var placeholder = "<\(base)>"
+            if usedPlaceholders.contains(placeholder) {
+                var index = 2
+                while usedPlaceholders.contains("<\(base)_\(index)>") {
+                    index += 1
+                }
+                placeholder = "<\(base)_\(index)>"
+            }
+            paths[value] = placeholder
+            return separator + placeholder
+        }
+        return result.replacing(/(?i)(?:v\d+(?:\.\d+)+-\d+|run[-_]\d+|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})/, with: "<id>")
+    }
+
+    public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
+        var paths: [String: String] = [:]
+        let pattern = sanitizeText(scrub(goal, paths: &paths))
+        let semantic = steps.contains { $0.contains(/(?i)^(?:open |hotkey |type |paste |click [#@"])/) }
+        var result: [String] = []
+        var previousDiscovery = false
+        var fallback: String?
+        for raw in steps {
+            var step = sanitizeText(scrub(raw, paths: &paths))
+            guard !step.isEmpty else { continue }
+            if step.contains(/(?i)^(?:wait|inspect|scroll|glide scroll)\b/) {
+                fallback = step
+                continue
+            }
+            if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
+            // Typed summaries can be clipped before the redirect or heredoc terminator.
+            let literalRows = raw.contains(/^(?:type|paste)\s+["']?[^,\n]+,[^,\n]+,[^,\n]*\d/)
+            let hasOutputRedirect = raw.contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let shellWrite = (raw.contains(/\bprintf\b/) && (hasOutputRedirect || raw.contains(",") || raw.contains(/\bmkdir\b/)))
+                || (raw.contains(/\becho\b/) && (hasOutputRedirect || (raw.count > 80 && !raw.contains(/\b(?:for|cat|ls|head|tail|find|grep|awk)\b/))))
+            if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
+                step = "write computed output to <output_file>"
+            }
+            let discovery = step.contains(/^(?:type |paste )?["']?(?:clear\s*;\s*)?(?:cd|ls|cat|head|tail|find|pwd|wc)\b/)
+                && !hasOutputRedirect
+                && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            if discovery, previousDiscovery, let prev = result.last,
+               isRedundantDiscoveryRetry(previous: prev, current: step) {
+                result.removeLast()
+            }
+            if result.last != step { result.append(step) }
+            previousDiscovery = discovery
+        }
+        if result.isEmpty, let fallback { result.append(fallback) }
+        if result.count > 10 { result = Array(result.prefix(5) + result.suffix(5)) }
+        return (pattern, result)
+    }
+
+    private static let synonyms: [String: String] = {
+        let groups = [
+            "invoice bill", "reconcile reconciling reconciled compare comparing compared audit match matching matched",
+            "ledger sheet register accounting", "email mail draft message", "attach attachment attached attaching",
+            "note document memo file", "write writing save saving saved export create creating generate prepare preparing",
+            "folder directory directories", "duplicate repeated copy copies", "exception discrepancy discrepancies mismatch mismatches variance",
+        ]
+        var table: [String: String] = [:]
+        for group in groups {
+            let words = group.components(separatedBy: " ")
+            for word in words { table[word] = words[0] }
+        }
+        return table
+    }()
+
+    private static func normalizeDiscoveryCommand(_ step: String) -> String {
+        var text = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = text.range(of: #"^(?:type|paste)\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"\s*\+\s*Enter$"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'").union(.whitespaces))
+        if let range = text.range(of: #"^clear\s*;\s*"#, options: [.regularExpression, .caseInsensitive]) {
+            text.removeSubrange(range)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func cdTargetPrefix(_ command: String) -> (dir: String, hasTrailingCommand: Bool)? {
+        guard let match = command.wholeMatch(of: #/(?i)cd\s+(\S+)(?:\s*(?:&&|;)\s*(.+))?/#) else {
+            return nil
+        }
+        return (String(match.1), match.2 != nil)
+    }
+
+    private static func isRedundantDiscoveryRetry(previous: String, current: String) -> Bool {
+        let prev = normalizeDiscoveryCommand(previous)
+        let curr = normalizeDiscoveryCommand(current)
+        if let prevCD = cdTargetPrefix(prev) {
+            if let currCD = cdTargetPrefix(curr), prevCD.dir == currCD.dir {
+                return true
+            }
+            if !prevCD.hasTrailingCommand {
+                return false
+            }
+        }
+        func discoveryTokens(_ command: String) -> Set<String> {
+            let ignored: Set<String> = ["type", "paste", "enter", "clear", "la", "l", "a"]
+            return Set(
+                command.lowercased()
+                    .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._/<>-")).inverted)
+                    .filter { !$0.isEmpty && !ignored.contains($0) && !$0.hasPrefix("-") }
+            )
+        }
+        func fileArgs(_ tokens: Set<String>) -> Set<String> {
+            tokens.filter { $0 != "." && $0 != ".." && ($0.contains(".") || $0.contains("/") || $0.contains("<")) }
+        }
+        let prevTokens = discoveryTokens(prev)
+        let currTokens = discoveryTokens(curr)
+        guard !prevTokens.isEmpty, !currTokens.isEmpty else { return false }
+        let prevFiles = fileArgs(prevTokens)
+        let currFiles = fileArgs(currTokens)
+        if !prevFiles.isEmpty && !currFiles.isEmpty && prevFiles != currFiles && !prevFiles.isSubset(of: currFiles) {
+            return false
+        }
+        return prevTokens.isSubset(of: currTokens) || jaccardSimilarity(prevTokens, currTokens) >= 0.60
+    }
+
+    public static func canonicalTokens(_ text: String) -> Set<String> {
+        var paths: [String: String] = [:]
+        let clean = scrub(text, paths: &paths)
+            .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
+        return Set(tokenize(clean).compactMap { token in
+            guard token.contains(where: \.isLetter) else { return nil }
+            if let word = synonyms[token] { return word }
+            let singular = token.count > 3 && token.hasSuffix("s") && !token.hasSuffix("ss")
+                ? String(token.dropLast()) : token
+            if let word = synonyms[singular] { return word }
+            if singular.count > 5 && singular.hasSuffix("ing") { return String(singular.dropLast(3)) }
+            if singular.count > 4 && singular.hasSuffix("ed") { return String(singular.dropLast(2)) }
+            return singular
+        })
     }
 }
