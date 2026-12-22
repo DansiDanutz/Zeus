@@ -167,7 +167,7 @@ public enum PlannerPrompt {
         }
         if !steeringDirectives.isEmpty {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
-            lines.append("These rules override conflicting parts of the original goal. Before calling done, verify that written output satisfies every active steering rule.")
+            lines.append("These rules override conflicting parts of the original goal. When two rules conflict, the newer rule overrides the older one. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule.")
         }
         lines.append("STEP: \(step) of \(maxSteps)")
         lines.append("")

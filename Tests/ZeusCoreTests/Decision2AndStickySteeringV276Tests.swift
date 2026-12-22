@@ -112,7 +112,9 @@ struct Decision2AndStickySteeringV276Tests {
         #expect(requests.map(\.step) == [1, 2, 2, 3])
         for request in requests.dropFirst() {
             #expect(request.steeringDirectives == [correction])
-            #expect(request.formattedUserText().contains(correction))
+            let userText = request.formattedUserText()
+            #expect(userText.contains(correction))
+            #expect(userText.contains("the newer rule overrides the older one"))
         }
         let steps = try #require(transcript).steps
         #expect(steps.flatMap(\.steeringDirectives) == [correction])
