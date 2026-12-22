@@ -103,8 +103,12 @@ public extension DesktopCleanupPlan {
             byPID[window.ownerPID]?.contains(window.windowNumber) != true &&
             byBundle[window.bundleID]?.contains(window.windowNumber) != true
         }
+        let launched = Set(launchedAppNames.map { $0.lowercased() })
         let apps = touched.filter {
-            $0.bundleID != "com.apple.finder" && !pids.contains($0.pid) && !bundles.contains($0.bundleID)
+            $0.bundleID != "com.apple.finder"
+                && !pids.contains($0.pid)
+                && !bundles.contains($0.bundleID)
+                && (launched.contains($0.appName.lowercased()) || launched.contains($0.bundleID.lowercased()))
         }
         return Self(windowsToClose: windows, appsToTerminate: apps)
     }

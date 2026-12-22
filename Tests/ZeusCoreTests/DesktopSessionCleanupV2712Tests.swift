@@ -21,9 +21,10 @@ struct DesktopSessionCleanupV2712Tests {
         }
         let plan = DesktopCleanupPlan.build(before: snapshot(Array(apps.prefix(3)), [1]),
             after: snapshot(apps, [1, 2]), observedBundleIDs: Set(apps.dropFirst(5).map(\.bundleID)),
-            observedAppNames: ["terminal", "TEXTEDIT", "Safari"], launchedAppNames: ["preview"],
+            observedAppNames: ["terminal", "TEXTEDIT", "Safari", "Music"], launchedAppNames: ["preview"],
             preserveBundleIDs: ["com.apple.mail"])
-        #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 61, 62])
+        #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 52, 61, 62])
+        // Music was started after baseline and observed, but NOT launched by Zeus -> never terminated.
         #expect(plan.appsToTerminate == [apps[3]])
     }
 
@@ -126,6 +127,42 @@ struct DesktopSessionCleanupV2712Tests {
             #expect(manager.calls.isEmpty)
             #expect(transcript.cleanupSummary == nil)
         }
+    }
+
+    @Test func skipsCleanupWhenAnotherConcurrentLaneIsActive() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.autoCleanupOpenedWindows = true
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableVisualActionVerifier = false
+        config.maxSteps = 3
+        config.speedProfile = .fastest
+        let arbiter = ConcurrentTaskArbiter(maxConcurrentLanes: 3)
+        let acquiredOther = await arbiter.tryAcquireLane(id: "other-lane", targetApp: "com.apple.Notes")
+        #expect(acquiredOther)
+        let manager = CleanupSpy()
+        let session = AgentSession(goal: "Inspect this document", config: config,
+            planner: CleanupPlanner(scenario: "completed"),
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Notes",
+                    frontmostBundleID: "com.apple.Notes", windowTitle: "Note", focusedRole: "AXTextArea"), elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false },
+            taskArbiter: arbiter, desktopCleanupManager: manager)
+        _ = await session.run(autoDenyConfirmations: true)
+        let transcript = try #require(await session.lastTranscript)
+        #expect(transcript.outcome == "completed")
+        #expect(manager.calls.isEmpty)
+        #expect(transcript.cleanupSummary?.contains("concurrent task lane active") == true)
+        #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
+        await arbiter.releaseLane(id: "other-lane")
     }
 }
 

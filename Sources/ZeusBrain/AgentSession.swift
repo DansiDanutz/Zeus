@@ -787,10 +787,37 @@ public actor AgentSession {
               let workspaceBefore else { return }
         didRunDesktopCleanup = true
         let start = Date()
-        let report = desktopCleanupManager.performCleanup(
-            before: workspaceBefore, observedBundleIDs: Set(observedApps.map(\.id)),
-            observedAppNames: Set(observedApps.map(\.name)), launchedAppNames: launchedAppNames,
-            preserveBundleIDs: needsDraft ? ["com.apple.mail"] : [])
+        let manager = desktopCleanupManager
+        let observedIDs = Set(observedApps.map(\.id))
+        let observedNames = Set(observedApps.map(\.name))
+        let launchedNames = launchedAppNames
+        let preserved: Set<String> = needsDraft ? ["com.apple.mail"] : []
+        let currentLaneID = laneID ?? sessionID
+        let report: DesktopCleanupReport
+        if let arbiter = taskArbiter {
+            if await arbiter.hasOtherActiveLanes(excluding: currentLaneID) {
+                report = DesktopCleanupReport(skippedReasons: ["concurrent task lane active"])
+            } else {
+                do {
+                    report = try await arbiter.withInputLock(laneID: currentLaneID) {
+                        if await arbiter.hasOtherActiveLanes(excluding: currentLaneID) {
+                            return DesktopCleanupReport(skippedReasons: ["concurrent task lane active"])
+                        }
+                        return manager.performCleanup(
+                            before: workspaceBefore, observedBundleIDs: observedIDs,
+                            observedAppNames: observedNames, launchedAppNames: launchedNames,
+                            preserveBundleIDs: preserved)
+                    }
+                } catch {
+                    report = DesktopCleanupReport(skippedReasons: ["cleanup skipped while cancelling"])
+                }
+            }
+        } else {
+            report = manager.performCleanup(
+                before: workspaceBefore, observedBundleIDs: observedIDs,
+                observedAppNames: observedNames, launchedAppNames: launchedNames,
+                preserveBundleIDs: preserved)
+        }
         let summary = SessionTranscript.sanitize(report.summary)
         transcript.cleanupSummary = summary
         guard report.didMutateDesktop || !report.skippedReasons.isEmpty else { return }
