@@ -141,7 +141,7 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(decoded == transcript)
     }
 
-    @Test(arguments: ["completed", "stopped", "ask", "guide", "dry", "disabled", "open", "url"])
+    @Test(arguments: ["completed", "stopped", "blocked", "ask", "guide", "dry", "disabled", "open", "url"])
     func lifecycle(_ scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -159,13 +159,17 @@ struct DesktopSessionCleanupV2712Tests {
         let manager = CleanupSpy()
         let goal = scenario == "open" ? "Open Notes" :
             scenario == "completed" ? "Create a Mail draft" : "Inspect this document"
+        let elements = scenario == "blocked" ? [UIElementSummary(elementID: 1, role: "AXButton", title: "Filter",
+            frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 30,
+            normalizedCenterX: 140, normalizedCenterY: 115)] : []
         let session = AgentSession(goal: goal, config: config, planner: CleanupPlanner(scenario: scenario),
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Mail",
-                    frontmostBundleID: "com.apple.mail", windowTitle: "Inbox", focusedRole: "AXTextArea"), elements: [])
+                    frontmostBundleID: "com.apple.mail", windowTitle: "Inbox", focusedRole: "AXTextArea"), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false },
+            decision2Judge: scenario == "blocked" ? SafetyBlockedJudge() : nil,
             desktopCleanupManager: manager)
         async let result = session.run(autoDenyConfirmations: true)
         var completed = false
@@ -180,13 +184,13 @@ struct DesktopSessionCleanupV2712Tests {
         if scenario == "url" {
             #expect(manager.urls.withLock { $0 } == [true])
             #expect(transcript.cleanupSummary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps.")
-        } else if scenario == "completed" || scenario == "stopped" {
+        } else if ["completed", "stopped", "blocked"].contains(scenario) {
             #expect(transcript.outcome == scenario)
             #expect(completed == (scenario == "completed"))
             #expect(manager.calls.count == 1)
             #expect(transcript.cleanupSummary == manager.report.summary)
             #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
-            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == 1)
+            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == (scenario == "blocked" ? 0 : 1))
         } else {
             if scenario == "ask" { #expect(transcript.outcome == "asked_user") }
             #expect(manager.calls.isEmpty)
@@ -245,6 +249,17 @@ private struct CleanupSpy: DesktopCleanupManaging {
         urls.withLock { $0.append(openedURL) }
         recorded.withLock { $0.append(preserveBundleIDs) }
         return openedURL ? .init(closedTabs: ["Search"]) : report
+    }
+}
+
+private struct SafetyBlockedJudge: Decision2Judging {
+    func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot,
+                   previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
+        throw Decision2Error.safetyBlocked
+    }
+
+    func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict {
+        throw Decision2Error.unavailable("Unexpected speech")
     }
 }
 

@@ -145,11 +145,13 @@ private actor FailIfCalledPlannerHover: VisionPlannerClient {
 
 private actor FallbackDonePlannerHover: VisionPlannerClient {
     private(set) var callCount = 0
+    private(set) var lastHistory: [String] = []
     func ping() async throws -> PingResult {
         PingResult(ok: true, provider: .demo, model: "fallback-hover", latencyMs: 1, message: "OK")
     }
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         callCount += 1
+        lastHistory = request.history
         return PlannerResponse(
             toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Main planner handled it\"}")],
             assistantText: nil,
@@ -446,7 +448,7 @@ struct HoverParityV21Tests {
         #expect(riskySpeech.isRisky)
     }
 
-    @Test("AgentSession Decision 2 fast-path skips main VLM, blocks injections/safety errors, flags destructive clicks, and escalates low clarity")
+    @Test("AgentSession Decision 2 fast-path skips main VLM, escalates injections, blocks safety errors, flags destructive clicks, and escalates low clarity")
     func agentSessionDecision2Integration() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-d2-session-\(UUID().uuidString)", isDirectory: true)
@@ -494,13 +496,13 @@ struct HoverParityV21Tests {
         #expect(await failPlanner1.callCount == 0)
         #expect(await driver1.recordedOperations.contains { $0.contains("click(140, 115") })
 
-        // 2. Prompt injection -> blocked with 0 planner calls and 0 input actions
-        let failPlanner2 = FailIfCalledPlannerHover()
+        // 2. Prompt injection -> never executes the fast-path click; escalates to the main planner with a warning
+        let warnedPlanner2 = FallbackDonePlannerHover()
         let driver2 = DryRunInputDriver()
         let session2 = AgentSession(
             goal: "show filtered messages",
             config: cfg,
-            planner: failPlanner2,
+            planner: warnedPlanner2,
             capturer: StaticCapturerHover(frame: frame),
             inputDriver: driver2,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("a2.jsonl")),
@@ -520,8 +522,11 @@ struct HoverParityV21Tests {
             )))
         )
         let res2 = await session2.run(autoDenyConfirmations: true)
-        if case .failure = res2 {} else { Issue.record("Expected prompt injection block") }
-        #expect(await failPlanner2.callCount == 0)
+        if case let .failure(error) = res2 { Issue.record("Expected safe completion, got \(error)") }
+        #expect(await warnedPlanner2.callCount == 1)
+        #expect(await warnedPlanner2.lastHistory.contains {
+            $0.contains("Untrusted screen text contains possible prompt-injection phrase (Decision 2 score=0.91)")
+        })
         #expect(await driver2.recordedOperations.isEmpty)
 
         // 3. Decision2Error.safetyBlocked -> blocked with 0 planner calls
