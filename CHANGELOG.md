@@ -4,6 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.2] — Reusable multi-app playbook templates & shortcut retrieval (L03)
+
+- **Multi-app playbook templates, parameterization & paraphrase retrieval (PR #47)**: Fixed failing black-box acceptance test **L03 (`v2.7.1-005`)** by adding backward-compatible `appBundleIDs`/`appNames` scope on `LearnedPlaybook` (tracked per `AgentSession.run()` and reset between runs), adding `SelfLearningStore.distillPlaybookTemplate(goal:steps:)` (unique numbered placeholders `<input_dir>`, `<input_file>`, `<output_file>`, `<output_file_2>`, `<path>`, `<id>` ignoring relative `./`/`../`, sanitizing inline computed write payloads, pruning `wait`/`scroll`/`inspect`/raw pixel clicks, and collapsing redundant shell discovery loops while preserving standalone `cd` and complementary reads), adding domain-neutral stemming/synonym `canonicalTokens` for warm merge and `L04` paraphrase recall with strict anti-false-positive guards (`L10`), formatting all distilled steps (up to 10, numbered) with reuse-shortcut and stale-memory re-read directives (`L09`), and adding `ReusablePlaybookL03Tests`.
+
 ## [2.7.1] — LiveScreenStream IOSurface pool fix, accurate asked_user outcome & Mail attachment guidance
 
 - **Release `SCStream` IOSurface buffers & detect stale live frames (PR #45)**: Detached `CGImage` bitmaps from `CVPixelBuffer` immediately inside `ScreenCaptureUtilities.detachedCGImage(from:)` instead of returning zero-copy `VTCreateCGImageFromCVPixelBuffer` images that pinned all `queueDepth = 4` surfaces in the 16-slot ring buffer; bumped `queueDepth` to `6`; added `stalledEpoch`-persistent staleness fallback in `LiveScreenStream.latestFrame` / `waitForSettledFrame` (surviving `clearFrameBarrier()` until a strictly newer sample arrives); raised default non-grid capture width from `960` to `1280` for ultrawide readability; invalidated cached frames on stagnant epoch + AX focus change; added `LiveScreenStreamV271Tests`.
