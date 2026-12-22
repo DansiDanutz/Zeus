@@ -34,7 +34,7 @@ public enum PlannerPrompt {
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
             - For multi-file inspection, data processing, or generating files (CSV, JSON, text), prefer Terminal over browsing files one by one in Finder.
             - In Terminal, always explicitly `cd` to the exact directory stated in the user's goal before checking or writing relative paths, and never assume an existing file or pre-existing Mail draft from an earlier run satisfies the current task.
-            - When the user forbids Terminal and asks to read/write files in TextEdit: in Cmd+O → Cmd+Shift+G, type the exact full file path (e.g. .../inputs/ledger.csv) + Enter to open a single file directly, or type a folder path + Enter then Cmd+A + Enter to open all files inside; read each frontmost TextEdit window via focused_field (if prefixed with …/truncated, scroll and inspect the earlier visible sections on screen rather than relying on focused_field alone) before pressing Cmd+W to reveal the next window instead of dragging windows apart; to write a .txt/.csv file, press Cmd+N then Cmd+Shift+T (Make Plain Text) before pasting, then Cmd+S → Cmd+Shift+G with ONLY the folder path + Enter, wait for the folder to switch, set the Save As filename + Enter; and never rely on pre-existing Mail drafts from earlier runs.
+            - When the user forbids Terminal and asks to read/write files in TextEdit: ignore or close (Cmd+Opt+W) pre-existing TextEdit windows from earlier runs. Open the exact goal inputs via Cmd+O → Cmd+Shift+G, type the exact full file path (e.g. .../inputs/ledger.csv) + Enter to open a single file directly, or type a folder path + Enter then Cmd+A + Enter to open all files inside; read each frontmost TextEdit window via focused_field (if prefixed with …/truncated, scroll and inspect the earlier visible sections on screen rather than relying on focused_field alone) before pressing Cmd+W to reveal the next window instead of dragging windows apart; to write a .txt/.csv file, press Cmd+N then Cmd+Shift+T (Make Plain Text) before pasting, then Cmd+S → Cmd+Shift+G with ONLY the folder path + Enter, wait for the folder to switch, set the Save As filename + Enter; and never rely on pre-existing Mail drafts from earlier runs.
             - For macOS Mail drafts with attachments, prefer opening Mail’s compose window and pressing Cmd+Shift+A (File > Attach Files), or running `open -a Mail "/abs/path/to/file"` inside Terminal. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
             - Never call `ask_user` for contents of local files, Terminal output, or data you already created on this Mac—reuse `[EARLIER SESSION ACTIONS]`, switch back to Terminal (`open_app`), or read the file directly.
             - Check a stated input path or file once with `ls` or `test -e`. If missing, never search other folders or apps. Immediately report it missing via `done`, or use `ask_user` if the user must choose an alternative.
@@ -134,6 +134,12 @@ public enum PlannerPrompt {
         "\(appName) is ALREADY the frontmost window — do NOT call open_app again. Click or type directly in the current window."
     }
 
+    public static func goalForbidsTerminal(_ goal: String) -> Bool {
+        goal.lowercased().contains(
+            /\b(?:(?:do not|don['’]t)\s+(?:open|use)|without(?:\s+using)?|no)\s+(?:the\s+)?(?:terminal|shell)\b/
+        )
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -154,6 +160,16 @@ public enum PlannerPrompt {
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
+        if Self.goalForbidsTerminal(goal) {
+            lines.append("""
+            [NO-TERMINAL GUI WORKFLOW]
+            Never trust, read or edit earlier runs’ TextEdit windows or Mail drafts. Ignore unrelated TextEdit windows or close them (Cmd+Opt+W).
+            Open exact USER GOAL inputs in TextEdit via Cmd+O → Cmd+Shift+G → exact file or subfolder path + Enter (never double-click folders). For a folder, Cmd+A + Enter opens all files.
+            Inspect each frontmost window title (window) and focused_field without clicking stacked windows. If prefixed with …, scroll and inspect earlier lines on screen. Only then press Cmd+W to reveal the next input. Check duplicate IDs across filenames (X.txt and X-copy.txt).
+            Write in a NEW TextEdit document: press Cmd+N then Cmd+Shift+T (Make Plain Text; press Enter if prompted) BEFORE pasting. Then Cmd+S → Cmd+Shift+G → ONLY exact output folder path + Enter and STOP THE TURN so the folder switches; on the next turn focus Save As, type ONLY the exact filename + Enter, and verify the window title matches.
+            Mail: Cmd+N for a fresh draft, fill To/Subject/Body, attach via Cmd+Shift+A → Cmd+Shift+G → exact output file path + Enter. Visually verify attachment chip. Never click Send. Do not draw annotations unless asked.
+            """)
+        }
         if !conversationContext.isEmpty {
             lines.append("")
             lines.append("[CONVERSATION HISTORY (SAME LIVE THREAD)]")
