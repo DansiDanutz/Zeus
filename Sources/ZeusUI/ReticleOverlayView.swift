@@ -820,7 +820,35 @@ public struct ReticleOverlayView: View {
 
     // MARK: - 8: Floating Markdown-Clean Answer Card
 
+    public static let normalAnswerFontSize: CGFloat = 12.5
+    public static let questionAnswerFontSize = CommandBarView.questionAnswerFontSize
+    public static let questionAnswerHeaderFontSize = CommandBarView.questionAnswerHeaderFontSize
+    public static let questionAnswerCardMaxWidth: CGFloat = 780
+
+    @ViewBuilder
     private func floatingAnswerCardAnnotation(
+        _ annotation: ScreenAnnotation, accent: Color, in screenSize: CGSize
+    ) -> some View {
+        let isQA = controller.isActiveGoalQuestion
+        if isQA {
+            let width = min(max(520, annotation.width), min(Self.questionAnswerCardMaxWidth, max(320, screenSize.width - 64)))
+            let height = min(560, max(240, screenSize.height - 160))
+            let answer = (try? AttributedString(
+                markdown: annotation.label, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            )) ?? AttributedString(cleanMarkdownText(annotation.label))
+            let card = QuestionAnswerCard(
+                answer: answer, accent: accent, width: width, bodyLimit: height - 108,
+                icon: annotation.iconName ?? "bolt.fill", step: annotation.stepNumber
+            )
+            let point = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
+            card.position(clampedPoint(point, marginX: width / 2 + 16,
+                                       marginY: card.estimatedHeight / 2 + 16, in: screenSize))
+        } else {
+            normalAnswerCardAnnotation(annotation, accent: accent, in: screenSize)
+        }
+    }
+
+    private func normalAnswerCardAnnotation(
         _ annotation: ScreenAnnotation,
         accent: Color,
         in screenSize: CGSize

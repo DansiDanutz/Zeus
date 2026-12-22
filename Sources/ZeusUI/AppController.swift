@@ -82,7 +82,44 @@ public final class AppController: ObservableObject {
     private let voiceSessionManager: VoiceSessionManager = VoiceSessionManager()
     @Published public var isSpeakingVoice: Bool = false
     @Published public var lastSpokenText: String = ""
-    @Published public var liveReplyText: String = ""
+    @Published public var liveReplyText: String = "" {
+        didSet {
+            if liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isLiveReplyQuestionAnswer = false
+            }
+        }
+    }
+    @Published public var isLiveReplyQuestionAnswer = false
+    @Published public var isActiveGoalQuestion = false
+    @Published var questionHUDSize = CGSize(width: 760, height: 680)
+
+    public var isShowingQuestionAnswerCard: Bool {
+        isLiveReplyQuestionAnswer && !liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public nonisolated static func isQuestionGoal(_ goal: String) -> Bool {
+        let text = goal.lowercased()
+            .replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        func matches(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        // Match imperative clauses, leaving informational questions like “How do I save?” alone.
+        let request = #"(?:^|[.,;:!?\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"#
+        if matches(request + #"(?:write|create|save|export|compose|send|draft|delete|move|rename|reconcile|draw|annotate|point|forget|remember|remove|make|edit|update)\b"#) {
+            return false
+        }
+        if matches(#"\b(?:tell\s+me|explain|what\s+is|how\s+(?:many|much)|answer)\b"#) { return true }
+        if matches(request + #"open\b"#) && !matches(#"\b(?:what|who|where|when|why|how|which|whose)\b"#) { return false }
+        return text.contains("?") || matches(#"^(?:what|who|where|when|why|how|which|whose|is|are|was|were|do|does|did|has|have|had)\b"#)
+    }
+
+    public func showLiveReply(_ text: String, isQuestionAnswer: Bool) {
+        isLiveReplyQuestionAnswer = isQuestionAnswer
+        liveReplyText = isQuestionAnswer ? String(text.prefix(1_200)) : text
+    }
+
     private var liveReplyTurnSealed: Bool = true
     private var liveInputTurnSealed: Bool = true
     private var hasPendingLiveReplyTurn: Bool = false
@@ -551,6 +588,7 @@ public final class AppController: ObservableObject {
         liveInputTurnSealed = false
         hasPendingLiveInputTurn = true
         liveReplyTurnSealed = true
+        isActiveGoalQuestion = Self.isQuestionGoal(merged)
         livePartialTranscript = merged
         lastHeardTranscript = merged.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -568,7 +606,7 @@ public final class AppController: ObservableObject {
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        liveReplyText = merged
+        showLiveReply(merged, isQuestionAnswer: isActiveGoalQuestion)
         lastSpokenText = merged
     }
 
@@ -589,7 +627,7 @@ public final class AppController: ObservableObject {
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        liveReplyText = updated
+        showLiveReply(updated, isQuestionAnswer: isActiveGoalQuestion)
         lastSpokenText = updated
     }
 
@@ -627,6 +665,7 @@ public final class AppController: ObservableObject {
     }
 
     public var preferredPillWidth: CGFloat {
+        if isShowingQuestionAnswerCard { return CommandBarView.questionAnswerCardWidth }
         if hasExpandedSheet {
             return 410
         }
@@ -1372,6 +1411,7 @@ public final class AppController: ObservableObject {
         livePartialTranscript = ""
         pendingQuestion = nil
         lastSpokenText = ""
+        isActiveGoalQuestion = false
         liveReplyText = ""
         liveReplyTurnSealed = true
         liveInputTurnSealed = true
@@ -1494,6 +1534,7 @@ public final class AppController: ObservableObject {
         onResignHUDFocus?()
 
         if pendingQuestion == nil, let session = activeSession, isRunning {
+            isActiveGoalQuestion = Self.isQuestionGoal(prompt)
             Task {
                 await session.steer(prompt)
             }
@@ -1645,6 +1686,7 @@ public final class AppController: ObservableObject {
         turnAssembler.reset()
 
         let priorTurns = Array(conversationTurns.suffix(8))
+        isActiveGoalQuestion = Self.isQuestionGoal(goal)
         let sessionGoal = consumeSessionGoal(goal)
 
         var runConfig = config
@@ -2526,6 +2568,7 @@ public final class AppController: ObservableObject {
     }
 
     private func processVoiceTranscript(_ rawText: String) {
+        isActiveGoalQuestion = Self.isQuestionGoal(rawText)
         decisionUtteranceEpoch &+= 1
         let utteranceEpoch = decisionUtteranceEpoch
         let intent = VoiceIntentRouter.classify(
@@ -2745,13 +2788,11 @@ public final class AppController: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
-        if !sanitized.isEmpty {
-            lastSpokenText = sanitized
-            if !config.voiceSpeakBackEnabled {
-                liveReplyText = sanitized
-                liveReplyTurnSealed = true
-                hasPendingLiveReplyTurn = false
-            }
+        if !sanitized.isEmpty { lastSpokenText = sanitized }
+        if isActiveGoalQuestion || (!config.voiceSpeakBackEnabled && !sanitized.isEmpty) {
+            showLiveReply(isActiveGoalQuestion ? trimmed : sanitized, isQuestionAnswer: isActiveGoalQuestion)
+            liveReplyTurnSealed = true
+            hasPendingLiveReplyTurn = false
         }
         guard config.voiceSpeakBackEnabled else { return }
 
