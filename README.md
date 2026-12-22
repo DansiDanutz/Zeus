@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.7.2 (Skydive Edition)
+# ⚡ Zeus v2.7.3 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
