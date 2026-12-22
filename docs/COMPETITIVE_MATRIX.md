@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.10 Multi-app GUI step budget & TextEdit workflow guidance
+
+**Zeus v2.7.10** ships PR #66 addressing **`v2.7.9-002` (H08)**: raises default `ZeusConfig.maxSteps` to `30` and grants at least `32` steps to qualifying multi-app file+draft and no-Terminal GUI handoffs when `configuredMaxSteps >= 20` (preserving explicit limits `< 20`, stuck-loop guards, and `costBudgetUSD`), classifies relative and absolute output paths for step budgeting without changing completion-evidence checks, and updates Act-mode TextEdit direct-open, truncated-window inspection, and plain-text Save guidance. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.9 Clarification goal resume, Save/target-miss recovery & compound NL forget
 
 **Zeus v2.7.9** ships PR #64 addressing **`v2.7.8-002`, `v2.7.8-006`, `v2.7.8-011`, and `BC309C25`**: preserves the asking lane's root goal when replying to `ask_user` and persists steering lessons only after verified completion, passes executed+deferred action context on mid-batch focus shifts (`Cmd+Shift+G`) and recovers from up to two consecutive target-query misses instead of failing fatally, and handles multi-sentence forget requests while preserving action tokens and explicit rule scope. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
