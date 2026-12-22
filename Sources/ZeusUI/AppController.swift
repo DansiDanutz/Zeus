@@ -172,17 +172,8 @@ public final class AppController: ObservableObject {
     @Published public var activeLaneCount: Int = 0
     @Published public var gazeCalibrationSummary: String = GazeTracker.shared.calibrationSummary
 
-    private var activeLanes: [String: (session: AgentSession, task: Task<Void, Never>, useLiveStream: Bool)] = [:] {
-        didSet { refreshTakeoverGuardActivation() }
-    }
-    private var lanePolicy = LanePromptPolicy()
-    private var pausedLaneIDs: Set<String> {
-        get { lanePolicy.pausedLaneIDs }
-        set {
-            lanePolicy.pausedLaneIDs = newValue
-            refreshTakeoverGuardActivation()
-        }
-    }
+    private let laneCoordinator = TaskLaneCoordinator()
+    private var activeLanes: [String: TaskLaneCoordinator.Lane] { laneCoordinator.lanes }
     private var relativeScrollMemory = RelativeScrollMemory()
     private(set) var glideScrollTask: Task<Void, Never>? {
         didSet { refreshTakeoverGuardActivation() }
@@ -253,30 +244,45 @@ public final class AppController: ObservableObject {
     }
 
     func installActiveLaneForTesting(id: String, session: AgentSession) {
-        activeLanes[id] = (session: session, task: Task {}, useLiveStream: false)
-        activeLaneCount = activeLanes.count
-        pausedLaneIDs.remove(id)
+        laneCoordinator.addLane(id: id, lane: .init(session: session, task: Task {}, useLiveStream: false))
         isRunning = true
     }
 
     func isLanePausedForTesting(id: String) -> Bool {
-        pausedLaneIDs.contains(id)
+        laneCoordinator.isLanePaused(id: id)
     }
 
     func setConfirmationOwnerForTesting(_ session: AgentSession?) {
-        confirmationOwner = session
+        laneCoordinator.setConfirmationOwner(session)
     }
 
     func removeActiveLaneForTesting(id: String) {
-        activeLanes.removeValue(forKey: id)
-        pausedLaneIDs.remove(id)
-        activeLaneCount = activeLanes.count
+        laneCoordinator.removeLane(id: id)
         isRunning = !activeLanes.isEmpty
         syncAggregatePausedState()
     }
 
     private func syncAggregatePausedState() {
-        isPaused = LanePromptPolicy.aggregateIsPaused(activeLaneIDs: activeLanes.keys, pausedLaneIDs: pausedLaneIDs)
+        isPaused = laneCoordinator.aggregateIsPaused
+    }
+
+    private func bindLaneCoordinator() {
+        laneCoordinator.hooks = TaskLaneCoordinator.Hooks(
+            stateDidChange: { [weak self] in self?.refreshTakeoverGuardActivation() },
+            laneCountDidChange: { [weak self] count in self?.activeLaneCount = count },
+            hasPendingPrompt: { [weak self] in
+                self?.pendingConfirmation != nil || self?.pendingReview != nil
+            },
+            hasLiveConfirmation: { [weak self] in self?.liveConfirmation != nil },
+            dismissConfirmation: { [weak self] in self?.clearPendingConfirmationState() },
+            dismissReview: { [weak self] in
+                self?.reviewClearTask?.cancel()
+                self?.pendingReview = nil
+            },
+            replayConfirmation: { [weak self] event, session in
+                self?.handle(event: event, from: session)
+            }
+        )
     }
 
     /// See `VoiceSessionStateMachine.effectiveHardwareAECEnabled(config:forceAudioPlayback:)`.
@@ -294,13 +300,7 @@ public final class AppController: ObservableObject {
         return URLSession(configuration: configuration)
     }()
 
-    private(set) var confirmationOwner: AgentSession? {
-        didSet { refreshTakeoverGuardActivation() }
-    }
-    private var reviewOwner: AgentSession? {
-        didSet { refreshTakeoverGuardActivation() }
-    }
-    private var queuedConfirmations: [(session: AgentSession, event: SessionEvent)] = []
+    var confirmationOwner: AgentSession? { laneCoordinator.confirmationOwner }
     private var activeSession: AgentSession?
     private var activeTask: Task<Void, Never>?
     private var reticleClearTask: Task<Void, Never>?
@@ -383,6 +383,7 @@ public final class AppController: ObservableObject {
         }
         remoteDesktopManager.log = { [weak self] in self?.appendLog($0) }
         remoteDesktopManager.observeTermination()
+        bindLaneCoordinator()
 
         let recorder = self.audioRecorder
         self.livePCMPlayer.setOnSpeakingChanged { [weak self] speaking in
@@ -1437,7 +1438,7 @@ public final class AppController: ObservableObject {
 
     var canStartParallelTask: Bool {
         config.allowConcurrentLanes && config.provider != .demo && isRunning && pendingQuestion == nil
-            && (1..<3).contains(activeLaneCount)
+            && (1..<TaskLaneCoordinator.maxConcurrentLanes).contains(activeLaneCount)
     }
 
     func submitParallelTask() {
@@ -1454,7 +1455,7 @@ public final class AppController: ObservableObject {
         guard !prompt.isEmpty else { return }
         // The asking lane ends when it emits the question. Its reply starts a
         // new session with the conversation context, never a steer of a sibling.
-        if pendingQuestion != nil && isRunning && (!config.allowConcurrentLanes || activeLanes.count >= 3) {
+        if pendingQuestion != nil && isRunning && (!config.allowConcurrentLanes || activeLanes.count >= TaskLaneCoordinator.maxConcurrentLanes) {
             inputText = prompt
             return
         }
@@ -1583,7 +1584,7 @@ public final class AppController: ObservableObject {
         forcedMode: InteractionMode? = nil,
         forcedReview: ReviewMode? = nil
     ) {
-        if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= 3 {
+        if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= TaskLaneCoordinator.maxConcurrentLanes {
             appendLog("Task refused: concurrent lane capacity reached.")
             return
         }
@@ -1639,7 +1640,7 @@ public final class AppController: ObservableObject {
         let canAddConcurrentLane = runConfig.allowConcurrentLanes
             && !useFakeDemo
             && !activeLanes.isEmpty
-            && activeLanes.count < 3
+            && activeLanes.count < TaskLaneCoordinator.maxConcurrentLanes
 
         if !canAddConcurrentLane {
             for (oldID, oldLane) in activeLanes {
@@ -1650,15 +1651,13 @@ public final class AppController: ObservableObject {
                     await ConcurrentTaskArbiter.shared.releaseLane(id: oldID)
                 }
             }
-            activeLanes.removeAll()
-            pausedLaneIDs.removeAll()
+            laneCoordinator.removeAllLanes()
             activeTask?.cancel()
-            activeLaneCount = 0
         }
 
         companionClearTask?.cancel()
         stopGlideScroll()
-        if !canAddConcurrentLane { resetLanePrompts() }
+        if !canAddConcurrentLane { laneCoordinator.resetPrompts() }
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
@@ -1735,9 +1734,7 @@ public final class AppController: ObservableObject {
                 guard await ConcurrentTaskArbiter.shared.tryAcquireLane(id: laneID) else {
                     guard self.activeLanes[laneID] != nil else { return }
                     self.appendLog("Task refused: concurrent lane capacity reached.")
-                    self.activeLanes.removeValue(forKey: laneID)
-                    self.pausedLaneIDs.remove(laneID)
-                    self.activeLaneCount = self.activeLanes.count
+                    self.laneCoordinator.removeLane(id: laneID)
                     self.isRunning = !self.activeLanes.isEmpty
                     self.syncAggregatePausedState()
                     if let remaining = self.activeLanes.values.first {
@@ -1777,10 +1774,8 @@ public final class AppController: ObservableObject {
                 await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
             }
             let shouldStopStream = await MainActor.run { () -> Bool in
-                guard self.activeLanes.removeValue(forKey: laneID) != nil else { return false }
-                self.pausedLaneIDs.remove(laneID)
-                self.discardPrompts(for: session)
-                self.activeLaneCount = self.activeLanes.count
+                guard self.laneCoordinator.removeLane(id: laneID) != nil else { return false }
+                self.laneCoordinator.discardPrompts(for: session)
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
                     self.activeSession = remaining.session
@@ -1804,8 +1799,7 @@ public final class AppController: ObservableObject {
             }
         }
         activeTask = task
-        activeLanes[laneID] = (session: session, task: task, useLiveStream: useLiveStream)
-        activeLaneCount = activeLanes.count
+        laneCoordinator.addLane(id: laneID, lane: .init(session: session, task: task, useLiveStream: useLiveStream))
     }
 
     // MARK: - Skydive Live Voice ("I Talk, Zeus Acts")
@@ -2964,7 +2958,7 @@ public final class AppController: ObservableObject {
         liveConfirmation = nil
         clearPendingConfirmationState()
         pending.continuation.resume(returning: allowed)
-        presentNextConfirmation()
+        laneCoordinator.presentNextConfirmation()
     }
 
     public func presentConfirmation(
@@ -2993,33 +2987,8 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func resetLanePrompts() {
-        queuedConfirmations.removeAll()
-        reviewClearTask?.cancel()
-        reviewOwner = nil
-        pendingReview = nil
-        clearPendingConfirmationState()
-    }
-
-    private func discardPrompts(for session: AgentSession) {
-        queuedConfirmations.removeAll { $0.session === session }
-        if confirmationOwner === session { clearPendingConfirmationState() }
-        if reviewOwner === session {
-            reviewClearTask?.cancel()
-            pendingReview = nil
-            reviewOwner = nil
-        }
-        presentNextConfirmation()
-    }
-
-    private func presentNextConfirmation() {
-        guard pendingConfirmation == nil, pendingReview == nil, !queuedConfirmations.isEmpty else { return }
-        let next = queuedConfirmations.removeFirst()
-        handle(event: next.event, from: next.session)
-    }
-
     private func clearPendingConfirmationState() {
-        confirmationOwner = nil
+        laneCoordinator.takeConfirmationOwner()
         let pendingLive = liveConfirmation
         liveConfirmation = nil
         pendingLive?.continuation.resume(returning: false)
@@ -3049,16 +3018,12 @@ public final class AppController: ObservableObject {
             }
         }
         let restored = restoreFocusAfterConfirmation()
-        lanePolicy.grantTakeoverGrace(
-            ownerSessionID: confirmationOwner.map(ObjectIdentifier.init),
-            live: liveConfirmation != nil || promptOwnerSession == nil,
-            now: .now
-        )
+        laneCoordinator.grantConfirmationGrace()
         if liveConfirmation != nil { finishLiveConfirmation(true); return }
         stopGlideScroll()
         let owner = confirmationOwner
         clearPendingConfirmationState()
-        presentNextConfirmation()
+        laneCoordinator.presentNextConfirmation()
         if config.showCompanionPointer {
             buddy.setThinking(verb: "Continuing…")
         }
@@ -3077,12 +3042,12 @@ public final class AppController: ObservableObject {
             return
         }
         _ = restoreFocusAfterConfirmation()
-        lanePolicy.clearTakeoverGrace()
+        laneCoordinator.clearTakeoverGrace()
         if liveConfirmation != nil { finishLiveConfirmation(false); return }
         stopGlideScroll()
         let owner = confirmationOwner
         clearPendingConfirmationState()
-        presentNextConfirmation()
+        laneCoordinator.presentNextConfirmation()
         guard let session = owner else { return }
         Task {
             await session.resolveConfirmation(.deny)
@@ -3092,15 +3057,12 @@ public final class AppController: ObservableObject {
     /// Continue past a Skydive `confirm MILLISECONDS X,Y` review pause immediately.
     public func approveReview() {
         guard pendingReview != nil else { return }
-        lanePolicy.grantTakeoverGrace(
-            ownerSessionID: reviewOwner.map(ObjectIdentifier.init), live: false, now: .now
-        )
+        laneCoordinator.grantReviewGrace()
         reviewClearTask?.cancel()
         reviewClearTask = nil
-        let owner = reviewOwner
-        reviewOwner = nil
+        let owner = laneCoordinator.takeReviewOwner()
         pendingReview = nil
-        presentNextConfirmation()
+        laneCoordinator.presentNextConfirmation()
         guard let session = owner else { return }
         Task { await session.resolveConfirmation(.allowOnce) }
     }
@@ -3108,13 +3070,12 @@ public final class AppController: ObservableObject {
     /// Cancel the current turn while a Skydive review pause is waiting.
     public func cancelReview() {
         guard pendingReview != nil else { return }
-        lanePolicy.clearTakeoverGrace()
+        laneCoordinator.clearTakeoverGrace()
         reviewClearTask?.cancel()
         reviewClearTask = nil
-        let owner = reviewOwner
-        reviewOwner = nil
+        let owner = laneCoordinator.takeReviewOwner()
         pendingReview = nil
-        presentNextConfirmation()
+        laneCoordinator.presentNextConfirmation()
         guard let session = owner else { return }
         Task { await session.resolveConfirmation(.deny) }
     }
@@ -3124,13 +3085,10 @@ public final class AppController: ObservableObject {
     }
 
     private func setLanesPaused(_ paused: Bool, reason: String = "Paused by user") {
-        let sessions = activeLanes.values.map(\.session)
+        let sessions = laneCoordinator.setAllLanesPaused(paused)
         guard !sessions.isEmpty else { return }
         if paused {
-            pausedLaneIDs.formUnion(activeLanes.keys)
             cancelSpeculativePreplan()
-        } else {
-            pausedLaneIDs.removeAll()
         }
         Task {
             await withTaskGroup(of: Void.self) { group in
@@ -3155,16 +3113,11 @@ public final class AppController: ObservableObject {
         if endLiveSession, liveCoordinator != nil {
             stopLiveVoiceMode()
         }
-        lanePolicy.clearTakeoverGrace()
         stopGlideScroll()
-        resetLanePrompts()
+        let lanesToStop = laneCoordinator.clearForEmergencyStop()
         showingParallelPrompt = false
         cancelSpeculativePreplan()
         parkedPrefetchedFrame = nil
-        let lanesToStop = activeLanes
-        activeLanes.removeAll()
-        pausedLaneIDs.removeAll()
-        activeLaneCount = 0
         for (_, lane) in lanesToStop {
             lane.task.cancel()
         }
@@ -3210,26 +3163,6 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private var promptOwnerSession: AgentSession? {
-        confirmationOwner ?? reviewOwner
-    }
-
-    private func unrelatedActiveLaneEntries(
-        exemptSessionID: ObjectIdentifier?,
-        exemptAllIfNoOwnerAndSingleLane: Bool
-    ) -> [(id: String, session: AgentSession)] {
-        let unrelated = Set(LanePromptPolicy.unrelatedActiveLaneIDs(
-            lanes: activeLanes.map { .init(id: $0.key, sessionID: ObjectIdentifier($0.value.session)) },
-            pausedLaneIDs: pausedLaneIDs,
-            exemptSessionID: exemptSessionID,
-            exemptAllIfNoOwnerAndSingleLane: exemptAllIfNoOwnerAndSingleLane,
-            hasLiveConfirmation: liveConfirmation != nil
-        ))
-        return activeLanes.compactMap { id, lane in
-            unrelated.contains(id) ? (id: id, session: lane.session) : nil
-        }
-    }
-
     private func isLiveActUnrelated(exemptLive: Bool, promptHasSessionOwner: Bool) -> Bool {
         guard isLiveVoiceMode, liveCoordinator != nil, isLiveCoordinatorActing,
               config.interactionMode == .act, config.reviewMode != .dryRun else {
@@ -3238,17 +3171,13 @@ public final class AppController: ObservableObject {
         return !exemptLive || promptHasSessionOwner
     }
 
-    private func pauseUnrelatedProducers(
-        exemptSessionID: ObjectIdentifier?,
-        exemptLive: Bool,
-        exemptAllIfNoOwnerAndSingleLane: Bool
-    ) {
+    private func pauseUnrelatedProducers(_ exemption: TaskLaneCoordinator.TakeoverExemption) {
         if glideScrollTask != nil {
             stopGlideScroll()
             appendLog("Stopped auto-scroll — manual mouse/keyboard takeover")
         }
         if let coordinator = liveCoordinator,
-           isLiveActUnrelated(exemptLive: exemptLive, promptHasSessionOwner: exemptSessionID != nil) {
+           isLiveActUnrelated(exemptLive: exemption.live, promptHasSessionOwner: exemption.sessionID != nil) {
             isLiveCoordinatorActing = false
             Task {
                 await coordinator.cancelActiveTools(reason: "Cancelled live action — manual mouse/keyboard takeover")
@@ -3258,18 +3187,14 @@ public final class AppController: ObservableObject {
                 statusLabel = "Live Voice…"
             }
         }
-        let unrelated = unrelatedActiveLaneEntries(
-            exemptSessionID: exemptSessionID,
-            exemptAllIfNoOwnerAndSingleLane: exemptAllIfNoOwnerAndSingleLane
-        )
-        guard !unrelated.isEmpty else { return }
-        pausedLaneIDs.formUnion(unrelated.map(\.id))
+        let sessions = laneCoordinator.pauseUnrelatedLanes(exemption)
+        guard !sessions.isEmpty else { return }
         cancelSpeculativePreplan()
         Task {
             await withTaskGroup(of: Void.self) { group in
-                for entry in unrelated {
+                for session in sessions {
                     group.addTask {
-                        await entry.session.pause(reason: "Paused — manual mouse/keyboard takeover")
+                        await session.pause(reason: "Paused — manual mouse/keyboard takeover")
                     }
                 }
             }
@@ -3277,21 +3202,8 @@ public final class AppController: ObservableObject {
     }
 
     public func handleHumanTakeover(now: ContinuousClock.Instant = .now) {
-        if pendingConfirmation != nil || pendingReview != nil {
-            let owner = promptOwnerSession
-            pauseUnrelatedProducers(
-                exemptSessionID: owner.map(ObjectIdentifier.init),
-                exemptLive: liveConfirmation != nil || owner == nil,
-                exemptAllIfNoOwnerAndSingleLane: true
-            )
-            return
-        }
-        if let owner = lanePolicy.activeGraceOwner(now: now) {
-            pauseUnrelatedProducers(
-                exemptSessionID: owner.sessionID,
-                exemptLive: owner.live,
-                exemptAllIfNoOwnerAndSingleLane: false
-            )
+        if let exemption = laneCoordinator.takeoverExemption(now: now) {
+            pauseUnrelatedProducers(exemption)
             return
         }
         if glideScrollTask != nil {
@@ -3346,17 +3258,14 @@ public final class AppController: ObservableObject {
 
     private func refreshTakeoverGuardActivation() {
         let hasPrompt = pendingConfirmation != nil || pendingReview != nil
-        let owner = promptOwnerSession
-        let hasUnrelatedLanes = !unrelatedActiveLaneEntries(
-            exemptSessionID: owner.map(ObjectIdentifier.init),
-            exemptAllIfNoOwnerAndSingleLane: true
-        ).isEmpty
+        let exemption = laneCoordinator.promptExemption
+        let hasUnrelatedLanes = laneCoordinator.hasUnrelatedActiveLanes(exemption)
         let hasUnrelatedLive = isLiveActUnrelated(
-            exemptLive: liveConfirmation != nil || owner == nil,
-            promptHasSessionOwner: owner != nil
+            exemptLive: exemption.live,
+            promptHasSessionOwner: exemption.sessionID != nil
         )
         let unrelatedActive = hasPrompt && (glideScrollTask != nil || hasUnrelatedLanes || hasUnrelatedLive)
-        let hasActiveUnpausedLane = isRunning && (!isPaused || activeLanes.keys.contains { !pausedLaneIDs.contains($0) })
+        let hasActiveUnpausedLane = isRunning && (!isPaused || laneCoordinator.hasUnpausedLane)
         onAgentActiveChanged?(Self.shouldActivateTakeoverGuard(
             isRunning: hasActiveUnpausedLane,
             isPaused: !hasActiveUnpausedLane && isPaused,
@@ -3853,22 +3762,17 @@ public final class AppController: ObservableObject {
         if let session {
             switch event {
             case .awaitingConfirmation:
-                if pendingConfirmation != nil || pendingReview != nil {
-                    queuedConfirmations.append((session, event))
-                    return
-                }
-                confirmationOwner = session
+                guard laneCoordinator.admitConfirmation(event, from: session) else { return }
             case .confirmReview:
                 // A timed review must never expire unseen behind another prompt.
-                guard pendingConfirmation == nil, pendingReview == nil else {
+                guard laneCoordinator.admitReview(from: session) else {
                     Task { await session.resolveConfirmation(.deny) }
                     return
                 }
-                reviewOwner = session
             case .askedUser:
-                discardPrompts(for: session)
+                laneCoordinator.discardPrompts(for: session)
             case .stopped, .completed, .failed:
-                discardPrompts(for: session)
+                laneCoordinator.discardPrompts(for: session)
                 if activeLanes.count > 1 {
                     appendLog("Lane finished: \(event)")
                     if pendingConfirmation == nil && pendingReview == nil {
@@ -3997,8 +3901,8 @@ public final class AppController: ObservableObject {
                 await MainActor.run {
                     guard let self, self.pendingReview?.step == step else { return }
                     self.pendingReview = nil
-                    self.reviewOwner = nil
-                    self.presentNextConfirmation()
+                    self.laneCoordinator.takeReviewOwner()
+                    self.laneCoordinator.presentNextConfirmation()
                     if !self.isRunning && !self.isLiveVoiceMode {
                         self.liveActionVerb = ""
                         self.statusLabel = "Ready"
@@ -4060,8 +3964,8 @@ public final class AppController: ObservableObject {
 
         case let .paused(reason):
             onSpatialTargetUpdated?(nil)
-            if let session, let laneID = activeLanes.first(where: { $0.value.session === session })?.key {
-                pausedLaneIDs.insert(laneID)
+            if let session {
+                laneCoordinator.markPaused(session: session)
             }
             if activeLanes.isEmpty {
                 isPaused = true
@@ -4081,8 +3985,8 @@ public final class AppController: ObservableObject {
             }
 
         case .resumed:
-            if let session, let laneID = activeLanes.first(where: { $0.value.session === session })?.key {
-                pausedLaneIDs.remove(laneID)
+            if let session {
+                laneCoordinator.markResumed(session: session)
             }
             syncAggregatePausedState()
             if pendingConfirmation == nil && pendingReview == nil {
