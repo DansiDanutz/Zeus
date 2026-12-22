@@ -673,6 +673,23 @@ public actor AgentSession {
         }
     }
 
+    static func goalRequestsOutputFile(_ goal: String) -> Bool {
+        goal.lowercased().contains(
+            /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
+        )
+    }
+
+    static func effectiveStepLimit(
+        configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool
+    ) -> Int {
+        let base = max(1, configuredMaxSteps)
+        guard base >= 20 else { return base }
+        let forbidsTerminal = goal.lowercased().contains(
+            /\b(?:(?:do not|don['’]t)\s+(?:open|use)|without(?:\s+using)?|no)\s+(?:the\s+)?(?:terminal|shell)\b/
+        )
+        return (hasOutputFiles && needsDraft) || forbidsTerminal ? max(base, 32) : base
+    }
+
     private func runSessionLoop(
         transcript: inout SessionTranscript,
         autoDenyConfirmations: Bool
@@ -868,7 +885,11 @@ public actor AgentSession {
             }
         }
 
-        let totalSteps = max(1, config.maxSteps)
+        let totalSteps = Self.effectiveStepLimit(
+            configuredMaxSteps: config.maxSteps, goal: goal,
+            hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
+            needsDraft: evidence.needsDraft
+        )
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
             await waitIfPaused()
@@ -1196,7 +1217,7 @@ public actor AgentSession {
                 return PlannerRequest(
                     goal: goal,
                     step: step,
-                    maxSteps: config.maxSteps,
+                    maxSteps: totalSteps,
                     interactionMode: interactionMode,
                     frame: frame,
                     windowContext: axSnapshot.windowContext,
@@ -1267,7 +1288,7 @@ public actor AgentSession {
                     usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge),
                     modelUsed: resolvedModel
                 ))
-                let budget = SessionBudget(maxSteps: config.maxSteps, maxCostUSD: config.costBudgetUSD)
+                let budget = SessionBudget(maxSteps: totalSteps, maxCostUSD: config.costBudgetUSD)
                 let snapshot = budget.snapshot(
                     step: step,
                     inputTokens: sessionTokenUsage.inputTokens,
@@ -2030,7 +2051,7 @@ public actor AgentSession {
                     if interactionMode == .act, reviewMode != .dryRun, activeSteeringDirectives.isEmpty,
                        !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary) {
                         evidence.unverifiedDoneRejections += 1
-                        if evidence.unverifiedDoneRejections <= 2 && step < config.maxSteps {
+                        if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"
                             let duration = elapsedMs(since: stepStart)
                             await auditLogger.append(sessionID: sessionID, step: step, action: rejection,
@@ -2124,7 +2145,7 @@ public actor AgentSession {
                     )
                 } catch {
                     if case AgentSessionError.targetNotFound = error,
-                       consecutiveTargetResolutionFailures < 2, step < config.maxSteps {
+                       consecutiveTargetResolutionFailures < 2, step < totalSteps {
                         consecutiveTargetResolutionFailures += 1
                         let duration = elapsedMs(since: stepStart)
                         let summary = SessionTranscript.sanitize(report.summary)
@@ -2721,8 +2742,7 @@ public actor AgentSession {
             }
             let settledChangeMs: Double
             inFlightPlannerCancel = nil
-            let maxStepCount = max(1, config.maxSteps)
-            if step < maxStepCount {
+            if step < totalSteps {
                 let settleStart = ContinuousClock.now
                 prefetchedNextFrame = await postActionSettler.settle(PostActionSettleRequest(
                     beforeFrame: frame,
@@ -2783,7 +2803,7 @@ public actor AgentSession {
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
 
-        let msg = "Reached max steps (\(config.maxSteps))."
+        let msg = "Reached max steps (\(totalSteps))."
         eventContinuation.yield(.failed(error: msg))
         return .failure(AgentSessionError.stopped(msg))
     }
