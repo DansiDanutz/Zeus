@@ -833,7 +833,8 @@ extension SelfLearningStore {
                 && !hasOutputRedirect && !raw.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
             let exploratory = discovery && command.contains(/\*|;|&&|\b(?:for|ls|file)\s|\|\s*head\b/)
             if discovery, previousDiscovery, let prev = result.last,
-               (exploratory && previousExploratory) || isRedundantDiscoveryRetry(previous: prev, current: step) {
+               (exploratory && previousExploratory && isSubsumedExploratoryDiscovery(previous: prev, current: step))
+               || isRedundantDiscoveryRetry(previous: prev, current: step) {
                 result.removeLast()
             }
             if result.last != step { result.append(step) }
@@ -896,6 +897,45 @@ extension SelfLearningStore {
             return nil
         }
         return (String(match.1), match.2 != nil)
+    }
+
+    private static func isSubsumedExploratoryDiscovery(previous: String, current: String) -> Bool {
+        let prev = normalizeDiscoveryCommand(previous)
+        let curr = normalizeDiscoveryCommand(current)
+        if cdTargetPrefix(prev) != nil { return false }
+        func targets(_ command: String) -> Set<String> {
+            let parts = command.components(separatedBy: CharacterSet(charactersIn: " \t\n;&|\"'"))
+            return Set(parts.compactMap { raw in
+                let token = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                guard !token.isEmpty,
+                      !token.hasPrefix("-"),
+                      !token.hasPrefix("$"),
+                      !token.contains("{"),
+                      !token.contains("}"),
+                      token != ".",
+                      token != "..",
+                      token != "/dev/null",
+                      token != "2>/dev/null" else {
+                    return nil
+                }
+                let isTarget = token.contains("/") || token.contains("*") || token.contains("<")
+                    || token.contains(/\.[a-zA-Z0-9]{1,5}$/)
+                return isTarget ? token : nil
+            })
+        }
+        let prevTargets = targets(prev)
+        let currTargets = targets(curr)
+        if prevTargets.isEmpty { return true }
+        if prevTargets.isSubset(of: currTargets) { return true }
+        let pureListing = prev.contains(/^(?:ls|find|file)\b/)
+            && !prev.contains(/\b(?:cat|head|tail|grep|sed|awk|for)\b/)
+        if pureListing && !currTargets.isEmpty {
+            return prevTargets.allSatisfy { p in
+                let prefix = p.hasSuffix("/") ? p : p + "/"
+                return currTargets.contains { $0 == p || $0.hasPrefix(prefix) }
+            }
+        }
+        return false
     }
 
     private static func isRedundantDiscoveryRetry(previous: String, current: String) -> Bool {

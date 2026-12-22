@@ -106,7 +106,14 @@ struct ReusablePlaybookL03Tests {
                                    succeeded: true, steps: steps, avgLatencyMs: 42, appBundleIDs: ids, appNames: names)
         let pb = try #require(store.load().playbooks.first)
         #expect(pb.goalPattern == "\(intent) from <input_dir> to <output_file>")
-        #expect(pb.steps.filter { $0.contains("inputs") } == [reads[5]])
+        #expect(pb.steps.filter { $0.contains("inputs") } == [
+            reads[0].replacingOccurrences(of: root, with: "<input_dir>"),
+            reads[1],
+            reads[2],
+            reads[5],
+        ])
+        #expect(!pb.steps.contains(reads[3]))
+        #expect(!pb.steps.contains(reads[4]))
         #expect(!pb.steps.contains { $0.contains(/zoom inspect|cmd\+y|right-click|escape/) })
         let prompt = store.retrieveGuidance(goal: goal, appBundleID: ids[0]).formattedPromptSection()
         for milestone in ["write computed output to <output_file>", "open -a Mail", "hotkey cmd+s"] {
@@ -255,6 +262,34 @@ struct ReusablePlaybookL03Tests {
             "type \"cat invoices.csv\" + Enter",
             "type \"cat ledger.csv\" + Enter",
         ])
+    }
+
+    @Test func exploratoryCollapsePreservesCDAndDistinctTargets() {
+        let withCD = [
+            "type \"cd /tmp/run/inputs && ls -la\" + Enter",
+            "type \"for f in invoices/*; do cat \\\"$f\\\"; done\" + Enter",
+        ]
+        let cdTemplate = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: withCD)
+        #expect(cdTemplate.steps.count == 2)
+        #expect(cdTemplate.steps[0].contains("cd <input_dir>"))
+        #expect(cdTemplate.steps[1].contains("invoices/*"))
+
+        let distinctLoops = [
+            "type \"for f in /tmp/run/inputs/invoices/*; do cat \\\"$f\\\"; done\" + Enter",
+            "type \"for f in /tmp/run/inputs/ledgers/*; do cat \\\"$f\\\"; done\" + Enter",
+        ]
+        let distinctTemplate = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: distinctLoops)
+        #expect(distinctTemplate.steps.count == 2)
+        #expect(distinctTemplate.steps[0].contains("<input_dir>"))
+        #expect(distinctTemplate.steps[1].contains("<input_dir_2>"))
+
+        let repeatedLoops = [
+            "type \"for f in /tmp/run/inputs/invoices/*; do cat \\\"$f\\\"; done\" + Enter",
+            "type \"for f in /tmp/run/inputs/invoices/*; do cat \\\"$f\\\"; done | head -120\" + Enter",
+        ]
+        let repeatedTemplate = SelfLearningStore.distillPlaybookTemplate(goal: intent, steps: repeatedLoops)
+        #expect(repeatedTemplate.steps.count == 1)
+        #expect(repeatedTemplate.steps[0].contains("head -120"))
     }
 
     @Test func observedApps() async throws {
