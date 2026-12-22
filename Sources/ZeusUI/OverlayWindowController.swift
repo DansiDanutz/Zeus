@@ -264,6 +264,9 @@ public final class OverlayWindowController {
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screenChangeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var historyConsoleCloseObserver: NSObjectProtocol?
+    private static let maxQuestionHUDWidth: CGFloat = 800
+    private static let maxQuestionHUDHeight: CGFloat = 680
+    private var replyCancellable: AnyCancellable?
     private var layoutCancellable: AnyCancellable?
     private var programmaticResizeDepth: Int = 0
     private var lastMeasuredSwiftUIHeight: CGFloat = OverlayWindowController.minHUDHeight
@@ -431,6 +434,10 @@ public final class OverlayWindowController {
             }
 
             hudPanel = panel
+            replyCancellable = controller.$isLiveReplyQuestionAnswer
+                .combineLatest(controller.$liveReplyText)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.resizeHUDToFit(animated: false) }
             layoutCancellable = controller.objectWillChange
                 .throttle(for: .milliseconds(32), scheduler: DispatchQueue.main, latest: true)
                 .sink { [weak self] _ in
@@ -479,13 +486,18 @@ public final class OverlayWindowController {
               let hosting = hudHostingView,
               let effectView = hudEffectView else { return }
 
+        let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
+        let isQA = controller.isShowingQuestionAnswerCard
+        let heightLimit = isQA ? min(Self.maxQuestionHUDHeight, visible.height - 48) : Self.maxHUDHeight
         let desiredWidth = clampedHUDWidth(controller.preferredPillWidth)
+        let bounds = CGSize(width: desiredWidth, height: heightLimit)
+        if isQA && controller.questionHUDSize != bounds { controller.questionHUDSize = bounds }
         let desiredHeight: CGFloat
         if controller.hasExpandedSheet {
             hosting.layoutSubtreeIfNeeded()
             let fitting = ceil(hosting.fittingSize.height)
             let measured = max(fitting, lastMeasuredSwiftUIHeight)
-            desiredHeight = min(Self.maxHUDHeight, max(Self.minHUDHeight, measured))
+            desiredHeight = min(heightLimit, max(Self.minHUDHeight, measured))
         } else {
             lastMeasuredSwiftUIHeight = Self.minHUDHeight
             desiredHeight = Self.minHUDHeight
@@ -493,8 +505,6 @@ public final class OverlayWindowController {
 
         let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
         effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
-
-        let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
 
         var (centerX, topY) = Self.resolvedAnchor(
             anchoredCenterX: anchoredCenterX,
@@ -574,7 +584,11 @@ public final class OverlayWindowController {
     }
 
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
-        min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
+        if controller.isShowingQuestionAnswerCard {
+            let visible = safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main)
+            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth, visible.width - 32, round(width)))
+        }
+        return min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
     }
 
     private func defaultTopCenterOrigin(width: CGFloat, height: CGFloat, in visible: NSRect) -> NSPoint {

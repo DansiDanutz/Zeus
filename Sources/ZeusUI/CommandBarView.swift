@@ -38,14 +38,25 @@ public struct CommandBarView: View {
         self.onMeasuredContentHeight = onMeasuredContentHeight
     }
 
-    public static func measuredReplyTextHeight(_ text: String, width: CGFloat = 366.0) -> CGFloat {
+    public static let normalReplyFontSize: CGFloat = 12.5
+    public static let questionAnswerFontSize: CGFloat = 40
+    public static let questionAnswerHeaderFontSize: CGFloat = 18
+    public static let questionAnswerCardWidth: CGFloat = 760
+    public static let questionAnswerMaxScrollHeight: CGFloat = 460
+
+    public static func measuredReplyTextHeight(
+        _ text: String, width: CGFloat = 366, fontSize: CGFloat = normalReplyFontSize,
+        weight: NSFont.Weight = .medium, lineSpacing: CGFloat = 0
+    ) -> CGFloat {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return 20.0 }
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
         let rect = (trimmed as NSString).boundingRect(
             with: NSSize(width: max(120.0, width), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
+            attributes: [.font: font, .paragraphStyle: paragraph]
         )
         return max(20.0, ceil(rect.height) + 6.0)
     }
@@ -115,7 +126,7 @@ public struct CommandBarView: View {
                     }
             }
         )
-        .frame(width: controller.preferredPillWidth, alignment: .top)
+        .frame(width: controller.isShowingQuestionAnswerCard ? controller.questionHUDSize.width : controller.preferredPillWidth, alignment: .top)
         .frame(maxHeight: .infinity, alignment: .top)
         .onHover { hovering in
             controller.setPillHovered(hovering)
@@ -818,7 +829,25 @@ public struct CommandBarView: View {
         )
     }
 
+    @ViewBuilder
     private func liveReplyCard(_ text: String) -> some View {
+        if controller.isShowingQuestionAnswerCard {
+            questionAnswerCard(text)
+        } else {
+            normalReplyCard(text)
+        }
+    }
+
+    private func questionAnswerCard(_ text: String) -> some View {
+        let size = controller.questionHUDSize
+        return QuestionAnswerCard(
+            answer: AttributedString(text), accent: ZeusTheme.auraCyan,
+            width: size.width - 24, bodyLimit: min(Self.questionAnswerMaxScrollHeight, max(48, size.height - 184)),
+            dismiss: controller.dismissLiveReply
+        )
+    }
+
+    private func normalReplyCard(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "bolt.fill")
@@ -1097,5 +1126,104 @@ public struct CommandBarView: View {
             return ZeusTheme.actCyan
         }
         return ZeusTheme.textSecondary
+    }
+}
+
+
+/// Shared typography and chrome for the interactive HUD and the click-through annotation.
+struct QuestionAnswerCard: View {
+    let answer: AttributedString
+    let accent: Color
+    let width: CGFloat
+    let bodyLimit: CGFloat
+    var icon = "bolt.fill"
+    var step: Int?
+    var dismiss: (() -> Void)?
+
+    private var text: String { String(answer.characters) }
+    private var padding: CGFloat { dismiss == nil ? 24 : 20 }
+    private var measuredHeight: CGFloat {
+        CommandBarView.measuredReplyTextHeight(
+            text, width: max(240, width - 48), fontSize: CommandBarView.questionAnswerFontSize,
+            weight: .semibold, lineSpacing: 6
+        )
+    }
+
+    // Two 12pt gaps, a 34pt badge and the divider.
+    var estimatedHeight: CGFloat { min(measuredHeight, bodyLimit) + 2 * padding + 60 }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: dismiss == nil ? 22 : 20, style: .continuous)
+        let content = Text(answer)
+            .font(.system(size: CommandBarView.questionAnswerFontSize, weight: .semibold))
+            .foregroundStyle(ZeusTheme.textPrimary)
+            .lineSpacing(6)
+            .multilineTextAlignment(.leading)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(ZeusTheme.obsidianNight)
+                    .frame(width: 34, height: 34)
+                    .background(accent, in: Circle())
+                Text("ANSWER")
+                    .font(.system(size: CommandBarView.questionAnswerHeaderFontSize, weight: .heavy, design: .rounded))
+                    .tracking(1.4)
+                    .foregroundStyle(accent)
+                Spacer()
+                if let step {
+                    Text("#\(step)").bold().padding(6)
+                        .background(accent.opacity(0.18), in: Capsule())
+                        .foregroundStyle(accent)
+                }
+                if let dismiss {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    } label: { Image(systemName: "doc.on.doc").frame(width: 30, height: 30) }
+                    .accessibilityLabel("Copy answer").help("Copy answer")
+                    Button(action: dismiss) { Image(systemName: "xmark").frame(width: 30, height: 30) }
+                        .accessibilityLabel("Dismiss answer").help("Dismiss answer")
+                }
+            }
+            .font(.system(size: 15, weight: .bold))
+            .buttonStyle(.plain)
+            .foregroundStyle(ZeusTheme.textPrimary)
+            Divider().overlay(accent.opacity(0.55))
+            if measuredHeight > bodyLimit {
+                if dismiss != nil {
+                    ScrollView { content }.frame(height: bodyLimit)
+                } else {
+                    content
+                        .frame(maxHeight: max(48, bodyLimit - 28), alignment: .top)
+                        .clipped()
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.and.down.text.horizontal")
+                        Text("Full answer in Zeus bar — scroll or copy")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(accent)
+                }
+            } else {
+                content
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, padding)
+        .frame(width: width, alignment: .leading)
+        .background(ZeusTheme.obsidianGlass, in: shape)
+        .background(ZeusTheme.obsidianNight.opacity(0.92), in: shape)
+        .overlay(shape.strokeBorder(
+            LinearGradient(colors: [accent, ZeusTheme.electricGold], startPoint: .topLeading, endPoint: .bottomTrailing),
+            lineWidth: 2
+        ))
+        .shadow(color: .black.opacity(dismiss == nil ? 0.65 : 0.35), radius: 16, y: 7)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Answer")
+        .accessibilityValue(text)
     }
 }
