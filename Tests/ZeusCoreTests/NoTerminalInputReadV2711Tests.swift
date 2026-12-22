@@ -22,7 +22,10 @@ struct NoTerminalInputReadV2711Tests {
             #expect(!PlannerPrompt.goalForbidsTerminal(goal))
             #expect(!frame(goal).contains(marker))
         }
-        #expect(frame("No Terminal. Write out/reconciliation.csv").contains("STOP THE TURN so the folder switches"))
+        let noTermFrame = frame("No Terminal. Write out/reconciliation.csv")
+        #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))
+        #expect(noTermFrame.contains("do NOT press Enter unless a Convert dialog actually appears"))
+        #expect(noTermFrame.contains("press Cmd+A before pasting"))
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv", hasOutputFiles: true, needsDraft: false) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Review notes.", hasOutputFiles: false, needsDraft: false) == 32)
@@ -53,7 +56,7 @@ struct NoTerminalInputReadV2711Tests {
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
-    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen"])
+    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen", "leadingNewline"])
     func completion(scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -98,6 +101,11 @@ struct NoTerminalInputReadV2711Tests {
             if scenario == "missing" {
                 #expect(hint.contains("Cmd+S → Cmd+Shift+G"))
                 #expect(!hint.contains("cd "))
+            } else if scenario == "leadingNewline" {
+                #expect(hint.contains("starts with a leading blank line"))
+                #expect(hint.contains("Cmd+A"))
+                #expect(hint.contains("re-attach"))
+                #expect(!hint.contains("cd "))
             } else {
                 #expect(hint.contains(inputs.path))
                 #expect(hint.contains("never opened or read"))
@@ -124,7 +132,7 @@ private actor InputPlanner: VisionPlannerClient {
         switch request.step {
         case 1:
             switch scenario {
-            case "open", "mailOpen":
+            case "open", "mailOpen", "leadingNewline":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","o"]}"#)
             case "modified":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","o"]}"#)
@@ -135,7 +143,11 @@ private actor InputPlanner: VisionPlannerClient {
                 call = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"id,status"}"#)
             }
         case 2:
-            if scenario != "missing" { try Data("id,status\n1,MATCHED".utf8).write(to: output) }
+            if scenario == "leadingNewline" {
+                try Data("\nid,status\n1,MATCHED".utf8).write(to: output)
+            } else if scenario != "missing" {
+                try Data("id,status\n1,MATCHED".utf8).write(to: output)
+            }
             call = ToolCallPayload(name: "open_app", argumentsJSON: #"{"name":"Mail"}"#)
         case 3:
             call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
