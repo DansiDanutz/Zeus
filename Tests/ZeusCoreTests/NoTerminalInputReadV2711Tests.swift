@@ -46,6 +46,10 @@ struct NoTerminalInputReadV2711Tests {
         Ignore / /Users /tmp \(dir.path)/missing.
         """
         #expect(AgentSession.goalInputPaths(from: goal, excluding: [output.path]) == [inputs.path, file.path])
+        #expect(AgentSession.goalInputPaths(from: "No Terminal. Delete \(file.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "No Terminal. Move \(file.path) to \(out.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "No Terminal. Read \(inputs.path) and delete \(file.path)", excluding: []) == [inputs.path])
+        #expect(AgentSession.goalInputPaths(from: "No Terminal. Reconcile v2.7.11 invoices in \(inputs.path)", excluding: []) == [inputs.path])
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.

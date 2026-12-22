@@ -589,6 +589,13 @@ public actor AgentSession {
 
     static func goalInputPaths(from goal: String, excluding outputPaths: [String]) -> [String] {
         let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
+        let sentenceBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
+        let verbPattern = #/\b(read|reconcile|review|inspect|check|compare|verify|analyze|analyse|summarize|summarise|extract|parse|process|open|audit|count|scan|delete|remove|trash|erase|move|rename|copy|duplicate|attach|upload|write|create|save|export|generate|produce|output)\b/#.ignoresCase()
+        let readVerbs: Set<String> = [
+            "read", "reconcile", "review", "inspect", "check", "compare", "verify",
+            "analyze", "analyse", "summarize", "summarise", "extract", "parse",
+            "process", "open", "audit", "count", "scan",
+        ]
         let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
         let excluded = Set(outputPaths.flatMap { raw in
             let standardized = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path
@@ -597,6 +604,11 @@ public actor AgentSession {
         var seen = Set<String>()
         return goal.matches(of: pattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
+            let prefix = goal[..<match.range.lowerBound]
+            let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
+            let clause = String(goal[clauseStart..<match.range.lowerBound])
+            guard let lastVerb = clause.matches(of: verbPattern).last?.1.lowercased(),
+                  readVerbs.contains(lastVerb) else { return nil }
             let trimmed = String(raw).trimmingCharacters(in: punctuation)
             let path = URL(fileURLWithPath: trimmed, isDirectory: false).standardizedFileURL.path
             guard (path as NSString).pathComponents.count >= 3, !excluded.contains(path),
