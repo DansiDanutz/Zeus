@@ -32,6 +32,7 @@ public enum PlannerPrompt {
             You can click, double-click, right-click, drag, scroll, type, press hotkeys, open apps, or draw visual annotations (`annotate`).
             Zeus's own HUD and annotation overlays are excluded from screenshots by design (`sharingType = .none`).
             Execute one logical step at a time using tool calls. When the user's goal is completely achieved on screen, call `done`.
+            - For macOS Mail drafts with attachments, prefer opening Mail’s compose window and pressing Cmd+Shift+A (File > Attach Files), or running `open -a Mail "/abs/path/to/file"` inside Terminal. Avoid targeting Mail with `osascript` because it can trigger macOS Automation permission dialogs. Visually verify the attachment chip or icon in the compose window before calling `done`. Never click Send for a draft-only request.
             """
         case .guide:
             modeDirective = """
@@ -81,7 +82,7 @@ public enum PlannerPrompt {
         let mode: String
         switch interactionMode {
         case .act:
-            mode = "MODE ACT: control desktop."
+            mode = "MODE ACT: control desktop. Mail attach: press cmd+shift+a in Mail (avoid osascript; verify attachment before done)."
         case .guide:
             mode = "MODE GUIDE: annotate, say, answer, ask or done only; never click, type, press or open."
         }
@@ -100,7 +101,7 @@ public enum PlannerPrompt {
         (Add "txt", #N/@"target", color=..., @id, keep, icon=..., width=N after shapes)
         say "..." | ask "..." | done "summary"
 
-        Point/highlight ("show","point"): arrow/line/circle/box/ellipse/stroke, never click ("top and button"=peak&trough). Use 0..1000 4-edge ruler ticks; mark chart extreme wick tips, not candle bodies. Canvas apps (Freeform/Preview): pick pen, use draw_circle/draw_arc/draw_path. No say unless asked. Answer via answer "...". Never open frontmost app. Stop with done "..." when done.
+        Point/highlight ("show","point"): arrow/line/circle/box/ellipse/stroke, never click ("top and button"=peak&trough). Use 0..1000 4-edge ruler ticks; mark chart extreme wick tips, not candle bodies. Canvas (Freeform/Preview): pick pen, draw_circle/draw_arc/draw_path. No say unless asked. Reply via answer "...". Never open frontmost app. End: done "...".
         """
     }
 
