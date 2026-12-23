@@ -1091,33 +1091,47 @@ extension SelfLearningStore {
             previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        // Collapse ephemeral Calculator raw button-click runs into direct keyboard entry.
-        let isCalculatorWorkflow = goal.contains(/(?i)\bcalculator\b/)
-            || result.contains { $0.contains(/(?i)^open\s+app\s+"?calculator"?$/) }
-        if isCalculatorWorkflow {
-            var compacted: [String] = []
-            var idx = 0
-            while idx < result.count {
-                if result[idx].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
-                    var end = idx + 1
-                    while end < result.count,
-                          result[end].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
-                        end += 1
-                    }
-                    if end - idx >= 2 {
-                        let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
-                        if compacted.last != keyboardStep {
-                            compacted.append(keyboardStep)
-                        }
-                        idx = end
-                        continue
-                    }
-                }
-                compacted.append(result[idx])
+        // Collapse ephemeral Calculator raw button-click runs only while Calculator is active.
+        let hasExplicitCalcOpen = result.contains { $0.contains(/(?i)^(?:open|launch)\s+app\s+"?calculator"?$/) }
+        var inCalculatorApp = !hasExplicitCalcOpen && goal.contains(/(?i)\bcalculator\b/)
+        var compacted: [String] = []
+        var idx = 0
+        while idx < result.count {
+            let step = result[idx]
+            if let match = step.wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
+                inCalculatorApp = match.1.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare("calculator") == .orderedSame
+                compacted.append(step)
                 idx += 1
+                continue
             }
-            result = compacted
+            if step.contains(/(?i)^open\s+url\b/)
+                || (step.contains(/(?i)\bopen\s+-a\s+/) && !step.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)) {
+                inCalculatorApp = false
+                compacted.append(step)
+                idx += 1
+                continue
+            }
+            if inCalculatorApp,
+               step.contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+                var end = idx + 1
+                while end < result.count,
+                      result[end].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+                    end += 1
+                }
+                if end - idx >= 2 {
+                    let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
+                    if compacted.last != keyboardStep {
+                        compacted.append(keyboardStep)
+                    }
+                    idx = end
+                    continue
+                }
+            }
+            compacted.append(step)
+            idx += 1
         }
+        result = compacted
         if result.contains("hotkey cmd+s") {
             while let tail = result.last, tail.contains(/^(?:hotkey (?:escape|cmd\+y)|right-click #\d+)$/) {
                 result.removeLast()

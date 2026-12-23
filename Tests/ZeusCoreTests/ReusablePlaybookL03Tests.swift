@@ -596,6 +596,29 @@ struct ReusablePlaybookL03Tests {
             steps: ["open app \"Safari\"", "click #1", "click #2", "click #3"]
         )
         #expect(nonCalc.steps == ["open app \"Safari\"", "click #1", "click #2", "click #3"])
+
+        let multiApp = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Compute 17 × 6 in Calculator then paste into TextEdit",
+            steps: ["open app \"Calculator\"", "click #15", "click #7", "open app \"TextEdit\"", "click #1", "click #2"]
+        )
+        #expect(multiApp.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+            #"open app "TextEdit""#,
+            "click #1",
+            "click #2",
+        ])
+
+        let alreadyOpenCalc = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Compute 17 × 6 in Calculator then switch to TextEdit",
+            steps: ["click #15", "click #7", "open app \"TextEdit\"", "click #1", "click #2"]
+        )
+        #expect(alreadyOpenCalc.steps == [
+            #"type "<expression using digits and + - * />" + Enter"#,
+            #"open app "TextEdit""#,
+            "click #1",
+            "click #2",
+        ])
     }
 
     @Test func distillFoldsTypeEnterAndDropsRedundantSelectAll() {
