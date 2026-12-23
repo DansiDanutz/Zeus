@@ -4,6 +4,15 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.19] — Natural output-path detection & TextEdit .txt.rtf / RTF save guards
+
+- **Natural output-path parsing & TextEdit `.txt.rtf` / RTF guards (PR #86 — `v2.7.18-001-h12` follow-up)**:
+  - Replaced `AgentSession.goalOutputFilePaths(from:)` with clause-scoped matching recognizing natural phrases (e.g. `"create a small text file at .../h12-answer.txt"`) and soft-wrapped output phrases while excluding input/reference/attached/navigation phrases (`from`, `based on`, `in ... file`, `attach`, etc.).
+  - Updated `AgentSession.goalInputPaths(from:excluding:)` to exclude only output file paths (not parent directories) so explicitly requested input directories remain protected in no-Terminal completion checks.
+  - Added `wrongExtensionSuffixes(for:)` (detects `.txt.rtf` siblings and TextEdit window titles for `.txt` targets as well as `.txt`/`.rtf` for other non-RTF plain-text targets) and `plainTextFileContainsRTFMarkup(at:)` (rejects `{\rtf` markup inside non-RTF files), wired with `prefersTextEdit` both mid-session and on premature `done` rejections even when the goal does not forbid Terminal.
+  - Added `PlannerPrompt.goalUsesTextEdit(_:)` and `goalRequestsRichTextOutput(_:)` (clause-level source-vs-target format and negation awareness) to emit `[TEXTEDIT PLAIN-TEXT SAVE]` (`Cmd+Shift+T` Make Plain Text) guidance for plain-text TextEdit goals.
+- **Verification note on `v2.7.18`**: H12 10-turn context recall passed live (`turn 7` recalled Turn 1 rule; `turn 10` applied earliest `€10`).
+
 ## [2.7.18] — H12 long-context conversation memory & pinned in-thread directives
 
 - **Long-context conversation memory & pinned directives (PR #84 — `v2.7.17-004-h12` H12)**:
