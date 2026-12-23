@@ -331,4 +331,64 @@ struct ReusablePlaybookL03Tests {
         #expect(pb.appBundleIDs == ids)
         #expect(pb.appNames == names)
     }
+
+    @Test func l12CalculatorParaphraseMergesPlaybookWithoutFalseMerges() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cold = "Open Calculator and compute 37 + 65. Leave the result 102 showing, then stop."
+        let warm = "Please add 37 and 65 in Calculator, leaving the total on the screen when you finish."
+        let terse = "Add 37 and 65 in Calculator"
+        let calc = "com.apple.calculator"
+        let finder = "com.apple.finder"
+
+        store.recordSessionOutcome(
+            goal: cold, appBundleID: calc, appName: "Calculator", succeeded: true,
+            steps: ["open app Calculator", "click #1", "click #2"], avgLatencyMs: 50
+        )
+        let first = try #require(store.load().playbooks.first)
+        for bundle in [finder, calc] {
+            #expect(store.retrieveGuidance(goal: warm, appBundleID: bundle).playbooks.map(\.id) == [first.id])
+        }
+
+        store.recordSessionOutcome(
+            goal: warm, appBundleID: calc, appName: "Calculator", succeeded: true,
+            steps: ["open app Calculator", "click #1"], avgLatencyMs: 40
+        )
+        var saved = store.load().playbooks
+        #expect(saved.count == 1)
+        #expect(saved[0].id == first.id)
+        #expect(saved[0].successCount == 2)
+
+        store.recordSessionOutcome(
+            goal: terse, appBundleID: calc, appName: "Calculator", succeeded: true,
+            steps: ["open app Calculator", "click #1"], avgLatencyMs: 35
+        )
+        saved = store.load().playbooks
+        #expect(saved.count == 1)
+        #expect(saved[0].id == first.id)
+        #expect(saved[0].successCount == 3)
+
+        let editor = "com.apple.TextEdit"
+        store.recordSessionOutcome(
+            goal: "Write a shopping list in TextEdit", appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app TextEdit", "type \"milk\""], avgLatencyMs: 30
+        )
+        store.recordSessionOutcome(
+            goal: "Open TextEdit and write a poem about autumn", appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app TextEdit", "type \"leaves\""], avgLatencyMs: 30
+        )
+        let editorPlaybooksBefore = store.load().playbooks.filter { $0.appBundleID == editor }
+        #expect(editorPlaybooksBefore.count == 2)
+        #expect(editorPlaybooksBefore.allSatisfy { $0.successCount == 1 })
+
+        store.recordSessionOutcome(
+            goal: "Open TextEdit and make a grocery shopping list", appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app TextEdit", "type \"apples\""], avgLatencyMs: 30
+        )
+        let editorPlaybooksAfter = store.load().playbooks.filter { $0.appBundleID == editor }
+        #expect(editorPlaybooksAfter.count == 2)
+        let shopping = try #require(editorPlaybooksAfter.first { $0.keywords.contains("shop") })
+        let poem = try #require(editorPlaybooksAfter.first { $0.keywords.contains("poem") })
+        #expect(shopping.successCount == 2)
+        #expect(poem.successCount == 1)
+    }
 }
