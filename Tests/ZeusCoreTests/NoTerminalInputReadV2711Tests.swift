@@ -566,7 +566,9 @@ extension NoTerminalInputReadV2711Tests {
             step2Title: "Invoice Ledger Variance 3.txt",
             step2Role: "AXTextArea"
         ))
-        #expect(suggested.contains("TextEdit saved to \"Invoice Ledger Variance 3.txt\""))
+        #expect(suggested.contains("does not match \"reconciliation.csv\""))
+        #expect(!suggested.contains("Invoice Ledger Variance 3.txt"))
+        #expect(suggested.contains("Verify the window contains your output content"))
         #expect(suggested.contains("Cmd+Opt+Shift+S"))
 
         let untitled = try await runGuardCase(
@@ -697,6 +699,10 @@ extension NoTerminalInputReadV2711Tests {
                 goal = "Create a draft email to finance@example.test without any attachments."
             case "negatedNoFile":
                 goal = "Create a draft email to finance@example.test with no file attachment."
+            case "negatedCoordinatedOr":
+                goal = "Create a draft email. Do not send the message or attach any files."
+            case "cancelThenDoneSameTurn":
+                goal = "Create a draft email to finance@example.test."
             case "doNotSendThenAttach":
                 goal = "Create a draft email to finance@example.test. Do not send, attach \(output.path)."
             default:
@@ -708,6 +714,7 @@ extension NoTerminalInputReadV2711Tests {
             config.interactionMode = .act
             config.provider = .demo
             config.reviewMode = .never
+            config.allowDestructiveInNeverMode = (scenario == "pasteTerminalAttachHappy")
             config.fastCommandRoutingEnabled = false
             config.selfLearningEnabled = false
             config.useStreamingCommands = false
@@ -716,7 +723,7 @@ extension NoTerminalInputReadV2711Tests {
             config.decision2Enabled = false
             config.speedProfile = .fastest
 
-            let planner = MailAttachGuardPlanner(scenario: scenario)
+            let planner = MailAttachGuardPlanner(scenario: scenario, outputPath: output.path)
             let sheetClosedMarker = dir.appendingPathComponent(".sheet-closed")
             let stepMarker = dir.appendingPathComponent(".latest-step")
             let id = UUID().uuidString
@@ -731,9 +738,20 @@ extension NoTerminalInputReadV2711Tests {
                 contextProvider: { _ in
                     let step = Int((try? String(contentsOf: stepMarker, encoding: .utf8)) ?? "0") ?? 0
                     let closed = FileManager.default.fileExists(atPath: sheetClosedMarker.path)
+                    if scenario == "pasteTerminalAttachHappy" {
+                        return AccessibilitySnapshot(
+                            windowContext: WindowContextSnapshot(
+                                frontmostAppName: "Terminal",
+                                frontmostBundleID: "com.apple.Terminal",
+                                windowTitle: "zsh",
+                                focusedRole: "AXTextArea"
+                            ),
+                            elements: []
+                        )
+                    }
                     let showSheet: Bool
                     switch scenario {
-                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy":
+                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
                         showSheet = step >= 1 && !closed
                     case "cancelSheet", "pointCancel":
                         showSheet = step == 1
@@ -812,17 +830,39 @@ extension NoTerminalInputReadV2711Tests {
         let doNotSendThenAttach = try await runAttachCase("doNotSendThenAttach")
         let doNotSendRejection = try #require(doNotSendThenAttach.steps.first { $0.verdict == "rejected" })
         #expect(doNotSendRejection.actionSummary.contains("without attaching"))
+
+        let negatedCoordinatedOr = try await runAttachCase("negatedCoordinatedOr")
+        #expect(negatedCoordinatedOr.outcome == "completed")
+        #expect(!negatedCoordinatedOr.steps.contains { $0.verdict == "rejected" })
+
+        let steeredMissingAttach = try await runAttachCase("steeredMissingAttach")
+        let steeredMissingRejection = try #require(steeredMissingAttach.steps.first { $0.verdict == "rejected" })
+        #expect(steeredMissingRejection.actionSummary.contains("without attaching"))
+
+        let mailDragAlone = try await runAttachCase("mailDragAloneRejected")
+        let mailDragRejection = try #require(mailDragAlone.steps.first { $0.verdict == "rejected" })
+        #expect(mailDragRejection.actionSummary.contains("without attaching"))
+
+        let pasteTerminalAttach = try await runAttachCase("pasteTerminalAttachHappy")
+        #expect(pasteTerminalAttach.outcome == "completed")
+        #expect(!pasteTerminalAttach.steps.contains { $0.verdict == "rejected" })
+
+        let cancelThenDoneSameTurn = try await runAttachCase("cancelThenDoneSameTurn")
+        #expect(cancelThenDoneSameTurn.outcome == "completed")
+        #expect(!cancelThenDoneSameTurn.steps.contains { $0.verdict == "rejected" })
     }
 }
 
 private actor MailAttachGuardPlanner: VisionPlannerClient {
     let scenario: String
+    let outputPath: String
     private weak var session: AgentSession?
     private var sheetClosedMarker: URL?
     private var stepMarker: URL?
 
-    init(scenario: String) {
+    init(scenario: String, outputPath: String) {
         self.scenario = scenario
+        self.outputPath = outputPath
     }
 
     func configure(session: AgentSession, sheetClosedMarker: URL, stepMarker: URL) {
@@ -890,12 +930,53 @@ private actor MailAttachGuardPlanner: VisionPlannerClient {
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
             }
-        case "negated", "negatedWithoutAny", "negatedNoFile":
+        case "negated", "negatedWithoutAny", "negatedNoFile", "negatedCoordinatedOr":
             switch request.step {
             case 1:
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created without attachment."}"#)
+            }
+        case "steeredMissingAttach":
+            switch request.step {
+            case 1:
+                await session?.steer("Use €30 threshold instead of €50")
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
+            }
+        case "mailDragAloneRejected":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "drag", argumentsJSON: #"{"from":{"x":0.2,"y":0.2},"to":{"x":0.4,"y":0.4}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
+            }
+        case "pasteTerminalAttachHappy":
+            switch request.step {
+            case 1:
+                let args = (try? JSONEncoder().encode(["text": "open -a Mail \"\(outputPath)\""])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                call = ToolCallPayload(name: "paste", argumentsJSON: args)
+            case 2:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["return"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with attachment."}"#)
+            }
+        case "cancelThenDoneSameTurn":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                return PlannerResponse(
+                    toolCalls: [
+                        ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":9}}"#),
+                        ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#),
+                    ],
+                    assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1
+                )
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
             }
         case "doNotSendThenAttach":
             switch request.step {

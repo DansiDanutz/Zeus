@@ -772,12 +772,18 @@ public actor AgentSession {
         var performedMailComposeAction = false
         var performedMailAttachAction = false
         var confirmedMailAttach = false
+        var pendingTerminalMailAttach = false
         var performedTextEditSaveOrPaste = false
         var performedTextEditSave = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
 
         static let mailAttachSheetOpenReason = "Mail's Choose File attachment dialog is still open — the file has NOT been attached yet. Click the \"Choose File\" button (click @\"Choose File\" or its #N element; do not rely on Enter alone), wait 1.2s, visually confirm the attachment chip appears in the compose body, and press Cmd+S to save the draft before calling done."
+        static let mailAttachMissingReason = "You called done without attaching the requested file to the Mail draft (no Cmd+Shift+A / Attach / Choose File action was performed in this session). In Mail, press Cmd+Shift+A, navigate via Cmd+Shift+G to the exact output file path + Enter, click the \"Choose File\" button, visually confirm the attachment chip in the compose body, and press Cmd+S before calling done."
+
+        private static func matchesTerminalMailAttach(_ text: String) -> Bool {
+            text.contains(#/(?:^|[;&|\n])\s*open\s+-a\s+(?:Mail|"Mail"|'Mail')\s+["']?[^\s"';&|\-]/#)
+        }
 
         static func mailAttachSheetIsOpen(in context: WindowContextSnapshot?, elements: [UIElementSummary]) -> Bool {
             guard let context,
@@ -890,7 +896,6 @@ public actor AgentSession {
                 let clauseStart = prefix.rangeOfCharacter(from: clauseBreak, options: .backwards)?.upperBound ?? lower.startIndex
                 let words = lower[clauseStart..<match.range.lowerBound]
                     .split(whereSeparator: { !$0.isLetter && $0 != "'" && $0 != "\u{2019}" })
-                    .suffix(4)
                     .map(String.init)
                 if let negIndex = words.lastIndex(where: { negatedAttachTokens.contains($0) }) {
                     let afterNeg = words[(negIndex + 1)...]
@@ -980,17 +985,46 @@ public actor AgentSession {
                     }
                 case .drag:
                     performedMailComposeAction = true
-                    performedMailAttachAction = true
-                    confirmedMailAttach = true
+                default: break
+                }
+            }
+            if terminal {
+                switch action {
+                case let .typeText(text, submit):
+                    if Self.matchesTerminalMailAttach(text) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    } else if pendingTerminalMailAttach && (submit || text.contains("\n") || text.contains("\r")) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    }
+                case let .paste(text):
+                    if Self.matchesTerminalMailAttach(text) {
+                        if text.contains("\n") || text.contains("\r") {
+                            performedMailComposeAction = true
+                            performedMailAttachAction = true
+                            confirmedMailAttach = true
+                            pendingTerminalMailAttach = false
+                        } else {
+                            pendingTerminalMailAttach = true
+                        }
+                    }
+                case let .hotkey(keys):
+                    if pendingTerminalMailAttach,
+                       !Set(keys.map { $0.lowercased() }).isDisjoint(with: ["return", "enter"]) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    }
                 default: break
                 }
             }
             if terminal, case let .typeText(text, _) = action {
-                if text.contains(#/(?:^|[;&|\n])\s*open\s+-a\s+(?:Mail|"Mail"|'Mail')\s+["']?[^\s"';&|\-]/#) {
-                    performedMailComposeAction = true
-                    performedMailAttachAction = true
-                    confirmedMailAttach = true
-                }
                 // A read such as "wc -l report.csv > count.txt" only writes count.txt.
                 let redirect = #/(?:>>?|\btee\s+(?:-a\s+)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/#
                 for match in text.matches(of: redirect) {
@@ -1119,7 +1153,7 @@ public actor AgentSession {
                     : ""
 
                 if needsDraft && mail {
-                    return "OUTPUT FILE MISSING ON DISK: \"\(path)\" does not exist (or is empty/unchanged) yet — TextEdit may have saved to iCloud or a suggested filename instead of \"\(dirPath)\". Do NOT compose or attach in Mail until \"\(path)\" exists on disk. Switch back to TextEdit (open \"TextEdit\"), press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\" before returning to Mail."
+                    return "OUTPUT FILE MISSING ON DISK: \"\(path)\" does not exist (or is empty/unchanged) yet — TextEdit may have saved to iCloud or a suggested filename instead of \"\(dirPath)\". Do NOT compose or attach in Mail until \"\(path)\" exists on disk. Switch back to TextEdit (open \"TextEdit\"), confirm the frontmost TextEdit window contains your output content (do NOT overwrite with an unrelated document), press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\" before returning to Mail."
                 }
                 if textEdit && ctx.focusedRole == "AXTextArea" {
                     let title = ctx.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1145,7 +1179,7 @@ public actor AgentSession {
                         && !matchesExpected
                         && !matchesInput {
                         let noMailClause = needsDraft ? " Do NOT switch to Mail yet." : ""
-                        return "TextEdit saved to \"\(title)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet (macOS may have used a suggested iCloud filename).\(noMailClause) Press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\"."
+                        return "The frontmost TextEdit document title does not match \"\(expectedName)\" and \"\(path)\" is not on disk yet (macOS may have used a suggested iCloud filename).\(noMailClause) Verify the window contains your output content (do NOT overwrite with an unrelated document), then press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\"."
                     }
                 }
             }
@@ -1209,11 +1243,11 @@ public actor AgentSession {
             if needsDraft && lower.contains("draft") && !performedMailComposeAction {
                 return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
             }
-            if needsDraft && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
+            if needsDraft && !confirmedMailAttach && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
                 return Self.mailAttachSheetOpenReason
             }
             if needsAttachment && !performedMailAttachAction {
-                return "You called done without attaching the requested file to the Mail draft (no Cmd+Shift+A / Attach / Choose File action was performed in this session). In Mail, press Cmd+Shift+A, navigate via Cmd+Shift+G to the exact output file path + Enter, click the \"Choose File\" button, visually confirm the attachment chip in the compose body, and press Cmd+S before calling done."
+                return Self.mailAttachMissingReason
             }
             return nil
         }
@@ -2700,21 +2734,26 @@ public actor AgentSession {
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
                     let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
                     endedIncomplete = modelSummaryEndedIncomplete
+                    let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
+                        ? observeAXSnapshot(geometry: frame.geometry)
+                        : axSnapshot
                     let verificationFailureReason: String?
                     if interactionMode == .act, reviewMode != .dryRun, !endedIncomplete {
                         if activeSteeringDirectives.isEmpty {
                             verificationFailureReason = evidence.failure(
                                 summary: effectiveSummary,
-                                windowContext: axSnapshot.windowContext,
-                                elements: axSnapshot.elements
+                                windowContext: doneSnapshot.windowContext,
+                                elements: doneSnapshot.elements
                             )
                         } else if evidence.needsDraft,
+                                  !evidence.confirmedMailAttach,
                                   CompletionEvidence.mailAttachSheetIsOpen(
-                                      in: axSnapshot.windowContext,
-                                      elements: axSnapshot.elements
-                                  ),
-                                  effectiveSummary.lowercased().contains("attach") {
+                                      in: doneSnapshot.windowContext,
+                                      elements: doneSnapshot.elements
+                                  ) {
                             verificationFailureReason = CompletionEvidence.mailAttachSheetOpenReason
+                        } else if evidence.needsAttachment && !evidence.performedMailAttachAction {
+                            verificationFailureReason = CompletionEvidence.mailAttachMissingReason
                         } else {
                             verificationFailureReason = nil
                         }
