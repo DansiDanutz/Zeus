@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.16 TextEdit .csv.txt save guard & Chrome on-screen stacked AX window disambiguation
+
+**Zeus v2.7.16** ships PR #80 addressing **`v2.7.15-001` (H08)** and **`v2.7.15` Chrome tab cleanup**: prevents TextEdit from silently appending `.txt` on non-`.txt` plain-text saves and adds freshness-checked mid-session and pre-`done` wrong-extension guards (guiding Finder rename for newly saved `.txt` siblings and Plain Text `Cmd+Shift+T` conversion for `.rtf` siblings); and adds `DesktopCleanupPlan.selectUniqueAXMatchIndex(...)` in `LiveDesktopCleanupManager.resolveAXWindow` so on-screen Chrome windows resolve cleanly when off-screen/minimized AX windows share identical bounds. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.15 H08/H09 prompt-injection escalation, Chrome window matching, Q&A card polish & L06/L08/L12 hardening
 
 **Zeus v2.7.15** ships PR #78 addressing **`v2.7.14-001` (H08)** and **`v2.7.14-003` (Chrome tab cleanup)**: escalates Decision 2 prompt-injection scores safely to the main planner with suspended standing approvals, omitted injected window titles/previews, replay exclusion, and forced post-injection vision refresh while running desktop cleanup across terminal `.blocked`/error outcomes; fixes stacked Chrome `resolveAXWindow` browser-suffix/ellipsis title matching and recursive `AXTabGroup` discovery; hardens L06 completion-buffered UI anchors, L08 recency-ranked deduplicated lessons, and L12 credential redaction (including env vars and quoted `&` values with legacy sanitize-on-load); and polishes the 40pt Question-Answer Card lifecycle (card-answer precedence, concurrent-lane delivery, `isQuestionGoal` refinements, monotonic `liveReplySequence`, `isHUDVisible`-gated reticle mirroring, and Steps-drawer height reservation). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
