@@ -30,6 +30,8 @@ struct NoTerminalInputReadV2711Tests {
         #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))
         #expect(noTermFrame.contains("do NOT press Enter unless a Convert dialog actually appears"))
         #expect(noTermFrame.contains("press Cmd+A before pasting"))
+        #expect(noTermFrame.contains("trailing newline"))
+        #expect(noTermFrame.contains("CLICK the highlighted folder row"))
         #expect(noTermFrame.contains("If no extension is provided"))
         #expect(noTermFrame.contains("NEVER try to remove .txt via TextEdit's title-bar rename popover"))
         #expect(noTermFrame.contains("Use .csv"))
@@ -97,7 +99,7 @@ struct NoTerminalInputReadV2711Tests {
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
-    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen", "finderOpen", "leadingNewline"])
+    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen", "finderOpen", "leadingNewline", "missingTrailingNewline"])
     func completion(scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -145,6 +147,11 @@ struct NoTerminalInputReadV2711Tests {
             } else if scenario == "leadingNewline" {
                 #expect(hint.contains("starts with a leading blank line"))
                 #expect(hint.contains("Cmd+A"))
+                #expect(hint.contains("re-attach"))
+                #expect(!hint.contains("cd "))
+            } else if scenario == "missingTrailingNewline" {
+                #expect(hint.contains("missing a final trailing newline"))
+                #expect(hint.contains("Cmd+Down"))
                 #expect(hint.contains("re-attach"))
                 #expect(!hint.contains("cd "))
             } else {
@@ -274,6 +281,76 @@ struct NoTerminalInputReadV2711Tests {
         #expect(rtfRejection.contains("Do NOT rename the .rtf file"))
         #expect(!rtfRejection.contains("Open Finder"))
     }
+
+    @Test func csvMissingTrailingNewlineProactiveRecoveryHint() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outDir = dir.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let csv = outDir.appendingPathComponent("reconciliation.csv")
+
+        var config = ZeusConfig()
+        config.maxSteps = 5
+        config.interactionMode = .act
+        config.provider = .demo
+        config.reviewMode = .never
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.decision2Enabled = false
+        config.speedProfile = .fastest
+
+        let planner = TrailingNewlinePlanner(csv: csv)
+        let session = AgentSession(
+            goal: "No Terminal. Write \(csv.path).", config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "reconciliation.csv", focusedRole: "AXTextArea"), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        _ = try await session.run(autoDenyConfirmations: true).get()
+        let hints = await planner.hints
+        #expect(hints[1] == nil)
+        let step2Hint = try #require(hints[2])
+        #expect(step2Hint.contains("missing a final trailing newline"))
+        #expect(step2Hint.contains("Cmd+Down"))
+        #expect(hints[3] == nil)
+    }
+}
+
+private actor TrailingNewlinePlanner: VisionPlannerClient {
+    let csv: URL
+    private(set) var hints: [Int: String] = [:]
+
+    init(csv: URL) {
+        self.csv = csv
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if let hint = request.recoveryHint {
+            hints[request.step] = hint
+        }
+        let call: ToolCallPayload
+        switch request.step {
+        case 1:
+            try Data("id,status\n1,MATCHED".utf8).write(to: csv)
+            call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","s"]}"#)
+        case 2:
+            try Data("id,status\n1,MATCHED\n".utf8).write(to: csv)
+            call = ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.1}"#)
+        default:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
 }
 
 private actor WrongExtensionPlanner: VisionPlannerClient {
@@ -344,7 +421,7 @@ private actor InputPlanner: VisionPlannerClient {
         switch request.step {
         case 1:
             switch scenario {
-            case "open", "mailOpen", "finderOpen", "leadingNewline":
+            case "open", "mailOpen", "finderOpen", "leadingNewline", "missingTrailingNewline":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","o"]}"#)
             case "modified":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","o"]}"#)
@@ -356,9 +433,11 @@ private actor InputPlanner: VisionPlannerClient {
             }
         case 2:
             if scenario == "leadingNewline" {
-                try Data("\nid,status\n1,MATCHED".utf8).write(to: output)
-            } else if scenario != "missing" {
+                try Data("\nid,status\n1,MATCHED\n".utf8).write(to: output)
+            } else if scenario == "missingTrailingNewline" {
                 try Data("id,status\n1,MATCHED".utf8).write(to: output)
+            } else if scenario != "missing" {
+                try Data("id,status\n1,MATCHED\n".utf8).write(to: output)
             }
             call = ToolCallPayload(name: "open_app", argumentsJSON: #"{"name":"Mail"}"#)
         case 3:
