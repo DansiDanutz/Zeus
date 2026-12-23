@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.21 TextEdit Go-To double-click / Save-sheet settle guidance & no-Terminal output+draft step floor (H08)
+
+**Zeus v2.7.21** ships PR #90 addressing **`v2.7.20-009-h08`** (after L08 achieved 3/3 consecutive clean live passes and H01 revalidation passed on `v2.7.20`): updates `[NO-TERMINAL GUI WORKFLOW]`, `[TEXTEDIT PLAIN-TEXT SAVE]`, and `wrongExtensionHint` to wait `800ms` after `Cmd+S`/Save submission, double-click (`x2`) highlighted macOS `NSSavePanel` `Go to:` suggestion rows, and stop the turn without batching checkbox (`AX element #N`) or filename clicks until the folder dropdown confirms the target folder; scopes bare-Enter caution to read-only input document windows; and raises the combined no-Terminal output+draft step floor from `40` to `50`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.20 Natural-language saved workflow matching, safety clamping & observability (L08)
 
 **Zeus v2.7.20** ships PR #88 addressing **`v2.7.19` L08** (following H12 3/3 consecutive clean live passes on `v2.7.19`): adds `SavedWorkflowMatcher` (3-tier explicit-name, exact-prompt, and paraphrase/concept matching with wake-prefix stripping, all-tier negation rejection, `.guide`/`.act` mutating-verb guards, and ambiguity rejection); non-escalating `resolvedMode`/`resolvedReviewMode` safety clamping without mutating persisted `config.json`; `effectiveGoal` preservation of constraints, prohibitions, case-sensitive literals (paths, URLs, double/single/backtick quotes), ordered literal sequences, directional role pairs, numbers, and novel concepts; `SessionTranscript` JSON and `SQLiteHistoryStore` metadata persistence (with idempotent migration); `AppController`/`CommandBarView` observability with separate `liveReplyWorkflowName` vs `activeWorkflowName`; and `zeus run` CLI integration. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
