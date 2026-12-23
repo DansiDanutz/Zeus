@@ -1,8 +1,8 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.21 TextEdit Go-To double-click / Save-sheet settle guidance & no-Terminal output+draft step floor (H08)
+## Zeus v2.7.22 H08 TextEdit/Mail save & attachment guards + L03/L12 playbook paraphrase merge
 
-**Zeus v2.7.21** ships PR #90 addressing **`v2.7.20-009-h08`** (after L08 achieved 3/3 consecutive clean live passes and H01 revalidation passed on `v2.7.20`): updates `[NO-TERMINAL GUI WORKFLOW]`, `[TEXTEDIT PLAIN-TEXT SAVE]`, and `wrongExtensionHint` to wait `800ms` after `Cmd+S`/Save submission, double-click (`x2`) highlighted macOS `NSSavePanel` `Go to:` suggestion rows, and stop the turn without batching checkbox (`AX element #N`) or filename clicks until the folder dropdown confirms the target folder; scopes bare-Enter caution to read-only input document windows; and raises the combined no-Terminal output+draft step floor from `40` to `50`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.22** ships PR #92 and PR #93: adds proactive TextEdit missing-output recovery hints (Guard A/B without untrusted window title interpolation), Mail `Choose File` sheet open-state & missing-attachment completion guards (enforced under steering with clause-scoped negation, coordinate click hit-testing, and Terminal paste+Return tracking), 900ms live post-dialog settle for TextEdit saves and Mail `"Choose File"` clicks, updated `[NO-TERMINAL GUI WORKFLOW]`/`.act` Mail guidance, and L03/L12 playbook paraphrase-merge fixes (desktop-task synonyms, silent-`e` stem lookup, best-match selection requiring task-specific terse overlap, and persisted keyword normalization on load). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.20 Natural-language saved workflow matching, safety clamping & observability (L08)
 
