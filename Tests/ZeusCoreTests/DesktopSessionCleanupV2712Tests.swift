@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import os
 import Testing
@@ -448,6 +449,17 @@ struct DesktopSessionCleanupV2712Tests {
             sheetTexts: prompt,
             buttonTitles: ["Delete", "Cancel", "Save", "Overwrite"]
         ))
+    }
+
+    @Test func axAttributeAbsenceAndLeafErrorHelpers() {
+        for absent in [AXError.noValue, .attributeUnsupported] {
+            #expect(DesktopCleanupPlan.isConfirmedAbsentAXAttribute(absent))
+            #expect(DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(absent))
+        }
+        for failure in [AXError.cannotComplete, .failure, .invalidUIElement, .apiDisabled] {
+            #expect(!DesktopCleanupPlan.isConfirmedAbsentAXAttribute(failure))
+            #expect(!DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(failure))
+        }
     }
 }
 

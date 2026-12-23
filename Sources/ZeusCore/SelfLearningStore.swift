@@ -1035,6 +1035,8 @@ extension SelfLearningStore {
         var result: [String] = []
         var previousDiscovery = false
         var previousExploratory = false
+        var activeApp = goal.contains(/(?i)\btextedit\b/)
+            && !steps.contains(where: { $0.contains(/(?i)^(?:open|launch)\s+app\b/) }) ? "textedit" : ""
         var fallback: String?
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
@@ -1044,6 +1046,14 @@ extension SelfLearningStore {
                 continue
             }
             if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
+            if let match = step.wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
+                activeApp = match.1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            } else if step.contains(/(?i)^open\s+url\b/)
+                        || step.contains(/(?i)\bopen\s+-a\s+/)
+                        || step.contains(/(?i)^(?:spotlight|space_left|space_right|open_notification_center)\b/)
+                        || step.contains(/(?i)^hotkey\s+(?:cmd\+tab|cmd\+shift\+tab|cmd\+space|ctrl\+left|ctrl\+right|cmd\+h|cmd\+q|cmd\+w)$/) {
+                activeApp = ""
+            }
             // Typed summaries can be clipped before the redirect or heredoc terminator.
             let literalRows = raw.contains(/^(?:type|paste)\s+["']?[^,\n]+,[^,\n]+,[^,\n]*\d/)
             let hasOutputRedirect = raw.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
@@ -1052,13 +1062,15 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            // Drop redundant Cmd+A immediately after Cmd+N, Cmd+Shift+G, or Cmd+N -> Cmd+Shift+T.
+            // Drop redundant Cmd+A only in known empty text fields (Go to Folder, TextEdit/Notes Cmd+N).
             if step.contains(/(?i)^hotkey\s+cmd\+a$/), let last = result.last {
                 let prev = result.count >= 2 ? result[result.count - 2] : ""
-                let afterNewOrGoTo = last.contains(/(?i)^hotkey\s+cmd\+(?:n|shift\+g)$/)
+                let afterGoToFolder = last.contains(/(?i)^hotkey\s+cmd\+shift\+g$/)
                 let afterNewPlainText = last.contains(/(?i)^hotkey\s+cmd\+shift\+t$/)
                     && prev.contains(/(?i)^hotkey\s+cmd\+n$/)
-                if afterNewOrGoTo || afterNewPlainText {
+                let afterNewEmptyDoc = last.contains(/(?i)^hotkey\s+cmd\+n$/)
+                    && (activeApp == "textedit" || activeApp == "notes")
+                if afterGoToFolder || afterNewPlainText || afterNewEmptyDoc {
                     continue
                 }
             }
@@ -1091,7 +1103,23 @@ extension SelfLearningStore {
             previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        // Collapse ephemeral Calculator raw button-click runs only while Calculator is active.
+        // Collapse ephemeral Calculator arithmetic click runs only while Calculator is active.
+        let expressionLabels: Set<String> = [
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+            ".", "+", "-", "−", "*", "×", "/", "÷", "=", "%", "(", ")",
+            "add", "plus", "subtract", "minus", "multiply", "times", "divide",
+            "equals", "equal", "decimal", "point", "percent", "negate", "plus/minus", "±",
+        ]
+        func isCalculatorExpressionClick(_ step: String) -> Bool {
+            if step.contains(/(?i)^click\s+(?:#\d+|\(\d+,\s*\d+\))$/) {
+                return true
+            }
+            if let match = step.wholeMatch(of: #/(?i)^click\s+@?"([^"]+)"$/#) {
+                let label = match.1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return expressionLabels.contains(label)
+            }
+            return false
+        }
         let hasExplicitCalcOpen = result.contains { $0.contains(/(?i)^(?:open|launch)\s+app\s+"?calculator"?$/) }
         var inCalculatorApp = !hasExplicitCalcOpen && goal.contains(/(?i)\bcalculator\b/)
         var compacted: [String] = []
@@ -1105,18 +1133,23 @@ extension SelfLearningStore {
                 idx += 1
                 continue
             }
+            if step.contains(/(?i)\bopen\s+-a\s+/) {
+                inCalculatorApp = step.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)
+                compacted.append(step)
+                idx += 1
+                continue
+            }
             if step.contains(/(?i)^open\s+url\b/)
-                || (step.contains(/(?i)\bopen\s+-a\s+/) && !step.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)) {
+                || step.contains(/(?i)^(?:spotlight|space_left|space_right|open_notification_center)\b/)
+                || step.contains(/(?i)^hotkey\s+(?:cmd\+tab|cmd\+shift\+tab|cmd\+space|ctrl\+left|ctrl\+right|cmd\+h|cmd\+q|cmd\+w)$/) {
                 inCalculatorApp = false
                 compacted.append(step)
                 idx += 1
                 continue
             }
-            if inCalculatorApp,
-               step.contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+            if inCalculatorApp, isCalculatorExpressionClick(step) {
                 var end = idx + 1
-                while end < result.count,
-                      result[end].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+                while end < result.count, isCalculatorExpressionClick(result[end]) {
                     end += 1
                 }
                 if end - idx >= 2 {
@@ -1142,7 +1175,13 @@ extension SelfLearningStore {
         for (index, step) in result.enumerated() {
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
-            let hasOutputRedirect = step.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let withoutPlaceholders = step.replacing(
+                #/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>/#,
+                with: "PATH"
+            )
+            let hasOutputRedirect = withoutPlaceholders
+                .replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "")
+                .contains(/(?:>>?\s*\S|\|\s*tee\b)/)
             let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
                 && !hasOutputRedirect && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
             if discovery { lastDiscovery = index }

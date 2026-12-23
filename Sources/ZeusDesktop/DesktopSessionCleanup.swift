@@ -135,6 +135,14 @@ public struct DesktopCleanupPlan: Sendable, Equatable {
         }
     }
 
+    public static func isConfirmedAbsentAXAttribute(_ error: AXError) -> Bool {
+        error == .noValue || error == .attributeUnsupported
+    }
+
+    public static func shouldTreatAXChildrenErrorAsLeaf(_ error: AXError) -> Bool {
+        error == .noValue || error == .attributeUnsupported
+    }
+
     public static func isUntitledDocumentTitle(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.wholeMatch(of: #/(?i)^untitled(?:\s+\d+)?(?:\.(?:txt|rtf|rtfd))?$/#) != nil
@@ -475,33 +483,59 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             "AXSheet", "AXWebArea", "AXOutline", "AXTable", "AXList", "AXToolbar", "AXMenuBar",
         ]
         var values: [String] = []
-        var unreadable = false
+        var incomplete = false
         func visit(_ element: AXUIElement, depth: Int) {
-            guard !unreadable, depth <= 5,
-                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            guard !incomplete else { return }
+            let childrenRes = attributeResult(element, kAXChildrenAttribute)
+            let children: [AXUIElement]
+            if childrenRes.error == .success {
+                guard let typed = childrenRes.value as? [AXUIElement] else {
+                    incomplete = true
+                    return
+                }
+                children = typed
+            } else if DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(childrenRes.error) {
+                return
+            } else {
+                incomplete = true
+                return
+            }
+            if depth >= 5 {
+                if !children.isEmpty { incomplete = true }
+                return
+            }
             for child in children {
-                let role = attribute(child, kAXRoleAttribute) as? String ?? ""
+                let roleRes = attributeResult(child, kAXRoleAttribute)
+                guard roleRes.error == .success, let role = roleRes.value as? String else {
+                    incomplete = true
+                    return
+                }
                 if skippedRoles.contains(role) { continue }
                 if role == "AXTextArea" {
-                    guard let text = attribute(child, kAXValueAttribute) as? String else {
-                        unreadable = true
+                    let valRes = attributeResult(child, kAXValueAttribute)
+                    guard valRes.error == .success, let text = valRes.value as? String else {
+                        incomplete = true
                         return
                     }
                     values.append(text)
                 } else {
                     visit(child, depth: depth + 1)
                 }
-                if unreadable { return }
+                if incomplete { return }
             }
         }
         visit(window, depth: 0)
-        guard !unreadable, !values.isEmpty else { return nil }
+        guard !incomplete, !values.isEmpty else { return nil }
         return values
     }
 
     private func documentByteSizeIfBacked(on window: AXUIElement) -> (readable: Bool, size: Int64?) {
-        guard let rawDoc = attribute(window, kAXDocumentAttribute) as? String else {
+        let docRes = attributeResult(window, kAXDocumentAttribute)
+        if DesktopCleanupPlan.isConfirmedAbsentAXAttribute(docRes.error) {
             return (true, nil)
+        }
+        guard docRes.error == .success, let rawDoc = docRes.value as? String else {
+            return (false, nil)
         }
         let trimmed = rawDoc.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (true, nil) }
@@ -519,15 +553,39 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         return (true, number.int64Value)
     }
 
-    private func collectSheetControls(in sheet: AXUIElement) -> (texts: [String], buttons: [(title: String, element: AXUIElement)]) {
+    private func collectSheetControls(
+        in sheet: AXUIElement
+    ) -> (complete: Bool, texts: [String], buttons: [(title: String, element: AXUIElement)]) {
         let skippedRoles: Set<String> = ["AXWebArea", "AXOutline", "AXTable", "AXList", "AXScrollArea"]
         var texts: [String] = []
         var buttons: [(title: String, element: AXUIElement)] = []
+        var complete = true
         func visit(_ element: AXUIElement, depth: Int) {
-            guard depth <= 6,
-                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            guard complete else { return }
+            let childrenRes = attributeResult(element, kAXChildrenAttribute)
+            let children: [AXUIElement]
+            if childrenRes.error == .success {
+                guard let typed = childrenRes.value as? [AXUIElement] else {
+                    complete = false
+                    return
+                }
+                children = typed
+            } else if DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(childrenRes.error) {
+                return
+            } else {
+                complete = false
+                return
+            }
+            if depth >= 6 {
+                if !children.isEmpty { complete = false }
+                return
+            }
             for child in children {
-                let role = attribute(child, kAXRoleAttribute) as? String ?? ""
+                let roleRes = attributeResult(child, kAXRoleAttribute)
+                guard roleRes.error == .success, let role = roleRes.value as? String else {
+                    complete = false
+                    return
+                }
                 if skippedRoles.contains(role) { continue }
                 if role == "AXStaticText" {
                     let val = (attribute(child, kAXValueAttribute) as? String)?
@@ -546,10 +604,21 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 } else {
                     visit(child, depth: depth + 1)
                 }
+                if !complete { return }
             }
         }
         visit(sheet, depth: 0)
-        return (texts, buttons)
+        return (complete, texts, buttons)
+    }
+
+    private func isEmptyUntitledCandidate(_ window: AXUIElement, title: String) -> Bool {
+        guard DesktopCleanupPlan.isUntitledDocumentTitle(title),
+              let values = collectTextAreaValues(in: window),
+              values.allSatisfy(\.isEmpty) else {
+            return false
+        }
+        let doc = documentByteSizeIfBacked(on: window)
+        return doc.readable && (doc.size ?? 0) == 0
     }
 
     private func dismissModalSheet(on window: AXUIElement) -> Bool {
@@ -570,20 +639,23 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     private func discardEmptyUntitledSheetIfSafe(
         on window: AXUIElement,
         windowNumber: UInt32,
-        windowTitle: String,
-        textAreaValues: [String],
-        documentByteSize: Int64?
+        fallbackTitle: String
     ) -> Bool {
         guard let sheet = attachedSheets(on: window).first else { return false }
+        let liveTitle = (attribute(window, kAXTitleAttribute) as? String) ?? fallbackTitle
+        guard let liveValues = collectTextAreaValues(in: window) else { return false }
+        let liveDocument = documentByteSizeIfBacked(on: window)
+        guard liveDocument.readable else { return false }
         let controls = collectSheetControls(in: sheet)
-        guard DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
-            windowTitle: windowTitle,
-            textAreaValues: textAreaValues,
-            documentByteSize: documentByteSize,
-            sheetTexts: controls.texts,
-            buttonTitles: controls.buttons.map(\.title)
-        ),
-        let deleteButton = controls.buttons.first(where: { $0.title.caseInsensitiveCompare("delete") == .orderedSame }) else {
+        guard controls.complete,
+              DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+                  windowTitle: liveTitle,
+                  textAreaValues: liveValues,
+                  documentByteSize: liveDocument.size,
+                  sheetTexts: controls.texts,
+                  buttonTitles: controls.buttons.map(\.title)
+              ),
+              let deleteButton = controls.buttons.first(where: { $0.title.caseInsensitiveCompare("delete") == .orderedSame }) else {
             return false
         }
         let err = AXUIElementPerformAction(deleteButton.element, kAXPressAction as CFString)
@@ -596,10 +668,14 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         }
     }
 
-    private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    private func attributeResult(_ element: AXUIElement, _ key: String) -> (error: AXError, value: CFTypeRef?) {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-        return value
+        let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+        return (error, error == .success ? value : nil)
+    }
+
+    private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        attributeResult(element, key).value
     }
 
     private func frame(_ window: AXUIElement) -> CGRect? {
@@ -850,32 +926,19 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             return "sheet/dialog"
         }
         let axTitle = (attribute(window, kAXTitleAttribute) as? String) ?? target.title
-        let emptyUntitledCandidate: (values: [String], byteSize: Int64?)? = {
-            guard DesktopCleanupPlan.isUntitledDocumentTitle(axTitle),
-                  let values = collectTextAreaValues(in: window),
-                  values.allSatisfy(\.isEmpty) else {
-                return nil
-            }
-            let doc = documentByteSizeIfBacked(on: window)
-            guard doc.readable, (doc.size ?? 0) == 0 else {
-                return nil
-            }
-            return (values, doc.size)
-        }()
+        let isCandidate = isEmptyUntitledCandidate(window, title: axTitle)
+        if isWindowEdited(window), !isCandidate { return "unsaved changes" }
         if !attachedSheets(on: window).isEmpty {
-            if let candidate = emptyUntitledCandidate,
+            if isCandidate,
                discardEmptyUntitledSheetIfSafe(
                    on: window,
                    windowNumber: target.windowNumber,
-                   windowTitle: axTitle,
-                   textAreaValues: candidate.values,
-                   documentByteSize: candidate.byteSize
+                   fallbackTitle: axTitle
                ) {
                 return nil
             }
             guard dismissModalSheet(on: window) else { return "has open sheet" }
         }
-        if isWindowEdited(window), emptyUntitledCandidate == nil { return "unsaved changes" }
         var rawCloseButton: CFTypeRef?
         let closeAttrErr = AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &rawCloseButton)
         guard closeAttrErr == .success,
@@ -908,13 +971,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 }
             }
             if hasSheet {
-                if let candidate = emptyUntitledCandidate,
+                if isCandidate,
                    discardEmptyUntitledSheetIfSafe(
                        on: window,
                        windowNumber: target.windowNumber,
-                       windowTitle: axTitle,
-                       textAreaValues: candidate.values,
-                       documentByteSize: candidate.byteSize
+                       fallbackTitle: axTitle
                    ) {
                     return nil
                 }
@@ -938,13 +999,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             return false
         }
         if promptedToSave {
-            if let candidate = emptyUntitledCandidate,
+            if isCandidate,
                discardEmptyUntitledSheetIfSafe(
                    on: window,
                    windowNumber: target.windowNumber,
-                   windowTitle: axTitle,
-                   textAreaValues: candidate.values,
-                   documentByteSize: candidate.byteSize
+                   fallbackTitle: axTitle
                ) {
                 return nil
             }
