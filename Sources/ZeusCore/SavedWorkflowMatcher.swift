@@ -580,6 +580,8 @@ public enum SavedWorkflowMatcher {
             (#"(?:https?://[^\s"'<>]+|(?:/users/|/tmp/|/var/|~/)[^\s"'<>.,;!?)]+)"#, [.caseInsensitive], 0, false),
             (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, [], 0, false),
             (#""([^"\n]+)""#, [], 1, true),
+            (#"(?<![A-Za-z0-9])'([^'\n]+)'(?![A-Za-z0-9])"#, [], 1, true),
+            (#"`([^`\n]+)`"#, [], 1, true),
             (#"\b\d+(?:[.,:/-]\d+)*\b"#, [], 0, false),
         ]
         let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
