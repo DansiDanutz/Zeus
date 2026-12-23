@@ -321,6 +321,38 @@ struct ConversationMemoryH12V2718Tests {
         #expect(captured.first?.conversationContext == prior)
     }
 
+    @Test func reservingPinnedSlotDoesNotEvictReplacementDirectiveInInitialTail() {
+        let originalRule = ConversationTurn(role: .user, text: "For this conversation, remember rule: keep earliest.")
+        let replacementRule = ConversationTurn(role: .user, text: "For this conversation, remember rule: keep latest instead.")
+
+        var turns: [ConversationTurn] = [
+            originalRule,
+            ConversationTurn(role: .user, text: "Filler 1"),
+            replacementRule,
+        ]
+        for i in 3...41 {
+            turns.append(ConversationTurn(role: .user, text: "Filler \(i)"))
+        }
+        #expect(turns.count == 42)
+
+        let selected = PlannerPrompt.selectConversationContext(turns)
+        #expect(selected.count == 40)
+        #expect(selected.contains(where: { $0.text == originalRule.text }))
+        #expect(selected.contains(where: { $0.text == replacementRule.text }))
+        #expect(selected.last?.text == "Filler 41")
+
+        let tightTurns = [
+            originalRule,
+            ConversationTurn(role: .user, text: "Filler 1"),
+            replacementRule,
+            ConversationTurn(role: .user, text: "Latest question"),
+        ]
+        let tightSelected = PlannerPrompt.selectConversationContext(tightTurns, maxTurns: 2, maxCharacters: 500)
+        #expect(tightSelected.count == 2)
+        #expect(tightSelected[0].text == replacementRule.text)
+        #expect(tightSelected[1].text == "Latest question")
+    }
+
     private func withController(_ body: @MainActor (AppController) throws -> Void) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -223,25 +223,8 @@ public enum PlannerPrompt {
             return Array(turns.indices)
         }
 
-        var tailStart = turns.count
-        var tailCount = 0
-        var tailChars = 0
-        for index in stride(from: turns.count - 1, through: 0, by: -1) {
-            let cost = lineLengths[index]
-            if tailCount < maxTurns && (tailChars + cost <= maxCharacters || tailCount == 0) {
-                tailStart = index
-                tailCount += 1
-                tailChars += cost
-            } else {
-                break
-            }
-        }
-        if tailStart == 0 {
-            return Array(turns.indices)
-        }
-
         let maxPinned = min(maxPinnedConversationDirectives, maxTurns / 2)
-        let pinnedCandidates = (0..<tailStart)
+        let pinnedCandidates = turns.indices
             .filter { isConversationMemoryDirective(turns[$0]) }
             .suffix(maxPinned)
         var pinnedReversed: [Int] = []
