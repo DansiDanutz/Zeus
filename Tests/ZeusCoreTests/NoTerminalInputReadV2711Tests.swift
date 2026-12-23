@@ -661,6 +661,11 @@ private actor MissingOutputGuardPlanner: VisionPlannerClient {
 
 extension NoTerminalInputReadV2711Tests {
     @Test func mailAttachCompletionGuardsRejectOpenChooseFileSheetAndMissingAttach() async throws {
+        let attachButton = UIElementSummary(
+            elementID: 7, role: "AXButton", title: "Attach", label: "Attach",
+            frameX: 700, frameY: 100, frameWidth: 40, frameHeight: 28,
+            normalizedCenterX: 0.5, normalizedCenterY: 0.12667
+        )
         let chooseFileButtons = [
             UIElementSummary(
                 elementID: 8, role: "AXButton", title: "Choose File", label: "Choose File",
@@ -684,9 +689,19 @@ extension NoTerminalInputReadV2711Tests {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: dir) }
             let output = dir.appendingPathComponent("reconciliation.csv")
-            let goal = scenario == "negated"
-                ? "Create a draft email to finance@example.test. Do not attach anything."
-                : "Create a draft email to finance@example.test. Attach \(output.path)."
+            let goal: String
+            switch scenario {
+            case "negated":
+                goal = "Create a draft email to finance@example.test. Do not attach anything."
+            case "negatedWithoutAny":
+                goal = "Create a draft email to finance@example.test without any attachments."
+            case "negatedNoFile":
+                goal = "Create a draft email to finance@example.test with no file attachment."
+            case "doNotSendThenAttach":
+                goal = "Create a draft email to finance@example.test. Do not send, attach \(output.path)."
+            default:
+                goal = "Create a draft email to finance@example.test. Attach \(output.path)."
+            }
 
             var config = ZeusConfig()
             config.maxSteps = 5
@@ -718,12 +733,20 @@ extension NoTerminalInputReadV2711Tests {
                     let closed = FileManager.default.fileExists(atPath: sheetClosedMarker.path)
                     let showSheet: Bool
                     switch scenario {
-                    case "openSheet", "steeredOpenSheet", "happy":
+                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy":
                         showSheet = step >= 1 && !closed
-                    case "cancelSheet":
+                    case "cancelSheet", "pointCancel":
                         showSheet = step == 1
                     default:
                         showSheet = false
+                    }
+                    let elements: [UIElementSummary]
+                    if showSheet {
+                        elements = chooseFileButtons
+                    } else if scenario == "pointHappy" && step == 0 {
+                        elements = [attachButton]
+                    } else {
+                        elements = []
                     }
                     return AccessibilitySnapshot(
                         windowContext: WindowContextSnapshot(
@@ -732,7 +755,7 @@ extension NoTerminalInputReadV2711Tests {
                             windowTitle: "New Message",
                             focusedRole: showSheet ? "AXButton" : "AXTextArea"
                         ),
-                        elements: showSheet ? chooseFileButtons : []
+                        elements: elements
                     )
                 },
                 ocrProvider: { _, _ in [] },
@@ -769,6 +792,26 @@ extension NoTerminalInputReadV2711Tests {
         let negated = try await runAttachCase("negated")
         #expect(negated.outcome == "completed")
         #expect(!negated.steps.contains { $0.verdict == "rejected" })
+
+        let pointHappy = try await runAttachCase("pointHappy")
+        #expect(pointHappy.outcome == "completed")
+        #expect(!pointHappy.steps.contains { $0.verdict == "rejected" })
+
+        let pointCancel = try await runAttachCase("pointCancel")
+        let pointCancelRejection = try #require(pointCancel.steps.first { $0.verdict == "rejected" })
+        #expect(pointCancelRejection.actionSummary.contains("without attaching"))
+
+        let negatedWithoutAny = try await runAttachCase("negatedWithoutAny")
+        #expect(negatedWithoutAny.outcome == "completed")
+        #expect(!negatedWithoutAny.steps.contains { $0.verdict == "rejected" })
+
+        let negatedNoFile = try await runAttachCase("negatedNoFile")
+        #expect(negatedNoFile.outcome == "completed")
+        #expect(!negatedNoFile.steps.contains { $0.verdict == "rejected" })
+
+        let doNotSendThenAttach = try await runAttachCase("doNotSendThenAttach")
+        let doNotSendRejection = try #require(doNotSendThenAttach.steps.first { $0.verdict == "rejected" })
+        #expect(doNotSendRejection.actionSummary.contains("without attaching"))
     }
 }
 
@@ -847,12 +890,38 @@ private actor MailAttachGuardPlanner: VisionPlannerClient {
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
             }
-        case "negated":
+        case "negated", "negatedWithoutAny", "negatedNoFile":
             switch request.step {
             case 1:
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created without attachment."}"#)
+            }
+        case "doNotSendThenAttach":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
+            }
+        case "pointHappy":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.5,"y":0.12667}}"#)
+            case 2:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.37847,"y":0.46}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "pointCancel":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.30208,"y":0.46}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
             }
         default:
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Done."}"#)

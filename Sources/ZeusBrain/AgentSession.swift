@@ -802,18 +802,44 @@ public actor AgentSession {
             return hasShowOptions && hasCancel
         }
 
-        static func resolvedTargetLabels(_ target: ActionTarget, elements: [UIElementSummary]) -> [String] {
+        static func resolvedTargetLabels(
+            _ target: ActionTarget,
+            elements: [UIElementSummary],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) -> [String] {
+            var labels: [String] = []
+            if let resolvedLabel, !resolvedLabel.isEmpty {
+                labels.append(resolvedLabel)
+            }
             switch target {
             case let .query(value):
-                [value]
+                labels.append(value)
             case let .elementID(id):
-                elements.first(where: { $0.elementID == id }).map { [$0.title, $0.label, $0.bestLabel] } ?? []
+                if let el = elements.first(where: { $0.elementID == id }) {
+                    labels.append(contentsOf: [el.title, el.label, el.bestLabel])
+                }
             case .point, .box:
-                []
+                if let pt = resolvedPoint {
+                    let hits = elements.filter { el in
+                        el.frameWidth > 0 && el.frameHeight > 0
+                            && pt.x >= el.frameX && pt.x <= el.frameX + el.frameWidth
+                            && pt.y >= el.frameY && pt.y <= el.frameY + el.frameHeight
+                    }
+                    if let best = hits.min(by: { ($0.frameWidth * $0.frameHeight) < ($1.frameWidth * $1.frameHeight) }) {
+                        labels.append(contentsOf: [best.title, best.label, best.bestLabel])
+                    }
+                }
             }
+            return labels
         }
 
-        static func isChooseFileClick(_ action: DesktopAction, elements: [UIElementSummary]) -> Bool {
+        static func isChooseFileClick(
+            _ action: DesktopAction,
+            elements: [UIElementSummary],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) -> Bool {
             let target: ActionTarget
             switch action {
             case let .click(t, _, _), let .doubleClick(t):
@@ -821,7 +847,12 @@ public actor AgentSession {
             default:
                 return false
             }
-            return resolvedTargetLabels(target, elements: elements).contains {
+            return resolvedTargetLabels(
+                target,
+                elements: elements,
+                resolvedPoint: resolvedPoint,
+                resolvedLabel: resolvedLabel
+            ).contains {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("choose file")
             }
         }
@@ -851,19 +882,33 @@ public actor AgentSession {
                 lower.contains("draft email")
                     || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
             )
-            let negatedAttachTokens: Set<String> = ["without", "no", "never", "not", "don't", "dont", "don\u{2019}t"]
+            let clauseBreak = CharacterSet(charactersIn: ".!?,;\n\r")
+            let negatedAttachTokens: Set<String> = ["without", "no", "never", "not", "don't", "dont", "don\u{2019}t", "skip", "omit", "avoid"]
+            let negationBreakers: Set<String> = ["but", "instead", "however", "yet", "and"]
             needsAttachment = needsDraft && lower.matches(of: /\battach(?:ed|ing|ments?)?\b/).contains { match in
-                let preceding = lower[..<match.range.lowerBound]
+                let prefix = lower[..<match.range.lowerBound]
+                let clauseStart = prefix.rangeOfCharacter(from: clauseBreak, options: .backwards)?.upperBound ?? lower.startIndex
+                let words = lower[clauseStart..<match.range.lowerBound]
                     .split(whereSeparator: { !$0.isLetter && $0 != "'" && $0 != "\u{2019}" })
-                    .suffix(2)
+                    .suffix(4)
                     .map(String.init)
-                let tail = preceding.last ?? ""
-                let pair = preceding.joined(separator: " ")
-                return !negatedAttachTokens.contains(tail) && pair != "do not"
+                if let negIndex = words.lastIndex(where: { negatedAttachTokens.contains($0) }) {
+                    let afterNeg = words[(negIndex + 1)...]
+                    if !afterNeg.contains(where: { negationBreakers.contains($0) }) {
+                        return false
+                    }
+                }
+                return true
             }
         }
 
-        mutating func record(_ action: DesktopAction, in context: WindowContextSnapshot, elements: [UIElementSummary] = []) {
+        mutating func record(
+            _ action: DesktopAction,
+            in context: WindowContextSnapshot,
+            elements: [UIElementSummary] = [],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) {
             guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
@@ -916,8 +961,13 @@ public actor AgentSession {
                     }
                 case let .click(target, _, _), let .doubleClick(target):
                     performedMailComposeAction = true
-                    let labels = Self.resolvedTargetLabels(target, elements: elements)
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    let labels = Self.resolvedTargetLabels(
+                        target,
+                        elements: elements,
+                        resolvedPoint: resolvedPoint,
+                        resolvedLabel: resolvedLabel
+                    )
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                     if labels.contains(where: { $0.contains("choose file") }) {
                         performedMailAttachAction = true
                         confirmedMailAttach = true
@@ -925,6 +975,8 @@ public actor AgentSession {
                         performedMailAttachAction = true
                     } else if sheetOpen && !confirmedMailAttach && labels.contains("cancel") {
                         performedMailAttachAction = false
+                    } else if sheetOpen {
+                        performedMailAttachAction = true
                     }
                 case .drag:
                     performedMailComposeAction = true
@@ -3180,7 +3232,19 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
-                    evidence.record(action, in: axSnapshot.windowContext, elements: axSnapshot.elements)
+                    let resolvedPt: (x: Double, y: Double)? = if let logicalX, let logicalY {
+                        (logicalX, logicalY)
+                    } else {
+                        nil
+                    }
+                    let resolvedLbl = effectiveTargetLabel ?? observedHit
+                    evidence.record(
+                        action,
+                        in: axSnapshot.windowContext,
+                        elements: axSnapshot.elements,
+                        resolvedPoint: resolvedPt,
+                        resolvedLabel: resolvedLbl
+                    )
                     let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
                         || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
                     let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
@@ -3195,7 +3259,12 @@ public actor AgentSession {
                     }()
                     let isMailChooseFileClick = mailFrontmost
                         && evidence.needsDraft
-                        && CompletionEvidence.isChooseFileClick(action, elements: axSnapshot.elements)
+                        && CompletionEvidence.isChooseFileClick(
+                            action,
+                            elements: axSnapshot.elements,
+                            resolvedPoint: resolvedPt,
+                            resolvedLabel: resolvedLbl
+                        )
                     if isTextEditSaveSubmit || isMailChooseFileClick {
                         needsPostDialogSettle = true
                         waitedAfterDialogSubmit = false
