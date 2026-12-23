@@ -224,11 +224,60 @@ struct NoTerminalInputReadV2711Tests {
         let afterPasteHint = try #require(titleHints[2])
         #expect(afterPasteHint.contains("Cmd+Opt+Shift+S"))
         #expect(afterPasteHint.contains("reconciliation.csv.txt"))
+
+        // Case 3: Unchanged stale .csv.txt must NOT be recommended for rename even on done rejection.
+        try? FileManager.default.removeItem(at: csv)
+        try Data("stale-prior-run".utf8).write(to: badCSV)
+        let stalePlanner = WrongExtensionPlanner(csv: csv, badCSV: badCSV, mode: .staleDone)
+        let staleSession = AgentSession(
+            goal: goal, config: config, planner: stalePlanner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit-stale.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "Untitled", focusedRole: "AXTextArea"), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        _ = await staleSession.run(autoDenyConfirmations: true)
+        let staleHints = await stalePlanner.hints
+        #expect(staleHints[1] == nil)
+        let staleRejection = try #require(staleHints[2])
+        #expect(staleRejection.contains("Missing, empty or unchanged output"))
+        #expect(!staleRejection.contains("Open Finder"))
+        #expect(!staleRejection.contains("reconciliation.csv.txt"))
+
+        // Case 4: Newly saved rich-text .csv.rtf sibling instructs Plain Text conversion, never Finder rename.
+        try FileManager.default.removeItem(at: badCSV)
+        let rtfCSV = outDir.appendingPathComponent("reconciliation.csv.rtf")
+        let rtfPlanner = WrongExtensionPlanner(csv: csv, badCSV: rtfCSV, mode: .disk)
+        let rtfSession = AgentSession(
+            goal: goal, config: config, planner: rtfPlanner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit-rtf.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "Untitled", focusedRole: "AXTextArea"), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        _ = try await rtfSession.run(autoDenyConfirmations: true).get()
+        let rtfHints = await rtfPlanner.hints
+        let rtfStep2 = try #require(rtfHints[2])
+        #expect(rtfStep2.contains("Cmd+Shift+T"))
+        #expect(rtfStep2.contains("Do NOT rename the .rtf file"))
+        #expect(!rtfStep2.contains("Open Finder"))
+        let rtfRejection = try #require(rtfHints[3])
+        #expect(rtfRejection.contains("Cmd+Shift+T"))
+        #expect(rtfRejection.contains("Do NOT rename the .rtf file"))
+        #expect(!rtfRejection.contains("Open Finder"))
     }
 }
 
 private actor WrongExtensionPlanner: VisionPlannerClient {
-    enum Mode { case disk, titleOnly }
+    enum Mode { case disk, titleOnly, staleDone }
     let csv: URL
     let badCSV: URL
     let mode: Mode
@@ -270,6 +319,8 @@ private actor WrongExtensionPlanner: VisionPlannerClient {
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
             }
+        case .staleDone:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
         }
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
     }

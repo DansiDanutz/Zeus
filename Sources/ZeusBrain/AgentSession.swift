@@ -765,16 +765,12 @@ public actor AgentSession {
             }
         }
 
-        func wrongExtensionHint(
-            windowContext: WindowContextSnapshot?,
-            allowBaselineMatch: Bool
-        ) -> String? {
+        func wrongExtensionHint(windowContext: WindowContextSnapshot?) -> String? {
             for (path, before) in outputs {
                 if let hint = wrongExtensionHint(
                     for: path,
                     before: before,
-                    windowContext: windowContext,
-                    allowBaselineMatch: allowBaselineMatch
+                    windowContext: windowContext
                 ) {
                     return hint
                 }
@@ -785,8 +781,7 @@ public actor AgentSession {
         private func wrongExtensionHint(
             for path: String,
             before: OutputState,
-            windowContext: WindowContextSnapshot?,
-            allowBaselineMatch: Bool
+            windowContext: WindowContextSnapshot?
         ) -> String? {
             let url = URL(fileURLWithPath: path)
             let extLower = url.pathExtension.lowercased()
@@ -802,8 +797,14 @@ public actor AgentSession {
                 let candidatePath = path + "." + appended
                 let candidate = OutputState(path: candidatePath)
                 let changedSinceStart = candidate != (wrongExtensionBaselines[candidatePath] ?? OutputState(path: candidatePath))
-                if candidate.exists && (candidate.size ?? 0) > 0 && (allowBaselineMatch || changedSinceStart) {
+                if candidate.exists && (candidate.size ?? 0) > 0 && changedSinceStart {
                     let badName = expectedName + "." + appended
+                    if appended == "rtf" {
+                        if forbidsTerminal {
+                            return "Output file was saved in \(dirPath) as rich text \"\(badName)\" instead of plain-text \"\(expectedName)\". Do NOT rename the .rtf file (it contains RTF markup). In TextEdit, convert to Plain Text (Cmd+Shift+T) or create a new Plain Text document (Cmd+N → Cmd+Shift+T → Cmd+A → paste), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\", and save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted)."
+                        }
+                        return "Output file was saved as rich text \"\(candidatePath)\" instead of plain-text \"\(path)\". Write plain text directly to \"\(path)\" (do not rename the .rtf file) and verify before calling done."
+                    }
                     if forbidsTerminal {
                         return "Output file was saved in \(dirPath) as \"\(badName)\" instead of \"\(expectedName)\". Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Open Finder, press Cmd+Shift+G → \"\(dirPath)\" + Enter, select \"\(badName)\", press Enter, type \"\(expectedName)\" + Enter, and click \"Use .\(displayExt)\" if prompted."
                     }
@@ -811,13 +812,16 @@ public actor AgentSession {
                 }
             }
             if forbidsTerminal,
-               (performedTextEditSaveOrPaste || allowBaselineMatch),
+               performedTextEditSaveOrPaste,
                let ctx = windowContext,
                (ctx.frontmostBundleID == "com.apple.TextEdit" || ctx.frontmostAppName.lowercased() == "textedit") {
                 let title = ctx.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 for appended in ["txt", "rtf"] {
                     let badName = expectedName + "." + appended
                     if title == badName || title.hasPrefix(badName + " ") {
+                        if appended == "rtf" {
+                            return "TextEdit window is rich text \"\(badName)\" instead of plain-text \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT rename the .rtf file. Press Cmd+Shift+T (Make Plain Text), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\", and save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted)."
+                        }
                         return "TextEdit window is named \"\(badName)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Press Cmd+Opt+Shift+S (Save As), go to \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\" if visible, save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted), or move it to \"\(dirPath)\" and rename it in Finder."
                     }
                 }
@@ -836,8 +840,7 @@ public actor AgentSession {
                     if let extHint = wrongExtensionHint(
                         for: path,
                         before: before,
-                        windowContext: windowContext,
-                        allowBaselineMatch: true
+                        windowContext: windowContext
                     ) {
                         return extHint
                     }
@@ -1355,8 +1358,7 @@ public actor AgentSession {
                     previewCount: dryRunPreviewedSummaries.count
                 )
             } else if let extHint = evidence.wrongExtensionHint(
-                windowContext: axSnapshot.windowContext,
-                allowBaselineMatch: false
+                windowContext: axSnapshot.windowContext
             ) {
                 recoveryHint = extHint
             } else if let stuckHint = stuckLoop.recoveryHint {
