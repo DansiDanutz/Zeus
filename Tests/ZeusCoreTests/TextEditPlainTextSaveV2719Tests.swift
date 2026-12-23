@@ -147,6 +147,21 @@ struct TextEditPlainTextSaveV2719Tests {
         #expect(AgentSession.goalOutputFilePaths(from: "Create a draft email and attach \(csvOutPath).").isEmpty)
     }
 
+    @Test func goalOutputFilePathsPreservesWhitespaceOnlyLineBreaks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let out = dir.appendingPathComponent("out")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+        let notesPath = out.appendingPathComponent("notes.txt").path
+        let answerPath = out.appendingPathComponent("h12-answer.txt").path
+
+        #expect(AgentSession.goalOutputFilePaths(from: "Write to\n  \(notesPath)") == [notesPath])
+        #expect(AgentSession.goalOutputFilePaths(from: "Write to\n\"\(notesPath)\"") == [notesPath])
+        #expect(AgentSession.goalOutputFilePaths(from: "Create a small text file\nat \(answerPath)") == [answerPath])
+        #expect(AgentSession.goalOutputFilePaths(from: "Create a draft\nGo to \(notesPath)").isEmpty)
+    }
+
     @Test func txtTargetDetectsRtfSiblingAndRejectsPrematureDone() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let out = dir.appendingPathComponent("out")

@@ -594,7 +594,7 @@ public actor AgentSession {
 
     static func goalOutputFilePaths(from goal: String) -> [String] {
         let pathPattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
-        let sentenceBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
+        let sentenceBreak = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
         let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output)\b/#.ignoresCase()
         let nonOutputBridgeWords: Set<String> = [
             "from", "of", "using", "against", "with", "for", "about", "like", "than",
@@ -614,6 +614,18 @@ public actor AgentSession {
             guard let lastWrite = clause.matches(of: writeVerbPattern).last else { return nil }
             let between = String(clause[lastWrite.range.upperBound...])
             guard !between.contains("/"), !between.contains(",") else { return nil }
+            if let newlineIndex = between.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+                let afterNewline = between[newlineIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !afterNewline.isEmpty {
+                    let afterWords = afterNewline
+                        .lowercased()
+                        .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
+                        .map(String.init)
+                    guard afterWords.count == 1, let lead = afterWords.first, targetLeadWords.contains(lead) else {
+                        return nil
+                    }
+                }
+            }
             let words = between
                 .lowercased()
                 .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
