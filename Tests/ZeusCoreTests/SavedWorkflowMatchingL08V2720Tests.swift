@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import ZeusBrain
 import ZeusCore
@@ -281,5 +282,175 @@ struct SavedWorkflowMatchingL08V2720Tests {
         controller.activeWorkflowName = "Explain this screen"
         controller.clearConversation()
         #expect(controller.activeWorkflowName == nil)
+    }
+
+    @Test func codeRabbitReviewRegressionsV2720() throws {
+        // Finding 1: SQLiteHistoryStore round-trips workflow metadata and migrates legacy DBs
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("history.sqlite")
+        let store = try SQLiteHistoryStore(url: dbURL)
+        let wfTranscript = SessionTranscript(
+            sessionID: "sqlite-wf-1",
+            goal: "Explain this screen",
+            provider: .demo,
+            model: "demo-scripted",
+            interactionMode: .guide,
+            reviewMode: .dryRun,
+            matchedWorkflowID: "guide-explain-screen",
+            matchedWorkflowName: "Explain this screen"
+        )
+        try store.upsert(wfTranscript)
+        let fetched = try store.transcript(sessionID: "sqlite-wf-1")
+        #expect(fetched.matchedWorkflowID == "guide-explain-screen")
+        #expect(fetched.matchedWorkflowName == "Explain this screen")
+        store.close()
+
+        let legacyDBURL = dir.appendingPathComponent("legacy.sqlite")
+        var rawDB: OpaquePointer?
+        #expect(sqlite3_open(legacyDBURL.path, &rawDB) == SQLITE_OK)
+        let createLegacySQL = """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            goal TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            interaction_mode TEXT NOT NULL,
+            review_mode TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            outcome TEXT NOT NULL,
+            final_summary TEXT,
+            step_count INTEGER NOT NULL DEFAULT 0,
+            modified_at REAL NOT NULL
+        );
+        """
+        #expect(sqlite3_exec(rawDB, createLegacySQL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(rawDB)
+        let migratedStore = try SQLiteHistoryStore(url: legacyDBURL)
+        try migratedStore.upsert(wfTranscript)
+        let migratedFetched = try migratedStore.transcript(sessionID: "sqlite-wf-1")
+        #expect(migratedFetched.matchedWorkflowID == "guide-explain-screen")
+        #expect(migratedFetched.matchedWorkflowName == "Explain this screen")
+        migratedStore.close()
+
+        // Finding 2: Wake prefix stripped before remember/negation exclusions
+        let reportAssistant = SavedWorkflow(
+            id: "report-assistant",
+            name: "Report assistant",
+            prompt: "Summarize report dates.",
+            mode: .guide,
+            reviewMode: .dryRun
+        )
+        #expect(SavedWorkflowMatcher.match(goal: "Zeus, remember report dates", in: [reportAssistant]) == nil)
+        #expect(SavedWorkflowMatcher.match(goal: "Zeus, don't walk me through this window", in: SavedWorkflow.defaults) == nil)
+
+        // Finding 3: Paraphrase mutating-verb guard applies to .act workflows too
+        let monthlyReport = SavedWorkflow(
+            id: "monthly-report",
+            name: "Monthly report",
+            prompt: "Save the monthly report as a draft",
+            mode: .act,
+            reviewMode: .safe
+        )
+        #expect(SavedWorkflowMatcher.match(goal: "Delete the monthly report draft", in: [monthlyReport]) == nil)
+
+        // Finding 4: Duplicate explicit workflow names are rejected as ambiguous
+        let dupA = SavedWorkflow(id: "dup-a", name: "Weekly report", prompt: "Compile report A.", mode: .act, reviewMode: .safe)
+        let dupB = SavedWorkflow(id: "dup-b", name: "Weekly report", prompt: "Compile report B.", mode: .act, reviewMode: .safe)
+        #expect(SavedWorkflowMatcher.match(goal: "Run Weekly report", in: [dupA, dupB]) == nil)
+
+        // Finding 5: Case-sensitive literals preserved
+        let typeYes = SavedWorkflow(id: "type-yes", name: "Confirm dialog", prompt: "Type \"YES\"", mode: .act, reviewMode: .safe)
+        let lowerYesEffective = SavedWorkflowMatcher.effectiveGoal(for: typeYes, userGoal: "Type \"yes\"")
+        #expect(lowerYesEffective.contains("[USER REQUEST DETAILS]"))
+        #expect(lowerYesEffective.contains("Type \"yes\""))
+        let openReport = SavedWorkflow(id: "open-report", name: "Open report", prompt: "Open /tmp/Report.csv", mode: .act, reviewMode: .safe)
+        let lowerPathEffective = SavedWorkflowMatcher.effectiveGoal(for: openReport, userGoal: "Open /tmp/report.csv")
+        #expect(lowerPathEffective.contains("[USER REQUEST DETAILS]"))
+        #expect(lowerPathEffective.contains("/tmp/report.csv"))
+
+        // Finding 6: Parameter roles / order preserved even when token sets match
+        let colorSwap = SavedWorkflow(
+            id: "color-replace",
+            name: "Color replacement",
+            prompt: "Replace \"red\" with \"blue\".",
+            mode: .act,
+            reviewMode: .safe
+        )
+        let reversedQuoted = SavedWorkflowMatcher.effectiveGoal(for: colorSwap, userGoal: "Replace \"blue\" with \"red\".")
+        #expect(reversedQuoted.contains("[USER REQUEST DETAILS]"))
+        #expect(reversedQuoted.contains("Replace \"blue\" with \"red\"."))
+        let colorSwapBare = SavedWorkflow(
+            id: "color-replace-bare",
+            name: "Color swap",
+            prompt: "Replace red with blue.",
+            mode: .act,
+            reviewMode: .safe
+        )
+        let reversedBare = SavedWorkflowMatcher.effectiveGoal(for: colorSwapBare, userGoal: "Replace blue with red.")
+        #expect(reversedBare.contains("[USER REQUEST DETAILS]"))
+        #expect(reversedBare.contains("Replace blue with red."))
+
+        // Finding 7: clearConversation preserves running session workflow mappings
+        let controller = AppController(
+            configStore: ConfigStore(configURL: dir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        )
+        controller.config.provider = .demo
+        controller.config.voiceSpeakBackEnabled = false
+        let runningSession = AgentSession(
+            goal: "Explain this screen",
+            config: controller.config,
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            matchedWorkflowID: "guide-explain-screen",
+            matchedWorkflowName: "Explain this screen"
+        )
+        controller.sessionWorkflowNames[ObjectIdentifier(runningSession)] = "Explain this screen"
+        controller.activeWorkflowName = "Explain this screen"
+        controller.isRunning = true
+        controller.clearConversation()
+        #expect(controller.sessionWorkflowNames[ObjectIdentifier(runningSession)] == "Explain this screen")
+        controller.handle(event: .completed(summary: "Done explaining."), from: runningSession)
+        #expect(controller.stepLogs.contains { $0.contains("✓ Workflow \"Explain this screen\":") })
+        #expect(controller.donePillMessage == "Done · Explain this screen")
+
+        // Finding 8: Starting a new workflow when a finished answer card is visible keeps the new activeWorkflowName
+        controller.isRunning = false
+        controller.showLiveReply("Previous answer", isQuestionAnswer: true, workflowName: "Explain this screen")
+        #expect(controller.isShowingQuestionAnswerCard)
+        controller.startSession(goal: "Point to Settings", useFakeDemo: true, matchedWorkflow: SavedWorkflow.defaults[1])
+        #expect(controller.activeWorkflowName == "Point to Settings")
+        controller.emergencyStop(endLiveSession: false)
+
+        // Finding 9: Reply attribution stays separate from active-lane attribution
+        let laneA = AgentSession(
+            goal: "Explain this screen",
+            config: controller.config,
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            matchedWorkflowID: "guide-explain-screen",
+            matchedWorkflowName: "Explain this screen"
+        )
+        let laneB = AgentSession(
+            goal: "Point to Settings",
+            config: controller.config,
+            planner: DemoScriptedClient(),
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            matchedWorkflowID: "guide-find-settings",
+            matchedWorkflowName: "Point to Settings"
+        )
+        controller.sessionWorkflowNames[ObjectIdentifier(laneA)] = "Explain this screen"
+        controller.sessionWorkflowNames[ObjectIdentifier(laneB)] = "Point to Settings"
+        controller.showLiveReply("Answer from A", isQuestionAnswer: true, workflowName: controller.workflowName(for: laneA))
+        controller.activeWorkflowName = controller.workflowName(for: laneB)
+        #expect(controller.liveReplyWorkflowName == "Explain this screen")
+        #expect(controller.activeWorkflowName == "Point to Settings")
     }
 }

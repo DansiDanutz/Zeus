@@ -867,7 +867,7 @@ public struct CommandBarView: View {
                 isDrawerOpen: controller.isHistoryDrawerOpen,
                 expandedStepCount: controller.isActivityExpanded ? controller.stepLogs.count : 0
             ),
-            workflowName: controller.activeWorkflowName,
+            workflowName: controller.liveReplyWorkflowName,
             dismiss: controller.dismissLiveReply
         )
     }
@@ -881,7 +881,7 @@ public struct CommandBarView: View {
                 Text("Zeus")
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(ZeusTheme.auraCyan)
-                if let workflowName = controller.activeWorkflowName, !workflowName.isEmpty {
+                if let workflowName = controller.liveReplyWorkflowName, !workflowName.isEmpty {
                     Text("· \(workflowName)")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ZeusTheme.electricGold)

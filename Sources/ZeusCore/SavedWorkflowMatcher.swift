@@ -96,7 +96,7 @@ public enum SavedWorkflowMatcher {
 
     public static func match(goal: String, in workflows: [SavedWorkflow]) -> SavedWorkflowMatch? {
         guard !workflows.isEmpty else { return nil }
-        let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGoal = stripWakePrefix(from: goal)
         guard !trimmedGoal.isEmpty else { return nil }
         if SelfLearningStore.parseMemoryCommand(trimmedGoal) != nil {
             return nil
@@ -172,7 +172,7 @@ public enum SavedWorkflowMatcher {
             }
 
             // Tier 3: Paraphrase / concept + phrase similarity
-            if workflow.mode == .guide && hasUnmatchedMutatingVerb(goal: normalizedGoal, prompt: normalizedPrompt) {
+            if hasUnmatchedMutatingVerb(goal: normalizedGoal, prompt: normalizedPrompt, name: normalizedName) {
                 continue
             }
             if hasUnmatchedExternalTarget(targets: goalExternalTargets, prompt: workflow.prompt) {
@@ -236,9 +236,14 @@ public enum SavedWorkflowMatcher {
         if candidates.count >= 2 {
             let top = candidates[0]
             let second = candidates[1]
-            if !top.match.isExplicitNameMatch,
-               !second.match.isExplicitNameMatch,
-               top.match.score - second.match.score < 0.05 {
+            if top.match.isExplicitNameMatch && second.match.isExplicitNameMatch {
+                if top.match.workflow.id != second.match.workflow.id
+                    && top.match.score == second.match.score {
+                    return nil
+                }
+            } else if !top.match.isExplicitNameMatch,
+                      !second.match.isExplicitNameMatch,
+                      top.match.score - second.match.score < 0.05 {
                 return nil
             }
         }
@@ -246,20 +251,29 @@ public enum SavedWorkflowMatcher {
     }
 
     public static func effectiveGoal(for workflow: SavedWorkflow, userGoal: String) -> String {
-        let normalizedGoal = normalize(userGoal)
-        let normalizedName = normalize(workflow.name)
-        let normalizedPrompt = normalize(workflow.prompt)
-        if normalizedGoal == normalizedPrompt {
+        let strippedGoal = stripWakePrefix(from: userGoal)
+        let canonicalGoal = canonicalCasePreserving(strippedGoal)
+        let canonicalPrompt = canonicalCasePreserving(workflow.prompt)
+        if canonicalGoal == canonicalPrompt {
             return workflow.prompt
         }
+        let normalizedGoal = normalize(strippedGoal)
+        let normalizedName = normalize(workflow.name)
+        let normalizedPrompt = normalize(workflow.prompt)
         if !normalizedName.isEmpty && stripWrapperPhrases(from: normalizedGoal) == normalizedName {
             return workflow.prompt
         }
 
-        let lowerPrompt = workflow.prompt.lowercased()
-        let details = extractConcreteDetails(from: userGoal, excludingName: workflow.name)
-        let hasNovelConcreteDetail = details.contains { !lowerPrompt.contains($0.lowercased()) }
-        let hasNovelNumber = extractNumberTokens(from: normalizedGoal).contains { !containsWholePhrase($0, in: normalizedPrompt) }
+        let userLiterals = extractOrderedLiterals(from: canonicalGoal, excludingName: workflow.name)
+        let promptLiterals = extractOrderedLiterals(from: canonicalPrompt, excludingName: workflow.name)
+        let hasLiteralOrOrderDiff = !userLiterals.isEmpty && !isSubsequence(userLiterals, of: promptLiterals)
+
+        let userPairs = extractDirectionalPairs(from: canonicalGoal)
+        let promptPairs = extractDirectionalPairs(from: canonicalPrompt)
+        let hasRoleDiff = !userPairs.isEmpty && userPairs.contains { pair in
+            !promptPairs.contains { $0 == pair }
+        }
+
         let hasConstraints = hasConstraintLanguage(in: normalizedGoal)
 
         let cueStrippedGoal = stripLearnedCuePhrases(from: normalizedGoal)
@@ -268,14 +282,14 @@ public enum SavedWorkflowMatcher {
             .union(conceptTokens(from: exactContentTokens(from: phraseWords(from: normalizedPrompt))))
         let hasNovelConcepts = !goalConcepts.subtracting(workflowConcepts).isEmpty
 
-        guard hasNovelConcreteDetail || hasNovelNumber || hasConstraints || hasNovelConcepts else {
+        guard hasLiteralOrOrderDiff || hasRoleDiff || hasConstraints || hasNovelConcepts else {
             return workflow.prompt
         }
         return """
         \(workflow.prompt)
 
         [USER REQUEST DETAILS]
-        Follow any extra constraints, prohibitions, or parameters from the user's request:
+        Follow any extra constraints, prohibitions, or parameters from the user's request (these override conflicting defaults above):
         \(userGoal)
         """
     }
@@ -512,9 +526,32 @@ public enum SavedWorkflowMatcher {
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private static func hasUnmatchedMutatingVerb(goal: String, prompt: String) -> Bool {
+    private static func stripWakePrefix(from text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(
+            of: #"^(?:(?:hey|ok|okay)\s+)?zeus[,:\s]+"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) else {
+            return trimmed
+        }
+        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func canonicalCasePreserving(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasUnmatchedMutatingVerb(goal: String, prompt: String, name: String) -> Bool {
         for verb in mutatingActVerbs {
-            if containsWholePhrase(verb, in: goal) && !containsWholePhrase(verb, in: prompt) {
+            if containsWholePhrase(verb, in: goal)
+                && !containsWholePhrase(verb, in: prompt)
+                && !containsWholePhrase(verb, in: name) {
                 return true
             }
         }
@@ -522,44 +559,100 @@ public enum SavedWorkflowMatcher {
     }
 
     private static func extractExternalTargets(from text: String) -> [String] {
-        let lower = text.lowercased()
         let pattern = #"(?:https?://[^\s"'<>]+|(?:/users/|/tmp/|/var/|~/)[^\s"'<>.,;!?)]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
-        return regex.matches(in: lower, range: range).compactMap { match in
-            guard let r = Range(match.range, in: lower) else { return nil }
-            return String(lower[r])
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard let r = Range(match.range, in: text) else { return nil }
+            return String(text[r])
         }
     }
 
     private static func hasUnmatchedExternalTarget(targets: [String], prompt: String) -> Bool {
         guard !targets.isEmpty else { return false }
-        let lowerPrompt = prompt.lowercased()
-        return targets.contains { !lowerPrompt.contains($0) }
+        return targets.contains { !prompt.contains($0) }
     }
 
-    private static func extractConcreteDetails(from text: String, excludingName name: String) -> [String] {
-        var details = extractExternalTargets(from: text)
-        if let emailRegex = try? NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#) {
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            for match in emailRegex.matches(in: text, range: range) {
-                if let r = Range(match.range, in: text) {
-                    details.append(String(text[r]))
+    private static func extractOrderedLiterals(from text: String, excludingName name: String) -> [String] {
+        let normalizedName = normalize(name)
+        var spans: [(range: NSRange, value: String)] = []
+        let patterns: [(pattern: String, options: NSRegularExpression.Options, group: Int, skipIfWorkflowName: Bool)] = [
+            (#"(?:https?://[^\s"'<>]+|(?:/users/|/tmp/|/var/|~/)[^\s"'<>.,;!?)]+)"#, [.caseInsensitive], 0, false),
+            (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, [], 0, false),
+            (#""([^"\n]+)""#, [], 1, true),
+            (#"\b\d+(?:[.,:/-]\d+)*\b"#, [], 0, false),
+        ]
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        for spec in patterns {
+            guard let regex = try? NSRegularExpression(pattern: spec.pattern, options: spec.options) else { continue }
+            for match in regex.matches(in: text, range: fullRange) {
+                let targetRange = match.range(at: spec.group)
+                guard targetRange.location != NSNotFound,
+                      let r = Range(targetRange, in: text) else { continue }
+                let value = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { continue }
+                if spec.skipIfWorkflowName && normalize(value) == normalizedName { continue }
+                spans.append((match.range, value))
+            }
+        }
+        spans.sort { lhs, rhs in
+            if lhs.range.location != rhs.range.location {
+                return lhs.range.location < rhs.range.location
+            }
+            return lhs.range.length > rhs.range.length
+        }
+        var accepted: [(range: NSRange, value: String)] = []
+        for span in spans {
+            if accepted.contains(where: { NSIntersectionRange($0.range, span.range).length > 0 }) {
+                continue
+            }
+            accepted.append(span)
+        }
+        return accepted.map(\.value)
+    }
+
+    private static func isSubsequence(_ needle: [String], of haystack: [String]) -> Bool {
+        var j = 0
+        for item in needle {
+            while j < haystack.count && haystack[j] != item {
+                j += 1
+            }
+            guard j < haystack.count else { return false }
+            j += 1
+        }
+        return true
+    }
+
+    private static func extractDirectionalPairs(from text: String) -> [(String, String)] {
+        let arg = #"("[^"\n]+"|'[^'\n]+'|[^\s.,;!\n]+(?:\s+[^\s.,;!\n]+){0,2}?)"#
+        let patterns = [
+            #"\b(?:replace|swap|convert|translate|rename|move|copy|transfer|redirect|forward|change|map)\s+"# + arg + #"\s+(?:with|to|into|for)\s+"# + arg + #"(?=[.,;!\n]|$)"#,
+            #"\bfrom\s+"# + arg + #"\s+to\s+"# + arg + #"(?=[.,;!\n]|$)"#,
+        ]
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        var pairs: [(String, String)] = []
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in regex.matches(in: text, range: fullRange) {
+                guard let r1 = Range(match.range(at: 1), in: text),
+                      let r2 = Range(match.range(at: 2), in: text) else { continue }
+                let first = normalizeDirectionalOperand(String(text[r1]))
+                let second = normalizeDirectionalOperand(String(text[r2]))
+                if !first.isEmpty && !second.isEmpty {
+                    pairs.append((first, second))
                 }
             }
         }
-        if let quoteRegex = try? NSRegularExpression(pattern: #""([^"\n]+)""#) {
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            let normalizedName = normalize(name)
-            for match in quoteRegex.matches(in: text, range: range) {
-                if let r = Range(match.range(at: 1), in: text) {
-                    let quoted = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !quoted.isEmpty && normalize(quoted) != normalizedName {
-                        details.append(quoted)
-                    }
-                }
-            }
+        return pairs
+    }
+
+    private static func normalizeDirectionalOperand(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2
+            && ((trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
+                || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'"))) {
+            return String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return details
+        return trimmed.lowercased()
     }
 }

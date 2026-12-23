@@ -72,9 +72,12 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             outcome TEXT NOT NULL,
             final_summary TEXT,
             step_count INTEGER NOT NULL DEFAULT 0,
-            modified_at REAL NOT NULL
+            modified_at REAL NOT NULL,
+            matched_workflow_id TEXT,
+            matched_workflow_name TEXT
         );
         """)
+        try ensureSessionColumns()
         try execute("""
         CREATE TABLE IF NOT EXISTS entries (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,8 +136,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             do {
                 let sessionSQL = """
                 INSERT OR REPLACE INTO sessions
-                (id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, step_count, modified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, step_count, modified_at, matched_workflow_id, matched_workflow_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 let statement = try prepare(sessionSQL)
                 defer { sqlite3_finalize(statement) }
@@ -150,6 +153,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                 if let summary = transcript.finalSummary { bindText(statement, 10, summary) } else { sqlite3_bind_null(statement, 10) }
                 sqlite3_bind_int(statement, 11, Int32(transcript.steps.count))
                 sqlite3_bind_double(statement, 12, modifiedAt.timeIntervalSince1970)
+                if let wfID = transcript.matchedWorkflowID { bindText(statement, 13, wfID) } else { sqlite3_bind_null(statement, 13) }
+                if let wfName = transcript.matchedWorkflowName { bindText(statement, 14, wfName) } else { sqlite3_bind_null(statement, 14) }
                 try step(statement, db: db)
 
                 let deleteStatement = try prepare("DELETE FROM entries WHERE session_id = ?;")
@@ -282,7 +287,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         try lock.withLock {
             guard let db else { throw SQLiteHistoryError.openFailed("database closed") }
             let sql = """
-            SELECT id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary
+            SELECT id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, matched_workflow_id, matched_workflow_name
             FROM sessions WHERE id = ? LIMIT 1;
             """
             let statement = try prepare(sql)
@@ -301,6 +306,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             let endedAt = text(statement, 7)
             let outcome = text(statement, 8) ?? "completed"
             let finalSummary = text(statement, 9)
+            let matchedWorkflowID = text(statement, 10)
+            let matchedWorkflowName = text(statement, 11)
 
             let entrySQL = """
             SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering
@@ -334,12 +341,31 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                 model: model,
                 interactionMode: mode,
                 reviewMode: review,
+                matchedWorkflowID: matchedWorkflowID,
+                matchedWorkflowName: matchedWorkflowName,
                 startedAt: startedAt,
                 endedAt: endedAt,
                 outcome: outcome,
                 finalSummary: finalSummary,
                 steps: steps
             )
+        }
+    }
+
+    private func ensureSessionColumns() throws {
+        let stmt = try prepare("PRAGMA table_info(sessions);")
+        defer { sqlite3_finalize(stmt) }
+        var existing = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let col = text(stmt, 1) {
+                existing.insert(col)
+            }
+        }
+        if !existing.contains("matched_workflow_id") {
+            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_id TEXT;")
+        }
+        if !existing.contains("matched_workflow_name") {
+            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_name TEXT;")
         }
     }
 
