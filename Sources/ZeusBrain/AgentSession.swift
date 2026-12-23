@@ -1256,7 +1256,7 @@ public actor AgentSession {
     static func goalRequiresSubstantiveAnswer(_ goal: String) -> Bool {
         let lower = goal.lowercased()
         return lower.contains(
-            /\b(?:tell\s+me|report(?:\s+(?:the|its|back|to\s+me))?|summarize|summarise|extract|explain|describe|identify|list\s+(?:the|all|only)|state\s+(?:the|its)|give\s+me|reply\s+with|respond\s+with|answer\s+(?:with|the)|read\s+(?:out|aloud|back)|what\s+(?:is|are|was|were)|which\s+\w+\s+(?:is|are)|how\s+(?:much|many)|who\s+(?:is|are))\b/
+            /\b(?:tell\s+me|report(?:\s+(?:the|its|back|to\s+me))?|summarize|summarise|extract|explain|describe|identify|list\s+(?:the|all|only)|state\s+(?:the|its)|give\s+me|reply\s+with|respond\s+with|answer\s+(?:with|the)|read\s+(?:out|aloud|back)|what(?:'s|’s|\s+(?:is|are|was|were))|which\s+\w+\s+(?:is|are)|how\s+(?:much|many)|who(?:'s|’s|\s+(?:is|are)))\b/
         )
     }
 
@@ -2082,6 +2082,7 @@ public actor AgentSession {
             } else if queuedActions.isEmpty,
                       fastPathHit == nil,
                       steeringNow.isEmpty,
+                      recoveryHint == nil,
                       let judge = decision2Judge,
                       !axSnapshot.elements.isEmpty {
                 let d2Start = ContinuousClock.now

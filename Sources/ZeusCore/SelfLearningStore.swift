@@ -260,7 +260,7 @@ public struct MemoryGuidance: Sendable, Equatable {
 
         if includePlaybooks && !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
-            lines.append("Reuse shortcut: follow the workflow directly, skip exploratory retries and redundant wait steps between keyboard actions, use type \"...\" +enter instead of separate type + wait + enter, prefer direct keyboard entry over button-by-button clicking when an app accepts keyboard input (e.g. typing expressions directly into Calculator), combine inspection and writing in one command when applicable, and substitute the current goal’s paths and arguments.")
+            lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter instead of separate type + enter, prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
             lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
@@ -1035,8 +1035,6 @@ extension SelfLearningStore {
         var result: [String] = []
         var previousDiscovery = false
         var previousExploratory = false
-        var lastDiscovery: Int?
-        var milestones = Set<Int>()
         var fallback: String?
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
@@ -1054,6 +1052,30 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
+            // Drop redundant Cmd+A immediately after Cmd+N, Cmd+Shift+G, or Cmd+N -> Cmd+Shift+T.
+            if step.contains(/(?i)^hotkey\s+cmd\+a$/), let last = result.last {
+                let prev = result.count >= 2 ? result[result.count - 2] : ""
+                let afterNewOrGoTo = last.contains(/(?i)^hotkey\s+cmd\+(?:n|shift\+g)$/)
+                let afterNewPlainText = last.contains(/(?i)^hotkey\s+cmd\+shift\+t$/)
+                    && prev.contains(/(?i)^hotkey\s+cmd\+n$/)
+                if afterNewOrGoTo || afterNewPlainText {
+                    continue
+                }
+            }
+            // Fold `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (except TextEdit document bodies).
+            if step.contains(/(?i)^hotkey\s+(?:enter|return)$/),
+               let last = result.last,
+               last.hasPrefix("type \""),
+               last.hasSuffix("\""),
+               last.count <= 160,
+               last != "write computed output to <output_file>" {
+                let beforeType = result.count >= 2 ? result[result.count - 2] : ""
+                let isDocumentBody = beforeType.contains(/(?i)^hotkey\s+cmd\+(?:n|shift\+t)$/)
+                if !isDocumentBody {
+                    result[result.count - 1] = "\(last) + Enter"
+                    continue
+                }
+            }
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
             let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
@@ -1065,21 +1087,57 @@ extension SelfLearningStore {
                 result.removeLast()
             }
             if result.last != step { result.append(step) }
-            if discovery { lastDiscovery = result.count - 1 }
-            if hasOutputRedirect || step.contains(/^(?:open app |write computed output |hotkey cmd\+(?:s|shift\+a)$)/)
-                || command.contains(/\bopen\s+-a\s|^(?:cp|mv|tee)\s/) {
-                milestones.insert(result.count - 1)
-            }
             previousDiscovery = discovery
             previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        if let lastDiscovery { milestones.insert(lastDiscovery) }
+        // Collapse ephemeral Calculator raw button-click runs into direct keyboard entry.
+        let isCalculatorWorkflow = goal.contains(/(?i)\bcalculator\b/)
+            || result.contains { $0.contains(/(?i)^open\s+app\s+"?calculator"?$/) }
+        if isCalculatorWorkflow {
+            var compacted: [String] = []
+            var idx = 0
+            while idx < result.count {
+                if result[idx].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+                    var end = idx + 1
+                    while end < result.count,
+                          result[end].contains(/(?i)^click\s+(?:#\d+|@"[^"]+"|"[^"]+"|\(\d+,\s*\d+\))/) {
+                        end += 1
+                    }
+                    if end - idx >= 2 {
+                        let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
+                        if compacted.last != keyboardStep {
+                            compacted.append(keyboardStep)
+                        }
+                        idx = end
+                        continue
+                    }
+                }
+                compacted.append(result[idx])
+                idx += 1
+            }
+            result = compacted
+        }
         if result.contains("hotkey cmd+s") {
             while let tail = result.last, tail.contains(/^(?:hotkey (?:escape|cmd\+y)|right-click #\d+)$/) {
                 result.removeLast()
             }
         }
+        var milestones = Set<Int>()
+        var lastDiscovery: Int?
+        for (index, step) in result.enumerated() {
+            let command = normalizeDiscoveryCommand(step)
+            let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
+            let hasOutputRedirect = step.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
+            let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
+                && !hasOutputRedirect && !step.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
+            if discovery { lastDiscovery = index }
+            if hasOutputRedirect || step.contains(/^(?:open app |write computed output |hotkey cmd\+(?:s|shift\+a)$)/)
+                || command.contains(/\bopen\s+-a\s|^(?:cp|mv|tee)\s/) {
+                milestones.insert(index)
+            }
+        }
+        if let lastDiscovery { milestones.insert(lastDiscovery) }
         // Keep the original order, reserving slots for transitions, writes and the final read.
         if result.count > 10 {
             let extras = result.indices.filter { !milestones.contains($0) }.prefix(max(0, 10 - milestones.count))
