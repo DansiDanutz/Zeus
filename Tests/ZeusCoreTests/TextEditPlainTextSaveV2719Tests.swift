@@ -297,6 +297,7 @@ struct TextEditPlainTextSaveV2719Tests {
         let plainTextPrompt = render(plainTextGoal)
         #expect(plainTextPrompt.contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
         #expect(plainTextPrompt.contains("Cmd+Shift+T"))
+        #expect(plainTextPrompt.contains("double-click (x2) the highlighted folder row"))
 
         let noTerminalPrompt = render("No Terminal. Write /tmp/out/h12-answer.txt in TextEdit.")
         #expect(noTerminalPrompt.contains("[NO-TERMINAL GUI WORKFLOW]"))
