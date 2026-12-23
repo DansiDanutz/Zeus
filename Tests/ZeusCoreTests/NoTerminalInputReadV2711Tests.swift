@@ -34,6 +34,10 @@ struct NoTerminalInputReadV2711Tests {
         #expect(noTermFrame.contains("DOUBLE-CLICK (x2) that highlighted row"))
         #expect(noTermFrame.contains("STOP THE TURN without batching checkbox or filename clicks"))
         #expect(noTermFrame.contains("wait 800ms"))
+        #expect(noTermFrame.contains("no trailing slash"))
+        #expect(noTermFrame.contains("Suggested"))
+        #expect(noTermFrame.contains("Choose File"))
+        #expect(noTermFrame.contains("Cmd+S"))
         #expect(noTermFrame.contains("never press bare Enter on a read-only input document window"))
         #expect(noTermFrame.contains("(prefer AX element #N)"))
         #expect(!noTermFrame.contains(#"@"If no extension is provided, use ".txt".""#))
@@ -474,6 +478,535 @@ private actor EvictedTextEditPlanner: VisionPlannerClient {
         let call = request.step < 5
             ? ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"Note \#(request.step)"}"#)
             : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Reviewed open invoices."}"#)
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
+}
+
+extension NoTerminalInputReadV2711Tests {
+    @Test func missingOutputProactiveGuardsForWrongSuggestedTitleAndPrematureMail() async throws {
+        func runGuardCase(
+            step2App: String,
+            step2Bundle: String,
+            step2Title: String,
+            step2Role: String,
+            writeOutputBeforeStep2: Bool = false,
+            useDirectoryInputGoal: Bool = false,
+            includeSecondOutput: Bool = false
+        ) async throws -> String? {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let inputs = dir.appendingPathComponent("inputs")
+            let out = dir.appendingPathComponent("out")
+            try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try Data("id,amount\n".utf8).write(to: inputs.appendingPathComponent("ledger.csv"))
+            let output = out.appendingPathComponent("reconciliation.csv")
+            let secondOutput = out.appendingPathComponent("notes.txt")
+            let switchWindowMarker = dir.appendingPathComponent(".switch-window")
+            let inputArg = useDirectoryInputGoal ? inputs.path : "\(inputs.path)/ledger.csv"
+            let outputArg = includeSecondOutput ? "\(output.path) and save \(secondOutput.path)" : output.path
+
+            var config = ZeusConfig()
+            config.maxSteps = 5
+            config.interactionMode = .act
+            config.provider = .demo
+            config.reviewMode = .never
+            config.fastCommandRoutingEnabled = false
+            config.selfLearningEnabled = false
+            config.useStreamingCommands = false
+            config.enableLocalROIGrounder = false
+            config.enableVisualActionVerifier = false
+            config.decision2Enabled = false
+            config.speedProfile = .fastest
+
+            let planner = MissingOutputGuardPlanner(switchWindowMarker: switchWindowMarker)
+            let session = AgentSession(
+                goal: "No Terminal. Read \(inputArg), write \(outputArg), and create a draft email in Mail.",
+                config: config,
+                planner: planner,
+                capturer: SyntheticScreenCapture(),
+                inputDriver: DryRunInputDriver(),
+                auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+                contextProvider: { _ in
+                    if FileManager.default.fileExists(atPath: switchWindowMarker.path) {
+                        if writeOutputBeforeStep2 {
+                            try? Data("id,amount\n1,10\n".utf8).write(to: output)
+                        }
+                        return AccessibilitySnapshot(
+                            windowContext: WindowContextSnapshot(
+                                frontmostAppName: step2App,
+                                frontmostBundleID: step2Bundle,
+                                windowTitle: step2Title,
+                                focusedRole: step2Role
+                            ),
+                            elements: []
+                        )
+                    }
+                    return AccessibilitySnapshot(
+                        windowContext: WindowContextSnapshot(
+                            frontmostAppName: "TextEdit",
+                            frontmostBundleID: "com.apple.TextEdit",
+                            windowTitle: "Untitled 2",
+                            focusedRole: "AXTextArea"
+                        ),
+                        elements: []
+                    )
+                },
+                ocrProvider: { _, _ in [] },
+                sessionsDirectory: dir,
+                screenLockChecker: { false }
+            )
+            _ = await session.run(autoDenyConfirmations: true)
+            return await planner.observedRecoveryHint
+        }
+
+        let suggested = try #require(await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "Invoice Ledger Variance 3.txt",
+            step2Role: "AXTextArea"
+        ))
+        #expect(suggested.contains("does not match \"reconciliation.csv\""))
+        #expect(!suggested.contains("Invoice Ledger Variance 3.txt"))
+        #expect(suggested.contains("Verify the window contains your output content"))
+        #expect(suggested.contains("Cmd+Opt+Shift+S"))
+
+        let untitled = try await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "Untitled 2",
+            step2Role: "AXTextArea"
+        )
+        #expect(untitled == nil)
+
+        let inputDoc = try await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "ledger.csv",
+            step2Role: "AXTextArea"
+        )
+        #expect(inputDoc == nil)
+
+        let inputDirDocEdited = try await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "ledger.csv — Edited",
+            step2Role: "AXTextArea",
+            useDirectoryInputGoal: true
+        )
+        #expect(inputDirDocEdited == nil)
+
+        let secondExpectedOutput = try await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "notes.txt — Edited",
+            step2Role: "AXTextArea",
+            includeSecondOutput: true
+        )
+        #expect(secondExpectedOutput == nil)
+
+        let saveSheetOpen = try await runGuardCase(
+            step2App: "TextEdit",
+            step2Bundle: "com.apple.TextEdit",
+            step2Title: "Invoice Ledger Variance 3.txt",
+            step2Role: "AXTextField"
+        )
+        #expect(saveSheetOpen == nil)
+
+        let prematureMail = try #require(await runGuardCase(
+            step2App: "Mail",
+            step2Bundle: "com.apple.mail",
+            step2Title: "New Message",
+            step2Role: "AXTextField"
+        ))
+        #expect(prematureMail.contains("OUTPUT FILE MISSING ON DISK"))
+        #expect(prematureMail.contains("Switch back to TextEdit"))
+
+        let mailAfterSave = try await runGuardCase(
+            step2App: "Mail",
+            step2Bundle: "com.apple.mail",
+            step2Title: "New Message",
+            step2Role: "AXTextField",
+            writeOutputBeforeStep2: true
+        )
+        #expect(mailAfterSave == nil)
+    }
+}
+
+private actor MissingOutputGuardPlanner: VisionPlannerClient {
+    let switchWindowMarker: URL
+    private(set) var observedRecoveryHint: String?
+
+    init(switchWindowMarker: URL) {
+        self.switchWindowMarker = switchWindowMarker
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        let call: ToolCallPayload
+        switch request.step {
+        case 1:
+            call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","s"]}"#)
+        case 2:
+            try? Data("1".utf8).write(to: switchWindowMarker)
+            call = ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.01}"#)
+        case 3:
+            observedRecoveryHint = request.recoveryHint
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Cannot finish yet."}"#)
+        default:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Cannot finish yet."}"#)
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+    }
+}
+
+extension NoTerminalInputReadV2711Tests {
+    @Test func mailAttachCompletionGuardsRejectOpenChooseFileSheetAndMissingAttach() async throws {
+        let attachButton = UIElementSummary(
+            elementID: 7, role: "AXButton", title: "Attach", label: "Attach",
+            frameX: 700, frameY: 100, frameWidth: 40, frameHeight: 28,
+            normalizedCenterX: 0.5, normalizedCenterY: 0.12667
+        )
+        let chooseFileButtons = [
+            UIElementSummary(
+                elementID: 8, role: "AXButton", title: "Choose File", label: "Choose File",
+                frameX: 500, frameY: 400, frameWidth: 90, frameHeight: 28,
+                normalizedCenterX: 0.545, normalizedCenterY: 0.414
+            ),
+            UIElementSummary(
+                elementID: 9, role: "AXButton", title: "Cancel", label: "Cancel",
+                frameX: 400, frameY: 400, frameWidth: 70, frameHeight: 28,
+                normalizedCenterX: 0.435, normalizedCenterY: 0.414
+            ),
+            UIElementSummary(
+                elementID: 10, role: "AXButton", title: "Show Options", label: "Show Options",
+                frameX: 200, frameY: 400, frameWidth: 90, frameHeight: 28,
+                normalizedCenterX: 0.245, normalizedCenterY: 0.414
+            ),
+        ]
+
+        func runAttachCase(_ scenario: String) async throws -> SessionTranscript {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let output = dir.appendingPathComponent("reconciliation.csv")
+            let goal: String
+            switch scenario {
+            case "negated":
+                goal = "Create a draft email to finance@example.test. Do not attach anything."
+            case "negatedWithoutAny":
+                goal = "Create a draft email to finance@example.test without any attachments."
+            case "negatedNoFile":
+                goal = "Create a draft email to finance@example.test with no file attachment."
+            case "negatedCoordinatedOr":
+                goal = "Create a draft email. Do not send the message or attach any files."
+            case "cancelThenDoneSameTurn":
+                goal = "Create a draft email to finance@example.test."
+            case "doNotSendThenAttach":
+                goal = "Create a draft email to finance@example.test. Do not send, attach \(output.path)."
+            default:
+                goal = "Create a draft email to finance@example.test. Attach \(output.path)."
+            }
+
+            var config = ZeusConfig()
+            config.maxSteps = 5
+            config.interactionMode = .act
+            config.provider = .demo
+            config.reviewMode = .never
+            config.allowDestructiveInNeverMode = (scenario == "pasteTerminalAttachHappy")
+            config.fastCommandRoutingEnabled = false
+            config.selfLearningEnabled = false
+            config.useStreamingCommands = false
+            config.enableLocalROIGrounder = false
+            config.enableVisualActionVerifier = false
+            config.decision2Enabled = false
+            config.speedProfile = .fastest
+
+            let planner = MailAttachGuardPlanner(scenario: scenario, outputPath: output.path)
+            let sheetClosedMarker = dir.appendingPathComponent(".sheet-closed")
+            let stepMarker = dir.appendingPathComponent(".latest-step")
+            let id = UUID().uuidString
+            let session = AgentSession(
+                sessionID: id,
+                goal: goal,
+                config: config,
+                planner: planner,
+                capturer: SyntheticScreenCapture(),
+                inputDriver: DryRunInputDriver(),
+                auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+                contextProvider: { _ in
+                    let step = Int((try? String(contentsOf: stepMarker, encoding: .utf8)) ?? "0") ?? 0
+                    let closed = FileManager.default.fileExists(atPath: sheetClosedMarker.path)
+                    if scenario == "pasteTerminalAttachHappy" {
+                        return AccessibilitySnapshot(
+                            windowContext: WindowContextSnapshot(
+                                frontmostAppName: "Terminal",
+                                frontmostBundleID: "com.apple.Terminal",
+                                windowTitle: "zsh",
+                                focusedRole: "AXTextArea"
+                            ),
+                            elements: []
+                        )
+                    }
+                    let showSheet: Bool
+                    switch scenario {
+                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
+                        showSheet = step >= 1 && !closed
+                    case "cancelSheet", "pointCancel":
+                        showSheet = step == 1
+                    default:
+                        showSheet = false
+                    }
+                    let elements: [UIElementSummary]
+                    if showSheet {
+                        elements = chooseFileButtons
+                    } else if scenario == "pointHappy" && step == 0 {
+                        elements = [attachButton]
+                    } else {
+                        elements = []
+                    }
+                    return AccessibilitySnapshot(
+                        windowContext: WindowContextSnapshot(
+                            frontmostAppName: "Mail",
+                            frontmostBundleID: "com.apple.mail",
+                            windowTitle: "New Message",
+                            focusedRole: showSheet ? "AXButton" : "AXTextArea"
+                        ),
+                        elements: elements
+                    )
+                },
+                ocrProvider: { _, _ in [] },
+                sessionsDirectory: dir,
+                screenLockChecker: { false }
+            )
+            await planner.configure(session: session, sheetClosedMarker: sheetClosedMarker, stepMarker: stepMarker)
+            _ = await session.run(autoDenyConfirmations: true)
+            return try SessionTranscript.load(sessionID: id, from: dir)
+        }
+
+        let openSheet = try await runAttachCase("openSheet")
+        let openSheetRejection = try #require(openSheet.steps.first { $0.verdict == "rejected" })
+        #expect(openSheetRejection.actionSummary.contains("Choose File"))
+        #expect(openSheet.outcome == "completed")
+
+        let steeredOpenSheet = try await runAttachCase("steeredOpenSheet")
+        let steeredRejection = try #require(steeredOpenSheet.steps.first { $0.verdict == "rejected" })
+        #expect(steeredRejection.actionSummary.contains("Choose File"))
+        #expect(steeredOpenSheet.outcome == "completed")
+
+        let missingAttach = try await runAttachCase("missingAttach")
+        let missingRejection = try #require(missingAttach.steps.first { $0.verdict == "rejected" })
+        #expect(missingRejection.actionSummary.contains("without attaching"))
+
+        let cancelSheet = try await runAttachCase("cancelSheet")
+        let cancelRejection = try #require(cancelSheet.steps.first { $0.verdict == "rejected" })
+        #expect(cancelRejection.actionSummary.contains("without attaching"))
+
+        let happy = try await runAttachCase("happy")
+        #expect(happy.outcome == "completed")
+        #expect(!happy.steps.contains { $0.verdict == "rejected" })
+
+        let negated = try await runAttachCase("negated")
+        #expect(negated.outcome == "completed")
+        #expect(!negated.steps.contains { $0.verdict == "rejected" })
+
+        let pointHappy = try await runAttachCase("pointHappy")
+        #expect(pointHappy.outcome == "completed")
+        #expect(!pointHappy.steps.contains { $0.verdict == "rejected" })
+
+        let pointCancel = try await runAttachCase("pointCancel")
+        let pointCancelRejection = try #require(pointCancel.steps.first { $0.verdict == "rejected" })
+        #expect(pointCancelRejection.actionSummary.contains("without attaching"))
+
+        let negatedWithoutAny = try await runAttachCase("negatedWithoutAny")
+        #expect(negatedWithoutAny.outcome == "completed")
+        #expect(!negatedWithoutAny.steps.contains { $0.verdict == "rejected" })
+
+        let negatedNoFile = try await runAttachCase("negatedNoFile")
+        #expect(negatedNoFile.outcome == "completed")
+        #expect(!negatedNoFile.steps.contains { $0.verdict == "rejected" })
+
+        let doNotSendThenAttach = try await runAttachCase("doNotSendThenAttach")
+        let doNotSendRejection = try #require(doNotSendThenAttach.steps.first { $0.verdict == "rejected" })
+        #expect(doNotSendRejection.actionSummary.contains("without attaching"))
+
+        let negatedCoordinatedOr = try await runAttachCase("negatedCoordinatedOr")
+        #expect(negatedCoordinatedOr.outcome == "completed")
+        #expect(!negatedCoordinatedOr.steps.contains { $0.verdict == "rejected" })
+
+        let steeredMissingAttach = try await runAttachCase("steeredMissingAttach")
+        let steeredMissingRejection = try #require(steeredMissingAttach.steps.first { $0.verdict == "rejected" })
+        #expect(steeredMissingRejection.actionSummary.contains("without attaching"))
+
+        let mailDragAlone = try await runAttachCase("mailDragAloneRejected")
+        let mailDragRejection = try #require(mailDragAlone.steps.first { $0.verdict == "rejected" })
+        #expect(mailDragRejection.actionSummary.contains("without attaching"))
+
+        let pasteTerminalAttach = try await runAttachCase("pasteTerminalAttachHappy")
+        #expect(pasteTerminalAttach.outcome == "completed")
+        #expect(!pasteTerminalAttach.steps.contains { $0.verdict == "rejected" })
+
+        let cancelThenDoneSameTurn = try await runAttachCase("cancelThenDoneSameTurn")
+        #expect(cancelThenDoneSameTurn.outcome == "completed")
+        #expect(!cancelThenDoneSameTurn.steps.contains { $0.verdict == "rejected" })
+    }
+}
+
+private actor MailAttachGuardPlanner: VisionPlannerClient {
+    let scenario: String
+    let outputPath: String
+    private weak var session: AgentSession?
+    private var sheetClosedMarker: URL?
+    private var stepMarker: URL?
+
+    init(scenario: String, outputPath: String) {
+        self.scenario = scenario
+        self.outputPath = outputPath
+    }
+
+    func configure(session: AgentSession, sheetClosedMarker: URL, stepMarker: URL) {
+        self.session = session
+        self.sheetClosedMarker = sheetClosedMarker
+        self.stepMarker = stepMarker
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if let stepMarker {
+            try? Data("\(request.step)".utf8).write(to: stepMarker)
+        }
+        let call: ToolCallPayload
+        switch scenario {
+        case "openSheet":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            case 3:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":8}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "steeredOpenSheet":
+            switch request.step {
+            case 1:
+                await session?.steer("Use €30 threshold instead of €50")
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            case 3:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":8}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "missingAttach":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
+            }
+        case "cancelSheet":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":9}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
+            }
+        case "happy":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":8}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "negated", "negatedWithoutAny", "negatedNoFile", "negatedCoordinatedOr":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created without attachment."}"#)
+            }
+        case "steeredMissingAttach":
+            switch request.step {
+            case 1:
+                await session?.steer("Use €30 threshold instead of €50")
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
+            }
+        case "mailDragAloneRejected":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "drag", argumentsJSON: #"{"from":{"x":0.2,"y":0.2},"to":{"x":0.4,"y":0.4}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
+            }
+        case "pasteTerminalAttachHappy":
+            switch request.step {
+            case 1:
+                let args = (try? JSONEncoder().encode(["text": "open -a Mail \"\(outputPath)\""])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                call = ToolCallPayload(name: "paste", argumentsJSON: args)
+            case 2:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["return"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with attachment."}"#)
+            }
+        case "cancelThenDoneSameTurn":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                return PlannerResponse(
+                    toolCalls: [
+                        ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":9}}"#),
+                        ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#),
+                    ],
+                    assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1
+                )
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft saved."}"#)
+            }
+        case "doNotSendThenAttach":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
+            }
+        case "pointHappy":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.5,"y":0.12667}}"#)
+            case 2:
+                if let marker = sheetClosedMarker { try? Data("1".utf8).write(to: marker) }
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.37847,"y":0.46}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "pointCancel":
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"x":0.30208,"y":0.46}}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created."}"#)
+            }
+        default:
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Done."}"#)
+        }
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
     }
 }

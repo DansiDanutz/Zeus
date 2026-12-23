@@ -6,6 +6,7 @@ struct MailAttachmentGuidanceV271Tests {
     @Test func actVerifiesDraftAttachmentWithoutSending() {
         let prompt = PlannerPrompt.systemPrompt(interactionMode: .act)
         #expect(prompt.contains("Cmd+Shift+A"))
+        #expect(prompt.contains("Choose File"))
         #expect(prompt.contains("open -a Mail"))
         #expect(prompt.contains("inside Terminal"))
         #expect(prompt.contains("osascript"))

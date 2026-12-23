@@ -764,14 +764,104 @@ public actor AgentSession {
         let outputs: [(path: String, before: OutputState)]
         let wrongExtensionBaselines: [String: OutputState]
         let needsDraft: Bool
+        let needsAttachment: Bool
         let forbidsTerminal: Bool
         let prefersTextEdit: Bool
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
+        var performedMailAttachAction = false
+        var confirmedMailAttach = false
+        var pendingTerminalMailAttach = false
         var performedTextEditSaveOrPaste = false
+        var performedTextEditSave = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
+
+        static let mailAttachSheetOpenReason = "Mail's Choose File attachment dialog is still open — the file has NOT been attached yet. Click the \"Choose File\" button (click @\"Choose File\" or its #N element; do not rely on Enter alone), wait 1.2s, visually confirm the attachment chip appears in the compose body, and press Cmd+S to save the draft before calling done."
+        static let mailAttachMissingReason = "You called done without attaching the requested file to the Mail draft (no Cmd+Shift+A / Attach / Choose File action was performed in this session). In Mail, press Cmd+Shift+A, navigate via Cmd+Shift+G to the exact output file path + Enter, click the \"Choose File\" button, visually confirm the attachment chip in the compose body, and press Cmd+S before calling done."
+
+        private static func matchesTerminalMailAttach(_ text: String) -> Bool {
+            text.contains(#/(?:^|[;&|\n])\s*open\s+-a\s+(?:Mail|"Mail"|'Mail')\s+["']?[^\s"';&|\-]/#)
+        }
+
+        static func mailAttachSheetIsOpen(in context: WindowContextSnapshot?, elements: [UIElementSummary]) -> Bool {
+            guard let context,
+                  context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail" else {
+                return false
+            }
+            var hasShowOptions = false
+            var hasCancel = false
+            for el in elements where el.role == "AXButton" {
+                let candidates = [el.title, el.label, el.bestLabel]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                if candidates.contains("choose file") {
+                    return true
+                }
+                if candidates.contains("show options") {
+                    hasShowOptions = true
+                }
+                if candidates.contains("cancel") {
+                    hasCancel = true
+                }
+            }
+            return hasShowOptions && hasCancel
+        }
+
+        static func resolvedTargetLabels(
+            _ target: ActionTarget,
+            elements: [UIElementSummary],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) -> [String] {
+            var labels: [String] = []
+            if let resolvedLabel, !resolvedLabel.isEmpty {
+                labels.append(resolvedLabel)
+            }
+            switch target {
+            case let .query(value):
+                labels.append(value)
+            case let .elementID(id):
+                if let el = elements.first(where: { $0.elementID == id }) {
+                    labels.append(contentsOf: [el.title, el.label, el.bestLabel])
+                }
+            case .point, .box:
+                if let pt = resolvedPoint {
+                    let hits = elements.filter { el in
+                        el.frameWidth > 0 && el.frameHeight > 0
+                            && pt.x >= el.frameX && pt.x <= el.frameX + el.frameWidth
+                            && pt.y >= el.frameY && pt.y <= el.frameY + el.frameHeight
+                    }
+                    if let best = hits.min(by: { ($0.frameWidth * $0.frameHeight) < ($1.frameWidth * $1.frameHeight) }) {
+                        labels.append(contentsOf: [best.title, best.label, best.bestLabel])
+                    }
+                }
+            }
+            return labels
+        }
+
+        static func isChooseFileClick(
+            _ action: DesktopAction,
+            elements: [UIElementSummary],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) -> Bool {
+            let target: ActionTarget
+            switch action {
+            case let .click(t, _, _), let .doubleClick(t):
+                target = t
+            default:
+                return false
+            }
+            return resolvedTargetLabels(
+                target,
+                elements: elements,
+                resolvedPoint: resolvedPoint,
+                resolvedLabel: resolvedLabel
+            ).contains {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("choose file")
+            }
+        }
 
         init(goal: String) {
             let paths = AgentSession.goalOutputFilePaths(from: goal)
@@ -798,9 +888,32 @@ public actor AgentSession {
                 lower.contains("draft email")
                     || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
             )
+            let clauseBreak = CharacterSet(charactersIn: ".!?,;\n\r")
+            let negatedAttachTokens: Set<String> = ["without", "no", "never", "not", "don't", "dont", "don\u{2019}t", "skip", "omit", "avoid"]
+            let negationBreakers: Set<String> = ["but", "instead", "however", "yet", "and"]
+            needsAttachment = needsDraft && lower.matches(of: /\battach(?:ed|ing|ments?)?\b/).contains { match in
+                let prefix = lower[..<match.range.lowerBound]
+                let clauseStart = prefix.rangeOfCharacter(from: clauseBreak, options: .backwards)?.upperBound ?? lower.startIndex
+                let words = lower[clauseStart..<match.range.lowerBound]
+                    .split(whereSeparator: { !$0.isLetter && $0 != "'" && $0 != "\u{2019}" })
+                    .map(String.init)
+                if let negIndex = words.lastIndex(where: { negatedAttachTokens.contains($0) }) {
+                    let afterNeg = words[(negIndex + 1)...]
+                    if !afterNeg.contains(where: { negationBreakers.contains($0) }) {
+                        return false
+                    }
+                }
+                return true
+            }
         }
 
-        mutating func record(_ action: DesktopAction, in context: WindowContextSnapshot) {
+        mutating func record(
+            _ action: DesktopAction,
+            in context: WindowContextSnapshot,
+            elements: [UIElementSummary] = [],
+            resolvedPoint: (x: Double, y: Double)? = nil,
+            resolvedLabel: String? = nil
+        ) {
             guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
@@ -814,8 +927,13 @@ public actor AgentSession {
                     let lowerKeys = Set(keys.map { $0.lowercased() })
                     if lowerKeys.contains("s"), !lowerKeys.isDisjoint(with: ["cmd", "command"]) {
                         performedTextEditSaveOrPaste = true
+                        performedTextEditSave = true
                     }
                 default: break
+                }
+                if case let .typeText(text, true) = action,
+                   outputs.contains(where: { text.trimmingCharacters(in: .whitespacesAndNewlines) == URL(fileURLWithPath: $0.path).lastPathComponent }) {
+                    performedTextEditSave = true
                 }
             }
             if !inputPaths.isEmpty && !openedOrReferencedInputPath {
@@ -832,16 +950,81 @@ public actor AgentSession {
                 }
             }
             if mail {
+                let sheetOpen = Self.mailAttachSheetIsOpen(in: context, elements: elements)
                 switch action {
-                case .typeText, .paste, .hotkey, .click, .doubleClick, .rightClick:
+                case .typeText, .paste, .rightClick:
+                    performedMailComposeAction = true
+                case let .hotkey(keys):
+                    performedMailComposeAction = true
+                    let lowerKeys = Set(keys.map { $0.lowercased() })
+                    if lowerKeys.contains("a"), lowerKeys.contains("shift"), !lowerKeys.isDisjoint(with: ["cmd", "command"]) {
+                        performedMailAttachAction = true
+                    } else if sheetOpen && !lowerKeys.isDisjoint(with: ["return", "enter"]) {
+                        performedMailAttachAction = true
+                    } else if sheetOpen && !confirmedMailAttach && !lowerKeys.isDisjoint(with: ["esc", "escape"]) {
+                        performedMailAttachAction = false
+                    }
+                case let .click(target, _, _), let .doubleClick(target):
+                    performedMailComposeAction = true
+                    let labels = Self.resolvedTargetLabels(
+                        target,
+                        elements: elements,
+                        resolvedPoint: resolvedPoint,
+                        resolvedLabel: resolvedLabel
+                    )
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    if labels.contains(where: { $0.contains("choose file") }) {
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                    } else if labels.contains(where: { $0.contains("attach") }) {
+                        performedMailAttachAction = true
+                    } else if sheetOpen && !confirmedMailAttach && labels.contains("cancel") {
+                        performedMailAttachAction = false
+                    } else if sheetOpen {
+                        performedMailAttachAction = true
+                    }
+                case .drag:
                     performedMailComposeAction = true
                 default: break
                 }
             }
-            if terminal, case let .typeText(text, _) = action {
-                if text.contains(#/(?:^|[;&|\n])\s*open\s+-a\s+(?:Mail|"Mail"|'Mail')\s+["']?[^\s"';&|\-]/#) {
-                    performedMailComposeAction = true
+            if terminal {
+                switch action {
+                case let .typeText(text, submit):
+                    if Self.matchesTerminalMailAttach(text) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    } else if pendingTerminalMailAttach && (submit || text.contains("\n") || text.contains("\r")) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    }
+                case let .paste(text):
+                    if Self.matchesTerminalMailAttach(text) {
+                        if text.contains("\n") || text.contains("\r") {
+                            performedMailComposeAction = true
+                            performedMailAttachAction = true
+                            confirmedMailAttach = true
+                            pendingTerminalMailAttach = false
+                        } else {
+                            pendingTerminalMailAttach = true
+                        }
+                    }
+                case let .hotkey(keys):
+                    if pendingTerminalMailAttach,
+                       !Set(keys.map { $0.lowercased() }).isDisjoint(with: ["return", "enter"]) {
+                        performedMailComposeAction = true
+                        performedMailAttachAction = true
+                        confirmedMailAttach = true
+                        pendingTerminalMailAttach = false
+                    }
+                default: break
                 }
+            }
+            if terminal, case let .typeText(text, _) = action {
                 // A read such as "wc -l report.csv > count.txt" only writes count.txt.
                 let redirect = #/(?:>>?|\btee\s+(?:-a\s+)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/#
                 for match in text.matches(of: redirect) {
@@ -945,6 +1128,64 @@ public actor AgentSession {
             return nil
         }
 
+        func missingOutputRecoveryHint(windowContext: WindowContextSnapshot?) -> String? {
+            guard prefersTextEdit, performedTextEditSave, !outputs.isEmpty,
+                  let ctx = windowContext else { return nil }
+            let mail = ctx.frontmostBundleID == "com.apple.mail" || ctx.frontmostAppName == "Mail"
+            let textEdit = ctx.frontmostBundleID == "com.apple.TextEdit"
+                || ctx.frontmostAppName.lowercased() == "textedit"
+            let inputBasenames = Set(inputPaths.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() })
+            let expectedNames = outputs.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+
+            for (path, before) in outputs {
+                let current = OutputState(path: path)
+                let targetWritten = current.exists && (current.size ?? 0) > 0
+                    && (!before.exists || current != before || writeTargets.contains(path))
+                guard !targetWritten else { continue }
+
+                let url = URL(fileURLWithPath: path)
+                let expectedName = url.lastPathComponent
+                let dirPath = url.deletingLastPathComponent().path
+                let folderName = url.deletingLastPathComponent().lastPathComponent
+                let extLower = url.pathExtension.lowercased()
+                let extStep = extLower != "txt"
+                    ? "uncheck \"If no extension is provided, use \\\".txt\\\".\" (AX element #N), "
+                    : ""
+
+                if needsDraft && mail {
+                    return "OUTPUT FILE MISSING ON DISK: \"\(path)\" does not exist (or is empty/unchanged) yet — TextEdit may have saved to iCloud or a suggested filename instead of \"\(dirPath)\". Do NOT compose or attach in Mail until \"\(path)\" exists on disk. Switch back to TextEdit (open \"TextEdit\"), confirm the frontmost TextEdit window contains your output content (do NOT overwrite with an unrelated document), press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\" before returning to Mail."
+                }
+                if textEdit && ctx.focusedRole == "AXTextArea" {
+                    let title = ctx.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let baseTitle = (title.components(separatedBy: " — ").first ?? title)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowerTitle = title.lowercased()
+                    let lowerBaseTitle = baseTitle.lowercased()
+                    let matchesExpected = expectedNames.contains {
+                        title == $0 || baseTitle == $0 || title.hasPrefix($0 + " ")
+                    }
+                    let matchesInput = inputBasenames.contains(lowerTitle)
+                        || inputBasenames.contains(lowerBaseTitle)
+                        || inputBasenames.contains(where: { lowerTitle.hasPrefix($0 + " ") })
+                        || (!baseTitle.isEmpty && baseTitle != "." && baseTitle != ".." && !baseTitle.contains("/") && inputPaths.contains {
+                            var isDir: ObjCBool = false
+                            guard FileManager.default.fileExists(atPath: $0, isDirectory: &isDir), isDir.boolValue else {
+                                return false
+                            }
+                            return FileManager.default.fileExists(atPath: URL(fileURLWithPath: $0).appendingPathComponent(baseTitle).path)
+                        })
+                    if !title.isEmpty
+                        && !lowerTitle.hasPrefix("untitled")
+                        && !matchesExpected
+                        && !matchesInput {
+                        let noMailClause = needsDraft ? " Do NOT switch to Mail yet." : ""
+                        return "The frontmost TextEdit document title does not match \"\(expectedName)\" and \"\(path)\" is not on disk yet (macOS may have used a suggested iCloud filename).\(noMailClause) Verify the window contains your output content (do NOT overwrite with an unrelated document), then press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G → \"\(dirPath)\" (no trailing slash) + Enter, double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\", \(extStep)type \"\(expectedName)\" + Enter, wait 800ms, and confirm the window title becomes \"\(expectedName)\"."
+                    }
+                }
+            }
+            return nil
+        }
+
         private func csvFormatHint(for path: String, before: OutputState, includeReattach: Bool) -> String? {
             let current = OutputState(path: path)
             guard current.exists, (current.size ?? 0) > 0,
@@ -964,7 +1205,7 @@ public actor AgentSession {
             return nil
         }
 
-        func failure(summary: String, windowContext: WindowContextSnapshot? = nil) -> String? {
+        func failure(summary: String, windowContext: WindowContextSnapshot? = nil, elements: [UIElementSummary] = []) -> String? {
             let lower = summary.lowercased()
             guard !["does not exist", "not found", "missing file", "cannot find"].contains(where: lower.contains) else {
                 return nil
@@ -1001,6 +1242,12 @@ public actor AgentSession {
             }
             if needsDraft && lower.contains("draft") && !performedMailComposeAction {
                 return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
+            }
+            if needsDraft && !confirmedMailAttach && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
+                return Self.mailAttachSheetOpenReason
+            }
+            if needsAttachment && !performedMailAttachAction {
+                return Self.mailAttachMissingReason
             }
             return nil
         }
@@ -1504,6 +1751,10 @@ public actor AgentSession {
                 recoveryHint = extHint
             } else if evidence.forbidsTerminal, let formatHint = evidence.csvFormatHint() {
                 recoveryHint = formatHint
+            } else if let missingHint = evidence.missingOutputRecoveryHint(
+                windowContext: axSnapshot.windowContext
+            ) {
+                recoveryHint = missingHint
             } else if let stuckHint = stuckLoop.recoveryHint {
                 hadStuckLoopRecovery = true
                 needsVisionImage = true
@@ -2299,6 +2550,8 @@ public actor AgentSession {
             var movesInCurrentStroke = 0
             var isMouseHeldInTurn = false
             var previewedMutatingInTurn = false
+            var needsPostDialogSettle = false
+            var waitedAfterDialogSubmit = false
             turnLoop: while true {
                 let action: DesktopAction
                 if actionIndex + 1 < queuedActions.count {
@@ -2481,8 +2734,33 @@ public actor AgentSession {
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
                     let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
                     endedIncomplete = modelSummaryEndedIncomplete
-                    if interactionMode == .act, reviewMode != .dryRun, activeSteeringDirectives.isEmpty,
-                       !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary, windowContext: axSnapshot.windowContext) {
+                    let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
+                        ? observeAXSnapshot(geometry: frame.geometry)
+                        : axSnapshot
+                    let verificationFailureReason: String?
+                    if interactionMode == .act, reviewMode != .dryRun, !endedIncomplete {
+                        if activeSteeringDirectives.isEmpty {
+                            verificationFailureReason = evidence.failure(
+                                summary: effectiveSummary,
+                                windowContext: doneSnapshot.windowContext,
+                                elements: doneSnapshot.elements
+                            )
+                        } else if evidence.needsDraft,
+                                  !evidence.confirmedMailAttach,
+                                  CompletionEvidence.mailAttachSheetIsOpen(
+                                      in: doneSnapshot.windowContext,
+                                      elements: doneSnapshot.elements
+                                  ) {
+                            verificationFailureReason = CompletionEvidence.mailAttachSheetOpenReason
+                        } else if evidence.needsAttachment && !evidence.performedMailAttachAction {
+                            verificationFailureReason = CompletionEvidence.mailAttachMissingReason
+                        } else {
+                            verificationFailureReason = nil
+                        }
+                    } else {
+                        verificationFailureReason = nil
+                    }
+                    if let reason = verificationFailureReason {
                         evidence.unverifiedDoneRejections += 1
                         if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"
@@ -2993,12 +3271,53 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution {
-                    evidence.record(action, in: axSnapshot.windowContext)
+                    let resolvedPt: (x: Double, y: Double)? = if let logicalX, let logicalY {
+                        (logicalX, logicalY)
+                    } else {
+                        nil
+                    }
+                    let resolvedLbl = effectiveTargetLabel ?? observedHit
+                    evidence.record(
+                        action,
+                        in: axSnapshot.windowContext,
+                        elements: axSnapshot.elements,
+                        resolvedPoint: resolvedPt,
+                        resolvedLabel: resolvedLbl
+                    )
+                    let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
+                        || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
+                    let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
+                        || axSnapshot.windowContext.frontmostAppName == "Mail"
+                    let isTextEditSaveSubmit: Bool = {
+                        guard textEditFrontmost, evidence.prefersTextEdit,
+                              case let .typeText(text, true) = action else { return false }
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return evidence.outputs.contains(where: {
+                            trimmed == URL(fileURLWithPath: $0.path).lastPathComponent
+                        })
+                    }()
+                    let isMailChooseFileClick = mailFrontmost
+                        && evidence.needsDraft
+                        && CompletionEvidence.isChooseFileClick(
+                            action,
+                            elements: axSnapshot.elements,
+                            resolvedPoint: resolvedPt,
+                            resolvedLabel: resolvedLbl
+                        )
+                    if isTextEditSaveSubmit || isMailChooseFileClick {
+                        needsPostDialogSettle = true
+                        waitedAfterDialogSubmit = false
+                    }
                     await capturer.invalidateCachedFrame()
                     let streamEpoch = await capturer.currentFrameEpoch()
                     if streamEpoch > postMutatingEpoch {
                         postMutatingEpoch = streamEpoch
                     }
+                } else if !skippedRedundantExecution,
+                          needsPostDialogSettle,
+                          case let .wait(seconds) = action,
+                          seconds >= 0.6 {
+                    waitedAfterDialogSubmit = true
                 }
 
                 let duration = elapsedMs(since: stepStart)
@@ -3128,6 +3447,12 @@ public actor AgentSession {
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)
+            }
+
+            if needsPostDialogSettle && !waitedAfterDialogSubmit
+                && !(inputDriver is DryRunInputDriver)
+                && !Task.isCancelled && stopReason == nil {
+                try? await Task.sleep(for: .milliseconds(900))
             }
 
             previousFrame = frame
