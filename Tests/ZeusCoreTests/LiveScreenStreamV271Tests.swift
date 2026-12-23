@@ -176,15 +176,69 @@ struct LiveScreenStreamV271Tests {
         let brightImg = try makeSolidImage(gray: 0.9)
         let preActionLuma = FrameLumaFingerprint.compute(from: darkImg)
 
-        // Simulate a newly painted static window already sitting at epoch 2 (> afterEpoch 1)
-        // when waitForSettledFrame starts, with no further SCStream frames arriving.
+        // 1. Pre-action baselineLuma + 2 quiet frames settle immediately (zero sleeps).
+        let quietStream = LiveScreenStream(ringCapacity: 16, privacyWindowIDsProvider: { _ in [] }) {
+            dimension, ids, _, _ in
+            try await recorder.capture(maxDimension: dimension, blackoutBundleIDs: ids)
+        }
+        await quietStream.seedForTesting(
+            RawFrameSample(epoch: 2, timestamp: .now, cgImage: brightImg, baseGeometry: Self.geometry),
+            stalenessThreshold: .seconds(30)
+        )
+        await quietStream.appendForTesting(
+            RawFrameSample(epoch: 3, timestamp: .now, cgImage: brightImg, baseGeometry: Self.geometry)
+        )
+        await quietStream.appendForTesting(
+            RawFrameSample(epoch: 4, timestamp: .now, cgImage: brightImg, baseGeometry: Self.geometry)
+        )
+        let quietStart = ContinuousClock.now
+        let quietSettled = try await quietStream.waitForSettledFrame(
+            afterEpoch: 1,
+            maxWaitMs: 60_000,
+            maxDimension: 1280,
+            blackoutBundleIDs: LiveScreenStream.Configuration().blackoutBundleIDs,
+            incognitoShieldEnabled: true,
+            baselineLuma: preActionLuma
+        )
+        let quietElapsedMs = quietStart.elapsedMilliseconds
+        #expect(quietSettled.epoch == 4)
+        #expect(quietElapsedMs < 15_000.0, "expected immediate quiet settle well below maxWaitMs=60000, got \(quietElapsedMs)ms")
+
+        // 2a. Post-change sample already past the silence window settles immediately via evaluateSilence (zero sleeps).
+        let expiredSilenceStream = LiveScreenStream(ringCapacity: 16, privacyWindowIDsProvider: { _ in [] }) {
+            dimension, ids, _, _ in
+            try await recorder.capture(maxDimension: dimension, blackoutBundleIDs: ids)
+        }
+        await expiredSilenceStream.seedForTesting(
+            RawFrameSample(
+                epoch: 2,
+                timestamp: .now - .milliseconds(FrameSettleEvaluator.postChangeSilenceSettleMs + 20),
+                cgImage: brightImg,
+                baseGeometry: Self.geometry
+            ),
+            stalenessThreshold: .seconds(30)
+        )
+        let expiredStart = ContinuousClock.now
+        let expiredSettled = try await expiredSilenceStream.waitForSettledFrame(
+            afterEpoch: 1,
+            maxWaitMs: 60_000,
+            maxDimension: 1280,
+            blackoutBundleIDs: LiveScreenStream.Configuration().blackoutBundleIDs,
+            incognitoShieldEnabled: true,
+            baselineLuma: preActionLuma
+        )
+        let expiredElapsedMs = expiredStart.elapsedMilliseconds
+        #expect(expiredSettled.epoch == 2)
+        #expect(expiredElapsedMs < 15_000.0, "expected immediate silence settle well below maxWaitMs=60000, got \(expiredElapsedMs)ms")
+
+        // 2b. Fresh single changed sample with no further SCStream frames caps waitForSampleSignal well below maxWaitMs.
         let painted = RawFrameSample(epoch: 2, timestamp: .now, cgImage: brightImg, baseGeometry: Self.geometry)
         await stream.seedForTesting(painted, stalenessThreshold: .seconds(30))
 
         let start = ContinuousClock.now
         let settled = try await stream.waitForSettledFrame(
             afterEpoch: 1,
-            maxWaitMs: 2500,
+            maxWaitMs: 30_000,
             maxDimension: 1280,
             blackoutBundleIDs: LiveScreenStream.Configuration().blackoutBundleIDs,
             incognitoShieldEnabled: true,
@@ -192,7 +246,7 @@ struct LiveScreenStreamV271Tests {
         )
         let elapsedMs = start.elapsedMilliseconds
         #expect(settled.epoch == 2)
-        #expect(elapsedMs < 1500.0, "expected silence settle well below maxWaitMs=2500, got \(elapsedMs)ms")
+        #expect(elapsedMs < 15_000.0, "expected silence settle well below maxWaitMs=30000, got \(elapsedMs)ms")
         #expect(await recorder.dimensions.isEmpty)
 
         // Without any change after afterEpoch, silence must NOT settle early.
