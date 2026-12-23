@@ -4,6 +4,23 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.24] — TextEdit empty Untitled save-sheet cleanup, Calculator keypad typing, compact playbooks & recovery-turn screening
+
+- **TextEdit empty `Untitled` save-sheet cleanup (PR #97 — `DesktopSessionCleanup.swift`)**:
+  - Handles macOS Tahoe exposing edited state via direct child `AXMenuButton "Edited"` and sheets as direct `AXSheet` children (`AXEdited`/`AXSheets` return `-25205`).
+  - Preserves genuinely edited non-empty documents and their open save sheets (returning `"unsaved changes"` before dismissing sheets), rejects incomplete AX traversals, unidentified sheet buttons (`classifySheetButtonLabel`), and failed `kAXDocumentAttribute` reads (treating only `.noValue`/`.attributeUnsupported` as absent/leaf), and skips already-closed CGWindows.
+  - Re-reads live window title, text-area values, backing file size, and complete sheet controls before pressing `"Delete"` on verified empty `Untitled` keep-new-document sheets (including when `AXCloseButton` returns `AXError=-25204`).
+- **Calculator keypad typing & dialog hotkey settle (`InputExecutor.swift`)**:
+  - Adds `isPureArithmeticExpression(_:)` (excluding ISO dates and dash-separated IDs/phones) and `numericKeypadKeyCode(for:)`, emitting numeric keypad virtual keys with `.maskNumericPad` and 15 ms per-char cadence inside `typeText`.
+  - Adds `postHotkeySettleMilliseconds(for:)` (`550 ms` for `Cmd+O`/`Cmd+Shift+G`/`Cmd+Shift+A`, `350 ms` for `Cmd+S`, `25 ms` for other modified chords, `0 ms` unmodified) inside `CoreGraphicsInputDriver.hotkey` so Open/Save/Go-to-Folder dialogs settle without affecting `DryRunInputDriver`.
+- **Compact playbook distillation & prompt guidance (`SelfLearningStore.swift`)**:
+  - Drops redundant `hotkey cmd+a` only immediately after `cmd+n` (TextEdit/Notes) or `cmd+n -> cmd+shift+t` (TextEdit), preserving `cmd+a` in Finder, Safari, after `cmd+shift+g`, and after `click #N`.
+  - Folds `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (excluding TextEdit document bodies after `cmd+n`/`cmd+shift+t`).
+  - Compacts Calculator arithmetic click runs only while Calculator is active (invalidating on app/focus-switching actions, preserving named reset/non-expression controls, and prepending `hotkey escape` for indexed/coordinate runs when no reset precedes them), strips scrubbed placeholder brackets before shell output-redirect classification so milestones survive the 10-step cap, and tightens `Reuse shortcut:` guidance.
+- **Decision 2 recovery-turn security & answer-detection polish (`AgentSession.swift`)**:
+  - Keeps Decision 2 prompt-injection screening active on recovery turns (so `stepDetectedPromptInjection` still suspends standing approvals) while gating action shortcuts on `recoveryHint == nil`.
+  - Adds `what's`/`what’s` and `who's`/`who’s` contractions to `goalRequiresSubstantiveAnswer(_:)` while stripping double-quoted and backtick-quoted segments so quoted titles such as `"What's New"` do not trigger answer detection.
+
 ## [2.7.23] — L12 warm playbook speed/TTFA, L03 merge, Decision 2 report guard, TextEdit Open panel cleanup & H08 step budget
 
 - **L12 warm TTFA streaming parse fallback & verified playbook launch fast-path (PR #95)**:
