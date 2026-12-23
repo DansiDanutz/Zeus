@@ -645,11 +645,47 @@ public actor AgentSession {
               let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: 4), !head.isEmpty else { return false }
+        if head.count >= 4, head[0] == 0xFF, head[1] == 0xFE {
+            return (head[2] == 0x0A || head[2] == 0x0D) && head[3] == 0x00
+        }
+        if head.count >= 4, head[0] == 0xFE, head[1] == 0xFF {
+            return head[2] == 0x00 && (head[3] == 0x0A || head[3] == 0x0D)
+        }
         let bytes = (head.count >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF)
             ? head.dropFirst(3)
             : head[...]
         guard let first = bytes.first else { return false }
         return first == 0x0A || first == 0x0D
+    }
+
+    private static func csvMissingTrailingNewline(at path: String) -> Bool {
+        guard path.lowercased().hasSuffix(".csv"),
+              let handle = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 3), !head.isEmpty,
+              let end = try? handle.seekToEnd(), end > 0 else { return false }
+        do {
+            if head.count >= 2, head[0] == 0xFF, head[1] == 0xFE {
+                guard end >= 4 else { return false }
+                try handle.seek(toOffset: end - 2)
+                guard let tail = try handle.read(upToCount: 2), tail.count == 2 else { return false }
+                return !((tail[0] == 0x0A || tail[0] == 0x0D) && tail[1] == 0x00)
+            }
+            if head.count >= 2, head[0] == 0xFE, head[1] == 0xFF {
+                guard end >= 4 else { return false }
+                try handle.seek(toOffset: end - 2)
+                guard let tail = try handle.read(upToCount: 2), tail.count == 2 else { return false }
+                return !(tail[0] == 0x00 && (tail[1] == 0x0A || tail[1] == 0x0D))
+            }
+            if head.count >= 3, head[0] == 0xEF, head[1] == 0xBB, head[2] == 0xBF, end <= 3 {
+                return false
+            }
+            try handle.seek(toOffset: end - 1)
+            guard let tail = try handle.read(upToCount: 1), let last = tail.first else { return false }
+            return last != 0x0A && last != 0x0D
+        } catch {
+            return false
+        }
     }
 
     private struct OutputState: Equatable {
@@ -829,6 +865,34 @@ public actor AgentSession {
             return nil
         }
 
+        func csvFormatHint() -> String? {
+            for (path, before) in outputs {
+                if let hint = csvFormatHint(for: path, before: before, includeReattach: true) {
+                    return hint
+                }
+            }
+            return nil
+        }
+
+        private func csvFormatHint(for path: String, before: OutputState, includeReattach: Bool) -> String? {
+            let current = OutputState(path: path)
+            guard current.exists, (current.size ?? 0) > 0,
+                  !before.exists || current != before || writeTargets.contains(path) else {
+                return nil
+            }
+            let reattach = (includeReattach && needsDraft && performedMailComposeAction) ? " and re-attach the updated file to your Mail draft" : ""
+            if AgentSession.csvStartsWithBlankLine(at: path) {
+                if forbidsTerminal {
+                    return "Output CSV \(path) starts with a leading blank line. In TextEdit, press Cmd+A to select all, paste the exact CSV starting on line 1 (no leading newline, ending with a single trailing newline), save (Cmd+S)\(reattach), and verify before calling done."
+                }
+                return "Output CSV \(path) starts with a leading blank line. Rewrite \(path) starting directly on line 1 (no leading newline)\(reattach) and verify before calling done."
+            }
+            if forbidsTerminal && AgentSession.csvMissingTrailingNewline(at: path) {
+                return "Output CSV \(path) is missing a final trailing newline. In TextEdit, press Cmd+Down to move to the end, press Enter once, save (Cmd+S)\(reattach), and verify before calling done."
+            }
+            return nil
+        }
+
         func failure(summary: String, windowContext: WindowContextSnapshot? = nil) -> String? {
             let lower = summary.lowercased()
             guard !["does not exist", "not found", "missing file", "cannot find"].contains(where: lower.contains) else {
@@ -849,12 +913,8 @@ public actor AgentSession {
                     }
                     return "Goal requires writing \(path), which does not exist (or is empty/unchanged) on disk. Explicitly cd to the exact goal directory, write \(path), and verify it before calling done."
                 }
-                if AgentSession.csvStartsWithBlankLine(at: path) {
-                    let reattach = (needsDraft && performedMailComposeAction) ? " and re-attach the updated file to your Mail draft" : ""
-                    if forbidsTerminal {
-                        return "Output CSV \(path) starts with a leading blank line. In TextEdit, press Cmd+A to select all, paste the exact CSV starting on line 1 (no leading newline), save (Cmd+S)\(reattach), and verify before calling done."
-                    }
-                    return "Output CSV \(path) starts with a leading blank line. Rewrite \(path) starting directly on line 1 (no leading newline)\(reattach) and verify before calling done."
+                if let formatHint = csvFormatHint(for: path, before: before, includeReattach: true) {
+                    return formatHint
                 }
             }
             if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
@@ -1361,6 +1421,8 @@ public actor AgentSession {
                 windowContext: axSnapshot.windowContext
             ) {
                 recoveryHint = extHint
+            } else if evidence.forbidsTerminal, let formatHint = evidence.csvFormatHint() {
+                recoveryHint = formatHint
             } else if let stuckHint = stuckLoop.recoveryHint {
                 hadStuckLoopRecovery = true
                 needsVisionImage = true
