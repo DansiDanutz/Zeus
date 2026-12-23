@@ -453,14 +453,44 @@ public final class SelfLearningStore: @unchecked Sendable {
             let scope = Set(template.appBundleIDs.map { $0.lowercased() })
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
-            if let idx = memory.playbooks.firstIndex(where: { pb in
+            let genericShellTokens: Set<String> = ["open", "write", "show", "leave", "finish"]
+            let callerAppTokens = Set(([displayApp] + (appNames ?? [])).flatMap { Self.canonicalTokens($0) })
+            if let idx = memory.playbooks.indices.filter({ index in
+                let pb = memory.playbooks[index]
                 let inScope = scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }
                 guard inScope else { return false }
                 let keywords = Set(pb.keywords)
-                let shared = keywords.intersection(goalTokens).count
-                return Self.jaccardSimilarity(keywords, goalTokens, shared: shared) >= 0.45
-                    || (shared >= 4 && Self.overlapCoefficient(keywords, goalTokens, shared: shared) >= 0.65
-                        && Self.diceSimilarity(keywords, goalTokens, shared: shared) >= 0.40)
+                let sharedTokens = keywords.intersection(goalTokens)
+                let shared = sharedTokens.count
+                let jaccard = Self.jaccardSimilarity(keywords, goalTokens, shared: shared)
+                let overlap = Self.overlapCoefficient(keywords, goalTokens, shared: shared)
+                let dice = Self.diceSimilarity(keywords, goalTokens, shared: shared)
+                let sameExactScope = !scope.isEmpty && Set(pb.appBundleIDs.map { $0.lowercased() }) == scope
+                let appTokens = callerAppTokens.union((pb.appNames + [pb.appName]).flatMap { Self.canonicalTokens($0) })
+                let specificShared = sharedTokens.subtracting(appTokens).subtracting(genericShellTokens).count
+                return jaccard >= 0.45
+                    || (shared >= 4 && overlap >= 0.65 && dice >= 0.40)
+                    || (sameExactScope && shared >= 2 && specificShared >= 1
+                        && ((overlap >= 1.0 && jaccard >= 0.25)
+                            || (shared >= 3 && overlap >= 0.65 && jaccard >= 0.30)))
+            }).max(by: { lhsIndex, rhsIndex in
+                let lhs = memory.playbooks[lhsIndex]
+                let rhs = memory.playbooks[rhsIndex]
+                let lhsKeywords = Set(lhs.keywords)
+                let rhsKeywords = Set(rhs.keywords)
+                let lhsShared = lhsKeywords.intersection(goalTokens).count
+                let rhsShared = rhsKeywords.intersection(goalTokens).count
+                let lhsScore = (
+                    Self.jaccardSimilarity(lhsKeywords, goalTokens, shared: lhsShared),
+                    Self.overlapCoefficient(lhsKeywords, goalTokens, shared: lhsShared),
+                    lhs.successCount
+                )
+                let rhsScore = (
+                    Self.jaccardSimilarity(rhsKeywords, goalTokens, shared: rhsShared),
+                    Self.overlapCoefficient(rhsKeywords, goalTokens, shared: rhsShared),
+                    rhs.successCount
+                )
+                return lhsScore < rhsScore
             }) {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
@@ -933,6 +963,8 @@ public final class SelfLearningStore: @unchecked Sendable {
             book.goalPattern = Self.redactSecrets(book.goalPattern)
             book.steps = book.steps.map(Self.redactSecrets)
             book.sampleGoal = book.sampleGoal.map(Self.redactSecrets)
+            let normalizedKeywords = Self.canonicalTokens(book.keywords.joined(separator: " "))
+            book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern) : normalizedKeywords).sorted()
             decoded.playbooks[index] = book
         }
         return decoded
@@ -1057,7 +1089,16 @@ extension SelfLearningStore {
 
     private static let synonyms: [String: String] = {
         let groups = [
-            "missing absent omitted", "supplier vendor payables payable", "flag mark highlight report", "amount total sum",
+            "missing absent omitted", "supplier vendor payables payable", "flag mark highlight report", "amount total sum result answer value",
+            "add compute calculate arithmetic plus evaluate",
+            "show display screen visible",
+            "leave keep",
+            "finish complete end done",
+            "open launch start",
+            "find search lookup locate",
+            "rename title name",
+            "sort order arrange",
+            "convert transform format",
             "invoice bill", "reconcile reconciling reconciled compare comparing compared audit match matching matched",
             "ledger sheet register accounting", "email mail draft message unsent", "attach attachment attached attaching",
             "note document memo file", "write writing save saving saved export create creating generate prepare preparing",
@@ -1193,7 +1234,7 @@ extension SelfLearningStore {
             if stem.count >= 4, let last = stem.last, "bdgmnpt".contains(last), stem.dropLast().last == last {
                 stem.removeLast()
             }
-            return synonyms[stem] ?? stem
+            return synonyms[stem] ?? synonyms[stem + "e"] ?? stem
         })
     }
 }
