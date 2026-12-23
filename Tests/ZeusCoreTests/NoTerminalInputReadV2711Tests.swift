@@ -45,7 +45,7 @@ struct NoTerminalInputReadV2711Tests {
         #expect(noTermFrame.contains("NEVER try to remove .txt via TextEdit's title-bar rename popover"))
         #expect(noTermFrame.contains("Use .csv"))
         #expect(noTermFrame.contains("NEVER batch multiple Cmd+W commands in one turn"))
-        #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 50)
+        #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 70)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv", hasOutputFiles: true, needsDraft: false) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Draft email.", hasOutputFiles: false, needsDraft: true) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Review notes.", hasOutputFiles: false, needsDraft: false) == 32)

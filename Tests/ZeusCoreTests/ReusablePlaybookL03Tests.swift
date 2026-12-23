@@ -1,7 +1,8 @@
 import Foundation
+import os
 import Synchronization
 import Testing
-import ZeusBrain
+@testable import ZeusBrain
 import ZeusCore
 import ZeusDesktop
 
@@ -428,4 +429,387 @@ struct ReusablePlaybookL03Tests {
         #expect(saved[0].successCount == 3)
         #expect(saved[0].keywords == ["add", "amount", "calculator"])
     }
+
+    @Test func matchVerifiedPlaybookLaunchGuards() {
+        let calc = LearnedPlaybook(
+            appBundleID: "com.apple.calculator",
+            appName: "Calculator",
+            appBundleIDs: ["com.apple.calculator"],
+            appNames: ["Calculator"],
+            goalPattern: "Open Calculator and calculate 17 x 6",
+            keywords: ["17", "6", "add", "calculator"],
+            steps: ["open app \"Calculator\"", "click #1"],
+            successCount: 1,
+            failureCount: 0,
+            avgLatencyMs: 30
+        )
+        let editor = LearnedPlaybook(
+            appBundleID: "com.apple.TextEdit",
+            appName: "TextEdit",
+            appBundleIDs: ["com.apple.TextEdit"],
+            appNames: ["TextEdit"],
+            goalPattern: "Open TextEdit and write a note",
+            keywords: ["note", "textedit", "write"],
+            steps: ["open app \"TextEdit\"", "hotkey cmd+n"],
+            successCount: 1,
+            failureCount: 0,
+            avgLatencyMs: 30
+        )
+        let terminal = LearnedPlaybook(
+            appBundleID: "com.apple.Terminal",
+            appName: "Terminal",
+            appBundleIDs: ["com.apple.Terminal"],
+            appNames: ["Terminal"],
+            goalPattern: "Open Terminal and run script",
+            keywords: ["run", "script", "terminal"],
+            steps: ["open app \"Terminal\"", "type \"ls\" + Enter"],
+            successCount: 2,
+            failureCount: 0,
+            avgLatencyMs: 30
+        )
+        let finderCtx = WindowContextSnapshot(
+            frontmostAppName: "Finder",
+            frontmostBundleID: "com.apple.finder",
+            windowTitle: "Desktop"
+        )
+        let calcCtx = WindowContextSnapshot(
+            frontmostAppName: "Calculator",
+            frontmostBundleID: "com.apple.calculator",
+            windowTitle: "Calculator"
+        )
+        let existsAll: (String) -> Bool = { ["Calculator", "TextEdit", "Terminal"].contains($0) }
+
+        // Hits on warm Calculator and TextEdit paraphrases (including parenthetical negation of another app).
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Could you multiply 17 by 6 in Calculator and leave the result showing?",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc], appExists: existsAll
+        ) == .openApp(name: "Calculator"))
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Using TextEdit only (no Terminal or shell), make a new plain text file.",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor, terminal], appExists: existsAll
+        ) == .openApp(name: "TextEdit"))
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Create a plain text file with no quotes in TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == .openApp(name: "TextEdit"))
+
+        // Rejects negated app mentions.
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Do not open Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Don't use Terminal or Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "No Terminal or Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Save a note without TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Save a plain text note without using TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Check the file without opening TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Compute in Notes instead of using TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Compute in Notes instead of TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Use TextEdit only — do not open Terminal",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [terminal], appExists: existsAll
+        ) == nil)
+
+        // Rejects already frontmost, guide mode, failureCount > 0, missing app, and competing earlier app.
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Multiply 17 by 6 in Calculator",
+            interactionMode: .act, windowContext: calcCtx, playbooks: [calc], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Multiply 17 by 6 in Calculator",
+            interactionMode: .guide, windowContext: finderCtx, playbooks: [calc], appExists: existsAll
+        ) == nil)
+        var failedCalc = calc
+        failedCalc.failureCount = 1
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Multiply 17 by 6 in Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [failedCalc], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Multiply 17 by 6 in Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc], appExists: { _ in false }
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Open TextEdit first, then switch to Calculator",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [calc, editor], appExists: existsAll
+        ) == nil)
+    }
+
+    @Test func goalRequiresSubstantiveAnswerDetection() {
+        #expect(AgentSession.goalRequiresSubstantiveAnswer("Open INV-1043.txt and tell me its vendor and total due."))
+        #expect(AgentSession.goalRequiresSubstantiveAnswer("Check the invoice and report the vendor and total due?"))
+        #expect(AgentSession.goalRequiresSubstantiveAnswer("Summarize the active document."))
+        #expect(AgentSession.goalRequiresSubstantiveAnswer("What is the total amount due?"))
+        #expect(!AgentSession.goalRequiresSubstantiveAnswer("Open Calculator and calculate 17 × 6. Leave the answer 102 on the display, then stop."))
+        #expect(!AgentSession.goalRequiresSubstantiveAnswer("Make a new plain text file and save it and finish."))
+    }
+
+    @Test func warmPlaybookLaunchFastPathRunsStep1LocallyAndCompletes() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        store.recordSessionOutcome(
+            goal: "Open Calculator and calculate 17 × 6. Leave the answer 102 on the display, then stop.",
+            appBundleID: "com.apple.calculator",
+            appName: "Calculator",
+            succeeded: true,
+            steps: ["open app \"Calculator\"", "click #15", "click #7"],
+            avgLatencyMs: 25
+        )
+        #expect(store.load().playbooks.first?.successCount == 1)
+
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.fastCommandRoutingEnabled = true
+        config.selfLearningEnabled = true
+        config.useStreamingCommands = false
+        config.decision2Enabled = false
+        config.enableVisualActionVerifier = false
+        config.enableLocalROIGrounder = false
+        config.autoCleanupOpenedWindows = true
+        config.maxSteps = 5
+        config.speedProfile = .fastest
+
+        let planner = PlaybookWarmPlanner()
+        let cleanup = PlaybookCleanupSpy()
+        let driver = PlaybookTrackingInputDriver()
+        let session = AgentSession(
+            goal: "Could you multiply 17 by 6 in Calculator and leave the result showing?",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: driver,
+            auditLogger: AuditLogger(logURL: directory.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                let isCalc = driver.isCalculatorOpen
+                return AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: isCalc ? "Calculator" : "Finder",
+                        frontmostBundleID: isCalc ? "com.apple.calculator" : "com.apple.finder",
+                        windowTitle: isCalc ? "Calculator" : "Desktop"
+                    ),
+                    elements: []
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: directory,
+            learningStore: store,
+            appExistsProvider: { $0 == "Calculator" },
+            screenLockChecker: { false },
+            desktopCleanupManager: cleanup
+        )
+
+        _ = try (await session.run(autoDenyConfirmations: true)).get()
+        let transcript = try #require(await session.lastTranscript)
+        #expect(transcript.outcome == "completed")
+        #expect(await planner.seenSteps == [2])
+        #expect(transcript.latencyTraces.first?.usedFastPath == true)
+        #expect(transcript.latencyTraces.first?.modelUsed == "fast-path-playbook")
+        #expect(cleanup.callCount == 1)
+        #expect(store.load().playbooks.count == 1)
+        #expect(store.load().playbooks.first?.successCount == 2)
+    }
+
+    @Test func decision2StepCompleteEscalatesOnReportingGoals() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableVisualActionVerifier = false
+        config.enableLocalROIGrounder = false
+        config.autoCleanupOpenedWindows = false
+        config.maxSteps = 3
+        config.speedProfile = .fastest
+
+        let planner = ReportingEscalationPlanner()
+        let judge = AlwaysCompleteDecision2Judge()
+        let session = AgentSession(
+            goal: "Check INV-1043.txt in TextEdit and report the vendor and total due. Do not change it.",
+            config: config,
+            planner: planner,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: directory.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(
+                    windowContext: WindowContextSnapshot(
+                        frontmostAppName: "TextEdit",
+                        frontmostBundleID: "com.apple.TextEdit",
+                        windowTitle: "INV-1043.txt"
+                    ),
+                    elements: [
+                        UIElementSummary(
+                            elementID: 1, role: "AXTextArea", title: "Invoice",
+                            frameX: 0, frameY: 0, frameWidth: 200, frameHeight: 100,
+                            normalizedCenterX: 100, normalizedCenterY: 50
+                        ),
+                    ]
+                )
+            },
+            ocrProvider: { _, _ in [] },
+            sessionsDirectory: directory,
+            screenLockChecker: { false },
+            decision2Judge: judge
+        )
+
+        _ = try (await session.run(autoDenyConfirmations: true)).get()
+        let transcript = try #require(await session.lastTranscript)
+        #expect(await planner.callCount == 1)
+        #expect(transcript.finalSummary == "Vendor: Northwind Office Supplies. Total due: 318.50 EUR.")
+    }
+
+    @Test func pair5InvoiceReadParaphraseMergesWhileUnrelatedTextEditTasksStaySeparate() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = "com.apple.TextEdit"
+        let cold = "Use TextEdit only. Open /Users/alice/runs/v2.7.22-010/inputs/INV-1043.txt in TextEdit and tell me its vendor and total due. Do not modify the file."
+        let warm = "Can you check the invoice at /Users/alice/runs/v2.7.22-010/inputs/INV-1043.txt in TextEdit and report the vendor and total due? Do not change it."
+
+        store.recordSessionOutcome(
+            goal: cold, appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app \"TextEdit\"", "hotkey cmd+o"], avgLatencyMs: 30
+        )
+        let first = try #require(store.load().playbooks.first)
+        #expect(store.retrieveGuidance(goal: warm, appBundleID: "com.apple.finder").playbooks.map(\.id) == [first.id])
+
+        store.recordSessionOutcome(
+            goal: warm, appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app \"TextEdit\"", "hotkey cmd+o"], avgLatencyMs: 25
+        )
+        let afterMerge = store.load().playbooks
+        #expect(afterMerge.count == 1)
+        #expect(afterMerge[0].id == first.id)
+        #expect(afterMerge[0].successCount == 2)
+
+        // Unrelated TextEdit tasks must still stay separate.
+        let sepDir = directory.appendingPathComponent("separate")
+        let sepStore = SelfLearningStore(memoryURL: sepDir.appendingPathComponent("memory.json"))
+        sepStore.recordSessionOutcome(
+            goal: "Write a shopping list in TextEdit", appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app TextEdit", "type \"milk\""], avgLatencyMs: 30
+        )
+        sepStore.recordSessionOutcome(
+            goal: "Write a poem in TextEdit", appBundleID: editor, appName: "TextEdit",
+            succeeded: true, steps: ["open app TextEdit", "type \"leaves\""], avgLatencyMs: 30
+        )
+        #expect(sepStore.load().playbooks.count == 2)
+    }
+}
+
+private actor PlaybookWarmPlanner: VisionPlannerClient {
+    private(set) var seenSteps: [Int] = []
+    func ping() async throws -> PingResult { throw CancellationError() }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        seenSteps.append(request.step)
+        return PlannerResponse(
+            toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"102 displayed."}"#)],
+            assistantText: nil,
+            modelUsed: "mock-vlm",
+            latencyMs: 1
+        )
+    }
+}
+
+private actor ReportingEscalationPlanner: VisionPlannerClient {
+    private(set) var callCount: Int = 0
+    func ping() async throws -> PingResult { throw CancellationError() }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        callCount += 1
+        return PlannerResponse(
+            toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Vendor: Northwind Office Supplies. Total due: 318.50 EUR."}"#)],
+            assistantText: nil,
+            modelUsed: "mock-vlm",
+            latencyMs: 1
+        )
+    }
+}
+
+private struct AlwaysCompleteDecision2Judge: Decision2Judging {
+    func judgeStep(
+        goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot,
+        previousAction: String?, screenshotJPEG: Data?
+    ) async throws -> Decision2StepVerdict {
+        Decision2StepVerdict(
+            targetAction: "step_complete",
+            confidence: 0.99,
+            isDestructiveOrExternal: 0.0,
+            promptInjectionDetected: 0.0,
+            previousStepSucceeded: 1.0,
+            clarityScore: 0.99,
+            usage: Decision2Usage(inputTokens: 100, outputTokens: 10, costUSD: 0.0),
+            latencyMs: 1
+        )
+    }
+
+    func classifySpeech(
+        transcript: String, isRunning: Bool, hasPendingConfirmation: Bool
+    ) async throws -> Decision2SpeechVerdict {
+        throw Decision2Error.unavailable("unused")
+    }
+}
+
+private struct PlaybookCleanupSpy: DesktopCleanupManaging {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var callCount: Int { count.withLock { $0 } }
+    func captureSnapshot() -> DesktopWorkspaceSnapshot {
+        DesktopWorkspaceSnapshot(captureAvailable: true, runningApps: [], windows: [])
+    }
+    func performCleanup(
+        before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
+        observedAppNames: Set<String>, launchedAppNames: Set<String>,
+        preserveBundleIDs: Set<String>, openedURL: Bool
+    ) -> DesktopCleanupReport {
+        count.withLock { $0 += 1 }
+        return DesktopCleanupReport(closedWindows: ["Calculator #1"])
+    }
+}
+
+private struct PlaybookTrackingInputDriver: DesktopInputDriver {
+    private let base = DryRunInputDriver()
+    private let openedCalculator = OSAllocatedUnfairLock(initialState: false)
+    var isCalculatorOpen: Bool { openedCalculator.withLock { $0 } }
+
+    func move(to point: CGPoint) async throws { try await base.move(to: point) }
+    func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws { try await base.click(at: point, button: button, clicks: clicks) }
+    func holdMouse(button: MouseButton) async throws { try await base.holdMouse(button: button) }
+    func releaseMouse(button: MouseButton) async throws { try await base.releaseMouse(button: button) }
+    func releaseAllHeld() async { await base.releaseAllHeld() }
+    func drag(from start: CGPoint, to end: CGPoint) async throws { try await base.drag(from: start, to: end) }
+    func drawPath(_ points: [CGPoint]) async throws { try await base.drawPath(points) }
+    func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws { try await base.scroll(at: point, deltaX: deltaX, deltaY: deltaY) }
+    func typeText(_ text: String, submit: Bool) async throws { try await base.typeText(text, submit: submit) }
+    func hotkey(_ keys: [String]) async throws { try await base.hotkey(keys) }
+    func openApp(_ name: String) async throws {
+        try await base.openApp(name)
+        if name == "Calculator" {
+            openedCalculator.withLock { $0 = true }
+        }
+    }
+    func openURL(_ urlString: String) async throws { try await base.openURL(urlString) }
+    func spotlight(_ query: String) async throws { try await base.spotlight(query) }
+    func pasteText(_ text: String) async throws { try await base.pasteText(text) }
 }

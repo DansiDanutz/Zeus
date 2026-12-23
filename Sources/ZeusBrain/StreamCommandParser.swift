@@ -18,6 +18,10 @@ public enum StreamCommandParser {
         switch command.verb {
         case "click", "double", "right":
             return pointerAction(verb: command.verb, args: args)
+        case "double-click":
+            return pointerAction(verb: "double", args: args)
+        case "right-click":
+            return pointerAction(verb: "right", args: args)
         case "move":
             if let semantic = extractAtQuotedTarget(from: command.rest), semantic.remainder.isEmpty {
                 return .move(target: .query(semantic.query))
@@ -104,7 +108,7 @@ public enum StreamCommandParser {
     // MARK: - Line Structure
 
     private static let inputVerbs: Set<String> = [
-        "click", "double", "right", "move", "drag", "draw_path", "draw_circle", "draw_arc",
+        "click", "double", "double-click", "right", "right-click", "move", "drag", "draw_path", "draw_circle", "draw_arc",
         "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
         "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
@@ -335,7 +339,11 @@ public enum StreamCommandParser {
     private static func typeAction(_ args: Arguments) -> DesktopAction? {
         guard args.head.isEmpty, let text = args.text, !text.isEmpty else { return nil }
         let flags = args.tail.map { $0.lowercased() }
-        guard flags.isEmpty || flags == ["+enter"] else { return nil }
+        guard flags.isEmpty
+                || flags == ["+enter"]
+                || flags == ["+", "enter"]
+                || flags == ["+return"]
+                || flags == ["+", "return"] else { return nil }
         return .typeText(text: text, submit: !flags.isEmpty)
     }
 
@@ -369,22 +377,35 @@ public enum StreamCommandParser {
     }
 
     private static func openAction(_ args: Arguments) -> DesktopAction? {
-        guard args.head.isEmpty, args.tail.isEmpty,
+        let head = args.head.map { $0.lowercased() }
+        guard head.isEmpty || head == ["app"] || head == ["url"],
+              args.tail.isEmpty,
               let value = args.text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return nil }
         let lower = value.lowercased()
         if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
-            guard URL(string: value)?.host != nil else { return nil }
+            guard head != ["app"], URL(string: value)?.host != nil else { return nil }
             return .openURL(url: value)
         }
-        guard !value.contains(":"), !value.contains("/"), !value.contains("\\") else { return nil }
+        guard head != ["url"], !value.contains(":"), !value.contains("/"), !value.contains("\\") else { return nil }
         return .openApp(name: value)
     }
 
     private static func waitAction(_ args: Arguments) -> DesktopAction? {
-        guard args.isUnquoted, args.head.count == 1,
-              let milliseconds = numbers(args.head)?.first, milliseconds >= 0 else { return nil }
-        return .wait(seconds: min(30.0, max(0.1, milliseconds / 1000.0)))
+        guard args.isUnquoted, args.head.count == 1 else { return nil }
+        let raw = args.head[0].lowercased()
+        let seconds: Double
+        if raw.hasSuffix("ms") {
+            guard let ms = Double(raw.dropLast(2)), ms.isFinite, ms >= 0 else { return nil }
+            seconds = ms / 1000.0
+        } else if raw.hasSuffix("s") {
+            guard let s = Double(raw.dropLast(1)), s.isFinite, s >= 0 else { return nil }
+            seconds = s
+        } else {
+            guard let milliseconds = numbers(args.head)?.first, milliseconds >= 0 else { return nil }
+            seconds = milliseconds / 1000.0
+        }
+        return .wait(seconds: min(30.0, max(0.1, seconds)))
     }
 
     private static func confirmAction(_ args: Arguments) -> DesktopAction? {

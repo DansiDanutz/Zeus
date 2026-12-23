@@ -570,6 +570,8 @@ public actor LiveScreenStream: ScreenCapturing {
     public let ringCapacity: Int
     private let fallbackCapture: @Sendable (_ maxDimension: Int, _ blackoutBundleIDs: [String], _ displayID: UInt32?, _ incognitoShieldEnabled: Bool) async throws -> CapturedFrame
     private let excludedWindowIDsProvider: @Sendable (_ blackoutBundleIDs: [String], _ incognitoShieldEnabled: Bool) -> Set<CGWindowID>
+    private let privacyWindowIDsProviderForAppFilter: (@Sendable (_ incognitoShieldEnabled: Bool) -> Set<CGWindowID>)?
+    private let excludedAppPIDsProviderForAppFilter: (@Sendable (_ blackoutBundleIDs: [String]) -> Set<pid_t>)?
     private let sampleQueue = DispatchQueue(label: "dev.danslab.zeus.live-stream", qos: .userInteractive)
 
     private struct UncheckedStreamBox: @unchecked Sendable {
@@ -581,6 +583,8 @@ public actor LiveScreenStream: ScreenCapturing {
     private var lifecycleGeneration: UInt64 = 0
     private var activeConfiguration: Configuration
     private var activeExcludedWindowIDs: Set<CGWindowID> = []
+    private var activeFilterUsesAppExclusion: Bool = false
+    private var activeExcludedAppPIDs: Set<pid_t> = []
     private var cachedSampleID: UInt64?
     private var cachedMaxDimension: Int = 1280
     private var cachedFrame: CapturedFrame?
@@ -635,6 +639,16 @@ public actor LiveScreenStream: ScreenCapturing {
                 incognitoShieldEnabled: incognitoShieldEnabled
             )
         }
+        self.privacyWindowIDsProviderForAppFilter = { incognitoShieldEnabled in
+            ScreenCaptureUtilities.currentPrivacyExcludedWindowIDs(
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
+        }
+        self.excludedAppPIDsProviderForAppFilter = { blackoutBundleIDs in
+            ScreenCaptureUtilities.currentExcludedAppPIDs(
+                blackoutBundleIDs: blackoutBundleIDs
+            )
+        }
         self.activeConfiguration = Configuration()
     }
 
@@ -652,6 +666,16 @@ public actor LiveScreenStream: ScreenCapturing {
                 incognitoShieldEnabled: incognitoShieldEnabled
             )
         }
+        self.privacyWindowIDsProviderForAppFilter = { incognitoShieldEnabled in
+            ScreenCaptureUtilities.currentPrivacyExcludedWindowIDs(
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
+        }
+        self.excludedAppPIDsProviderForAppFilter = { blackoutBundleIDs in
+            ScreenCaptureUtilities.currentExcludedAppPIDs(
+                blackoutBundleIDs: blackoutBundleIDs
+            )
+        }
         self.activeConfiguration = Configuration()
     }
 
@@ -664,6 +688,8 @@ public actor LiveScreenStream: ScreenCapturing {
         self.excludedWindowIDsProvider = { _, incognitoShieldEnabled in
             privacyWindowIDsProvider(incognitoShieldEnabled)
         }
+        self.privacyWindowIDsProviderForAppFilter = nil
+        self.excludedAppPIDsProviderForAppFilter = nil
         self.fallbackCapture = fallbackCapture
         self.activeConfiguration = Configuration()
     }
@@ -675,6 +701,8 @@ public actor LiveScreenStream: ScreenCapturing {
     ) {
         self.ringCapacity = max(1, ringCapacity)
         self.excludedWindowIDsProvider = excludedWindowIDsProvider
+        self.privacyWindowIDsProviderForAppFilter = nil
+        self.excludedAppPIDsProviderForAppFilter = nil
         self.fallbackCapture = fallbackCapture
         self.activeConfiguration = Configuration()
     }
@@ -713,6 +741,7 @@ public actor LiveScreenStream: ScreenCapturing {
         )
         activeConfiguration = config
 
+        let baselineAppPIDs = excludedAppPIDsProviderForAppFilter?(config.blackoutBundleIDs) ?? []
         let target = try await ScreenCaptureTargetBuilder.prepare(
             displayID: config.displayID,
             maxDimension: config.maxDimension,
@@ -756,6 +785,8 @@ public actor LiveScreenStream: ScreenCapturing {
         self.relay = newRelay
         self.streamBox = newStreamBox
         self.activeExcludedWindowIDs = target.excludedWindowIDs
+        self.activeFilterUsesAppExclusion = target.usesAppExclusion
+        self.activeExcludedAppPIDs = baselineAppPIDs.isEmpty ? target.excludedAppPIDs : baselineAppPIDs
         self.cachedSampleID = nil
         self.cachedMaxDimension = config.maxDimension
         self.cachedFrame = nil
@@ -769,9 +800,41 @@ public actor LiveScreenStream: ScreenCapturing {
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool
     ) async throws -> Bool {
-        let liveIDs = excludedWindowIDsProvider(blackoutBundleIDs, incognitoShieldEnabled)
         let blackoutChanged = Set(blackoutBundleIDs.map { $0.lowercased() }) != Set(activeConfiguration.blackoutBundleIDs.map { $0.lowercased() })
-        guard liveIDs != activeExcludedWindowIDs || blackoutChanged || incognitoShieldEnabled != activeConfiguration.incognitoShieldEnabled else {
+        let shieldChanged = incognitoShieldEnabled != activeConfiguration.incognitoShieldEnabled
+        let shouldRefresh: Bool
+        let liveIDs: Set<CGWindowID>
+        if activeFilterUsesAppExclusion,
+           streamBox != nil,
+           let privacyProvider = privacyWindowIDsProviderForAppFilter,
+           let appPIDsProvider = excludedAppPIDsProviderForAppFilter {
+            let livePrivacyIDs = privacyProvider(incognitoShieldEnabled)
+            let liveAppPIDs = appPIDsProvider(blackoutBundleIDs)
+            shouldRefresh = ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+                filterUsesAppExclusion: true,
+                blackoutChanged: blackoutChanged,
+                shieldChanged: shieldChanged,
+                livePrivacyWindowIDs: livePrivacyIDs,
+                liveExcludedAppPIDs: liveAppPIDs,
+                activeExcludedAppPIDs: activeExcludedAppPIDs,
+                liveExcludedWindowIDs: [],
+                activeExcludedWindowIDs: activeExcludedWindowIDs
+            )
+            liveIDs = []
+        } else {
+            liveIDs = excludedWindowIDsProvider(blackoutBundleIDs, incognitoShieldEnabled)
+            shouldRefresh = ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+                filterUsesAppExclusion: false,
+                blackoutChanged: blackoutChanged,
+                shieldChanged: shieldChanged,
+                livePrivacyWindowIDs: [],
+                liveExcludedAppPIDs: [],
+                activeExcludedAppPIDs: activeExcludedAppPIDs,
+                liveExcludedWindowIDs: liveIDs,
+                activeExcludedWindowIDs: activeExcludedWindowIDs
+            )
+        }
+        guard shouldRefresh else {
             return false
         }
         cachedFrame = nil
@@ -780,6 +843,7 @@ public actor LiveScreenStream: ScreenCapturing {
         relay?.beginFilterRefresh()
         if let activeStream = streamBox?.stream {
             do {
+                let baselineAppPIDs = excludedAppPIDsProviderForAppFilter?(blackoutBundleIDs) ?? []
                 let target = try await ScreenCaptureTargetBuilder.prepare(
                     displayID: activeConfiguration.displayID,
                     maxDimension: activeConfiguration.maxDimension,
@@ -799,6 +863,8 @@ public actor LiveScreenStream: ScreenCapturing {
                     incognitoShieldEnabled: incognitoShieldEnabled
                 )
                 activeExcludedWindowIDs = target.excludedWindowIDs
+                activeFilterUsesAppExclusion = target.usesAppExclusion
+                activeExcludedAppPIDs = baselineAppPIDs.isEmpty ? target.excludedAppPIDs : baselineAppPIDs
                 relay?.endFilterRefresh(
                     excludedAppCount: target.excludedBlackoutAppCount,
                     minAcceptedPTS: cutoffPTS
@@ -818,6 +884,8 @@ public actor LiveScreenStream: ScreenCapturing {
                 incognitoShieldEnabled: incognitoShieldEnabled
             )
             activeExcludedWindowIDs = liveIDs
+            activeFilterUsesAppExclusion = false
+            activeExcludedAppPIDs = []
         }
         return true
     }
@@ -1091,6 +1159,8 @@ public actor LiveScreenStream: ScreenCapturing {
         streamBox = nil
         relay = nil
         activeExcludedWindowIDs = []
+        activeFilterUsesAppExclusion = false
+        activeExcludedAppPIDs = []
         cachedSampleID = nil
         cachedFrame = nil
         stalledEpoch = nil
@@ -1122,10 +1192,6 @@ public actor LiveScreenStream: ScreenCapturing {
         blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         incognitoShieldEnabled: Bool
     ) async throws -> CapturedFrame {
-        let _ = try await refreshPrivacyFilterIfNeeded(
-            blackoutBundleIDs: blackoutBundleIDs,
-            incognitoShieldEnabled: incognitoShieldEnabled
-        )
         if relay != nil,
            maxDimension <= activeConfiguration.maxDimension,
            Set(activeConfiguration.blackoutBundleIDs) == Set(blackoutBundleIDs) {
@@ -1136,6 +1202,10 @@ public actor LiveScreenStream: ScreenCapturing {
             )
         }
 
+        let _ = try await refreshPrivacyFilterIfNeeded(
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled
+        )
         return try await fallbackCapture(
             maxDimension,
             blackoutBundleIDs,
@@ -1152,6 +1222,8 @@ private enum ScreenCaptureTargetBuilder {
         let baseGeometry: DisplayGeometry
         let excludedBlackoutAppCount: Int
         let excludedWindowIDs: Set<CGWindowID>
+        let usesAppExclusion: Bool
+        let excludedAppPIDs: Set<pid_t>
     }
 
     static func prepare(
@@ -1274,7 +1346,9 @@ private enum ScreenCaptureTargetBuilder {
             configuration: streamConfig,
             baseGeometry: baseGeometry,
             excludedBlackoutAppCount: privacyExcludedCount,
-            excludedWindowIDs: excludedWindowIDs
+            excludedWindowIDs: excludedWindowIDs,
+            usesAppExclusion: privateOrVaultWindows.isEmpty,
+            excludedAppPIDs: excludedAppPIDs
         )
     }
 
@@ -1571,6 +1645,48 @@ public enum ScreenCaptureUtilities {
             bundleID: bundleID,
             incognitoShieldEnabled: incognitoShieldEnabled
         )
+    }
+
+    /// Returns `ownPID` plus PIDs of running apps matching Zeus's bundle identifier(s)
+    /// or `blackoutBundleIDs` (case-insensitive).
+    public static func currentExcludedAppPIDs(
+        blackoutBundleIDs: [String],
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> Set<pid_t> {
+        var bundleSet = Set(blackoutBundleIDs.map { $0.lowercased() })
+        bundleSet.insert(zeusBundleIdentifier.lowercased())
+        if let mainBundle = Bundle.main.bundleIdentifier {
+            bundleSet.insert(mainBundle.lowercased())
+        }
+        var pids: Set<pid_t> = [ownPID]
+        for app in NSWorkspace.shared.runningApplications {
+            if let bid = app.bundleIdentifier?.lowercased(), bundleSet.contains(bid) {
+                pids.insert(app.processIdentifier)
+            }
+        }
+        return pids
+    }
+
+    /// Determines whether `LiveScreenStream` must rebuild its `SCContentFilter`.
+    /// App-level filters already exclude all windows owned by excluded PIDs, so HUD/pill window
+    /// ID churn within Zeus itself does not require refreshing the stream filter.
+    public static func needsPrivacyFilterRefresh(
+        filterUsesAppExclusion: Bool,
+        blackoutChanged: Bool,
+        shieldChanged: Bool,
+        livePrivacyWindowIDs: Set<CGWindowID>,
+        liveExcludedAppPIDs: Set<pid_t>,
+        activeExcludedAppPIDs: Set<pid_t>,
+        liveExcludedWindowIDs: Set<CGWindowID>,
+        activeExcludedWindowIDs: Set<CGWindowID>
+    ) -> Bool {
+        if blackoutChanged || shieldChanged {
+            return true
+        }
+        if filterUsesAppExclusion {
+            return !livePrivacyWindowIDs.isEmpty || liveExcludedAppPIDs != activeExcludedAppPIDs
+        }
+        return liveExcludedWindowIDs != activeExcludedWindowIDs
     }
 
     /// Scans all on-screen windows owned by Zeus, blackout apps, vault windows, or (when enabled)
