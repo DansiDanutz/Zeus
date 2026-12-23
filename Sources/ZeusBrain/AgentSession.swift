@@ -928,7 +928,8 @@ public actor AgentSession {
                         if appended == "rtf" {
                             return "TextEdit window is rich text \"\(badName)\" instead of plain-text \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT rename the .rtf file. Press Cmd+Shift+T (Make Plain Text), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\"\(extStep)."
                         }
-                        return "TextEdit window is named \"\(badName)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Press Cmd+Opt+Shift+S (Save As), go to \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\" if visible, save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted), or move it to \"\(dirPath)\" and rename it in Finder."
+                        let folderName = url.deletingLastPathComponent().lastPathComponent
+                        return "TextEdit window is named \"\(badName)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Press Cmd+Opt+Shift+S (Save As), wait 800ms, press Cmd+Shift+G to go to \"\(dirPath)\", double-click any highlighted Go To row and wait for the folder dropdown to show \"\(folderName)\" before unchecking \"If no extension is provided, use \\\".txt\\\".\" if visible, save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted), or move it to \"\(dirPath)\" and rename it in Finder."
                     }
                 }
             }
@@ -1017,6 +1018,9 @@ public actor AgentSession {
         let base = max(1, configuredMaxSteps)
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
+        if forbidsTerminal && hasOutputFiles && needsDraft {
+            return max(base, 50)
+        }
         if forbidsTerminal && (hasOutputFiles || needsDraft) {
             return max(base, 40)
         }
