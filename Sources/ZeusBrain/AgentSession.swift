@@ -645,6 +645,12 @@ public actor AgentSession {
               let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: 4), !head.isEmpty else { return false }
+        if head.count >= 4, head[0] == 0xFF, head[1] == 0xFE {
+            return (head[2] == 0x0A || head[2] == 0x0D) && head[3] == 0x00
+        }
+        if head.count >= 4, head[0] == 0xFE, head[1] == 0xFF {
+            return head[2] == 0x00 && (head[3] == 0x0A || head[3] == 0x0D)
+        }
         let bytes = (head.count >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF)
             ? head.dropFirst(3)
             : head[...]
@@ -656,11 +662,27 @@ public actor AgentSession {
         guard path.lowercased().hasSuffix(".csv"),
               let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd(), end > 0 else { return false }
+        guard let head = try? handle.read(upToCount: 3), !head.isEmpty,
+              let end = try? handle.seekToEnd(), end > 0 else { return false }
         do {
+            if head.count >= 2, head[0] == 0xFF, head[1] == 0xFE {
+                guard end >= 4 else { return false }
+                try handle.seek(toOffset: end - 2)
+                guard let tail = try handle.read(upToCount: 2), tail.count == 2 else { return false }
+                return !((tail[0] == 0x0A || tail[0] == 0x0D) && tail[1] == 0x00)
+            }
+            if head.count >= 2, head[0] == 0xFE, head[1] == 0xFF {
+                guard end >= 4 else { return false }
+                try handle.seek(toOffset: end - 2)
+                guard let tail = try handle.read(upToCount: 2), tail.count == 2 else { return false }
+                return !(tail[0] == 0x00 && (tail[1] == 0x0A || tail[1] == 0x0D))
+            }
+            if head.count >= 3, head[0] == 0xEF, head[1] == 0xBB, head[2] == 0xBF, end <= 3 {
+                return false
+            }
             try handle.seek(toOffset: end - 1)
             guard let tail = try handle.read(upToCount: 1), let last = tail.first else { return false }
-            return last != 0x0A
+            return last != 0x0A && last != 0x0D
         } catch {
             return false
         }

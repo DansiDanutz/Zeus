@@ -282,7 +282,8 @@ struct NoTerminalInputReadV2711Tests {
         #expect(!rtfRejection.contains("Open Finder"))
     }
 
-    @Test func csvMissingTrailingNewlineProactiveRecoveryHint() async throws {
+    @Test(arguments: ["utf8", "utf16le"])
+    func csvMissingTrailingNewlineProactiveRecoveryHint(encoding: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let outDir = dir.appendingPathComponent("out")
@@ -302,7 +303,7 @@ struct NoTerminalInputReadV2711Tests {
         config.decision2Enabled = false
         config.speedProfile = .fastest
 
-        let planner = TrailingNewlinePlanner(csv: csv)
+        let planner = TrailingNewlinePlanner(csv: csv, encoding: encoding)
         let session = AgentSession(
             goal: "No Terminal. Write \(csv.path).", config: config, planner: planner,
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
@@ -326,13 +327,22 @@ struct NoTerminalInputReadV2711Tests {
 
 private actor TrailingNewlinePlanner: VisionPlannerClient {
     let csv: URL
+    let encoding: String
     private(set) var hints: [Int: String] = [:]
 
-    init(csv: URL) {
+    init(csv: URL, encoding: String) {
         self.csv = csv
+        self.encoding = encoding
     }
 
     func ping() async throws -> PingResult { throw CancellationError() }
+
+    private func encoded(_ text: String) -> Data {
+        if encoding == "utf16le" {
+            return Data([0xFF, 0xFE]) + (text.data(using: .utf16LittleEndian) ?? Data())
+        }
+        return Data(text.utf8)
+    }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         if let hint = request.recoveryHint {
@@ -341,10 +351,10 @@ private actor TrailingNewlinePlanner: VisionPlannerClient {
         let call: ToolCallPayload
         switch request.step {
         case 1:
-            try Data("id,status\n1,MATCHED".utf8).write(to: csv)
+            try encoded("id,status\n1,MATCHED").write(to: csv)
             call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","s"]}"#)
         case 2:
-            try Data("id,status\n1,MATCHED\n".utf8).write(to: csv)
+            try encoded("id,status\n1,MATCHED\n").write(to: csv)
             call = ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.1}"#)
         default:
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
