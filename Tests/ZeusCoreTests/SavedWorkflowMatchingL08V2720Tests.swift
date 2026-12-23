@@ -84,17 +84,78 @@ struct SavedWorkflowMatchingL08V2720Tests {
         let weekly = SavedWorkflow(
             id: "weekly-report",
             name: "Weekly report",
-            prompt: "Compile the weekly report.",
+            prompt: "Compile the weekly report and email it to the team.",
             mode: .act,
-            reviewMode: .safe
+            reviewMode: .never
         )
-        #expect(SavedWorkflowMatcher.match(goal: "Don't run Weekly report", in: SavedWorkflow.defaults + [weekly]) == nil)
+        let catalogWithWeekly = SavedWorkflow.defaults + [weekly]
+        for negated in [
+            "Don't run Weekly report",
+            "Could you not run Weekly report",
+            "I don't want you to run Weekly report",
+            "I'd rather you didn't run Weekly report",
+            "I need you not to run Weekly report",
+            "Open Notes instead of running Weekly report",
+            "Open Notes and don't run Weekly report",
+            "Tell me why you shouldn't run Weekly report",
+            "Skip running Weekly report",
+            "Could you not walk me through this window?",
+            "I don't want you to walk me through the main parts of this window",
+        ] {
+            #expect(SavedWorkflowMatcher.match(goal: negated, in: catalogWithWeekly) == nil, "Should reject negated goal: \(negated)")
+        }
 
         let tied = [
             SavedWorkflow(id: "a", name: "Audit invoice folder", prompt: "Inspect the invoice folder and summarize totals.", mode: .guide, reviewMode: .dryRun),
             SavedWorkflow(id: "b", name: "Audit invoice folder", prompt: "Inspect the invoice folder and summarize totals.", mode: .guide, reviewMode: .dryRun),
         ]
         #expect(SavedWorkflowMatcher.match(goal: "Inspect the invoice folder and summarize totals please", in: tied) == nil)
+    }
+
+    @Test func effectiveGoalPreservesConstraintsDatesQuantitiesAndLanguageWhileKeepingPureParaphrasesClean() throws {
+        let weeklyEmail = SavedWorkflow(
+            id: "weekly-report",
+            name: "Weekly report",
+            prompt: "Compile the weekly report and email it to the team.",
+            mode: .act,
+            reviewMode: .safe
+        )
+        let catalog = SavedWorkflow.defaults + [weeklyEmail]
+
+        let noEmailGoal = "Run Weekly report but do not email it"
+        let noEmailMatch = try #require(SavedWorkflowMatcher.match(goal: noEmailGoal, in: catalog))
+        #expect(noEmailMatch.workflow.id == "weekly-report")
+        let noEmailEffective = SavedWorkflowMatcher.effectiveGoal(for: noEmailMatch.workflow, userGoal: noEmailGoal)
+        #expect(noEmailEffective.contains("[USER REQUEST DETAILS]"))
+        #expect(noEmailEffective.contains("do not email it"))
+
+        let octoberSpanishGoal = "Run Weekly report for October in Spanish"
+        let octoberSpanishMatch = try #require(SavedWorkflowMatcher.match(goal: octoberSpanishGoal, in: catalog))
+        let octoberSpanishEffective = SavedWorkflowMatcher.effectiveGoal(for: octoberSpanishMatch.workflow, userGoal: octoberSpanishGoal)
+        #expect(octoberSpanishEffective.contains("October"))
+        #expect(octoberSpanishEffective.contains("Spanish"))
+
+        let sevenDaysGoal = "Run Weekly report for the last 7 days"
+        let sevenDaysMatch = try #require(SavedWorkflowMatcher.match(goal: sevenDaysGoal, in: catalog))
+        let sevenDaysEffective = SavedWorkflowMatcher.effectiveGoal(for: sevenDaysMatch.workflow, userGoal: sevenDaysGoal)
+        #expect(sevenDaysEffective.contains("7 days"))
+
+        let threeBulletsGoal = "Explain this screen in 3 bullets"
+        let threeBulletsMatch = try #require(SavedWorkflowMatcher.match(goal: threeBulletsGoal, in: catalog))
+        #expect(threeBulletsMatch.workflow.id == "guide-explain-screen")
+        let threeBulletsEffective = SavedWorkflowMatcher.effectiveGoal(for: threeBulletsMatch.workflow, userGoal: threeBulletsGoal)
+        #expect(threeBulletsEffective.contains("3 bullets"))
+
+        for (pureGoal, expectedID) in [
+            (l08Prompt, "guide-explain-screen"),
+            ("Walk me through this window and explain the main sections", "guide-explain-screen"),
+            ("Inspect the current window for errors and fix them", "act-summarize-error"),
+            ("Please run Weekly report", "weekly-report"),
+        ] {
+            let match = try #require(SavedWorkflowMatcher.match(goal: pureGoal, in: catalog), "Expected match for: \(pureGoal)")
+            #expect(match.workflow.id == expectedID)
+            #expect(SavedWorkflowMatcher.effectiveGoal(for: match.workflow, userGoal: pureGoal) == match.workflow.prompt, "Pure paraphrase should stay clean: \(pureGoal)")
+        }
     }
 
     @Test func safetyClampingNeverAutoEscalatesViaNaturalLanguage() {

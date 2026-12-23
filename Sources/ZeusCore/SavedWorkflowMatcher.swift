@@ -44,7 +44,7 @@ public enum SavedWorkflowMatcher {
         "and", "or", "but", "about", "way", "like", "same", "again",
         "run", "use", "start", "trigger", "execute", "invoke",
         "workflow", "saved", "learned", "learn", "taught", "remember",
-        "do", "get", "make", "take", "go", "put", "let",
+        "do", "get", "make", "take", "go", "put", "let", "them",
         "here", "what", "where", "how",
     ]
 
@@ -54,6 +54,7 @@ public enum SavedWorkflowMatcher {
         "region": "section",
         "control": "section",
         "element": "section",
+        "current": "active",
         "preference": "setting",
         "gear": "setting",
         "highlight": "annotate",
@@ -131,6 +132,9 @@ public enum SavedWorkflowMatcher {
             let normalizedName = normalize(workflow.name)
             let normalizedPrompt = normalize(workflow.prompt)
             guard !normalizedName.isEmpty || !normalizedPrompt.isEmpty else { continue }
+            if hasNegatedWorkflowReference(name: normalizedName, in: normalizedGoal) {
+                continue
+            }
 
             let nameWords = phraseWords(from: normalizedName)
             let nameExact = exactContentTokens(from: nameWords)
@@ -242,11 +246,38 @@ public enum SavedWorkflowMatcher {
     }
 
     public static func effectiveGoal(for workflow: SavedWorkflow, userGoal: String) -> String {
+        let normalizedGoal = normalize(userGoal)
+        let normalizedName = normalize(workflow.name)
+        let normalizedPrompt = normalize(workflow.prompt)
+        if normalizedGoal == normalizedPrompt {
+            return workflow.prompt
+        }
+        if !normalizedName.isEmpty && stripWrapperPhrases(from: normalizedGoal) == normalizedName {
+            return workflow.prompt
+        }
+
         let lowerPrompt = workflow.prompt.lowercased()
         let details = extractConcreteDetails(from: userGoal, excludingName: workflow.name)
-        let hasNovelDetail = details.contains { !lowerPrompt.contains($0.lowercased()) }
-        guard hasNovelDetail else { return workflow.prompt }
-        return "\(workflow.prompt)\n\n[USER REQUEST DETAILS]\n\(userGoal)"
+        let hasNovelConcreteDetail = details.contains { !lowerPrompt.contains($0.lowercased()) }
+        let hasNovelNumber = extractNumberTokens(from: normalizedGoal).contains { !containsWholePhrase($0, in: normalizedPrompt) }
+        let hasConstraints = hasConstraintLanguage(in: normalizedGoal)
+
+        let cueStrippedGoal = stripLearnedCuePhrases(from: normalizedGoal)
+        let goalConcepts = conceptTokens(from: exactContentTokens(from: phraseWords(from: cueStrippedGoal)))
+        let workflowConcepts = conceptTokens(from: exactContentTokens(from: phraseWords(from: normalizedName)))
+            .union(conceptTokens(from: exactContentTokens(from: phraseWords(from: normalizedPrompt))))
+        let hasNovelConcepts = !goalConcepts.subtracting(workflowConcepts).isEmpty
+
+        guard hasNovelConcreteDetail || hasNovelNumber || hasConstraints || hasNovelConcepts else {
+            return workflow.prompt
+        }
+        return """
+        \(workflow.prompt)
+
+        [USER REQUEST DETAILS]
+        Follow any extra constraints, prohibitions, or parameters from the user's request:
+        \(userGoal)
+        """
     }
 
     public static func resolvedMode(
@@ -312,10 +343,61 @@ public enum SavedWorkflowMatcher {
     }
 
     private static func isNegatedCommand(_ normalizedGoal: String) -> Bool {
+        let leadingNegation = #"^(?:(?:hey|ok|okay)\s+zeus[,:\s]+|please\s+|actually[,:\s]+|wait[,:\s]+|no[,:\s]+)*(?:don't|do\s+not|never|stop|cancel|abort|skip|avoid|no\s+need\s+to|hold\s+off\s+on)\b"#
+        if normalizedGoal.range(of: leadingNegation, options: .regularExpression) != nil {
+            return true
+        }
+        let modalNegation = #"^(?:(?:hey|ok|okay)\s+zeus[,:\s]+|please\s+)*(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:not|never|skip|avoid|stop)\b"#
+        if normalizedGoal.range(of: modalNegation, options: .regularExpression) != nil {
+            return true
+        }
+        let preferenceNegation = #"\b(?:(?:i|we)\s+(?:don't|do\s+not|didn't|wouldn't)\s+(?:want|need|like|wish)|(?:i|we)(?:'d|\s+would)?\s+(?:rather|prefer)\s+(?:you\s+)?(?:not|never|didn't)|(?:i|we)\s+(?:want|need|ask(?:ed|ing)?)\s+you\s+(?:not|never)\s+to)\b"#
+        return normalizedGoal.range(of: preferenceNegation, options: .regularExpression) != nil
+    }
+
+    private static func hasNegatedWorkflowReference(name normalizedName: String, in normalizedGoal: String) -> Bool {
+        guard !normalizedName.isEmpty else { return false }
+        let clauseNormalized = normalizedGoal.replacingOccurrences(
+            of: #"[.,;:!\n]+|\b(?:but|however|except)\b"#,
+            with: "\n",
+            options: .regularExpression
+        )
+        let escapedName = NSRegularExpression.escapedPattern(for: normalizedName)
+        let namePattern = #"(?<![A-Za-z0-9])"# + escapedName + #"(?![A-Za-z0-9])"#
+        let negationPattern = #"\b(?:not|never|no\s+longer|no\s+need|stop|skip|avoid|cancel|abort|instead\s+of|rather\s+than|don't|do\s+not|didn't|won't|wouldn't|shouldn't|can't|cannot)\b"#
+        for clause in clauseNormalized.split(separator: "\n") {
+            let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let nameRange = trimmed.range(of: namePattern, options: .regularExpression) else { continue }
+            let prefix = trimmed[..<nameRange.lowerBound]
+            if prefix.range(of: negationPattern, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func extractNumberTokens(from normalizedText: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"\b\d+(?:[.,:/-]\d+)*\b"#) else { return [] }
+        let range = NSRange(normalizedText.startIndex..<normalizedText.endIndex, in: normalizedText)
+        return regex.matches(in: normalizedText, range: range).compactMap { match in
+            guard let r = Range(match.range, in: normalizedText) else { return nil }
+            return String(normalizedText[r])
+        }
+    }
+
+    private static func hasConstraintLanguage(in normalizedGoal: String) -> Bool {
         normalizedGoal.range(
-            of: #"^(?:(?:hey|ok|okay)\s+zeus[,:\s]+|please\s+)*(?:don't|do\s+not|never|stop)\b"#,
+            of: #"\b(?:not|don't|do\s+not|didn't|won't|wouldn't|shouldn't|can't|cannot|never|no|without|except|unless|skip|omit|avoid|instead|only|but|however)\b"#,
             options: .regularExpression
         ) != nil
+    }
+
+    private static func stripLearnedCuePhrases(from normalizedGoal: String) -> String {
+        normalizedGoal.replacingOccurrences(
+            of: #"\b(?:the\s+way\s+you\s+(?:learned|know)|as\s+you\s+learned|like\s+you\s+learned|your\s+(?:saved\s+)?workflow|saved\s+workflow|learned\s+workflow)\b"#,
+            with: "",
+            options: .regularExpression
+        )
     }
 
     private static func hasExplicitInvoke(of normalizedName: String, in normalizedGoal: String) -> Bool {
