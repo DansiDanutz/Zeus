@@ -18,6 +18,7 @@ All notable changes to Zeus are documented in this file.
   - Expanded `SelfLearningStore.secretPatterns` for AWS (`AKIA`/`ASIA`), GitHub, Slack, HuggingFace, Groq, `sk-*`, `xai-*`, `AIza*`, `Bearer`, underscore-prefixed env vars (`DB_PASSWORD`, `MY_API_KEY`, `AWS_SECRET_ACCESS_KEY`), and quoted `&` values while preserving unquoted query parameters, plus sanitize-on-load for legacy memory.
 - **40pt Question-Answer Card polish & visibility fixes (PR #78)**:
   - Preserves per-session card answers over closing `done` summaries, delivers concurrent question-lane answers without letting later status text overwrite active cards, refines `QuestionGoalPattern` / `isQuestionGoal(_:)` (mixed question+action clauses, plural `do`-questions, and clause-start information verbs), tracks per-annotation `questionAnnotationIDs` isolating external MCP cards, reserves space for the Steps drawer, deduplicates hidden-HUD re-presentation via monotonic `liveReplySequence`, and gates `ReticleOverlayView.isMirroredInHUD(_:)` on actual `isHUDVisible` panel state.
+- **CLI subprocess timer reliability (PR #79)**: moved `CLISubscriptionClient` timeout watchdogs, post-result grace timers, stdin writes, and `SIGKILL` escalation off `.utility` cooperative tasks onto `.userInitiated` GCD queues so CLI timeouts and termination stay responsive under CPU load.
 
 ## [2.7.14] — Chrome tab cleanup & dedicated 40pt Question-Answer Card
 
