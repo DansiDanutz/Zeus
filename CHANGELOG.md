@@ -4,6 +4,18 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.22] — H08 TextEdit/Mail save & attachment guards + L03/L12 playbook paraphrase merge
+
+- **H08 TextEdit missing-output recovery & Mail `Choose File` attachment guards (PR #92 — `v2.7.21-004-h08` & `v2.7.21-007-h08-nov-amendment2`)**:
+  - Added proactive `missingOutputRecoveryHint` (`Sources/ZeusBrain/AgentSession.swift`) Guard A (premature Mail switch while an expected output is missing/empty/unchanged after a TextEdit save) and Guard B (non-`Untitled`, non-input, non-expected TextEdit title after save, handling `" — "` suffixes, directory-contained inputs, and multi-output targets without interpolating untrusted window titles; instructs verifying the window contains task output content before `Save As` and gates `"Do NOT switch to Mail yet."` on `needsDraft`).
+  - Added Mail attachment completion guards on `CompletionEvidence`: `mailAttachSheetIsOpen` refreshed on `done` via `doneSnapshot`, scoped to `!confirmedMailAttach`, and enforced in both normal and active-steering branches; `needsAttachment`/`performedMailAttachAction` with clause-scoped negation across coordinated prohibitions (e.g., `"Do not send the message or attach any files"`), coordinate/box click resolution via `resolvedPoint`/`resolvedLabel`, `Cancel`/`Esc` reset before confirmation, Terminal `.paste` + Return/newline tracking for `open -a Mail <file>`, and no unconditional attachment confirmation on Mail `.drag`.
+  - Added 900ms live post-dialog settle at turn end when a TextEdit output save submit or Mail `"Choose File"` click lacks a trailing `.wait(>= 0.6s)`.
+  - Updated `[NO-TERMINAL GUI WORKFLOW]` and non-streaming `.act` Mail guidance (`Sources/ZeusBrain/PlannerPrompt.swift`) to omit trailing slashes on `Go to:`, ignore macOS `"Suggested"` filename dropdowns, click `"Choose File"` (`click @"Choose File"` or `#N`) rather than relying on `Enter` alone, confirm the sheet closed and attachment chip appears, and press `Cmd+S`.
+- **L03/L12 playbook paraphrase-merge fix (PR #93 — `v2.7.21-008-l12` pair1)**:
+  - Extended `SelfLearningStore.synonyms` (`Sources/ZeusCore/SelfLearningStore.swift`) with desktop-task equivalences (preserving `"total"` → `"amount"` and `"added"` → `"add"`) and added silent-`e` stem lookup (`synonyms[stem + "e"]`) in `canonicalTokens`.
+  - Replaced `firstIndex` with best-match selection maximizing `(jaccard, overlap, successCount)` in `recordSessionOutcome`, adding task-specific exact-scope terse matching (`specificShared >= 1`, excluding app-name tokens and generic verbs `open`/`write`/`show`/`leave`/`finish`).
+  - Normalized persisted `book.keywords` through `canonicalTokens` inside `loadUnlocked()` so pre-upgrade memory files match and increment seamlessly.
+
 ## [2.7.21] — TextEdit Go-To double-click / Save-sheet settle guidance & no-Terminal output+draft step floor (H08)
 
 - **TextEdit Save / Go-To navigation & step-budget hardening (PR #90 — `v2.7.20-009-h08` follow-up)**:
