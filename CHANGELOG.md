@@ -4,6 +4,12 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.17] — H08 CSV trailing-newline guard (UTF-8 & UTF-16 BOM) & TextEdit Go-To click guidance
+
+- **CSV trailing-newline guard & TextEdit Go-To save fix (PR #82 — `v2.7.16-001` H08)**:
+  - Updated `[NO-TERMINAL GUI WORKFLOW]` in `PlannerPrompt.swift` to end pasted CSVs with a single trailing newline (`\n`) and click the highlighted `Go To` folder suggestion row instead of pressing bare `Enter` (which submitted Save early as `Untitled 2.txt`).
+  - Added `AgentSession.csvMissingTrailingNewline(at:)` (alongside UTF-16LE/BE BOM awareness in both `csvStartsWithBlankLine` and `csvMissingTrailingNewline`) and `CompletionEvidence.csvFormatHint(...)` to catch missing trailing newlines and leading blank lines both proactively mid-session (before Mail attachment) and on premature `done` rejection.
+
 ## [2.7.16] — TextEdit .csv.txt save guard & Chrome on-screen stacked AX window disambiguation
 
 - **TextEdit `.csv.txt`/`.csv.rtf` save guard & proactive recovery (PR #80 — `v2.7.15-001` H08)**:
