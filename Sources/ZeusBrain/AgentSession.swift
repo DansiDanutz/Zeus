@@ -593,11 +593,49 @@ public actor AgentSession {
     }
 
     static func goalOutputFilePaths(from goal: String) -> [String] {
-        let pattern = #/\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:to|into|file)\s+)*(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(/[^\s]+))/#.ignoresCase()
-        let punctuation = CharacterSet(charactersIn: ".,;:)]\"'")
+        let pathPattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
+        let sentenceBreak = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
+        let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output)\b/#.ignoresCase()
+        let nonOutputBridgeWords: Set<String> = [
+            "from", "of", "using", "against", "with", "for", "about", "like", "than",
+            "based", "on", "by", "via", "through", "per",
+            "referencing", "referring", "regarding", "concerning",
+            "source", "input", "original", "existing",
+            "read", "reconcile", "review", "inspect", "check", "compare", "verify",
+            "analyze", "analyse", "summarize", "summarise", "extract", "parse", "process",
+            "open", "audit", "count", "scan", "delete", "remove", "trash", "erase",
+            "attach", "upload", "copy", "duplicate",
+            "go", "navigate", "switch", "move", "jump", "head", "browse", "visit", "return",
+            "send", "email", "mail", "then", "next", "and",
+        ]
+        let targetLeadWords: Set<String> = ["at", "to", "into", "as", "named", "called", "file"]
+        let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
         var seen = Set<String>()
-        return goal.matches(of: pattern).compactMap { match in
+        return goal.matches(of: pathPattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
+            let prefix = goal[..<match.range.lowerBound]
+            let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
+            let clause = String(goal[clauseStart..<match.range.lowerBound])
+            guard let lastWrite = clause.matches(of: writeVerbPattern).last else { return nil }
+            let between = String(clause[lastWrite.range.upperBound...])
+            guard !between.contains("/"), !between.contains(",") else { return nil }
+            if let newlineIndex = between.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+                let afterNewline = between[newlineIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if let first = afterNewline.first, first.isUppercase {
+                    return nil
+                }
+            }
+            let words = between
+                .lowercased()
+                .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
+                .map(String.init)
+            guard words.count <= 7 else { return nil }
+            if !words.isEmpty {
+                guard words.allSatisfy({ !nonOutputBridgeWords.contains($0) }),
+                      let tailWord = words.last,
+                      targetLeadWords.contains(tailWord),
+                      !(tailWord == "file" && words.contains("in")) else { return nil }
+            }
             let path = String(raw).trimmingCharacters(in: punctuation)
             let file = path as NSString
             var directory: ObjCBool = false
@@ -618,9 +656,8 @@ public actor AgentSession {
             "process", "open", "audit", "count", "scan",
         ]
         let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
-        let excluded = Set(outputPaths.flatMap { raw in
-            let standardized = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path
-            return [standardized, (standardized as NSString).deletingLastPathComponent]
+        let excluded = Set(outputPaths.map {
+            URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL.path
         })
         var seen = Set<String>()
         return goal.matches(of: pattern).compactMap { match in
@@ -688,6 +725,20 @@ public actor AgentSession {
         }
     }
 
+    private static func wrongExtensionSuffixes(for extensionLower: String) -> [String] {
+        guard !extensionLower.isEmpty, extensionLower != "rtf", extensionLower != "rtfd" else { return [] }
+        return extensionLower == "txt" ? ["rtf"] : ["txt", "rtf"]
+    }
+
+    private static func plainTextFileContainsRTFMarkup(at path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        guard !ext.isEmpty, ext != "rtf", ext != "rtfd",
+              let handle = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 5) else { return false }
+        return head == Data("{\\rtf".utf8)
+    }
+
     private struct OutputState: Equatable {
         let exists: Bool
         let mtime: Date?
@@ -706,6 +757,7 @@ public actor AgentSession {
         let wrongExtensionBaselines: [String: OutputState]
         let needsDraft: Bool
         let forbidsTerminal: Bool
+        let prefersTextEdit: Bool
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
@@ -716,13 +768,13 @@ public actor AgentSession {
         init(goal: String) {
             let paths = AgentSession.goalOutputFilePaths(from: goal)
             forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
+            prefersTextEdit = forbidsTerminal || PlannerPrompt.goalUsesTextEdit(goal)
             inputPaths = forbidsTerminal ? AgentSession.goalInputPaths(from: goal, excluding: paths) : []
             outputs = paths.map { ($0, OutputState(path: $0)) }
             var baselines: [String: OutputState] = [:]
             for path in paths {
                 let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-                guard !ext.isEmpty, ext != "txt", ext != "rtf" else { continue }
-                for appended in ["txt", "rtf"] {
+                for appended in AgentSession.wrongExtensionSuffixes(for: ext) {
                     let candidate = path + "." + appended
                     baselines[candidate] = OutputState(path: candidate)
                 }
@@ -821,42 +873,52 @@ public actor AgentSession {
         ) -> String? {
             let url = URL(fileURLWithPath: path)
             let extLower = url.pathExtension.lowercased()
-            guard !extLower.isEmpty, extLower != "txt", extLower != "rtf" else { return nil }
-            let current = OutputState(path: path)
-            if current.exists && (current.size ?? 0) > 0 && (!before.exists || current != before || writeTargets.contains(path)) {
-                return nil
-            }
+            let suffixes = AgentSession.wrongExtensionSuffixes(for: extLower)
+            guard !suffixes.isEmpty else { return nil }
             let expectedName = url.lastPathComponent
             let displayExt = url.pathExtension
             let dirPath = url.deletingLastPathComponent().path
-            for appended in ["txt", "rtf"] {
+            let extStep = extLower != "txt"
+                ? ", uncheck \"If no extension is provided, use \\\".txt\\\".\", and save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted)"
+                : ", and save as \"\(expectedName)\""
+            let current = OutputState(path: path)
+            let targetWritten = current.exists && (current.size ?? 0) > 0 && (!before.exists || current != before || writeTargets.contains(path))
+            if targetWritten {
+                if AgentSession.plainTextFileContainsRTFMarkup(at: path) {
+                    if prefersTextEdit {
+                        return "Output file \"\(path)\" contains RTF markup instead of plain text. Do NOT rename an .rtf file to .\(displayExt). In TextEdit, convert to Plain Text (Cmd+Shift+T) or create a new Plain Text document (Cmd+N → Cmd+Shift+T → Cmd+A → paste), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\"\(extStep)."
+                    }
+                    return "Output file \"\(path)\" contains RTF markup instead of plain text. Write plain text directly to \"\(path)\" (do not rename an .rtf file) and verify before calling done."
+                }
+                return nil
+            }
+            for appended in suffixes {
                 let candidatePath = path + "." + appended
                 let candidate = OutputState(path: candidatePath)
                 let changedSinceStart = candidate != (wrongExtensionBaselines[candidatePath] ?? OutputState(path: candidatePath))
                 if candidate.exists && (candidate.size ?? 0) > 0 && changedSinceStart {
                     let badName = expectedName + "." + appended
                     if appended == "rtf" {
-                        if forbidsTerminal {
-                            return "Output file was saved in \(dirPath) as rich text \"\(badName)\" instead of plain-text \"\(expectedName)\". Do NOT rename the .rtf file (it contains RTF markup). In TextEdit, convert to Plain Text (Cmd+Shift+T) or create a new Plain Text document (Cmd+N → Cmd+Shift+T → Cmd+A → paste), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\", and save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted)."
+                        if prefersTextEdit {
+                            return "Output file was saved in \(dirPath) as rich text \"\(badName)\" instead of plain-text \"\(expectedName)\". Do NOT rename the .rtf file (it contains RTF markup). In TextEdit, convert to Plain Text (Cmd+Shift+T) or create a new Plain Text document (Cmd+N → Cmd+Shift+T → Cmd+A → paste), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\"\(extStep)."
                         }
                         return "Output file was saved as rich text \"\(candidatePath)\" instead of plain-text \"\(path)\". Write plain text directly to \"\(path)\" (do not rename the .rtf file) and verify before calling done."
                     }
-                    if forbidsTerminal {
+                    if prefersTextEdit {
                         return "Output file was saved in \(dirPath) as \"\(badName)\" instead of \"\(expectedName)\". Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Open Finder, press Cmd+Shift+G → \"\(dirPath)\" + Enter, select \"\(badName)\", press Enter, type \"\(expectedName)\" + Enter, and click \"Use .\(displayExt)\" if prompted."
                     }
                     return "Output file was saved as \"\(candidatePath)\" instead of \"\(path)\". Rename \"\(candidatePath)\" to \"\(path)\" and verify before calling done."
                 }
             }
-            if forbidsTerminal,
-               performedTextEditSaveOrPaste,
+            if performedTextEditSaveOrPaste,
                let ctx = windowContext,
                (ctx.frontmostBundleID == "com.apple.TextEdit" || ctx.frontmostAppName.lowercased() == "textedit") {
                 let title = ctx.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                for appended in ["txt", "rtf"] {
+                for appended in suffixes {
                     let badName = expectedName + "." + appended
                     if title == badName || title.hasPrefix(badName + " ") {
                         if appended == "rtf" {
-                            return "TextEdit window is rich text \"\(badName)\" instead of plain-text \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT rename the .rtf file. Press Cmd+Shift+T (Make Plain Text), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\", and save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted)."
+                            return "TextEdit window is rich text \"\(badName)\" instead of plain-text \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT rename the .rtf file. Press Cmd+Shift+T (Make Plain Text), then Save As (Cmd+Opt+Shift+S) into \"\(dirPath)\"\(extStep)."
                         }
                         return "TextEdit window is named \"\(badName)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Press Cmd+Opt+Shift+S (Save As), go to \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\" if visible, save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted), or move it to \"\(dirPath)\" and rename it in Finder."
                     }
@@ -908,10 +970,17 @@ public actor AgentSession {
                     ) {
                         return extHint
                     }
-                    if forbidsTerminal {
+                    if prefersTextEdit {
                         return "Missing, empty or unchanged output. Save \(path) in TextEdit via Cmd+N → Cmd+Shift+T → Cmd+A → paste → Cmd+S → Cmd+Shift+G and verify it before calling done."
                     }
                     return "Goal requires writing \(path), which does not exist (or is empty/unchanged) on disk. Explicitly cd to the exact goal directory, write \(path), and verify it before calling done."
+                }
+                if let extHint = wrongExtensionHint(
+                    for: path,
+                    before: before,
+                    windowContext: windowContext
+                ) {
+                    return extHint
                 }
                 if let formatHint = csvFormatHint(for: path, before: before, includeReattach: true) {
                     return formatHint

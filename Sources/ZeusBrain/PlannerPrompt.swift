@@ -140,6 +140,45 @@ public enum PlannerPrompt {
         )
     }
 
+    public static func goalUsesTextEdit(_ goal: String) -> Bool {
+        goal.lowercased().range(of: #"\btextedit\b"#, options: .regularExpression) != nil
+    }
+
+    public static func goalRequestsRichTextOutput(_ goal: String) -> Bool {
+        let normalized = goal
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .lowercased()
+        let clauseBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
+        let writeVerb = #/\b(?:write|create|save|export|generate|produce|output|make|convert|keep)\b/#
+        let formatToken = #/(?:\.(?:rtfd?|txt|csv|tsv|json|md|markdown|xml|yaml|yml)\b|\b(?:rich|plain)[\s-]+text\b)/#
+        let richToken = #/^(?:\.rtfd?|rich[\s-]+text)$/#
+        let negatedBeforeRich = #/\b(?:not|no|never|without|don't|do\s+not)\b[^.;!\n]{0,30}$/#
+
+        var cursor = normalized.startIndex
+        var clauses: [Substring] = []
+        for br in normalized.matches(of: clauseBreak) {
+            clauses.append(normalized[cursor..<br.range.lowerBound])
+            cursor = br.range.upperBound
+        }
+        if cursor < normalized.endIndex {
+            clauses.append(normalized[cursor...])
+        }
+
+        for clause in clauses {
+            guard let firstWrite = clause.matches(of: writeVerb).first else { continue }
+            let afterWrite = clause[firstWrite.range.upperBound...]
+            guard let lastFormat = afterWrite.matches(of: formatToken).last else { continue }
+            let token = String(lastFormat.output)
+            guard token.firstMatch(of: richToken) != nil else { continue }
+            let beforeToken = String(afterWrite[..<lastFormat.range.lowerBound])
+            if beforeToken.firstMatch(of: negatedBeforeRich) == nil {
+                return true
+            }
+        }
+        return false
+    }
+
     public static let maxConversationContextTurns = 40
     public static let maxConversationTurnCharacters = 280
     public static let maxConversationContextCharacters = 6_000
@@ -296,6 +335,9 @@ public enum PlannerPrompt {
             Write in a NEW TextEdit document: press Cmd+N then Cmd+Shift+T (Make Plain Text; do NOT press Enter unless a Convert dialog actually appears on screen), then press Cmd+A before pasting so no stray blank first line exists, and end the pasted CSV with a single trailing newline (\n). Then Cmd+S → Cmd+Shift+G → ONLY exact output folder path + Enter and STOP THE TURN so the folder switches (if the Go To suggestion row is still visible on the next turn, CLICK the highlighted folder row — NEVER press bare Enter, which can submit Save early). Once the folder matches, uncheck "If no extension is provided, use \".txt\"." if saving a non-.txt file (like .csv), click Save As, press Cmd+A, type ONLY the exact filename + Enter (click "Use .csv" if macOS prompts), and verify the window title matches exactly. NEVER try to remove .txt via TextEdit's title-bar rename popover (macOS re-appends .txt); if a file was saved with an extra .txt suffix, open Finder (Cmd+Shift+G to the output folder), select the file, press Enter, rename to the exact filename + Enter, and click "Use .csv".
             Mail: Cmd+N for a fresh draft, fill To/Subject/Body, attach via Cmd+Shift+A → Cmd+Shift+G → exact output file path + Enter. Visually verify attachment chip. Never click Send. Do not draw annotations unless asked.
             """)
+        } else if Self.goalUsesTextEdit(goal),
+                  !Self.goalRequestsRichTextOutput(goal) {
+            lines.append("[TEXTEDIT PLAIN-TEXT SAVE] TextEdit defaults to Rich Text (.rtf). Before typing/pasting or saving a plain-text file (such as .txt or .csv), press Cmd+Shift+T (Make Plain Text; do NOT press Enter unless a Convert dialog appears), then Cmd+S → Cmd+Shift+G → target folder + Enter (click any highlighted Go To suggestion row instead of bare Enter), set the exact filename + Enter, and verify the window title does NOT end with .rtf.")
         }
         if Self.isPureConversationNoteGoal(goal) {
             lines.append("[CONVERSATION NOTE] The user is asking you to remember a rule or fact for this conversation only (no desktop actions requested). Acknowledge it concisely with `answer \"...\"` and `done \"...\"` without opening apps or searching files.")
