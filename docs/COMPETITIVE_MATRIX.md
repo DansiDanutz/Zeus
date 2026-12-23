@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.20 Natural-language saved workflow matching, safety clamping & observability (L08)
+
+**Zeus v2.7.20** ships PR #88 addressing **`v2.7.19` L08** (following H12 3/3 consecutive clean live passes on `v2.7.19`): adds `SavedWorkflowMatcher` (3-tier explicit-name, exact-prompt, and paraphrase/concept matching with wake-prefix stripping, all-tier negation rejection, `.guide`/`.act` mutating-verb guards, and ambiguity rejection); non-escalating `resolvedMode`/`resolvedReviewMode` safety clamping without mutating persisted `config.json`; `effectiveGoal` preservation of constraints, prohibitions, case-sensitive literals (paths, URLs, double/single/backtick quotes), ordered literal sequences, directional role pairs, numbers, and novel concepts; `SessionTranscript` JSON and `SQLiteHistoryStore` metadata persistence (with idempotent migration); `AppController`/`CommandBarView` observability with separate `liveReplyWorkflowName` vs `activeWorkflowName`; and `zeus run` CLI integration. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.19 Natural output-path detection & TextEdit .txt.rtf / RTF save guards
 
 **Zeus v2.7.19** ships PR #86 addressing the **`v2.7.18-001-h12` TextEdit `.txt.rtf` save bug** (after H12 10-turn context recall passed live on `v2.7.18`): expands `AgentSession.goalOutputFilePaths(from:)` to recognize natural and soft-wrapped output phrases while excluding reference/navigation phrases; keeps explicitly requested input directories in `goalInputPaths(from:excluding:)`; detects `.txt.rtf` siblings, TextEdit window titles, and `{\rtf` markup inside non-RTF targets via `prefersTextEdit` even without `forbidsTerminal`; and adds `[TEXTEDIT PLAIN-TEXT SAVE]` guidance gated by `goalRequestsRichTextOutput(_:)`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).

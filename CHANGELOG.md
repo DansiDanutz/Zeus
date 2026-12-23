@@ -4,6 +4,15 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.20] — Natural-language saved workflow matching, safety clamping & observability (L08)
+
+- **Natural-language saved workflow matching & observability (PR #88 — `v2.7.19` L08)**:
+  - Added `SavedWorkflowMatcher` (`Sources/ZeusCore/SavedWorkflowMatcher.swift`) with 3-tier matching (explicit name invocation, exact prompt match, and paraphrase/concept + trigram + learned-cue similarity), stripping wake prefixes (`Zeus,` / `Hey Zeus,` / `OK Zeus,`) before memory/meta-workflow/remember/negation exclusions, rejecting negated references across all tiers, applying the Tier-3 mutating-verb guard to both `.guide` and `.act` workflows, and rejecting ambiguous explicit-name duplicates and close paraphrase ties.
+  - Implemented non-escalating `resolvedMode` and `resolvedReviewMode` (`.dryRun > .always > .safe > .never`) so implicit NL matches tighten safety (e.g., `act/never → guide/dry-run`) without mutating persisted `config.json`.
+  - Implemented `effectiveGoal(for:userGoal:)` to execute `workflow.prompt` directly on pure paraphrases/invocations while preserving user constraints, prohibitions, case-sensitive literals (paths, URLs, double/single/backtick quotes), ordered literal sequences, directional role pairs, numbers, and novel concepts under `[USER REQUEST DETAILS]`.
+  - Persisted `matchedWorkflowID` and `matchedWorkflowName` in `SessionTranscript` JSON (legacy-compatible `decodeIfPresent`) and `SQLiteHistoryStore` (with idempotent `PRAGMA table_info(sessions)` migration), wired `AppController` (with separate `liveReplyWorkflowName` vs `activeWorkflowName`, `⚡ Workflow:` / `✓ Workflow` logs, `Done · <name>` pill, and CommandBar reply-card badge) and `zeus run` (`Sources/ZeusCLI/main.swift`).
+- **Verification milestone on `v2.7.19`**: H12 achieved 3/3 consecutive clean live passes (`v2.7.19-002-h12`..`004-h12`).
+
 ## [2.7.19] — Natural output-path detection & TextEdit .txt.rtf / RTF save guards
 
 - **Natural output-path parsing & TextEdit `.txt.rtf` / RTF guards (PR #86 — `v2.7.18-001-h12` follow-up)**:
