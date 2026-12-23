@@ -3300,7 +3300,8 @@ public actor AgentSession {
         planner: VisionPlannerClient,
         capturer: ScreenCapturing,
         contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
-        interruptionEpoch: UInt64 = 0
+        interruptionEpoch: UInt64 = 0,
+        conversationContext: [ConversationTurn] = []
     ) async -> SpeculativePreplan? {
         let normalized = SpeculativeTranscriptGuard.normalize(partialTranscript)
         guard !normalized.isEmpty, !Task.isCancelled else { return nil }
@@ -3338,6 +3339,7 @@ public actor AgentSession {
             reviewMode: config.reviewMode,
             useCoordinateGrid: useGrid,
             deepSeekFastMode: config.deepSeekFastMode,
+            conversationContext: conversationContext,
             useStreamingCommands: config.useStreamingCommands,
             customInstructions: config.resolvedCustomInstructions
         )

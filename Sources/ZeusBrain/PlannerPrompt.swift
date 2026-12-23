@@ -140,6 +140,133 @@ public enum PlannerPrompt {
         )
     }
 
+    public static let maxConversationContextTurns = 40
+    public static let maxConversationTurnCharacters = 280
+    public static let maxConversationContextCharacters = 6_000
+    public static let maxPinnedConversationDirectives = 8
+
+    public static func isConversationMemoryDirective(_ turn: ConversationTurn) -> Bool {
+        guard turn.role == .user else { return false }
+        let trimmed = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let normalized = trimmed
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .lowercased()
+        let recallPatterns = [
+            #"\b(?:what|which)\s+(?:did\s+i|have\s+i|was\s+the|is\s+the)\b.*\b(?:remember|rule|rules|tell|ask|say)\b"#,
+            #"\b(?:do|can|could|did)\s+you\s+remember\s+(?:what|which|when|where|who|my|the)\b"#,
+            #"^(?:what|which)\b.*\bremember\b.*\?$"#,
+        ]
+        if recallPatterns.contains(where: { normalized.range(of: $0, options: .regularExpression) != nil }) {
+            return false
+        }
+        let directivePattern = #"\b(?:remember|keep\s+in\s+mind|don't\s+forget|do\s+not\s+forget|note\s+that|for\s+this\s+(?:conversation|thread)|going\s+forward|from\s+now\s+on)\b|\b(?:[\w-]+\s+)?rule\s*:"#
+        if normalized.range(of: directivePattern, options: .regularExpression) != nil {
+            return true
+        }
+        if !trimmed.hasSuffix("?"),
+           normalized.range(of: #"\b(?:always|never|prefer)\s+\w+"#, options: .regularExpression) != nil {
+            return true
+        }
+        return false
+    }
+
+    public static func isPureConversationNoteGoal(_ goal: String) -> Bool {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasSuffix("?") else { return false }
+        var normalized = trimmed
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
+            .lowercased()
+        if let prefixRange = normalized.range(
+            of: #"^(?:(?:hey|ok|okay)\s+zeus[,:\s]+|please\s+)+"#,
+            options: .regularExpression
+        ) {
+            normalized.removeSubrange(prefixRange)
+        }
+        let noteStartPattern = #"^(?:for\s+this\s+(?:conversation|thread)[,:\s]+(?:please\s+)?(?:remember|keep\s+in\s+mind|note|use\s+this\s+rule)\b|(?:remember|keep\s+in\s+mind)\s+(?:for\s+this\s+(?:conversation|thread)|this\s+(?:[\w-]+\s+)?rule)\b)"#
+        guard normalized.range(of: noteStartPattern, options: .regularExpression) != nil else {
+            return false
+        }
+        let disallowedSubstrings = ["http://", "https://", "/users/", "/tmp/", "~/"]
+        if disallowedSubstrings.contains(where: { normalized.contains($0) }) {
+            return false
+        }
+        let actionVerbPattern = #"\b(?:open|launch|click|press|tap|type|paste|save|write|create|send|email|mail|draft|attach|reconcile|run|execute|delete|remove|edit|modify|search|find|check|read|inspect|list|copy|move|rename|download|upload|navigate|switch|close|quit|draw|highlight|point|annotate|show|scroll|terminal|textedit|finder|safari|chrome)\b"#
+        return normalized.range(of: actionVerbPattern, options: .regularExpression) == nil
+    }
+
+    static func formattedConversationLine(_ turn: ConversationTurn) -> String {
+        let speaker: String
+        switch turn.role {
+        case .user: speaker = "User"
+        case .assistant: speaker = turn.isQuestion ? "Zeus asked" : "Zeus"
+        }
+        let redacted = SelfLearningStore.redactSecrets(turn.text)
+        let singleLine = redacted
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(speaker): \(String(singleLine.prefix(maxConversationTurnCharacters)))"
+    }
+
+    static func selectConversationContextIndices(
+        _ turns: [ConversationTurn],
+        maxTurns: Int = maxConversationContextTurns,
+        maxCharacters: Int = maxConversationContextCharacters
+    ) -> [Int] {
+        guard !turns.isEmpty, maxTurns > 0, maxCharacters > 0 else { return [] }
+        let lineLengths = turns.map { formattedConversationLine($0).count + 1 }
+        if turns.count <= maxTurns && lineLengths.reduce(0, +) <= maxCharacters {
+            return Array(turns.indices)
+        }
+
+        let maxPinned = min(maxPinnedConversationDirectives, maxTurns / 2)
+        let pinnedCandidates = turns.indices
+            .filter { isConversationMemoryDirective(turns[$0]) }
+            .suffix(maxPinned)
+        var pinnedReversed: [Int] = []
+        var pinnedChars = 0
+        let pinnedCharBudget = maxCharacters / 2
+        for index in pinnedCandidates.reversed() {
+            let cost = lineLengths[index]
+            if pinnedChars + cost <= pinnedCharBudget {
+                pinnedReversed.append(index)
+                pinnedChars += cost
+            }
+        }
+        let pinned = pinnedReversed.reversed()
+        let pinnedSet = Set(pinned)
+
+        let remainingTurns = maxTurns - pinned.count
+        let remainingChars = maxCharacters - pinnedChars
+        var finalTailReversed: [Int] = []
+        var finalTailChars = 0
+        for index in stride(from: turns.count - 1, through: 0, by: -1) {
+            if pinnedSet.contains(index) { continue }
+            guard finalTailReversed.count < remainingTurns else { break }
+            let cost = lineLengths[index]
+            if finalTailChars + cost <= remainingChars || finalTailReversed.isEmpty {
+                finalTailReversed.append(index)
+                finalTailChars += cost
+            } else {
+                break
+            }
+        }
+
+        return (Array(pinned) + finalTailReversed.reversed()).sorted()
+    }
+
+    public static func selectConversationContext(
+        _ turns: [ConversationTurn],
+        maxTurns: Int = maxConversationContextTurns,
+        maxCharacters: Int = maxConversationContextCharacters
+    ) -> [ConversationTurn] {
+        selectConversationContextIndices(turns, maxTurns: maxTurns, maxCharacters: maxCharacters).map { turns[$0] }
+    }
+
     public static func frameUserMessage(
         goal: String,
         step: Int,
@@ -170,19 +297,20 @@ public enum PlannerPrompt {
             Mail: Cmd+N for a fresh draft, fill To/Subject/Body, attach via Cmd+Shift+A → Cmd+Shift+G → exact output file path + Enter. Visually verify attachment chip. Never click Send. Do not draw annotations unless asked.
             """)
         }
-        if !conversationContext.isEmpty {
+        if Self.isPureConversationNoteGoal(goal) {
+            lines.append("[CONVERSATION NOTE] The user is asking you to remember a rule or fact for this conversation only (no desktop actions requested). Acknowledge it concisely with `answer \"...\"` and `done \"...\"` without opening apps or searching files.")
+        }
+        let selectedConversationIndices = Self.selectConversationContextIndices(conversationContext)
+        if !selectedConversationIndices.isEmpty {
             lines.append("")
             lines.append("[CONVERSATION HISTORY (SAME LIVE THREAD)]")
-            for turn in conversationContext.suffix(8) {
-                let speaker: String
-                switch turn.role {
-                case .user: speaker = "User"
-                case .assistant: speaker = turn.isQuestion ? "Zeus asked" : "Zeus"
+            var previousIndex: Int?
+            for index in selectedConversationIndices {
+                if let prev = previousIndex, index > prev + 1 {
+                    lines.append("... (\(index - prev - 1) earlier turn(s) omitted) ...")
                 }
-                let singleLine = turn.text
-                    .replacingOccurrences(of: "\n", with: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                lines.append("\(speaker): \(String(singleLine.prefix(240)))")
+                lines.append(Self.formattedConversationLine(conversationContext[index]))
+                previousIndex = index
             }
         }
         if !steeringDirectives.isEmpty {
