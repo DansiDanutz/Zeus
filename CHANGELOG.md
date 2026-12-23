@@ -4,6 +4,16 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.25] — Post-openApp silence settle, cumulative frame diff & lightweight verification AX
+
+- **Static-window silence settle & cumulative change detection (PR #99 — `FrameSettleClock.swift`, `ScreenCapture.swift`)**:
+  - `FrameSettleEvaluator.ingest` compares against cumulative `baselineLuma` while `!sawChange` (seeding `baselineLuma` on the first unchanged post-epoch sample when omitted) so gradual window fade-ins register as change without breaking caret-blink suppression.
+  - Adds `FrameSettleEvaluator.postChangeSilenceSettleMs` (`160 ms`) and `evaluateSilence(now:startedAt:silenceWindowMs:)` so static post-change `SCStream` updates settle instead of waiting until `hardDeadlineMs`, while never cutting short unchanged cold launches before `sawChange == true`.
+  - Adds backward-compatible 6-argument `waitForSettledFrame(..., baselineLuma:)` overload on `ScreenCapturing` / `LiveScreenStream`, falls back to `sample(atOrBeforeEpoch: afterEpoch)` before `latestSample()`, and caps `waitForSampleSignal` timeout to remaining post-change silence once `sawChange == true`.
+- **Lightweight post-`openApp` AX & visual verification short-circuit (`AccessibilityInspector.swift`, `PostActionSettler.swift`, `AgentSession.swift`)**:
+  - Adds backward-compatible `includeFocusedValue` and `shortCircuitIfBundleDiffersFrom` parameters to `AccessibilityInspector.captureWindowContext`, returning early from `NSWorkspace` when both `previousBundleID` and frontmost `bundleID` are non-empty and differ while preserving secure-field `AXValue` guards.
+  - Passes pre-action `baselineLuma` into `waitForSettledFrame` only when `lastMutatingOpenedApp == true` (refreshing `preOpenAppBaseline` on `.openApp`/`.openURL`), computes `postFrontmostBundleID` lazily via `postFrontmostBundleIDProvider` inside `openAppSettleMaxWaitMs` (only called when `diff == nil`), short-circuits `PostActionSettler.verify` to `.confirmed` when `!caretOnly && (changedTileFraction >= 0.125 || lumaDelta >= 0.03)` (using privacy-filtered lightweight `captureWindowContext` otherwise), and uses `captureWindowContext(includeFocusedValue: false)` in `AgentSession`'s pre-flight stability check when using the default context provider (leaving `executeResolvedAction` `runLockedInput` unchanged).
+
 ## [2.7.24] — TextEdit empty Untitled save-sheet cleanup, Calculator keypad typing, compact playbooks & recovery-turn screening
 
 - **TextEdit empty `Untitled` save-sheet cleanup (PR #97 — `DesktopSessionCleanup.swift`)**:
