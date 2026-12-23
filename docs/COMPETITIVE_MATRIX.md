@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.19 Natural output-path detection & TextEdit .txt.rtf / RTF save guards
+
+**Zeus v2.7.19** ships PR #86 addressing the **`v2.7.18-001-h12` TextEdit `.txt.rtf` save bug** (after H12 10-turn context recall passed live on `v2.7.18`): expands `AgentSession.goalOutputFilePaths(from:)` to recognize natural and soft-wrapped output phrases while excluding reference/navigation phrases; keeps explicitly requested input directories in `goalInputPaths(from:excluding:)`; detects `.txt.rtf` siblings, TextEdit window titles, and `{\rtf` markup inside non-RTF targets via `prefersTextEdit` even without `forbidsTerminal`; and adds `[TEXTEDIT PLAIN-TEXT SAVE]` guidance gated by `goalRequestsRichTextOutput(_:)`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.18 H12 long-context conversation memory & pinned in-thread directives
 
 **Zeus v2.7.18** ships PR #84 addressing **`v2.7.17-004-h12` (H12)** (following H08 3/3 consecutive clean live passes and H01 revalidation pass on `v2.7.17`): raises conversation storage from `12` to `60` turns (retaining up to 8 recent pinned memory/rule directives during eviction) and idle timeout to `1,800s`; replaces `suffix(8)` slicing with `PlannerPrompt.selectConversationContextIndices` (up to `40` turns / `6,000` chars, full-history newest-first pinned directive protection, secret redaction, and omission markers); adds `[CONVERSATION NOTE]` guidance for pure remember directives; and forwards `conversationContext` into `AgentSession.prepareSpeculativePlan`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
