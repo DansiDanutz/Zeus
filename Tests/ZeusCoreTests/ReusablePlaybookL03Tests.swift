@@ -730,6 +730,18 @@ struct ReusablePlaybookL03Tests {
             "hotkey cmd+shift+g",
             "hotkey cmd+a",
         ])
+
+        let safariFindPrevious = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Save and find previous in Safari",
+            steps: ["open app \"Safari\"", "hotkey cmd+s", "hotkey cmd+shift+g", "hotkey cmd+a", "hotkey cmd+c"]
+        )
+        #expect(safariFindPrevious.steps == [
+            #"open app "Safari""#,
+            "hotkey cmd+s",
+            "hotkey cmd+shift+g",
+            "hotkey cmd+a",
+            "hotkey cmd+c",
+        ])
     }
 
     @Test func scrubbedPlaceholdersAreNotTreatedAsOutputRedirects() {

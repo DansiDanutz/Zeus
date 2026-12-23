@@ -1062,19 +1062,25 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            // Drop redundant Cmd+A only in known empty text fields (Go to Folder, TextEdit/Notes Cmd+N).
+            // Drop redundant Cmd+A only in known empty text fields (TextEdit/Notes Cmd+N, TextEdit Cmd+N->Cmd+Shift+T).
             if step.contains(/(?i)^hotkey\s+cmd\+a$/), let last = result.last {
                 let prev = result.count >= 2 ? result[result.count - 2] : ""
-                let afterGoToFolder = last.contains(/(?i)^hotkey\s+cmd\+shift\+g$/)
-                    && prev.contains(/(?i)^hotkey\s+cmd\+(?:o|s|shift\+a)$/)
                 let afterNewPlainText = activeApp == "textedit"
                     && last.contains(/(?i)^hotkey\s+cmd\+shift\+t$/)
                     && prev.contains(/(?i)^hotkey\s+cmd\+n$/)
                 let afterNewEmptyDoc = (activeApp == "textedit" || activeApp == "notes")
                     && last.contains(/(?i)^hotkey\s+cmd\+n$/)
-                if afterGoToFolder || afterNewPlainText || afterNewEmptyDoc {
+                if afterNewPlainText || afterNewEmptyDoc {
                     continue
                 }
+            }
+            // Drop redundant Cmd+A after Go to Folder only when immediately followed by typing a path.
+            if step.contains(#/(?i)^type\s+"(?:~?\/|<(?:input_dir|input_file|output_file|path)(?:_\d+)?>)/#),
+               result.count >= 3,
+               result[result.count - 1].contains(/(?i)^hotkey\s+cmd\+a$/),
+               result[result.count - 2].contains(/(?i)^hotkey\s+cmd\+shift\+g$/),
+               result[result.count - 3].contains(/(?i)^hotkey\s+cmd\+(?:o|s|shift\+a)$/) {
+                result.removeLast()
             }
             // Fold `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (except TextEdit document bodies).
             if step.contains(/(?i)^hotkey\s+(?:enter|return)$/),
