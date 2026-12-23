@@ -568,6 +568,8 @@ private final class CLISubprocessGuard: @unchecked Sendable {
     private var exited = false
     private var timedOut = false
     private var didSendSignal = false
+    private var timeoutWorkItem: DispatchWorkItem?
+    private var postResultGraceWorkItem: DispatchWorkItem?
 
     init(maxStderrBytes: Int = 32_768) {
         self.stderrCollector = CappedPipeCollector(maxBytes: maxStderrBytes)
@@ -578,10 +580,63 @@ private final class CLISubprocessGuard: @unchecked Sendable {
     }
 
     func markExited() {
-        lock.withLock {
+        let (timeout, grace) = lock.withLock { () -> (DispatchWorkItem?, DispatchWorkItem?) in
             exited = true
             process = nil
+            let items = (timeoutWorkItem, postResultGraceWorkItem)
+            timeoutWorkItem = nil
+            postResultGraceWorkItem = nil
+            return items
         }
+        timeout?.cancel()
+        grace?.cancel()
+    }
+
+    func scheduleTimeout(after seconds: TimeInterval) {
+        let item = DispatchWorkItem { [weak self] in
+            self?.terminate(markTimedOut: true)
+        }
+        let (shouldSchedule, previous) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
+            guard !exited, !terminated else { return (false, nil) }
+            let old = timeoutWorkItem
+            timeoutWorkItem = item
+            return (true, old)
+        }
+        previous?.cancel()
+        guard shouldSchedule else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + max(0.05, seconds),
+            execute: item
+        )
+    }
+
+    func schedulePostResultGrace(after seconds: TimeInterval) {
+        let item = DispatchWorkItem { [weak self] in
+            self?.terminate(markTimedOut: false)
+        }
+        let (shouldSchedule, previous) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
+            guard !exited, !terminated else { return (false, nil) }
+            let old = postResultGraceWorkItem
+            postResultGraceWorkItem = item
+            return (true, old)
+        }
+        previous?.cancel()
+        guard shouldSchedule else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + max(0.05, seconds),
+            execute: item
+        )
+    }
+
+    func cancelTimers() {
+        let (timeout, grace) = lock.withLock { () -> (DispatchWorkItem?, DispatchWorkItem?) in
+            let items = (timeoutWorkItem, postResultGraceWorkItem)
+            timeoutWorkItem = nil
+            postResultGraceWorkItem = nil
+            return items
+        }
+        timeout?.cancel()
+        grace?.cancel()
     }
 
     func attachStdoutBridge(_ bridge: StdoutLineBridge) {
@@ -614,15 +669,20 @@ private final class CLISubprocessGuard: @unchecked Sendable {
     }
 
     func terminate(markTimedOut: Bool) {
-        let (procToStop, bridgeToClose) = lock.withLock { () -> (Process?, StdoutLineBridge?) in
+        let (procToStop, bridgeToClose, timeout, grace) = lock.withLock { () -> (Process?, StdoutLineBridge?, DispatchWorkItem?, DispatchWorkItem?) in
             if markTimedOut && !exited {
                 timedOut = true
             }
             terminated = true
+            let items = (timeoutWorkItem, postResultGraceWorkItem)
+            timeoutWorkItem = nil
+            postResultGraceWorkItem = nil
             let bridge = stdoutBridge
-            guard !exited, !didSendSignal else { return (nil, bridge) }
-            return (process, bridge)
+            guard !exited, !didSendSignal else { return (nil, bridge, items.0, items.1) }
+            return (process, bridge, items.0, items.1)
         }
+        timeout?.cancel()
+        grace?.cancel()
         bridgeToClose?.close()
         if let procToStop {
             signalProcess(procToStop)
@@ -642,7 +702,7 @@ private final class CLISubprocessGuard: @unchecked Sendable {
         guard shouldSend, proc.isRunning else { return }
         let pid = proc.processIdentifier
         proc.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.4) { [weak self] in
             let stillAlive = self?.lock.withLock { !(self?.exited ?? true) } ?? false
             if stillAlive && proc.isRunning {
                 Darwin.kill(pid, SIGKILL)
@@ -852,7 +912,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     p.terminationHandler = nil
                     guardController.markExited()
                     exitBox.complete(status: p.terminationStatus)
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.1) {
                         stdoutBridge.drainAndClose(from: stdoutPipe)
                     }
                 }
@@ -872,15 +932,9 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     return
                 }
 
-                let watchdog = Task.detached(priority: .utility) {
-                    let delayNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: delayNs)
-                    if !Task.isCancelled {
-                        guardController.terminate(markTimedOut: true)
-                    }
-                }
+                guardController.scheduleTimeout(after: timeoutSeconds)
                 defer {
-                    watchdog.cancel()
+                    guardController.cancelTimers()
                     stdoutBridge.close()
                     guardController.terminate(markTimedOut: false)
                 }
@@ -888,7 +942,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 let stdinData = Data(combinedPrompt.utf8)
                 let writeHandle = stdinPipe.fileHandleForWriting
                 _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
-                Task.detached {
+                DispatchQueue.global(qos: .userInitiated).async {
                     try? writeHandle.write(contentsOf: stdinData)
                     try? writeHandle.close()
                 }
@@ -939,7 +993,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 }
 
                 let terminationStatus = await exitBox.wait()
-                watchdog.cancel()
+                guardController.cancelTimers()
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {
@@ -1208,7 +1262,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     p.terminationHandler = nil
                     guardController.markExited()
                     exitBox.complete(status: p.terminationStatus)
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.1) {
                         stdoutBridge.drainAndClose(from: stdoutPipe)
                     }
                 }
@@ -1228,15 +1282,9 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                let watchdog = Task.detached(priority: .utility) {
-                    let delayNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: delayNs)
-                    if !Task.isCancelled {
-                        guardController.terminate(markTimedOut: true)
-                    }
-                }
+                guardController.scheduleTimeout(after: timeoutSeconds)
                 defer {
-                    watchdog.cancel()
+                    guardController.cancelTimers()
                     stdoutBridge.close()
                     guardController.terminate(markTimedOut: false)
                 }
@@ -1246,7 +1294,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 let writeData = wireLine
                 let writeHandle = stdinPipe.fileHandleForWriting
                 _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
-                Task.detached {
+                DispatchQueue.global(qos: .userInitiated).async {
                     try? writeHandle.write(contentsOf: writeData)
                     try? writeHandle.close()
                 }
@@ -1258,7 +1306,6 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 var receivedDelta = false
                 var fallbackFullText = ""
                 var errorMessage: String?
-                var postResultGrace: Task<Void, Never>?
 
                 do {
                     for try await line in stdoutBridge.stream {
@@ -1288,12 +1335,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                             }
                         }
                         if parsed.isTerminalResult {
-                            postResultGrace = Task.detached(priority: .utility) {
-                                try? await Task.sleep(for: .milliseconds(250))
-                                if !Task.isCancelled {
-                                    guardController.terminate(markTimedOut: false)
-                                }
-                            }
+                            guardController.schedulePostResultGrace(after: 0.25)
                             break
                         }
                     }
@@ -1307,8 +1349,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 }
 
                 let terminationStatus = await exitBox.wait()
-                postResultGrace?.cancel()
-                watchdog.cancel()
+                guardController.cancelTimers()
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {

@@ -4,6 +4,22 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.15] — H08/H09 prompt-injection escalation, Chrome window matching, Q&A card polish & L06/L08/L12 hardening
+
+- **H08/H09 Decision 2 prompt-injection escalation, replay isolation & terminal cleanup (PR #78 — `v2.7.14-001`)**:
+  - Escalates Decision 2 prompt-injection scores (`>= 0.70`) to the main planner with an audit entry (`injection_escalated`, `RiskLevel.destructive`) and warning instead of hard-aborting the session (keeping `Decision2Error.safetyBlocked` fail-closed).
+  - Suspends standing elevated/destructive approvals on injected steps (preserving plain `Cmd+W` under user opt-in so Zeus can close injected files), excludes injected turns from `appendOnlyTurns` replay, forces a fresh screenshot on the post-injection step even in AX-first mode, and omits both `windowTitle` and `focusedValuePreview` (`[<untrusted prompt-injection content omitted>]`) from `earlierSessionActions`.
+  - Runs post-task `cleanupDesktop` across all terminal `AgentSessionError` outcomes (including `.blocked` and provider refusals), scopes no-Terminal `Cmd+O` input evidence to TextEdit, generalizes no-Terminal file-opening guidance against `Cmd+A` folder opens, buffers L06 positive UI-anchor hits until verified completion, and emits `.spoke` before `.stopped` for model-written incomplete summaries.
+- **Chrome stacked-window matching & recursive tab discovery (PR #78 — `v2.7.14-003`)**:
+  - Added `DesktopCleanupPlan.windowTitlesMatch(cgName:axTitle:)` (exact match, browser/profile suffix matching, and middle-ellipsis truncation matching) in `LiveDesktopCleanupManager.resolveAXWindow` so stacked Chrome windows sharing identical bounds resolve cleanly without false ambiguity.
+  - Updated `axTabs(in:)` to traverse nested `AXTabGroup` hierarchies recursively with ordered deduplication and privacy-safe `os.Logger` debug diagnostics.
+- **L08 lesson recency/deduplication & L12 credential redaction (PR #78)**:
+  - Refreshes duplicate same-scope lessons across all writers and breaks confidence ties by recency (`createdAtISO8601`) and append order in `SelfLearningStore` retrieval and pruning.
+  - Expanded `SelfLearningStore.secretPatterns` for AWS (`AKIA`/`ASIA`), GitHub, Slack, HuggingFace, Groq, `sk-*`, `xai-*`, `AIza*`, `Bearer`, underscore-prefixed env vars (`DB_PASSWORD`, `MY_API_KEY`, `AWS_SECRET_ACCESS_KEY`), and quoted `&` values while preserving unquoted query parameters, plus sanitize-on-load for legacy memory.
+- **40pt Question-Answer Card polish & visibility fixes (PR #78)**:
+  - Preserves per-session card answers over closing `done` summaries, delivers concurrent question-lane answers without letting later status text overwrite active cards, refines `QuestionGoalPattern` / `isQuestionGoal(_:)` (mixed question+action clauses, plural `do`-questions, and clause-start information verbs), tracks per-annotation `questionAnnotationIDs` isolating external MCP cards, reserves space for the Steps drawer, deduplicates hidden-HUD re-presentation via monotonic `liveReplySequence`, and gates `ReticleOverlayView.isMirroredInHUD(_:)` on actual `isHUDVisible` panel state.
+- **CLI subprocess timer reliability (PR #79)**: moved `CLISubscriptionClient` timeout watchdogs, post-result grace timers, stdin writes, and `SIGKILL` escalation off `.utility` cooperative tasks onto `.userInitiated` GCD queues so CLI timeouts and termination stay responsive under CPU load.
+
 ## [2.7.14] — Chrome tab cleanup & dedicated 40pt Question-Answer Card
 
 - **Chrome browser tab-level cleanup & unreadable-baseline safety (PR #75 — `v2.7.13-001`)**:

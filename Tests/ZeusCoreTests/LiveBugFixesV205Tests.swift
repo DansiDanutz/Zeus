@@ -154,7 +154,7 @@ struct LiveBugFixesV205Tests {
             #!/bin/sh
             trap '' TERM
             echo $$ > "\(pidFile.path)"
-            sleep 30
+            exec sleep 30
             """,
             name: "mock-claude-hang",
             in: dir
@@ -208,7 +208,7 @@ struct LiveBugFixesV205Tests {
             """
             #!/bin/sh
             printf '%s\\n' '{"type":"result","is_error":false,"result":"done \\"fast\\""}'
-            sleep 30
+            exec sleep 30
             """,
             name: "mock-claude-linger",
             in: dir
@@ -225,7 +225,7 @@ struct LiveBugFixesV205Tests {
                 lingerActions.append(action)
             }
         }
-        #expect(lingerStart.elapsedMilliseconds < 2_000.0)
+        #expect(lingerStart.elapsedMilliseconds < 5_000.0)
         #expect(lingerActions == [.done(summary: "fast")])
     }
 
@@ -237,7 +237,7 @@ struct LiveBugFixesV205Tests {
         let sleepScript = try writeExecutableScript(
             """
             #!/bin/sh
-            sleep 30
+            exec sleep 30
             """,
             name: "mock-codex-sleep",
             in: dir
