@@ -373,7 +373,7 @@ struct ReusablePlaybookL03Tests {
             succeeded: true, steps: ["open app TextEdit", "type \"milk\""], avgLatencyMs: 30
         )
         store.recordSessionOutcome(
-            goal: "Open TextEdit and write a poem about autumn", appBundleID: editor, appName: "TextEdit",
+            goal: "Write a poem in TextEdit", appBundleID: editor, appName: "TextEdit",
             succeeded: true, steps: ["open app TextEdit", "type \"leaves\""], avgLatencyMs: 30
         )
         let editorPlaybooksBefore = store.load().playbooks.filter { $0.appBundleID == editor }
@@ -390,5 +390,42 @@ struct ReusablePlaybookL03Tests {
         let poem = try #require(editorPlaybooksAfter.first { $0.keywords.contains("poem") })
         #expect(shopping.successCount == 2)
         #expect(poem.successCount == 1)
+    }
+
+    @Test func persistedLegacyVocabularyKeywordsNormalizeOnLoadAndMerge() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacy = LearnedPlaybook(
+            appBundleID: "com.apple.calculator",
+            appName: "Calculator",
+            appBundleIDs: ["com.apple.calculator"],
+            appNames: ["Calculator"],
+            goalPattern: "Compute result in Calculator",
+            keywords: ["calculator", "compute", "result"],
+            steps: ["open app Calculator", "click #1"],
+            successCount: 2,
+            avgLatencyMs: 30
+        )
+        let memory = SelfLearningMemory(playbooks: [legacy])
+        try JSONEncoder().encode(memory).write(to: directory.appendingPathComponent("memory.json"))
+
+        #expect(
+            store.retrieveGuidance(goal: "Compute result in Calculator", appBundleID: "com.apple.calculator")
+                .playbooks.map(\.id) == [legacy.id]
+        )
+
+        store.recordSessionOutcome(
+            goal: "Compute result in Calculator",
+            appBundleID: "com.apple.calculator",
+            appName: "Calculator",
+            succeeded: true,
+            steps: ["open app Calculator", "click #1"],
+            avgLatencyMs: 25
+        )
+        let saved = store.load().playbooks
+        #expect(saved.count == 1)
+        #expect(saved[0].id == legacy.id)
+        #expect(saved[0].successCount == 3)
+        #expect(saved[0].keywords == ["add", "amount", "calculator"])
     }
 }

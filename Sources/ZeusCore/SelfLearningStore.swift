@@ -453,19 +453,26 @@ public final class SelfLearningStore: @unchecked Sendable {
             let scope = Set(template.appBundleIDs.map { $0.lowercased() })
             let healthyPlaybook = Self.isHealthyPlaybook(goal: cleanGoal, steps: steps.map(Self.sanitizeText))
 
+            let genericShellTokens: Set<String> = ["open", "write", "show", "leave", "finish"]
+            let callerAppTokens = Set(([displayApp] + (appNames ?? [])).flatMap { Self.canonicalTokens($0) })
             if let idx = memory.playbooks.indices.filter({ index in
                 let pb = memory.playbooks[index]
                 let inScope = scope.isEmpty ? pb.appBundleIDs.isEmpty : pb.appBundleIDs.contains { scope.contains($0.lowercased()) }
                 guard inScope else { return false }
                 let keywords = Set(pb.keywords)
-                let shared = keywords.intersection(goalTokens).count
+                let sharedTokens = keywords.intersection(goalTokens)
+                let shared = sharedTokens.count
                 let jaccard = Self.jaccardSimilarity(keywords, goalTokens, shared: shared)
                 let overlap = Self.overlapCoefficient(keywords, goalTokens, shared: shared)
                 let dice = Self.diceSimilarity(keywords, goalTokens, shared: shared)
                 let sameExactScope = !scope.isEmpty && Set(pb.appBundleIDs.map { $0.lowercased() }) == scope
+                let appTokens = callerAppTokens.union((pb.appNames + [pb.appName]).flatMap { Self.canonicalTokens($0) })
+                let specificShared = sharedTokens.subtracting(appTokens).subtracting(genericShellTokens).count
                 return jaccard >= 0.45
                     || (shared >= 4 && overlap >= 0.65 && dice >= 0.40)
-                    || (sameExactScope && shared >= 2 && overlap >= 0.65 && jaccard >= 0.25)
+                    || (sameExactScope && shared >= 2 && specificShared >= 1
+                        && ((overlap >= 1.0 && jaccard >= 0.25)
+                            || (shared >= 3 && overlap >= 0.65 && jaccard >= 0.30)))
             }).max(by: { lhsIndex, rhsIndex in
                 let lhs = memory.playbooks[lhsIndex]
                 let rhs = memory.playbooks[rhsIndex]
@@ -956,6 +963,8 @@ public final class SelfLearningStore: @unchecked Sendable {
             book.goalPattern = Self.redactSecrets(book.goalPattern)
             book.steps = book.steps.map(Self.redactSecrets)
             book.sampleGoal = book.sampleGoal.map(Self.redactSecrets)
+            let normalizedKeywords = Self.canonicalTokens(book.keywords.joined(separator: " "))
+            book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern) : normalizedKeywords).sorted()
             decoded.playbooks[index] = book
         }
         return decoded
