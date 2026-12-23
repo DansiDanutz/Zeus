@@ -862,11 +862,21 @@ public final class AppController: ObservableObject {
         }
     }
 
+    public static let maxStoredConversationTurns = 60
+    public static let maxContextConversationTurns = PlannerPrompt.maxConversationContextTurns
+    public static let maxContextConversationCharacters = PlannerPrompt.maxConversationContextCharacters
+    public static let conversationIdleTimeoutSeconds: TimeInterval = 1_800
+
     private func launchSpeculativePreplan(for clause: String) {
         speculativeTask?.cancel()
         let epochSnapshot = voiceInterruptionEpoch
         let runConfig = config
         let stream = liveScreenStream
+        let conversationActive: Bool = {
+            guard let turnTimestamp = lastTurnTimestamp else { return true }
+            return Date().timeIntervalSince(turnTimestamp) <= Self.conversationIdleTimeoutSeconds || pendingQuestion != nil
+        }()
+        let priorTurns: [ConversationTurn] = conversationActive ? conversationTurns : []
         let planner = ProviderFactory.makeClient(config: runConfig, keychain: keychainStore)
         speculativeTask = Task { [weak self] in
             if (await stream.status()).isRunning == false {
@@ -883,7 +893,8 @@ public final class AppController: ObservableObject {
                 config: runConfig,
                 planner: planner,
                 capturer: stream,
-                interruptionEpoch: 0
+                interruptionEpoch: 0,
+                conversationContext: priorTurns
             )
             await MainActor.run { [weak self] in
                 guard let self,
@@ -1760,7 +1771,7 @@ public final class AppController: ObservableObject {
             return
         }
         if let turnTimestamp = lastTurnTimestamp,
-           Date().timeIntervalSince(turnTimestamp) > 600,
+           Date().timeIntervalSince(turnTimestamp) > Self.conversationIdleTimeoutSeconds,
            pendingQuestion == nil {
             conversationTurns.removeAll()
         }
@@ -1774,7 +1785,7 @@ public final class AppController: ObservableObject {
         turnFlushTask = nil
         turnAssembler.reset()
 
-        let priorTurns = Array(conversationTurns.suffix(8))
+        let priorTurns = conversationTurns
         let sessionGoal = consumeSessionGoal(goal)
         let sessionIsQuestion = Self.isQuestionGoal(Self.originalGoal(from: sessionGoal))
         isActiveGoalQuestion = sessionIsQuestion
@@ -2881,11 +2892,38 @@ public final class AppController: ObservableObject {
         bufferedVoicePreview = ""
     }
 
-    private func appendConversationTurn(_ turn: ConversationTurn) {
+    func appendConversationTurn(_ turn: ConversationTurn) {
+        lastTurnTimestamp = Date()
         conversationTurns.append(turn)
-        if conversationTurns.count > 12 {
-            conversationTurns.removeFirst(conversationTurns.count - 12)
+        Self.trimConversationTurns(&conversationTurns, maxStored: Self.maxStoredConversationTurns)
+    }
+
+    static func trimConversationTurns(
+        _ turns: inout [ConversationTurn],
+        maxStored: Int = maxStoredConversationTurns
+    ) {
+        guard maxStored > 0 else {
+            turns.removeAll()
+            return
         }
+        guard turns.count > maxStored else { return }
+        let maxProtected = min(PlannerPrompt.maxPinnedConversationDirectives, maxStored / 2)
+        let pinnedIndices = turns.indices.filter { PlannerPrompt.isConversationMemoryDirective(turns[$0]) }
+        let protected = Set(pinnedIndices.suffix(maxProtected))
+        var toRemove = turns.count - maxStored
+        var kept: [ConversationTurn] = []
+        kept.reserveCapacity(maxStored)
+        for (index, turn) in turns.enumerated() {
+            if toRemove > 0 && !protected.contains(index) {
+                toRemove -= 1
+                continue
+            }
+            kept.append(turn)
+        }
+        if kept.count > maxStored {
+            kept.removeFirst(kept.count - maxStored)
+        }
+        turns = kept
     }
 
     /// Silent Act by default: ONLY speaks audio when `config.voiceSpeakBackEnabled == true`.
