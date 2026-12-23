@@ -307,5 +307,7 @@ struct TextEditPlainTextSaveV2719Tests {
         #expect(!render("Create a rich text note in TextEdit.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
         #expect(render("Open /tmp/notes.rtf in TextEdit and save it as plain text to /tmp/notes.txt").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
         #expect(render("Create /tmp/h12-answer.txt in TextEdit (do not save as .rtf).").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
+        #expect(render("Use TextEdit to save /tmp/source.rtf as /tmp/result.txt.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
+        #expect(!render("Use TextEdit to save /tmp/source.txt as /tmp/result.rtf.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
     }
 }

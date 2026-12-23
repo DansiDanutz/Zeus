@@ -149,25 +149,34 @@ public enum PlannerPrompt {
             .replacingOccurrences(of: "\u{2018}", with: "'")
             .replacingOccurrences(of: "\u{2019}", with: "'")
             .lowercased()
-        if normalized.contains("plain text") || normalized.contains("plain-text") {
-            return false
+        let clauseBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
+        let writeVerb = #/\b(?:write|create|save|export|generate|produce|output|make|convert|keep)\b/#
+        let formatToken = #/(?:\.(?:rtfd?|txt|csv|tsv|json|md|markdown|xml|yaml|yml)\b|\b(?:rich|plain)[\s-]+text\b)/#
+        let richToken = #/^(?:\.rtfd?|rich[\s-]+text)$/#
+        let negatedBeforeRich = #/\b(?:not|no|never|without|don't|do\s+not)\b[^.;!\n]{0,30}$/#
+
+        var cursor = normalized.startIndex
+        var clauses: [Substring] = []
+        for br in normalized.matches(of: clauseBreak) {
+            clauses.append(normalized[cursor..<br.range.lowerBound])
+            cursor = br.range.upperBound
         }
-        if normalized.range(
-            of: #"\b(?:write|create|save|export|generate|produce|output)\b[^.;!\n]{0,80}\.(?:txt|csv|tsv|json|md|markdown|xml|yaml|yml)\b"#,
-            options: .regularExpression
-        ) != nil {
-            return false
+        if cursor < normalized.endIndex {
+            clauses.append(normalized[cursor...])
         }
-        let rtfRequestPattern = #"\b(?:write|create|save|export|generate|produce|output|make|convert|keep)\b[^.;!\n]{0,60}(?:\.rtfd?\b|\brich[\s-]+text\b)"#
-        guard let matchRange = normalized.range(of: rtfRequestPattern, options: .regularExpression) else {
-            return false
+
+        for clause in clauses {
+            guard let firstWrite = clause.matches(of: writeVerb).first else { continue }
+            let afterWrite = clause[firstWrite.range.upperBound...]
+            guard let lastFormat = afterWrite.matches(of: formatToken).last else { continue }
+            let token = String(lastFormat.output)
+            guard token.firstMatch(of: richToken) != nil else { continue }
+            let beforeToken = String(afterWrite[..<lastFormat.range.lowerBound])
+            if beforeToken.firstMatch(of: negatedBeforeRich) == nil {
+                return true
+            }
         }
-        let clauseStart = normalized[..<matchRange.lowerBound]
-            .lastIndex(where: { ".!;\n".contains($0) })
-            .map { normalized.index(after: $0) } ?? normalized.startIndex
-        let snippet = String(normalized[clauseStart..<matchRange.upperBound])
-        let negatedPattern = #"\b(?:not|no|never|without|don't|do\s+not)\b[^.;!\n]{0,30}(?:\.rtfd?\b|\brich[\s-]+text\b)"#
-        return snippet.range(of: negatedPattern, options: .regularExpression) == nil
+        return false
     }
 
     public static let maxConversationContextTurns = 40
