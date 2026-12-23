@@ -4,6 +4,14 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.16] — TextEdit .csv.txt save guard & Chrome on-screen stacked AX window disambiguation
+
+- **TextEdit `.csv.txt`/`.csv.rtf` save guard & proactive recovery (PR #80 — `v2.7.15-001` H08)**:
+  - Updated `[NO-TERMINAL GUI WORKFLOW]` in `PlannerPrompt.swift` so TextEdit plain-text saves wait for lingering `Go To` popovers to close, uncheck `"If no extension is provided, use \".txt\"."` for non-`.txt` outputs, confirm `"Use .csv"`, and avoid TextEdit's title-bar rename popover (which silently re-appends `.txt`), using Finder rename instead if `.txt` is appended.
+  - Added `CompletionEvidence.wrongExtensionBaselines` and `wrongExtensionHint(windowContext:)` in `AgentSession.swift` to detect newly written `.txt`/`.rtf` output siblings (ignoring unchanged pre-existing files from earlier runs to preserve freshness checks) and `.csv.txt`/`.csv.rtf` TextEdit window titles after paste/save — proactively guiding Finder rename for plain-text `.txt` siblings and Plain Text conversion (`Cmd+Shift+T`) + Save As for rich-text `.rtf` siblings both mid-session and on premature `done` rejections.
+- **Chrome on-screen stacked AX window disambiguation (PR #80 — `v2.7.15` Chrome tab cleanup)**:
+  - Added `DesktopCleanupPlan.selectUniqueAXMatchIndex(targetCGName:candidateAXTitles:candidateMinimized:onScreenOnly:)` and wired it into `LiveDesktopCleanupManager.resolveAXWindow` when multiple AX windows (including off-screen/other-Space/minimized windows) share identical bounds with a single on-screen `CGWindow`, resolving Chrome's `after` `.optionOnScreenOnly` tab snapshot cleanly while preserving ambiguity on identical non-minimized titles, and promoted numeric-only cleanup diagnostics to `.notice`.
+
 ## [2.7.15] — H08/H09 prompt-injection escalation, Chrome window matching, Q&A card polish & L06/L08/L12 hardening
 
 - **H08/H09 Decision 2 prompt-injection escalation, replay isolation & terminal cleanup (PR #78 — `v2.7.14-001`)**:
