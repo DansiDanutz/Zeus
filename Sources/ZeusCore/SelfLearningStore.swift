@@ -1074,14 +1074,6 @@ extension SelfLearningStore {
                     continue
                 }
             }
-            // Drop redundant Cmd+A after Go to Folder only when immediately followed by typing a path.
-            if step.contains(#/(?i)^type\s+"(?:~?\/|<(?:input_dir|input_file|output_file|path)(?:_\d+)?>)/#),
-               result.count >= 3,
-               result[result.count - 1].contains(/(?i)^hotkey\s+cmd\+a$/),
-               result[result.count - 2].contains(/(?i)^hotkey\s+cmd\+shift\+g$/),
-               result[result.count - 3].contains(/(?i)^hotkey\s+cmd\+(?:o|s|shift\+a)$/) {
-                result.removeLast()
-            }
             // Fold `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (except TextEdit document bodies).
             if step.contains(/(?i)^hotkey\s+(?:enter|return)$/),
                let last = result.last,

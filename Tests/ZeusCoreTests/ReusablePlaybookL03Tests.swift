@@ -674,6 +674,7 @@ struct ReusablePlaybookL03Tests {
             "hotkey cmd+n",
             "hotkey cmd+s",
             "hotkey cmd+shift+g",
+            "hotkey cmd+a",
             #"type "<output_file>" + Enter"#,
             "click #1",
             "hotkey cmd+a",
@@ -741,6 +742,18 @@ struct ReusablePlaybookL03Tests {
             "hotkey cmd+shift+g",
             "hotkey cmd+a",
             "hotkey cmd+c",
+        ])
+
+        let existingDocPathType = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Save and type a path in TextEdit",
+            steps: ["open app \"TextEdit\"", "hotkey cmd+s", "hotkey cmd+shift+g", "hotkey cmd+a", "type \"/tmp/out/path.txt\""]
+        )
+        #expect(existingDocPathType.steps == [
+            #"open app "TextEdit""#,
+            "hotkey cmd+s",
+            "hotkey cmd+shift+g",
+            "hotkey cmd+a",
+            #"type "<output_file>""#,
         ])
     }
 
