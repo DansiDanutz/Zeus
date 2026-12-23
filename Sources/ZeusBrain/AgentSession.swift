@@ -116,6 +116,8 @@ public actor AgentSession {
     private let conversationContext: [ConversationTurn]
     private let initialPrefetchedFrame: CapturedFrame?
     private let initialPrefetchedPlan: SpeculativePreplan?
+    private let matchedWorkflowID: String?
+    private let matchedWorkflowName: String?
     private let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
@@ -177,7 +179,9 @@ public actor AgentSession {
         conversationContext: [ConversationTurn] = [],
         prefetchedFrame: CapturedFrame? = nil,
         prefetchedPlan: SpeculativePreplan? = nil,
-        desktopCleanupManager: (any DesktopCleanupManaging)? = nil
+        desktopCleanupManager: (any DesktopCleanupManaging)? = nil,
+        matchedWorkflowID: String? = nil,
+        matchedWorkflowName: String? = nil
     ) {
         self.sessionID = sessionID
         self.goal = goal
@@ -256,6 +260,8 @@ public actor AgentSession {
         self.conversationContext = conversationContext
         self.initialPrefetchedFrame = prefetchedFrame
         self.initialPrefetchedPlan = prefetchedPlan
+        self.matchedWorkflowID = matchedWorkflowID
+        self.matchedWorkflowName = matchedWorkflowName
 
         var continuation: AsyncStream<SessionEvent>.Continuation!
         self.events = AsyncStream<SessionEvent> { cont in
@@ -474,7 +480,9 @@ public actor AgentSession {
             provider: config.provider,
             model: config.model,
             interactionMode: interactionMode,
-            reviewMode: reviewMode
+            reviewMode: reviewMode,
+            matchedWorkflowID: matchedWorkflowID,
+            matchedWorkflowName: matchedWorkflowName
         )
 
         let command = config.selfLearningEnabled ? SelfLearningStore.parseMemoryCommand(goal) : nil

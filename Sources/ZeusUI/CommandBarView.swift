@@ -867,6 +867,7 @@ public struct CommandBarView: View {
                 isDrawerOpen: controller.isHistoryDrawerOpen,
                 expandedStepCount: controller.isActivityExpanded ? controller.stepLogs.count : 0
             ),
+            workflowName: controller.activeWorkflowName,
             dismiss: controller.dismissLiveReply
         )
     }
@@ -880,6 +881,14 @@ public struct CommandBarView: View {
                 Text("Zeus")
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(ZeusTheme.auraCyan)
+                if let workflowName = controller.activeWorkflowName, !workflowName.isEmpty {
+                    Text("· \(workflowName)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityLabel("Saved workflow: \(workflowName)")
+                }
                 Spacer(minLength: 4)
                 Button {
                     NSPasteboard.general.clearContents()
@@ -1162,6 +1171,7 @@ struct QuestionAnswerCard: View {
     let bodyLimit: CGFloat
     var icon = "bolt.fill"
     var step: Int?
+    var workflowName: String? = nil
     var dismiss: (() -> Void)?
 
     private var text: String { String(answer.characters) }
@@ -1198,6 +1208,14 @@ struct QuestionAnswerCard: View {
                     .font(.system(size: CommandBarView.questionAnswerHeaderFontSize, weight: .heavy, design: .rounded))
                     .tracking(1.4)
                     .foregroundStyle(accent)
+                if let workflowName, !workflowName.isEmpty {
+                    Text("· \(workflowName)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ZeusTheme.electricGold)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityLabel("Saved workflow: \(workflowName)")
+                }
                 Spacer()
                 if let step {
                     Text("#\(step)").bold().padding(6)
