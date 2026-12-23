@@ -143,6 +143,21 @@ public struct DesktopCleanupPlan: Sendable, Equatable {
         error == .noValue || error == .attributeUnsupported
     }
 
+    public static func classifySheetButtonLabel(
+        titleError: AXError,
+        title: String?,
+        descriptionError: AXError,
+        description: String?
+    ) -> String? {
+        let titleOk = titleError == .success || isConfirmedAbsentAXAttribute(titleError)
+        let descOk = descriptionError == .success || isConfirmedAbsentAXAttribute(descriptionError)
+        guard titleOk, descOk else { return nil }
+        let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        let trimmedDesc = (description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedDesc.isEmpty ? nil : trimmedDesc
+    }
+
     public static func isUntitledDocumentTitle(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.wholeMatch(of: #/(?i)^untitled(?:\s+\d+)?(?:\.(?:txt|rtf|rtfd))?$/#) != nil
@@ -588,19 +603,33 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
                 }
                 if skippedRoles.contains(role) { continue }
                 if role == "AXStaticText" {
-                    let val = (attribute(child, kAXValueAttribute) as? String)?
+                    let valRes = attributeResult(child, kAXValueAttribute)
+                    let titleRes = attributeResult(child, kAXTitleAttribute)
+                    let valOk = valRes.error == .success || DesktopCleanupPlan.isConfirmedAbsentAXAttribute(valRes.error)
+                    let titleOk = titleRes.error == .success || DesktopCleanupPlan.isConfirmedAbsentAXAttribute(titleRes.error)
+                    guard valOk, titleOk else {
+                        complete = false
+                        return
+                    }
+                    let val = (valRes.value as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let title = (attribute(child, kAXTitleAttribute) as? String)?
+                    let title = (titleRes.value as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let best = !val.isEmpty ? val : title
                     if !best.isEmpty { texts.append(best) }
                 } else if role == "AXButton" {
-                    let title = (attribute(child, kAXTitleAttribute) as? String)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let desc = (attribute(child, kAXDescriptionAttribute) as? String)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let best = !title.isEmpty ? title : desc
-                    if !best.isEmpty { buttons.append((title: best, element: child)) }
+                    let titleRes = attributeResult(child, kAXTitleAttribute)
+                    let descRes = attributeResult(child, kAXDescriptionAttribute)
+                    guard let best = DesktopCleanupPlan.classifySheetButtonLabel(
+                        titleError: titleRes.error,
+                        title: titleRes.value as? String,
+                        descriptionError: descRes.error,
+                        description: descRes.value as? String
+                    ) else {
+                        complete = false
+                        return
+                    }
+                    buttons.append((title: best, element: child))
                 } else {
                     visit(child, depth: depth + 1)
                 }

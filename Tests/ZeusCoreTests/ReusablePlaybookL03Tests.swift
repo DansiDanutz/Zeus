@@ -577,6 +577,7 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(pair2.steps == [
             #"open app "Calculator""#,
+            "hotkey escape",
             #"type "<expression using digits and + - * />" + Enter"#,
         ])
 
@@ -590,6 +591,7 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(pair1.steps == [
             #"open app "Calculator""#,
+            "hotkey escape",
             #"type "<expression using digits and + - * />" + Enter"#,
         ])
 
@@ -605,6 +607,7 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(multiApp.steps == [
             #"open app "Calculator""#,
+            "hotkey escape",
             #"type "<expression using digits and + - * />" + Enter"#,
             #"open app "TextEdit""#,
             "click #1",
@@ -616,6 +619,7 @@ struct ReusablePlaybookL03Tests {
             steps: ["click #15", "click #7", "open app \"TextEdit\"", "click #1", "click #2"]
         )
         #expect(alreadyOpenCalc.steps == [
+            "hotkey escape",
             #"type "<expression using digits and + - * />" + Enter"#,
             #"open app "TextEdit""#,
             "click #1",
@@ -704,6 +708,27 @@ struct ReusablePlaybookL03Tests {
             "hotkey cmd+n",
             "hotkey cmd+a",
             "hotkey cmd+c",
+        ])
+
+        let safariNewTab = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Select content in Safari",
+            steps: ["open app \"Safari\"", "hotkey cmd+n", "hotkey cmd+shift+t", "hotkey cmd+a"]
+        )
+        #expect(safariNewTab.steps == [
+            #"open app "Safari""#,
+            "hotkey cmd+n",
+            "hotkey cmd+shift+t",
+            "hotkey cmd+a",
+        ])
+
+        let safariGoTo = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Select after Cmd+Shift+G in Safari",
+            steps: ["open app \"Safari\"", "hotkey cmd+shift+g", "hotkey cmd+a"]
+        )
+        #expect(safariGoTo.steps == [
+            #"open app "Safari""#,
+            "hotkey cmd+shift+g",
+            "hotkey cmd+a",
         ])
     }
 

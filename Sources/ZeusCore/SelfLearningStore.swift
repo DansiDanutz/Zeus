@@ -1066,10 +1066,12 @@ extension SelfLearningStore {
             if step.contains(/(?i)^hotkey\s+cmd\+a$/), let last = result.last {
                 let prev = result.count >= 2 ? result[result.count - 2] : ""
                 let afterGoToFolder = last.contains(/(?i)^hotkey\s+cmd\+shift\+g$/)
-                let afterNewPlainText = last.contains(/(?i)^hotkey\s+cmd\+shift\+t$/)
+                    && prev.contains(/(?i)^hotkey\s+cmd\+(?:o|s|shift\+a)$/)
+                let afterNewPlainText = activeApp == "textedit"
+                    && last.contains(/(?i)^hotkey\s+cmd\+shift\+t$/)
                     && prev.contains(/(?i)^hotkey\s+cmd\+n$/)
-                let afterNewEmptyDoc = last.contains(/(?i)^hotkey\s+cmd\+n$/)
-                    && (activeApp == "textedit" || activeApp == "notes")
+                let afterNewEmptyDoc = (activeApp == "textedit" || activeApp == "notes")
+                    && last.contains(/(?i)^hotkey\s+cmd\+n$/)
                 if afterGoToFolder || afterNewPlainText || afterNewEmptyDoc {
                     continue
                 }
@@ -1153,6 +1155,13 @@ extension SelfLearningStore {
                     end += 1
                 }
                 if end - idx >= 2 {
+                    let hasIndexedOrCoordClick = result[idx..<end].contains { !$0.contains(#/(?i)^click\s+@?"/#) }
+                    let alreadyReset = compacted.last?.contains(
+                        /(?i)^(?:hotkey\s+escape|click\s+@?"(?:clear|all\s+clear|ac|c|ce|clear\s+entry)")$/
+                    ) == true
+                    if hasIndexedOrCoordClick && !alreadyReset {
+                        compacted.append("hotkey escape")
+                    }
                     let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
                     if compacted.last != keyboardStep {
                         compacted.append(keyboardStep)

@@ -461,6 +461,33 @@ struct DesktopSessionCleanupV2712Tests {
             #expect(!DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(failure))
         }
     }
+
+    @Test func sheetButtonIdentificationRejectsUnreadableOrUnlabeledButtons() {
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: " Delete ",
+            descriptionError: .noValue, description: nil
+        ) == "Delete")
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .noValue, title: nil,
+            descriptionError: .success, description: "Cancel"
+        ) == "Cancel")
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .noValue, title: nil,
+            descriptionError: .attributeUnsupported, description: nil
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: "   ",
+            descriptionError: .success, description: ""
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .cannotComplete, title: nil,
+            descriptionError: .success, description: "Cancel"
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: "Delete",
+            descriptionError: .cannotComplete, description: nil
+        ) == nil)
+    }
 }
 
 private struct CleanupSpy: DesktopCleanupManaging {
