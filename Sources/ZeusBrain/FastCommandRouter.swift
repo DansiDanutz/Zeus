@@ -516,6 +516,105 @@ public enum FastCommandRouter {
         }
         return nil
     }
+
+    /// Launches the top verified playbook's `open app "<App>"` Step 1 locally when the goal
+    /// explicitly names that app without negation or an earlier competing verified app.
+    public static func matchVerifiedPlaybookLaunch(
+        goal: String,
+        interactionMode: InteractionMode,
+        windowContext: WindowContextSnapshot,
+        playbooks: [LearnedPlaybook],
+        appExists: (String) -> Bool = Self.defaultAppExists
+    ) -> DesktopAction? {
+        guard interactionMode == .act,
+              !PlannerPrompt.isPureConversationNoteGoal(goal),
+              let top = playbooks.first,
+              top.successCount >= 1,
+              top.failureCount == 0,
+              let firstStep = top.steps.first,
+              case let .openApp(appName) = StreamCommandParser.parse(line: firstStep) else {
+            return nil
+        }
+
+        let lowerApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let terminalApps: Set<String> = ["terminal", "iterm", "iterm2", "warp", "ghostty", "alacritty", "kitty"]
+        if PlannerPrompt.goalForbidsTerminal(goal), terminalApps.contains(lowerApp) {
+            return nil
+        }
+
+        guard let primaryOffset = firstPositiveAppMentionOffset(appName: appName, in: goal) else {
+            return nil
+        }
+
+        for other in playbooks.dropFirst() where other.successCount >= 1 && other.failureCount == 0 {
+            guard let otherFirst = other.steps.first,
+                  case let .openApp(otherApp) = StreamCommandParser.parse(line: otherFirst),
+                  otherApp.caseInsensitiveCompare(appName) != .orderedSame,
+                  let otherOffset = firstPositiveAppMentionOffset(appName: otherApp, in: goal),
+                  otherOffset < primaryOffset else {
+                continue
+            }
+            return nil
+        }
+
+        guard !AgentSession.isAppAlreadyFrontmost(requested: appName, context: windowContext),
+              appExists(appName) else {
+            return nil
+        }
+        return .openApp(name: appName)
+    }
+
+    /// Returns the earliest unnegated whole-word character offset of `appName` in `goal`,
+    /// failing closed (`nil`) if ANY mention of `appName` in ANY clause is negated.
+    private static func firstPositiveAppMentionOffset(appName: String, in goal: String) -> Int? {
+        let trimmedApp = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedApp.isEmpty else { return nil }
+        let escaped = NSRegularExpression.escapedPattern(for: trimmedApp)
+        guard let appRegex = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: [.caseInsensitive]),
+              let verbNegationRegex = try? NSRegularExpression(
+                  pattern: #"\b(?:do\s+not|don['’]t|never|avoid|skip|not)\s+(?:open|opening|use|using|launch|launching|start|starting|switch(?:ing)?\s+to|run|running)\b"#,
+                  options: [.caseInsensitive]
+              ),
+              let directNegationRegex = try? NSRegularExpression(
+                  pattern: #"\b(?:no|without|not)\s+(?:the\s+)?(?:[A-Za-z0-9._-]+\s+(?:or|and)\s+)?$"#,
+                  options: [.caseInsensitive]
+              ) else {
+            return nil
+        }
+
+        let boundaryRegex = try? NSRegularExpression(pattern: #"[.!?\n;,()—–]|--"#, options: [])
+        let nsGoal = goal as NSString
+        let fullRange = NSRange(location: 0, length: nsGoal.length)
+        var clauseRanges: [NSRange] = []
+        var cursor = 0
+        for match in boundaryRegex?.matches(in: goal, options: [], range: fullRange) ?? [] {
+            if match.range.location > cursor {
+                clauseRanges.append(NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < nsGoal.length {
+            clauseRanges.append(NSRange(location: cursor, length: nsGoal.length - cursor))
+        }
+
+        var earliestPositive: Int?
+        for clauseRange in clauseRanges {
+            let matches = appRegex.matches(in: goal, options: [], range: clauseRange)
+            for match in matches {
+                let prefixRange = NSRange(location: clauseRange.location, length: match.range.location - clauseRange.location)
+                let prefixText = nsGoal.substring(with: prefixRange)
+                let prefixNSRange = NSRange(location: 0, length: (prefixText as NSString).length)
+                if verbNegationRegex.firstMatch(in: prefixText, options: [], range: prefixNSRange) != nil
+                    || directNegationRegex.firstMatch(in: prefixText, options: [], range: prefixNSRange) != nil {
+                    return nil
+                }
+                if earliestPositive == nil {
+                    earliestPositive = match.range.location
+                }
+            }
+        }
+        return earliestPositive
+    }
 }
 
 /// Remembers the most recent scroll command for 15 seconds so follow-ups like

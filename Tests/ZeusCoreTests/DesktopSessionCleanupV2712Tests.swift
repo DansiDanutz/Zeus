@@ -310,6 +310,54 @@ struct DesktopSessionCleanupV2712Tests {
             onScreenOnly: true
         ) == nil)
     }
+
+    @Test func openPanelCancelGuard() {
+        #expect(DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["New Document", "Cancel", "Open"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Cancel", "Choose File"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Cancel", "Save"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Delete", "Cancel", "Save"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Don't Save", "Cancel", "Save"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Don’t Save", "Cancel", "Open"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["New Document", "Cancel", "Open"],
+            hasCancelButton: true,
+            isEdited: true
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["New Document", "Open"],
+            hasCancelButton: false,
+            isEdited: false
+        ))
+        #expect(!DesktopCleanupPlan.canCancelOpenPanelWindow(
+            buttonTitles: ["Cancel", "OK"],
+            hasCancelButton: true,
+            isEdited: false
+        ))
+    }
 }
 
 private struct CleanupSpy: DesktopCleanupManaging {

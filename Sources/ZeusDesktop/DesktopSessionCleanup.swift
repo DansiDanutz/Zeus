@@ -115,6 +115,26 @@ public struct DesktopCleanupPlan: Sendable, Equatable {
         return matched.count == 1 ? matched[0] : nil
     }
 
+    public static func canCancelOpenPanelWindow(
+        buttonTitles: [String],
+        hasCancelButton: Bool,
+        isEdited: Bool
+    ) -> Bool {
+        guard !isEdited, hasCancelButton else { return false }
+        let normalized = buttonTitles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let denyTerms = [
+            "save", "don't save", "don’t save", "delete", "revert", "replace",
+            "overwrite", "discard", "trash", "send", "submit", "erase",
+            "remove", "confirm", "allow", "approve",
+        ]
+        if normalized.contains(where: { title in denyTerms.contains(where: { title.contains($0) }) }) {
+            return false
+        }
+        return normalized.contains { title in
+            title.contains(/\b(?:open|new\s+document|choose(?:\s+file)?|select)\b/)
+        }
+    }
+
     public static let browserBundleIDs: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.canary",
         "com.brave.Browser", "company.thebrowser.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
@@ -579,23 +599,117 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         return confirmed { (axTabs(in: window)?.count ?? live.count) < live.count } ? nil : "tab close unconfirmed"
     }
 
+    private func dismissOpenPanel(_ window: AXUIElement, windowNumber: UInt32) -> Bool {
+        guard (attribute(window, "AXEdited") as? Bool) != true,
+              (attribute(window, "AXSheets") as? [AXUIElement])?.isEmpty != false else {
+            return false
+        }
+        let skippedRoles: Set<String> = ["AXWebArea", "AXOutline", "AXTable", "AXList", "AXScrollArea"]
+        var buttonTitles: [String] = []
+        var namedCancelButton: AXUIElement?
+        func collectButtons(_ element: AXUIElement, depth: Int) {
+            guard depth <= 6,
+                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            for child in children {
+                let role = attribute(child, kAXRoleAttribute) as? String ?? ""
+                if skippedRoles.contains(role) { continue }
+                if role == "AXButton" {
+                    let title = (attribute(child, kAXTitleAttribute) as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let desc = (attribute(child, kAXDescriptionAttribute) as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let best = !title.isEmpty ? title : desc
+                    if !best.isEmpty {
+                        buttonTitles.append(best)
+                        if best.caseInsensitiveCompare("cancel") == .orderedSame, namedCancelButton == nil {
+                            namedCancelButton = child
+                        }
+                    }
+                } else {
+                    collectButtons(child, depth: depth + 1)
+                }
+            }
+        }
+        collectButtons(window, depth: 0)
+        if let rawDefault = attribute(window, kAXDefaultButtonAttribute),
+           CFGetTypeID(rawDefault) == AXUIElementGetTypeID() {
+            let defaultBtn = rawDefault as! AXUIElement
+            let title = (attribute(defaultBtn, kAXTitleAttribute) as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let desc = (attribute(defaultBtn, kAXDescriptionAttribute) as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let best = !title.isEmpty ? title : desc
+            if !best.isEmpty {
+                buttonTitles.append(best)
+            }
+        }
+        let axCancelButton: AXUIElement? = {
+            guard let raw = attribute(window, kAXCancelButtonAttribute),
+                  CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            return (raw as! AXUIElement)
+        }()
+        guard let cancelButton = axCancelButton ?? namedCancelButton,
+              DesktopCleanupPlan.canCancelOpenPanelWindow(
+                  buttonTitles: buttonTitles,
+                  hasCancelButton: true,
+                  isEdited: false
+              ) else {
+            return false
+        }
+        let err = AXUIElementPerformAction(cancelButton, kAXPressAction as CFString)
+        guard err == .success else {
+            Self.log.notice("Open panel cancel press failed for window #\(windowNumber): AXError=\(err.rawValue)")
+            return false
+        }
+        return confirmed {
+            (CGWindowListCopyWindowInfo(.optionIncludingWindow, windowNumber) as? [[String: Any]])?.isEmpty == true
+        }
+    }
+
     private func close(_ target: DesktopWindowSnapshot) -> String? {
         guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return "unavailable" }
         guard let window = resolveAXWindow(for: target, rows: rows) else { return "unresolved" }
-        if let subrole = attribute(window, kAXSubroleAttribute) as? String,
-           ["AXSheet", "AXDialog", "AXSystemDialog"].contains(subrole) {
+        let subrole = attribute(window, kAXSubroleAttribute) as? String ?? ""
+        if ["AXSheet", "AXDialog", "AXSystemDialog"].contains(subrole) {
+            if subrole != "AXSheet",
+               (attribute(window, "AXEdited") as? Bool) != true,
+               dismissOpenPanel(window, windowNumber: target.windowNumber) {
+                return nil
+            }
             return "sheet/dialog"
         }
         if attribute(window, "AXEdited") as? Bool == true { return "unsaved changes" }
         if let sheets = attribute(window, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
             guard dismissModalSheet(on: window) else { return "has open sheet" }
         }
-        guard let button = attribute(window, kAXCloseButtonAttribute),
-              CFGetTypeID(button) == AXUIElementGetTypeID() else { return "close failed" }
+        var rawCloseButton: CFTypeRef?
+        let closeAttrErr = AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &rawCloseButton)
+        guard closeAttrErr == .success,
+              let button = rawCloseButton,
+              CFGetTypeID(button) == AXUIElementGetTypeID() else {
+            Self.log.notice("Window #\(target.windowNumber) (\(target.bundleID), subrole=\(subrole)) missing AXCloseButton (AXError=\(closeAttrErr.rawValue))")
+            if dismissOpenPanel(window, windowNumber: target.windowNumber) {
+                return nil
+            }
+            return "close failed"
+        }
         let closeButton = button as! AXUIElement
-        if attribute(closeButton, kAXEnabledAttribute) as? Bool == false { return "close disabled" }
-        guard AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success else { return "close failed" }
+        if attribute(closeButton, kAXEnabledAttribute) as? Bool == false {
+            Self.log.notice("Window #\(target.windowNumber) (\(target.bundleID), subrole=\(subrole)) AXCloseButton disabled")
+            if dismissOpenPanel(window, windowNumber: target.windowNumber) {
+                return nil
+            }
+            return "close disabled"
+        }
+        let pressErr = AXUIElementPerformAction(closeButton, kAXPressAction as CFString)
+        guard pressErr == .success else {
+            Self.log.notice("Window #\(target.windowNumber) (\(target.bundleID), subrole=\(subrole)) AXCloseButton press failed (AXError=\(pressErr.rawValue))")
+            if dismissOpenPanel(window, windowNumber: target.windowNumber) {
+                return nil
+            }
+            return "close failed"
+        }
         var promptedToSave = false
         let closed = confirmed {
             let remaining = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.windowNumber) as? [[String: Any]]

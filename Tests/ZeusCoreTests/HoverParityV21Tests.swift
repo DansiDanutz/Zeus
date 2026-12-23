@@ -1051,6 +1051,80 @@ struct HoverParityV21Tests {
         #expect(ScreenCaptureUtilities.shouldAcceptStreamSample(isSuspended: false, samplePTS: .invalid, minAcceptedPTS: .invalid))
     }
 
+    @Test("App-level privacy filter ignores Zeus HUD window ID churn while still refreshing on privacy/PID/config changes")
+    func appLevelPrivacyFilterRefreshLogic() {
+        #expect(!ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: true,
+            blackoutChanged: false,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100, 200],
+            activeExcludedAppPIDs: [100, 200],
+            liveExcludedWindowIDs: [1, 2, 3],
+            activeExcludedWindowIDs: [1, 9]
+        ))
+        #expect(ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: true,
+            blackoutChanged: false,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [777],
+            liveExcludedAppPIDs: [100, 200],
+            activeExcludedAppPIDs: [100, 200],
+            liveExcludedWindowIDs: [],
+            activeExcludedWindowIDs: []
+        ))
+        #expect(ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: true,
+            blackoutChanged: false,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100, 200, 300],
+            activeExcludedAppPIDs: [100, 200],
+            liveExcludedWindowIDs: [],
+            activeExcludedWindowIDs: []
+        ))
+        #expect(ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: true,
+            blackoutChanged: true,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100, 200],
+            activeExcludedAppPIDs: [100, 200],
+            liveExcludedWindowIDs: [],
+            activeExcludedWindowIDs: []
+        ))
+        #expect(ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: true,
+            blackoutChanged: false,
+            shieldChanged: true,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100, 200],
+            activeExcludedAppPIDs: [100, 200],
+            liveExcludedWindowIDs: [],
+            activeExcludedWindowIDs: []
+        ))
+        #expect(ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: false,
+            blackoutChanged: false,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100],
+            activeExcludedAppPIDs: [100],
+            liveExcludedWindowIDs: [1, 2],
+            activeExcludedWindowIDs: [1]
+        ))
+        #expect(!ScreenCaptureUtilities.needsPrivacyFilterRefresh(
+            filterUsesAppExclusion: false,
+            blackoutChanged: false,
+            shieldChanged: false,
+            livePrivacyWindowIDs: [],
+            liveExcludedAppPIDs: [100],
+            activeExcludedAppPIDs: [100],
+            liveExcludedWindowIDs: [1, 2],
+            activeExcludedWindowIDs: [1, 2]
+        ))
+    }
+
     @Test("Fish Private Agent label accurately reflects Realtime WS transport without Full-Duplex claim")
     func fishAgentLabelAccuracy() {
         #expect(VoiceEngineKind.fishLive3Agent.rawValue == "fish_live3_agent")

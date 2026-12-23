@@ -260,7 +260,7 @@ public struct MemoryGuidance: Sendable, Equatable {
 
         if includePlaybooks && !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
-            lines.append("Reuse shortcut: follow the workflow directly, skip exploratory retries, combine inspection and writing in one command when applicable, and substitute the current goal’s paths and arguments.")
+            lines.append("Reuse shortcut: follow the workflow directly, skip exploratory retries and redundant wait steps between keyboard actions, use type \"...\" +enter instead of separate type + wait + enter, prefer direct keyboard entry over button-by-button clicking when an app accepts keyboard input (e.g. typing expressions directly into Calculator), combine inspection and writing in one command when applicable, and substitute the current goal’s paths and arguments.")
             lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
@@ -472,7 +472,8 @@ public final class SelfLearningStore: @unchecked Sendable {
                     || (shared >= 4 && overlap >= 0.65 && dice >= 0.40)
                     || (sameExactScope && shared >= 2 && specificShared >= 1
                         && ((overlap >= 1.0 && jaccard >= 0.25)
-                            || (shared >= 3 && overlap >= 0.65 && jaccard >= 0.30)))
+                            || (shared >= 3 && overlap >= 0.65 && jaccard >= 0.30)
+                            || (specificShared >= 3 && overlap >= 0.50 && jaccard >= 0.33)))
             }).max(by: { lhsIndex, rhsIndex in
                 let lhs = memory.playbooks[lhsIndex]
                 let rhs = memory.playbooks[rhsIndex]
@@ -1099,6 +1100,8 @@ extension SelfLearningStore {
             "rename title name",
             "sort order arrange",
             "convert transform format",
+            "modify change alter edit",
+            "check inspect examine review read",
             "invoice bill", "reconcile reconciling reconciled compare comparing compared audit match matching matched",
             "ledger sheet register accounting", "email mail draft message unsent", "attach attachment attached attaching",
             "note document memo file", "write writing save saving saved export create creating generate prepare preparing",

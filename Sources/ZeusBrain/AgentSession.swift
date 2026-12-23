@@ -1253,6 +1253,13 @@ public actor AgentSession {
         }
     }
 
+    static func goalRequiresSubstantiveAnswer(_ goal: String) -> Bool {
+        let lower = goal.lowercased()
+        return lower.contains(
+            /\b(?:tell\s+me|report(?:\s+(?:the|its|back|to\s+me))?|summarize|summarise|extract|explain|describe|identify|list\s+(?:the|all|only)|state\s+(?:the|its)|give\s+me|reply\s+with|respond\s+with|answer\s+(?:with|the)|read\s+(?:out|aloud|back)|what\s+(?:is|are|was|were)|which\s+\w+\s+(?:is|are)|how\s+(?:much|many)|who\s+(?:is|are))\b/
+        )
+    }
+
     static func goalRequestsOutputFile(_ goal: String) -> Bool {
         goal.lowercased().contains(
             /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
@@ -1266,7 +1273,7 @@ public actor AgentSession {
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
         if forbidsTerminal && hasOutputFiles && needsDraft {
-            return max(base, 50)
+            return max(base, 70)
         }
         if forbidsTerminal && (hasOutputFiles || needsDraft) {
             return max(base, 40)
@@ -1820,6 +1827,7 @@ public actor AgentSession {
                 activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
             }
 
+            let retrievedGuidance: MemoryGuidance?
             let guidanceSection: String?
             if config.selfLearningEnabled {
                 let guidance = learningStore.retrieveGuidance(
@@ -1827,8 +1835,10 @@ public actor AgentSession {
                     appBundleID: axSnapshot.windowContext.frontmostBundleID,
                     windowTitle: axSnapshot.windowContext.windowTitle
                 )
+                retrievedGuidance = guidance
                 guidanceSection = guidance.formattedPromptSection(includePlaybooks: activeSteeringDirectives.isEmpty)
             } else {
+                retrievedGuidance = nil
                 guidanceSection = nil
             }
             // Skydive parity: shared notes VFS + priority task queue are small, read-only prompt blocks.
@@ -1855,6 +1865,7 @@ public actor AgentSession {
             var turnThought = ""
             var firstAttempt = 0
             var isContextualFastPath = false
+            var usedPlaybookLaunchFastPath = false
             var usedDecision2FastJudge = false
             let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
                 ? Array(appendOnlyTurns.suffix(3))
@@ -1974,7 +1985,7 @@ public actor AgentSession {
                     promptTokens: usage?.inputTokens ?? 0,
                     cachedTokens: usage?.cachedTokens ?? 0,
                     outputTokens: usage?.outputTokens ?? 0,
-                    usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge),
+                    usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge || usedPlaybookLaunchFastPath),
                     modelUsed: resolvedModel
                 ))
                 let budget = SessionBudget(maxSteps: totalSteps, maxCostUSD: config.costBudgetUSD)
@@ -2049,6 +2060,26 @@ public actor AgentSession {
                 firstActionMs = stepStart.elapsedMilliseconds
                 stepModelUsed = hit.model
             } else if queuedActions.isEmpty,
+                      step == 1,
+                      config.fastCommandRoutingEnabled,
+                      config.selfLearningEnabled,
+                      steeringNow.isEmpty,
+                      activeSteeringDirectives.isEmpty,
+                      localInjectionHit == nil,
+                      let playbooks = retrievedGuidance?.playbooks,
+                      let launchAction = FastCommandRouter.matchVerifiedPlaybookLaunch(
+                          goal: goal,
+                          interactionMode: interactionMode,
+                          windowContext: axSnapshot.windowContext,
+                          playbooks: playbooks,
+                          appExists: appExistsProvider
+                      ) {
+                queuedActions = [launchAction]
+                turnThought = "Fast-path verified playbook launch (0ms VLM overhead)"
+                usedPlaybookLaunchFastPath = true
+                firstActionMs = stepStart.elapsedMilliseconds
+                stepModelUsed = "fast-path-playbook"
+            } else if queuedActions.isEmpty,
                       fastPathHit == nil,
                       steeringNow.isEmpty,
                       let judge = decision2Judge,
@@ -2093,7 +2124,8 @@ public actor AgentSession {
                                     label: label,
                                     durationSeconds: 5.0
                                 )
-                            } else if verdict.targetAction == "step_complete" {
+                            } else if verdict.targetAction == "step_complete",
+                                      !Self.goalRequiresSubstantiveAnswer(goal) {
                                 mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
                             } else {
                                 mappedAction = nil
@@ -2107,7 +2139,8 @@ public actor AgentSession {
                             mappedAction = .scroll(target: nil, deltaX: 0, deltaY: 360)
                         } else if verdict.targetAction == "press_enter" {
                             mappedAction = .hotkey(keys: ["return"])
-                        } else if verdict.targetAction == "step_complete" {
+                        } else if verdict.targetAction == "step_complete",
+                                  !Self.goalRequiresSubstantiveAnswer(goal) {
                             mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
                         } else {
                             mappedAction = nil
@@ -3853,7 +3886,7 @@ public actor AgentSession {
                 || context.frontmostBundleID.caseInsensitiveCompare(name) == .orderedSame)
     }
 
-    private static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {
+    static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {
         let needle = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return false }
         let frontName = context.frontmostAppName.lowercased()

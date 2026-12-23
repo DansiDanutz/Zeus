@@ -35,11 +35,12 @@ struct MultiAppStepBudgetV2710Tests {
         for goal in [guiGoal, "don't open Terminal", "without Terminal", "no Terminal", "do not use shell"] {
             #expect(limit(20, goal) == 32)
         }
-        for steps in [4, 10, 50] {
+        for steps in [4, 10, 70] {
             #expect(limit(steps, guiGoal, output: true, draft: true) == steps)
         }
         #expect(limit(40, guiGoal, output: true, draft: false) == 40)
-        #expect(limit(20, guiGoal, output: true, draft: true) == 50)
+        #expect(limit(20, guiGoal, output: true, draft: true) == 70)
+        #expect(limit(50, guiGoal, output: true, draft: true) == 70)
         #expect(limit(0, guiGoal) == 1)
     }
 
