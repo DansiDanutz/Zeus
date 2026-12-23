@@ -30,6 +30,9 @@ struct NoTerminalInputReadV2711Tests {
         #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))
         #expect(noTermFrame.contains("do NOT press Enter unless a Convert dialog actually appears"))
         #expect(noTermFrame.contains("press Cmd+A before pasting"))
+        #expect(noTermFrame.contains("If no extension is provided"))
+        #expect(noTermFrame.contains("NEVER try to remove .txt via TextEdit's title-bar rename popover"))
+        #expect(noTermFrame.contains("Use .csv"))
         #expect(noTermFrame.contains("NEVER batch multiple Cmd+W commands in one turn"))
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv and draft email.", hasOutputFiles: true, needsDraft: true) == 40)
         #expect(AgentSession.effectiveStepLimit(configuredMaxSteps: 20, goal: "No Terminal. Write out/reconciliation.csv", hasOutputFiles: true, needsDraft: false) == 40)
@@ -149,6 +152,126 @@ struct NoTerminalInputReadV2711Tests {
                 #expect(hint.contains("never opened or read"))
             }
         }
+    }
+
+    @Test func wrongExtensionGuardAndMidSessionRecoveryHint() async throws {
+        // Case 1: Pre-existing stale .csv.txt stays quiet on step 1, updated .csv.txt triggers mid-session hint
+        // and rejects premature done, then valid .csv clears the hint.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outDir = dir.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let csv = outDir.appendingPathComponent("reconciliation.csv")
+        let badCSV = outDir.appendingPathComponent("reconciliation.csv.txt")
+        try Data("stale".utf8).write(to: badCSV)
+
+        var config = ZeusConfig()
+        config.maxSteps = 6
+        config.interactionMode = .act
+        config.provider = .demo
+        config.reviewMode = .never
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.decision2Enabled = false
+        config.speedProfile = .fastest
+
+        let goal = "No Terminal. Write \(csv.path)."
+        let planner = WrongExtensionPlanner(csv: csv, badCSV: badCSV, mode: .disk)
+        let session = AgentSession(
+            goal: goal, config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "Untitled", focusedRole: "AXTextArea"), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        let result = await session.run(autoDenyConfirmations: true)
+        _ = try result.get()
+        let hints = await planner.hints
+        #expect(hints[1] == nil)
+        let step2Hint = try #require(hints[2])
+        #expect(step2Hint.contains("reconciliation.csv.txt"))
+        #expect(step2Hint.contains("Finder"))
+        #expect(step2Hint.contains("Use .csv"))
+        #expect(step2Hint.contains("Do NOT try to remove .txt via TextEdit's title-bar rename popover"))
+        let step4Hint = try #require(hints[4])
+        #expect(step4Hint.contains("reconciliation.csv.txt"))
+        #expect(hints[5] == nil)
+
+        // Case 2: TextEdit window title ending in .csv.txt after paste/save triggers Save As guidance
+        // even before any file exists in out/.
+        try FileManager.default.removeItem(at: badCSV)
+        let titlePlanner = WrongExtensionPlanner(csv: csv, badCSV: badCSV, mode: .titleOnly)
+        let titleSession = AgentSession(
+            goal: goal, config: config, planner: titlePlanner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit-title.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    windowTitle: "reconciliation.csv.txt", focusedRole: "AXTextArea"), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        _ = await titleSession.run(autoDenyConfirmations: true)
+        let titleHints = await titlePlanner.hints
+        let afterPasteHint = try #require(titleHints[2])
+        #expect(afterPasteHint.contains("Cmd+Opt+Shift+S"))
+        #expect(afterPasteHint.contains("reconciliation.csv.txt"))
+    }
+}
+
+private actor WrongExtensionPlanner: VisionPlannerClient {
+    enum Mode { case disk, titleOnly }
+    let csv: URL
+    let badCSV: URL
+    let mode: Mode
+    private(set) var hints: [Int: String] = [:]
+
+    init(csv: URL, badCSV: URL, mode: Mode) {
+        self.csv = csv
+        self.badCSV = badCSV
+        self.mode = mode
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if let hint = request.recoveryHint {
+            hints[request.step] = hint
+        }
+        let call: ToolCallPayload
+        switch mode {
+        case .disk:
+            switch request.step {
+            case 1:
+                try Data("id,status\n1,MATCHED\n".utf8).write(to: badCSV)
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","s"]}"#)
+            case 2:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
+            case 3:
+                call = ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.1}"#)
+            case 4:
+                try Data("id,status\n1,MATCHED\n".utf8).write(to: csv)
+                call = ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.1}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
+            }
+        case .titleOnly:
+            switch request.step {
+            case 1:
+                call = ToolCallPayload(name: "paste", argumentsJSON: #"{"text":"id,status\n1,MATCHED"}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Saved CSV."}"#)
+            }
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
     }
 }
 

@@ -251,6 +251,65 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
         await arbiter.releaseLane(id: "other-lane")
     }
+
+    @Test func axWindowDisambiguationHandlesOffScreenStackedWindows() {
+        // Single candidate always resolves even if titles differ.
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "Example Domain",
+            candidateAXTitles: ["Different Title - Google Chrome - Dan"],
+            onScreenOnly: true
+        ) == 0)
+
+        // Live Chrome onScreen case: off-screen Gmail window shares frame with on-screen Example Domain window.
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "Example Domain",
+            candidateAXTitles: [
+                "Example Domain - Google Chrome - Dan",
+                "Inbox (19,994) - semebitcoin@gmail.com - Gmail - Google Chrome - Dan",
+            ],
+            candidateMinimized: [false, false],
+            onScreenOnly: true
+        ) == 0)
+
+        // Identical titles disambiguate via minimized state only in onScreenOnly mode.
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "Fish Audio",
+            candidateAXTitles: [
+                "Fish Audio - Google Chrome - Dan",
+                "Fish Audio - Google Chrome - Dan",
+            ],
+            candidateMinimized: [false, true],
+            onScreenOnly: true
+        ) == 0)
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "Fish Audio",
+            candidateAXTitles: [
+                "Fish Audio - Google Chrome - Dan",
+                "Fish Audio - Google Chrome - Dan",
+            ],
+            candidateMinimized: [false, true],
+            onScreenOnly: false
+        ) == nil)
+
+        // Two identical non-minimized stacked AX windows stay ambiguous.
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "Fish Audio",
+            candidateAXTitles: [
+                "Fish Audio - Google Chrome - Dan",
+                "Fish Audio - Google Chrome - Dan",
+            ],
+            candidateMinimized: [false, false],
+            onScreenOnly: true
+        ) == nil)
+
+        // Empty CG title with multiple non-minimized AX windows stays ambiguous.
+        #expect(DesktopCleanupPlan.selectUniqueAXMatchIndex(
+            targetCGName: "",
+            candidateAXTitles: ["A - Google Chrome", "B - Google Chrome"],
+            candidateMinimized: [false, false],
+            onScreenOnly: true
+        ) == nil)
+    }
 }
 
 private struct CleanupSpy: DesktopCleanupManaging {

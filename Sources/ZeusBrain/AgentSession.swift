@@ -667,11 +667,13 @@ public actor AgentSession {
 
     private struct CompletionEvidence {
         let outputs: [(path: String, before: OutputState)]
+        let wrongExtensionBaselines: [String: OutputState]
         let needsDraft: Bool
         let forbidsTerminal: Bool
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
+        var performedTextEditSaveOrPaste = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
 
@@ -680,6 +682,16 @@ public actor AgentSession {
             forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
             inputPaths = forbidsTerminal ? AgentSession.goalInputPaths(from: goal, excluding: paths) : []
             outputs = paths.map { ($0, OutputState(path: $0)) }
+            var baselines: [String: OutputState] = [:]
+            for path in paths {
+                let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+                guard !ext.isEmpty, ext != "txt", ext != "rtf" else { continue }
+                for appended in ["txt", "rtf"] {
+                    let candidate = path + "." + appended
+                    baselines[candidate] = OutputState(path: candidate)
+                }
+            }
+            wrongExtensionBaselines = baselines
             let lower = goal.lowercased()
             let otherClients = [
                 "outlook", "gmail", "thunderbird", "spark", "airmail", "superhuman",
@@ -698,6 +710,18 @@ public actor AgentSession {
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
             let textEdit = context.frontmostBundleID == "com.apple.TextEdit"
                 || context.frontmostAppName.lowercased() == "textedit"
+            if textEdit {
+                switch action {
+                case .paste, .typeText:
+                    performedTextEditSaveOrPaste = true
+                case let .hotkey(keys):
+                    let lowerKeys = Set(keys.map { $0.lowercased() })
+                    if lowerKeys.contains("s"), !lowerKeys.isDisjoint(with: ["cmd", "command"]) {
+                        performedTextEditSaveOrPaste = true
+                    }
+                default: break
+                }
+            }
             if !inputPaths.isEmpty && !openedOrReferencedInputPath {
                 switch action {
                 case let .typeText(text, _), let .paste(text):
@@ -741,7 +765,67 @@ public actor AgentSession {
             }
         }
 
-        func failure(summary: String) -> String? {
+        func wrongExtensionHint(
+            windowContext: WindowContextSnapshot?,
+            allowBaselineMatch: Bool
+        ) -> String? {
+            for (path, before) in outputs {
+                if let hint = wrongExtensionHint(
+                    for: path,
+                    before: before,
+                    windowContext: windowContext,
+                    allowBaselineMatch: allowBaselineMatch
+                ) {
+                    return hint
+                }
+            }
+            return nil
+        }
+
+        private func wrongExtensionHint(
+            for path: String,
+            before: OutputState,
+            windowContext: WindowContextSnapshot?,
+            allowBaselineMatch: Bool
+        ) -> String? {
+            let url = URL(fileURLWithPath: path)
+            let extLower = url.pathExtension.lowercased()
+            guard !extLower.isEmpty, extLower != "txt", extLower != "rtf" else { return nil }
+            let current = OutputState(path: path)
+            if current.exists && (current.size ?? 0) > 0 && (!before.exists || current != before || writeTargets.contains(path)) {
+                return nil
+            }
+            let expectedName = url.lastPathComponent
+            let displayExt = url.pathExtension
+            let dirPath = url.deletingLastPathComponent().path
+            for appended in ["txt", "rtf"] {
+                let candidatePath = path + "." + appended
+                let candidate = OutputState(path: candidatePath)
+                let changedSinceStart = candidate != (wrongExtensionBaselines[candidatePath] ?? OutputState(path: candidatePath))
+                if candidate.exists && (candidate.size ?? 0) > 0 && (allowBaselineMatch || changedSinceStart) {
+                    let badName = expectedName + "." + appended
+                    if forbidsTerminal {
+                        return "Output file was saved in \(dirPath) as \"\(badName)\" instead of \"\(expectedName)\". Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Open Finder, press Cmd+Shift+G → \"\(dirPath)\" + Enter, select \"\(badName)\", press Enter, type \"\(expectedName)\" + Enter, and click \"Use .\(displayExt)\" if prompted."
+                    }
+                    return "Output file was saved as \"\(candidatePath)\" instead of \"\(path)\". Rename \"\(candidatePath)\" to \"\(path)\" and verify before calling done."
+                }
+            }
+            if forbidsTerminal,
+               (performedTextEditSaveOrPaste || allowBaselineMatch),
+               let ctx = windowContext,
+               (ctx.frontmostBundleID == "com.apple.TextEdit" || ctx.frontmostAppName.lowercased() == "textedit") {
+                let title = ctx.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                for appended in ["txt", "rtf"] {
+                    let badName = expectedName + "." + appended
+                    if title == badName || title.hasPrefix(badName + " ") {
+                        return "TextEdit window is named \"\(badName)\" instead of \"\(expectedName)\" and \"\(path)\" is not on disk yet. Do NOT try to remove .\(appended) via TextEdit's title-bar rename popover (macOS re-appends .\(appended)). Press Cmd+Opt+Shift+S (Save As), go to \"\(dirPath)\", uncheck \"If no extension is provided, use \\\".txt\\\".\" if visible, save as \"\(expectedName)\" (click \"Use .\(displayExt)\" if prompted), or move it to \"\(dirPath)\" and rename it in Finder."
+                    }
+                }
+            }
+            return nil
+        }
+
+        func failure(summary: String, windowContext: WindowContextSnapshot? = nil) -> String? {
             let lower = summary.lowercased()
             guard !["does not exist", "not found", "missing file", "cannot find"].contains(where: lower.contains) else {
                 return nil
@@ -749,6 +833,14 @@ public actor AgentSession {
             for (path, before) in outputs {
                 let current = OutputState(path: path)
                 if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
+                    if let extHint = wrongExtensionHint(
+                        for: path,
+                        before: before,
+                        windowContext: windowContext,
+                        allowBaselineMatch: true
+                    ) {
+                        return extHint
+                    }
                     if forbidsTerminal {
                         return "Missing, empty or unchanged output. Save \(path) in TextEdit via Cmd+N → Cmd+Shift+T → Cmd+A → paste → Cmd+S → Cmd+Shift+G and verify it before calling done."
                     }
@@ -1262,6 +1354,11 @@ public actor AgentSession {
                     previewedActionSummary: lastPreview,
                     previewCount: dryRunPreviewedSummaries.count
                 )
+            } else if let extHint = evidence.wrongExtensionHint(
+                windowContext: axSnapshot.windowContext,
+                allowBaselineMatch: false
+            ) {
+                recoveryHint = extHint
             } else if let stuckHint = stuckLoop.recoveryHint {
                 hadStuckLoopRecovery = true
                 needsVisionImage = true
@@ -2240,7 +2337,7 @@ public actor AgentSession {
                     let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
                     endedIncomplete = modelSummaryEndedIncomplete
                     if interactionMode == .act, reviewMode != .dryRun, activeSteeringDirectives.isEmpty,
-                       !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary) {
+                       !endedIncomplete, let reason = evidence.failure(summary: effectiveSummary, windowContext: axSnapshot.windowContext) {
                         evidence.unverifiedDoneRejections += 1
                         if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"
