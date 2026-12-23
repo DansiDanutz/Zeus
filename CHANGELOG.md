@@ -4,6 +4,15 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.18] — H12 long-context conversation memory & pinned in-thread directives
+
+- **Long-context conversation memory & pinned directives (PR #84 — `v2.7.17-004-h12` H12)**:
+  - Raised `AppController.conversationTurns` storage cap from `12` to `60` (preserving up to 8 recent pinned in-conversation memory/rule directives during eviction via `trimConversationTurns`) and extended the idle conversation timeout from `600s` to `1,800s`.
+  - Replaced `suffix(8)` slicing in `AppController` and `PlannerPrompt` with `PlannerPrompt.selectConversationContextIndices` (up to `40` turns / `6,000` chars, selecting protected directives across full history newest-first so newer replacement rules are never displaced, redacting secrets via `SelfLearningStore.redactSecrets`, and emitting `... (N earlier turn(s) omitted) ...` dividers on gaps).
+  - Added `[CONVERSATION NOTE]` prompt guidance for pure in-conversation remember directives (without desktop/file/URL/app actions) so Zeus acknowledges cleanly instead of opening Terminal.
+  - Forwarded optional `conversationContext` into `AgentSession.prepareSpeculativePlan` from `AppController.launchSpeculativePreplan`.
+- **Verification milestone on `v2.7.17`**: H08 achieved 3/3 consecutive clean live passes (`v2.7.17-001`..`003`) and H01 revalidation passed.
+
 ## [2.7.17] — H08 CSV trailing-newline guard (UTF-8 & UTF-16 BOM) & TextEdit Go-To click guidance
 
 - **CSV trailing-newline guard & TextEdit Go-To save fix (PR #82 — `v2.7.16-001` H08)**:
