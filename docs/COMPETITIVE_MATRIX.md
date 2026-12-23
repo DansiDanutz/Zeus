@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.18 H12 long-context conversation memory & pinned in-thread directives
+
+**Zeus v2.7.18** ships PR #84 addressing **`v2.7.17-004-h12` (H12)** (following H08 3/3 consecutive clean live passes and H01 revalidation pass on `v2.7.17`): raises conversation storage from `12` to `60` turns (retaining up to 8 recent pinned memory/rule directives during eviction) and idle timeout to `1,800s`; replaces `suffix(8)` slicing with `PlannerPrompt.selectConversationContextIndices` (up to `40` turns / `6,000` chars, full-history newest-first pinned directive protection, secret redaction, and omission markers); adds `[CONVERSATION NOTE]` guidance for pure remember directives; and forwards `conversationContext` into `AgentSession.prepareSpeculativePlan`. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.17 H08 CSV trailing-newline guard & TextEdit Go-To click guidance
 
 **Zeus v2.7.17** ships PR #82 addressing **`v2.7.16-001` (H08)** (with Chrome tab-level cleanup verified live PASS on `v2.7.16`): instructs TextEdit saves to end CSVs with a trailing newline and click lingering `Go To` folder suggestion rows instead of pressing bare `Enter`, and adds encoding-aware (UTF-8 / UTF-16LE / UTF-16BE BOM) mid-session and pre-`done` CSV trailing-newline and leading-blank-line guards. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
