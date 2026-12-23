@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.15 H08/H09 prompt-injection escalation, Chrome window matching, Q&A card polish & L06/L08/L12 hardening
+
+**Zeus v2.7.15** ships PR #78 addressing **`v2.7.14-001` (H08)** and **`v2.7.14-003` (Chrome tab cleanup)**: escalates Decision 2 prompt-injection scores safely to the main planner with suspended standing approvals, omitted injected window titles/previews, replay exclusion, and forced post-injection vision refresh while running desktop cleanup across terminal `.blocked`/error outcomes; fixes stacked Chrome `resolveAXWindow` browser-suffix/ellipsis title matching and recursive `AXTabGroup` discovery; hardens L06 completion-buffered UI anchors, L08 recency-ranked deduplicated lessons, and L12 credential redaction (including env vars and quoted `&` values with legacy sanitize-on-load); and polishes the 40pt Question-Answer Card lifecycle (card-answer precedence, concurrent-lane delivery, `isQuestionGoal` refinements, monotonic `liveReplySequence`, `isHUDVisible`-gated reticle mirroring, and Steps-drawer height reservation). Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.14 Chrome tab cleanup & dedicated 40pt Question-Answer Card
 
 **Zeus v2.7.14** ships PR #75 and PR #76: discovers Chrome's depth-7 `AXTabGroup` / `AXTabButton` tabs, closes inactive Chrome tabs via public AX reveal-and-close (restoring previous selection on failure), normalizes Chrome's high-memory-usage title suffix, skips windows with unreadable baseline tab titles conservatively, and adds a dedicated **40pt** Question-Answer Card across `CommandBarView` and `ReticleOverlayView` (with dynamic HUD bounds up to `800×680pt`, click-through overflow mirrored to the interactive scrollable Zeus bar, and per-session concurrent-lane Q&A tracking) while keeping normal `12.5pt` task-result cards unchanged. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
