@@ -598,10 +598,15 @@ public actor AgentSession {
         let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output)\b/#.ignoresCase()
         let nonOutputBridgeWords: Set<String> = [
             "from", "of", "using", "against", "with", "for", "about", "like", "than",
+            "based", "on", "by", "via", "through", "per",
+            "referencing", "referring", "regarding", "concerning",
+            "source", "input", "original", "existing",
             "read", "reconcile", "review", "inspect", "check", "compare", "verify",
             "analyze", "analyse", "summarize", "summarise", "extract", "parse", "process",
             "open", "audit", "count", "scan", "delete", "remove", "trash", "erase",
             "attach", "upload", "copy", "duplicate",
+            "go", "navigate", "switch", "move", "jump", "head", "browse", "visit", "return",
+            "send", "email", "mail", "then", "next", "and",
         ]
         let targetLeadWords: Set<String> = ["at", "to", "into", "as", "named", "called", "file"]
         let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
@@ -616,14 +621,8 @@ public actor AgentSession {
             guard !between.contains("/"), !between.contains(",") else { return nil }
             if let newlineIndex = between.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
                 let afterNewline = between[newlineIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !afterNewline.isEmpty {
-                    let afterWords = afterNewline
-                        .lowercased()
-                        .split { !$0.isLetter && !$0.isNumber && $0 != "-" }
-                        .map(String.init)
-                    guard afterWords.count == 1, let lead = afterWords.first, targetLeadWords.contains(lead) else {
-                        return nil
-                    }
+                if let first = afterNewline.first, first.isUppercase {
+                    return nil
                 }
             }
             let words = between
@@ -634,7 +633,8 @@ public actor AgentSession {
             if !words.isEmpty {
                 guard words.allSatisfy({ !nonOutputBridgeWords.contains($0) }),
                       let tailWord = words.last,
-                      targetLeadWords.contains(tailWord) else { return nil }
+                      targetLeadWords.contains(tailWord),
+                      !(tailWord == "file" && words.contains("in")) else { return nil }
             }
             let path = String(raw).trimmingCharacters(in: punctuation)
             let file = path as NSString
@@ -656,9 +656,8 @@ public actor AgentSession {
             "process", "open", "audit", "count", "scan",
         ]
         let punctuation = CharacterSet(charactersIn: ".,;:!?)]}\"'`”’")
-        let excluded = Set(outputPaths.flatMap { raw in
-            let standardized = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path
-            return [standardized, (standardized as NSString).deletingLastPathComponent]
+        let excluded = Set(outputPaths.map {
+            URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL.path
         })
         var seen = Set<String>()
         return goal.matches(of: pattern).compactMap { match in

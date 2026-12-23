@@ -144,6 +144,32 @@ public enum PlannerPrompt {
         goal.lowercased().range(of: #"\btextedit\b"#, options: .regularExpression) != nil
     }
 
+    public static func goalRequestsRichTextOutput(_ goal: String) -> Bool {
+        let normalized = goal
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .lowercased()
+        if normalized.contains("plain text") || normalized.contains("plain-text") {
+            return false
+        }
+        if normalized.range(
+            of: #"\b(?:write|create|save|export|generate|produce|output)\b[^.;!\n]{0,80}\.(?:txt|csv|tsv|json|md|markdown|xml|yaml|yml)\b"#,
+            options: .regularExpression
+        ) != nil {
+            return false
+        }
+        let rtfRequestPattern = #"\b(?:write|create|save|export|generate|produce|output|make|convert|keep)\b[^.;!\n]{0,60}(?:\.rtfd?\b|\brich[\s-]+text\b)"#
+        guard let matchRange = normalized.range(of: rtfRequestPattern, options: .regularExpression) else {
+            return false
+        }
+        let clauseStart = normalized[..<matchRange.lowerBound]
+            .lastIndex(where: { ".!;\n".contains($0) })
+            .map { normalized.index(after: $0) } ?? normalized.startIndex
+        let snippet = String(normalized[clauseStart..<matchRange.upperBound])
+        let negatedPattern = #"\b(?:not|no|never|without|don't|do\s+not)\b[^.;!\n]{0,30}(?:\.rtfd?\b|\brich[\s-]+text\b)"#
+        return snippet.range(of: negatedPattern, options: .regularExpression) == nil
+    }
+
     public static let maxConversationContextTurns = 40
     public static let maxConversationTurnCharacters = 280
     public static let maxConversationContextCharacters = 6_000
@@ -301,8 +327,7 @@ public enum PlannerPrompt {
             Mail: Cmd+N for a fresh draft, fill To/Subject/Body, attach via Cmd+Shift+A → Cmd+Shift+G → exact output file path + Enter. Visually verify attachment chip. Never click Send. Do not draw annotations unless asked.
             """)
         } else if Self.goalUsesTextEdit(goal),
-                  !goal.lowercased().contains(".rtf"),
-                  !goal.lowercased().contains("rich text") {
+                  !Self.goalRequestsRichTextOutput(goal) {
             lines.append("[TEXTEDIT PLAIN-TEXT SAVE] TextEdit defaults to Rich Text (.rtf). Before typing/pasting or saving a plain-text file (such as .txt or .csv), press Cmd+Shift+T (Make Plain Text; do NOT press Enter unless a Convert dialog appears), then Cmd+S → Cmd+Shift+G → target folder + Enter (click any highlighted Go To suggestion row instead of bare Enter), set the exact filename + Enter, and verify the window title does NOT end with .rtf.")
         }
         if Self.isPureConversationNoteGoal(goal) {

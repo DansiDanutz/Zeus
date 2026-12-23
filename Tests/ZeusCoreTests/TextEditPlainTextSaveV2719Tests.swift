@@ -144,7 +144,14 @@ struct TextEditPlainTextSaveV2719Tests {
 
         #expect(AgentSession.goalOutputFilePaths(from: "Create \(csvOutPath) from \(ledgerPath).") == [csvOutPath])
         #expect(AgentSession.goalOutputFilePaths(from: "Create a summary of \(ledgerPath).").isEmpty)
+        #expect(AgentSession.goalOutputFilePaths(from: "Create a summary based on the file \(ledgerPath) in TextEdit.").isEmpty)
+        #expect(AgentSession.goalOutputFilePaths(from: "Write a note in the file \(ledgerPath).").isEmpty)
         #expect(AgentSession.goalOutputFilePaths(from: "Create a draft email and attach \(csvOutPath).").isEmpty)
+
+        let inspectAndCreate = "No Terminal. Inspect \(out.path) and create a small text file at \(answerPath) in TextEdit."
+        let detectedOutputs = AgentSession.goalOutputFilePaths(from: inspectAndCreate)
+        #expect(detectedOutputs == [answerPath])
+        #expect(AgentSession.goalInputPaths(from: inspectAndCreate, excluding: detectedOutputs) == [out.path])
     }
 
     @Test func goalOutputFilePathsPreservesWhitespaceOnlyLineBreaks() throws {
@@ -158,6 +165,7 @@ struct TextEditPlainTextSaveV2719Tests {
 
         #expect(AgentSession.goalOutputFilePaths(from: "Write to\n  \(notesPath)") == [notesPath])
         #expect(AgentSession.goalOutputFilePaths(from: "Write to\n\"\(notesPath)\"") == [notesPath])
+        #expect(AgentSession.goalOutputFilePaths(from: "Write\nfile to \(answerPath) in TextEdit.") == [answerPath])
         #expect(AgentSession.goalOutputFilePaths(from: "Create a small text file\nat \(answerPath)") == [answerPath])
         #expect(AgentSession.goalOutputFilePaths(from: "Create a draft\nGo to \(notesPath)").isEmpty)
     }
@@ -297,5 +305,7 @@ struct TextEditPlainTextSaveV2719Tests {
         #expect(!render("Write /tmp/out/h12-answer.txt.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
         #expect(!render("Create /tmp/out/notes.rtf in TextEdit.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
         #expect(!render("Create a rich text note in TextEdit.").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
+        #expect(render("Open /tmp/notes.rtf in TextEdit and save it as plain text to /tmp/notes.txt").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
+        #expect(render("Create /tmp/h12-answer.txt in TextEdit (do not save as .rtf).").contains("[TEXTEDIT PLAIN-TEXT SAVE]"))
     }
 }
