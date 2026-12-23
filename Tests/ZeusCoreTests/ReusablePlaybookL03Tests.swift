@@ -511,6 +511,22 @@ struct ReusablePlaybookL03Tests {
             interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
         ) == nil)
         #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Save a plain text note without using TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Check the file without opening TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Compute in Notes instead of using TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Compute in Notes instead of TextEdit",
+            interactionMode: .act, windowContext: finderCtx, playbooks: [editor], appExists: existsAll
+        ) == nil)
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
             goal: "Use TextEdit only — do not open Terminal",
             interactionMode: .act, windowContext: finderCtx, playbooks: [terminal], appExists: existsAll
         ) == nil)

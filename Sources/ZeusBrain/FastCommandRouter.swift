@@ -572,11 +572,11 @@ public enum FastCommandRouter {
         let escaped = NSRegularExpression.escapedPattern(for: trimmedApp)
         guard let appRegex = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: [.caseInsensitive]),
               let verbNegationRegex = try? NSRegularExpression(
-                  pattern: #"\b(?:do\s+not|don['’]t|never|avoid|skip|not)\s+(?:open|opening|use|using|launch|launching|start|starting|switch(?:ing)?\s+to|run|running)\b"#,
+                  pattern: #"\b(?:do\s+not|don['’]t|never|avoid|skip|without|instead\s+of|rather\s+than|no|not)\s+(?:open|opening|use|using|launch|launching|start|starting|switch(?:ing)?\s+to|run|running)\b"#,
                   options: [.caseInsensitive]
               ),
               let directNegationRegex = try? NSRegularExpression(
-                  pattern: #"\b(?:no|without|not)\s+(?:the\s+)?(?:[A-Za-z0-9._-]+\s+(?:or|and)\s+)?$"#,
+                  pattern: #"\b(?:no|without|not|instead\s+of|rather\s+than)\s+(?:the\s+)?(?:[A-Za-z0-9._-]+\s+(?:or|and)\s+)?$"#,
                   options: [.caseInsensitive]
               ) else {
             return nil
