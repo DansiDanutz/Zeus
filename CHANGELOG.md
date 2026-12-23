@@ -4,6 +4,23 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.23] — L12 warm playbook speed/TTFA, L03 merge, Decision 2 report guard, TextEdit Open panel cleanup & H08 step budget
+
+- **L12 warm TTFA streaming parse fallback & verified playbook launch fast-path (PR #95)**:
+  - Updated `StreamCommandParser` (`Sources/ZeusBrain/StreamCommandParser.swift`) to accept playbook-summary forms (`open app "..."`, `launch app "..."`, `open URL "..."`, `type "..." + Enter`/`+ return`, `wait <num>s`/`<num>ms`, `double-click`, `right-click`) while keeping invalid forms strictly rejected, eliminating the `+1.32s` Step 1 fallback triggered when models echo `[LEARNED SELF-MEMORY]` entries.
+  - Added `FastCommandRouter.matchVerifiedPlaybookLaunch` (`Sources/ZeusBrain/FastCommandRouter.swift`) wired into `AgentSession` (`Sources/ZeusBrain/AgentSession.swift`) for verified Step 1 `open app "<App>"` launches (`successCount >= 1`, `failureCount == 0`, clause-scoped verb/gerund/direct negation, `instead of`/`rather than`, terminal-ban, competing earlier app, frontmost, and app-existence guards) while keeping `isContextualFastPath = false` and `usedFastPathOnly = false` so Step 2 continues normally, learning increments, and preserves normal desktop cleanup eligibility (when automatic cleanup is enabled).
+  - Tightened `MemoryGuidance` `Reuse shortcut:` guidance (`Sources/ZeusCore/SelfLearningStore.swift`) to skip redundant waits between keyboard actions and prefer `type "..." +enter` / direct keyboard entry when supported.
+- **L12 pair 5 L03 playbook merge (`SelfLearningStore.swift`)**:
+  - Added `modify/change/alter/edit` and `check/inspect/examine/review/read` synonym groups and extended exact-same-app-scope merge matching with `(specificShared >= 3 && overlap >= 0.50 && jaccard >= 0.33)` so invoice-read paraphrases merge cleanly without merging unrelated TextEdit tasks.
+- **Decision 2 premature close guard (`AgentSession.swift`)**:
+  - Added `AgentSession.goalRequiresSubstantiveAnswer(_:)` and gated both `.guide` and `.act` Decision 2 `step_complete` branches so recognized reporting, extraction, and Q&A phrases escalate to the main VLM to return the requested values.
+- **Spurious Step 1 `LiveScreenStream` privacy-filter stall (`ScreenCapture.swift`)**:
+  - Added `ScreenCaptureUtilities.currentExcludedAppPIDs` and `needsPrivacyFilterRefresh` so app-level `SCContentFilter(display:excludingApplications:)` sessions ignore Zeus HUD/done-pill `CGWindowID` churn (preserving test-initializer determinism) and removed the duplicate `refreshPrivacyFilterIfNeeded` call in `capture(...)`.
+- **TextEdit `NSOpenPanel` desktop cleanup (`DesktopSessionCleanup.swift`)**:
+  - Added `DesktopCleanupPlan.canCancelOpenPanelWindow` and `dismissOpenPanel` (inspecting child buttons and `kAXDefaultButtonAttribute`, strictly denying Save/Don't Save/Delete/Revert/etc. dialogs) plus `AXError`/subrole diagnostics so TextEdit terminates cleanly after document windows close.
+- **H08 no-Terminal amendment step budget (`AgentSession.swift`)**:
+  - Raised `effectiveStepLimit` for `forbidsTerminal && hasOutputFiles && needsDraft` from `50` to `70` steps.
+
 ## [2.7.22] — H08 TextEdit/Mail save & attachment guards + L03/L12 playbook paraphrase merge
 
 - **H08 TextEdit missing-output recovery & Mail `Choose File` attachment guards (PR #92 — `v2.7.21-004-h08` & `v2.7.21-007-h08-nov-amendment2`)**:
