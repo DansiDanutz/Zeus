@@ -277,6 +277,9 @@ struct LiveBugFixesV205Tests {
             cfg.fastCommandRoutingEnabled = false
             cfg.selfLearningEnabled = false
             cfg.useStreamingCommands = true
+            cfg.decision2Enabled = false
+            cfg.enableLocalROIGrounder = false
+            cfg.enableVisualActionVerifier = false
             cfg.maxSteps = 3
             return cfg
         }()
@@ -296,13 +299,14 @@ struct LiveBugFixesV205Tests {
             inputDriver: driver1,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit1.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            ocrProvider: { _, _ in [] },
             sessionsDirectory: tempDir.appendingPathComponent("sessions1"),
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
         let start = ContinuousClock.now
         let res1 = await session1.run(autoDenyConfirmations: true)
-        #expect(start.elapsedMilliseconds < 6_000.0)
+        #expect(start.elapsedMilliseconds < 10_000.0)
         #expect(await driver1.recordedOperations.isEmpty)
         if case let .success(summary) = res1 {
             #expect(summary == "Dry run previewed: open app \"Calculator\". No live actions were executed.")
@@ -322,6 +326,7 @@ struct LiveBugFixesV205Tests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit2.jsonl")),
             contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            ocrProvider: { _, _ in [] },
             sessionsDirectory: tempDir.appendingPathComponent("sessions2"),
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }

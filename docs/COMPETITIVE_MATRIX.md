@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.17 H08 CSV trailing-newline guard & TextEdit Go-To click guidance
+
+**Zeus v2.7.17** ships PR #82 addressing **`v2.7.16-001` (H08)** (with Chrome tab-level cleanup verified live PASS on `v2.7.16`): instructs TextEdit saves to end CSVs with a trailing newline and click lingering `Go To` folder suggestion rows instead of pressing bare `Enter`, and adds encoding-aware (UTF-8 / UTF-16LE / UTF-16BE BOM) mid-session and pre-`done` CSV trailing-newline and leading-blank-line guards. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+
 ## Zeus v2.7.16 TextEdit .csv.txt save guard & Chrome on-screen stacked AX window disambiguation
 
 **Zeus v2.7.16** ships PR #80 addressing **`v2.7.15-001` (H08)** and **`v2.7.15` Chrome tab cleanup**: prevents TextEdit from silently appending `.txt` on non-`.txt` plain-text saves and adds freshness-checked mid-session and pre-`done` wrong-extension guards (guiding Finder rename for newly saved `.txt` siblings and Plain Text `Cmd+Shift+T` conversion for `.rtf` siblings); and adds `DesktopCleanupPlan.selectUniqueAXMatchIndex(...)` in `LiveDesktopCleanupManager.resolveAXWindow` so on-screen Chrome windows resolve cleanly when off-screen/minimized AX windows share identical bounds. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
