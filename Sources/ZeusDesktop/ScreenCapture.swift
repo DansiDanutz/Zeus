@@ -100,6 +100,14 @@ public protocol ScreenCapturing: Sendable {
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool
     ) async throws -> CapturedFrame
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool,
+        baselineLuma: [UInt8]?
+    ) async throws -> CapturedFrame
     func latestNormalizedDifference(fromEpoch baselineEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
     func latestNormalizedDifference(fromLuma baselineLuma: [UInt8], afterEpoch: UInt64) async -> (delta: Double, changedTileFraction: Double)?
     func latestLumaFingerprint() async -> (luma: [UInt8], epoch: UInt64)?
@@ -141,6 +149,22 @@ public extension ScreenCapturing {
             maxWaitMs: maxWaitMs,
             maxDimension: maxDimension,
             blackoutBundleIDs: blackoutBundleIDs
+        )
+    }
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool,
+        baselineLuma: [UInt8]?
+    ) async throws -> CapturedFrame {
+        try await waitForSettledFrame(
+            afterEpoch: afterEpoch,
+            maxWaitMs: maxWaitMs,
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled
         )
     }
 }
@@ -457,6 +481,12 @@ public actor LiveScreenStream: ScreenCapturing {
         func samples(afterEpoch epoch: UInt64) -> [RawFrameSample] {
             stateLock.withLock { state in
                 state.buffer.allElements().filter { $0.epoch > epoch }
+            }
+        }
+
+        func sample(atOrBeforeEpoch epoch: UInt64) -> RawFrameSample? {
+            stateLock.withLock { state in
+                state.buffer.allElements().last(where: { $0.epoch <= epoch })
             }
         }
 
@@ -1049,6 +1079,24 @@ public actor LiveScreenStream: ScreenCapturing {
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool
     ) async throws -> CapturedFrame {
+        try await waitForSettledFrame(
+            afterEpoch: afterEpoch,
+            maxWaitMs: maxWaitMs,
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled,
+            baselineLuma: nil
+        )
+    }
+
+    public func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool,
+        baselineLuma: [UInt8]?
+    ) async throws -> CapturedFrame {
         let refreshed = try await refreshPrivacyFilterIfNeeded(
             blackoutBundleIDs: blackoutBundleIDs,
             incognitoShieldEnabled: incognitoShieldEnabled
@@ -1069,10 +1117,12 @@ public actor LiveScreenStream: ScreenCapturing {
         let quality = resolvedDim <= 1024 ? min(activeConfiguration.compressionQuality, 0.65) : activeConfiguration.compressionQuality
 
         let start = ContinuousClock.now
-        let baselineSample = activeRelay.latestSample()
+        let resolvedBaselineLuma = baselineLuma
+            ?? activeRelay.sample(atOrBeforeEpoch: afterEpoch)?.luma
+            ?? activeRelay.latestSample()?.luma
         var evaluator = FrameSettleEvaluator(
             postActionEpoch: afterEpoch,
-            baselineLuma: baselineSample?.luma,
+            baselineLuma: resolvedBaselineLuma,
             hardDeadlineMs: max(20, maxWaitMs)
         )
         var lastEvaluatedEpoch = afterEpoch
@@ -1099,9 +1149,23 @@ public actor LiveScreenStream: ScreenCapturing {
                 chosenSample = evaluator.latestAfterEpoch ?? activeRelay.latestSample()
                 break
             }
+            var waitBudgetMs = remainingMs
+            if evaluator.sawChange, let latest = evaluator.latestAfterEpoch {
+                if case let .settled(silentSample) = evaluator.evaluateSilence(now: .now, startedAt: start) {
+                    chosenSample = silentSample
+                    break
+                }
+                let silenceRemainingMs = Double(FrameSettleEvaluator.postChangeSilenceSettleMs)
+                    - max(0.0, latest.timestamp.elapsedMilliseconds)
+                if silenceRemainingMs <= 1.0 {
+                    chosenSample = latest
+                    break
+                }
+                waitBudgetMs = min(waitBudgetMs, silenceRemainingMs)
+            }
             await activeRelay.waitForSampleSignal(
                 afterEpoch: lastEvaluatedEpoch,
-                timeoutMs: max(5, Int(remainingMs.rounded(.up)))
+                timeoutMs: max(5, Int(waitBudgetMs.rounded(.up)))
             )
             if activeRelay.lastError() != nil {
                 break

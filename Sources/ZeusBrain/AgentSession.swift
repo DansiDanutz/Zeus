@@ -102,6 +102,7 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
     private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
     private let targetResolver: ActionTargetResolver
@@ -155,7 +156,7 @@ public actor AgentSession {
         capturer: ScreenCapturing,
         inputDriver: DesktopInputDriver,
         auditLogger: AuditLogger = AuditLogger(),
-        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
+        contextProvider: (@Sendable (DisplayGeometry) -> AccessibilitySnapshot)? = nil,
         ocrProvider: @escaping @Sendable (CGImage, DisplayGeometry) async throws -> [OCRTextItem] = { try await VisionOCREngine.recognizeText(in: $0, geometry: $1) },
         sessionsDirectory: URL = SessionTranscript.defaultDirectory,
         learningStore: SelfLearningStore? = nil,
@@ -208,7 +209,18 @@ public actor AgentSession {
             self.desktopCleanupManager = NoOpDesktopCleanupManager()
         }
         self.auditLogger = auditLogger
-        self.contextProvider = contextProvider
+        if let contextProvider {
+            self.contextProvider = contextProvider
+            self.lightweightWindowContextProvider = nil
+        } else {
+            self.contextProvider = { AccessibilityInspector.captureSnapshot(geometry: $0) }
+            self.lightweightWindowContextProvider = { prev in
+                AccessibilityInspector.captureWindowContext(
+                    includeFocusedValue: true,
+                    shortCircuitIfBundleDiffersFrom: prev
+                )
+            }
+        }
         self.ocrProvider = ocrProvider
         self.sessionsDirectory = sessionsDirectory
         self.learningStore = learningStore ?? SelfLearningStore()
@@ -235,7 +247,8 @@ public actor AgentSession {
         )
         self.postActionSettler = PostActionSettler(
             capturer: capturer,
-            contextProvider: contextProvider,
+            contextProvider: self.contextProvider,
+            windowContextProvider: self.lightweightWindowContextProvider,
             visualVerifierEscalator: visualVerifierEscalator,
             enableVisualActionVerifier: config.enableVisualActionVerifier,
             enableLocalROIGrounder: config.enableLocalROIGrounder,
@@ -2576,6 +2589,7 @@ public actor AgentSession {
             var refusedOrBlockedActionsInStep = 0
             var actionIndex = -1
             var openedAppInTurn = false
+            var lastMutatingOpenedApp = false
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
             var containsSecureInput = false
@@ -3133,15 +3147,20 @@ public actor AgentSession {
 
                 // Hover-safe pre-flight stability check BEFORE moving pointer.
                 if action.isMutating {
-                    let liveSnapshot = observeAXSnapshot(geometry: frame.geometry)
+                    let liveWindowContext: WindowContextSnapshot
+                    if lightweightWindowContextProvider != nil && !targetingNotificationCenter && config.includeAccessibilityContext {
+                        liveWindowContext = AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
+                    } else {
+                        liveWindowContext = observeAXSnapshot(geometry: frame.geometry).windowContext
+                    }
                     if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
                         expected: axSnapshot.windowContext,
-                        current: liveSnapshot.windowContext
+                        current: liveWindowContext
                     ) {
                         if let expected = expectedLaunchedAppName,
-                           Self.matchesLaunch(expected, context: liveSnapshot.windowContext) {
+                           Self.matchesLaunch(expected, context: liveWindowContext) {
                             expectedLaunchedAppName = nil
-                            observeApp(liveSnapshot.windowContext)
+                            observeApp(liveWindowContext)
                             history.append("Step \(step): Requested app \(expected) activated. Re-observing before acting.")
                             break
                         }
@@ -3208,17 +3227,17 @@ public actor AgentSession {
                     } else {
                         nonZoomActionExecuted = true
                         executedEffectiveActionInStep = true
-                        if preOpenAppBaseline == nil {
-                            switch action {
-                            case .openApp, .openURL:
-                                if let beforeCG = frame.cgImage {
-                                    preOpenAppBaseline = (FrameLumaFingerprint.compute(from: beforeCG), turnBaselineEpoch)
-                                } else {
-                                    preOpenAppBaseline = await capturer.latestLumaFingerprint()
-                                }
-                            default:
-                                break
+                        switch action {
+                        case .openApp, .openURL:
+                            if actionIndex == 0, let beforeCG = frame.cgImage {
+                                preOpenAppBaseline = (FrameLumaFingerprint.compute(from: beforeCG), turnBaselineEpoch)
+                            } else if let live = await capturer.latestLumaFingerprint() {
+                                preOpenAppBaseline = live
+                            } else if let beforeCG = frame.cgImage {
+                                preOpenAppBaseline = (FrameLumaFingerprint.compute(from: beforeCG), turnBaselineEpoch)
                             }
+                        default:
+                            break
                         }
                         let execStart = ContinuousClock.now
                         let emittedAnnotation = try await executeResolvedAction(
@@ -3418,14 +3437,19 @@ public actor AgentSession {
                             expectedLaunchedAppName = name
                             expectedLaunchThroughStep = step + 2
                             openedAppInTurn = true
+                            lastMutatingOpenedApp = true
+                        } else {
+                            lastMutatingOpenedApp = false
                         }
                         nonMoveMutatingInStep = true
                     case .openApp, .openURL:
                         openedAppInTurn = true
+                        lastMutatingOpenedApp = true
                         nonMoveMutatingInStep = true
                     case .move:
-                        break
+                        lastMutatingOpenedApp = false
                     default:
+                        lastMutatingOpenedApp = false
                         nonMoveMutatingInStep = true
                     }
                     stuckLoop.recordExecuted(ExecutedMutatingRecord(
@@ -3565,6 +3589,7 @@ public actor AgentSession {
                     turnBaselineEpoch: turnBaselineEpoch,
                     preOpenAppBaseline: preOpenAppBaseline,
                     openedApp: openedAppInTurn,
+                    lastMutatingOpenedApp: lastMutatingOpenedApp,
                     typedText: typedTextInStep,
                     movedOnly: !nonMoveMutatingInStep,
                     captureMaxDimension: captureDim

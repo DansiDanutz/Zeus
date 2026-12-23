@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Testing
 @testable import ZeusBrain
 @testable import ZeusCore
@@ -14,6 +15,7 @@ private actor ServicesCapturer: ScreenCapturing {
         let maxDimension: Int
         let blackoutBundleIDs: [String]
         let incognitoShieldEnabled: Bool
+        let hadBaselineLuma: Bool
     }
 
     private let settledFrame: CapturedFrame?
@@ -37,12 +39,31 @@ private actor ServicesCapturer: ScreenCapturing {
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool
     ) async throws -> CapturedFrame {
+        try await waitForSettledFrame(
+            afterEpoch: afterEpoch,
+            maxWaitMs: maxWaitMs,
+            maxDimension: maxDimension,
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled,
+            baselineLuma: nil
+        )
+    }
+
+    func waitForSettledFrame(
+        afterEpoch: UInt64,
+        maxWaitMs: Int,
+        maxDimension: Int,
+        blackoutBundleIDs: [String],
+        incognitoShieldEnabled: Bool,
+        baselineLuma: [UInt8]?
+    ) async throws -> CapturedFrame {
         settleCalls.append(SettleCall(
             afterEpoch: afterEpoch,
             maxWaitMs: maxWaitMs,
             maxDimension: maxDimension,
             blackoutBundleIDs: blackoutBundleIDs,
-            incognitoShieldEnabled: incognitoShieldEnabled
+            incognitoShieldEnabled: incognitoShieldEnabled,
+            hadBaselineLuma: baselineLuma != nil
         ))
         guard let settledFrame else { throw ServicesTestError() }
         return settledFrame
@@ -256,13 +277,15 @@ struct AgentSessionServicesTests {
         sentInput: Bool = true,
         epoch: UInt64 = 5,
         openedApp: Bool = false,
+        lastMutatingOpenedApp: Bool? = nil,
         typedText: Bool = false,
         movedOnly: Bool = false
     ) -> PostActionSettleRequest {
         PostActionSettleRequest(
             beforeFrame: frame, beforeWindow: beforeWindow, sentInput: sentInput,
             postMutatingEpoch: epoch, turnBaselineEpoch: 4, preOpenAppBaseline: nil,
-            openedApp: openedApp, typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
+            openedApp: openedApp, lastMutatingOpenedApp: lastMutatingOpenedApp,
+            typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
         )
     }
 
@@ -298,8 +321,68 @@ struct AgentSessionServicesTests {
         #expect(settled != nil)
         #expect(await capturer.settleCalls == [ServicesCapturer.SettleCall(
             afterEpoch: 5, maxWaitMs: 250, maxDimension: 960,
-            blackoutBundleIDs: ["com.example.secret"], incognitoShieldEnabled: true
+            blackoutBundleIDs: ["com.example.secret"], incognitoShieldEnabled: true,
+            hadBaselineLuma: false
         )])
+    }
+
+    @Test("openApp settle avoids contextProvider when luma diff exists and passes baseline only when openApp was last")
+    func settleSkipsContextAndGatesBaselineLuma() async throws {
+        let contextCalls = OSAllocatedUnfairLock(initialState: 0)
+        let frame = try makeFrame()
+        let capturer = ServicesCapturer(settledFrame: frame, lumaDelta: 0.4)
+        let settler = PostActionSettler(
+            capturer: capturer,
+            contextProvider: { _ in
+                contextCalls.withLock { $0 += 1 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostBundleID: "com.apple.calculator"), elements: [])
+            },
+            visualVerifierEscalator: nil,
+            enableVisualActionVerifier: true,
+            enableLocalROIGrounder: false,
+            localGrounderModel: "unused",
+            privacyBlackoutBundleIDs: [],
+            incognitoShieldEnabled: true,
+            stepSettleMilliseconds: 1
+        )
+        #expect(await settler.maxWaitMs(for: makeRequest(frame: frame, openedApp: true)) == 120)
+        #expect(contextCalls.withLock { $0 } == 0)
+
+        _ = await settler.settle(makeRequest(frame: frame, openedApp: true, lastMutatingOpenedApp: true))
+        _ = await settler.settle(makeRequest(frame: frame, openedApp: true, lastMutatingOpenedApp: false))
+        let calls = await capturer.settleCalls
+        #expect(calls.count == 2)
+        #expect(calls[0].hadBaselineLuma == true)
+        #expect(calls[1].hadBaselineLuma == false)
+    }
+
+    @Test("verify short-circuits visual transitions without calling contextProvider")
+    func verifySkipsContextOnVisibleTransition() async throws {
+        let contextCalls = OSAllocatedUnfairLock(initialState: 0)
+        let before = try makeFrame()
+        let painted = try makeFrame(rect: CGRect(x: 0, y: 0, width: 320, height: 160))
+        let settler = PostActionSettler(
+            capturer: ServicesCapturer(),
+            contextProvider: { _ in
+                contextCalls.withLock { $0 += 1 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+            },
+            visualVerifierEscalator: nil,
+            enableVisualActionVerifier: true,
+            enableLocalROIGrounder: false,
+            localGrounderModel: "unused",
+            privacyBlackoutBundleIDs: [],
+            incognitoShieldEnabled: true,
+            stepSettleMilliseconds: 1
+        )
+        let verdict = await settler.verify(
+            actionSummary: "open app Calculator",
+            beforeFrame: before,
+            beforeWindow: WindowContextSnapshot(frontmostBundleID: "com.apple.finder"),
+            settledFrame: painted
+        )
+        #expect(verdict == .confirmed(reason: "Visible screen transition confirmed"))
+        #expect(contextCalls.withLock { $0 } == 0)
     }
 
     @Test("Settle returns nil without capturing when idle or non-streaming, and nil when capture fails")
