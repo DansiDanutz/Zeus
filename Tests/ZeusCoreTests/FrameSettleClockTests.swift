@@ -112,6 +112,111 @@ struct FrameSettleClockTests {
         }
     }
 
+    @Test func settleEvaluatorAccumulatesGradualFadeInAndRejectsCaretBlinks() {
+        let geom = DisplayGeometry(logicalWidth: 1280, logicalHeight: 720, pixelWidth: 1280, pixelHeight: 720, backingScaleFactor: 1.0, imageWidth: 1280, imageHeight: 720)
+        let baseImg = makeTestCGImage(gray: 0.1)
+        let baseLuma = [UInt8](repeating: 25, count: FrameLumaFingerprint.byteCount)
+        let tStart = ContinuousClock.now
+
+        // Three tiny steps (each delta ~0.0078 < 0.01) accumulate past changeThreshold (0.0235 >= 0.01).
+        var fade = FrameSettleEvaluator(
+            postActionEpoch: 5,
+            baselineLuma: baseLuma,
+            changeThreshold: 0.01,
+            settleThreshold: 0.005,
+            quietFramesRequired: 2,
+            hardDeadlineMs: 1200
+        )
+        let s1 = RawFrameSample(epoch: 6, timestamp: tStart.advanced(by: .milliseconds(20)), cgImage: baseImg, baseGeometry: geom, luma: [UInt8](repeating: 27, count: FrameLumaFingerprint.byteCount))
+        let s2 = RawFrameSample(epoch: 7, timestamp: tStart.advanced(by: .milliseconds(40)), cgImage: baseImg, baseGeometry: geom, luma: [UInt8](repeating: 29, count: FrameLumaFingerprint.byteCount))
+        let s3 = RawFrameSample(epoch: 8, timestamp: tStart.advanced(by: .milliseconds(60)), cgImage: baseImg, baseGeometry: geom, luma: [UInt8](repeating: 31, count: FrameLumaFingerprint.byteCount))
+        let s4 = RawFrameSample(epoch: 9, timestamp: tStart.advanced(by: .milliseconds(80)), cgImage: baseImg, baseGeometry: geom, luma: [UInt8](repeating: 31, count: FrameLumaFingerprint.byteCount))
+        let s5 = RawFrameSample(epoch: 10, timestamp: tStart.advanced(by: .milliseconds(100)), cgImage: baseImg, baseGeometry: geom, luma: [UInt8](repeating: 31, count: FrameLumaFingerprint.byteCount))
+
+        guard case .waitingForChange = fade.ingest(s1, now: s1.timestamp, startedAt: tStart) else {
+            Issue.record("Expected first gradual step to keep waitingForChange")
+            return
+        }
+        guard case .animating = fade.ingest(s2, now: s2.timestamp, startedAt: tStart) else {
+            Issue.record("Expected cumulative delta to enter animating")
+            return
+        }
+        guard case .animating = fade.ingest(s3, now: s3.timestamp, startedAt: tStart) else {
+            Issue.record("Expected continued fade to stay animating")
+            return
+        }
+        guard case .animating = fade.ingest(s4, now: s4.timestamp, startedAt: tStart) else {
+            Issue.record("Expected first quiet frame to stay animating")
+            return
+        }
+        guard case let .settled(chosen) = fade.ingest(s5, now: s5.timestamp, startedAt: tStart) else {
+            Issue.record("Expected second quiet frame after gradual fade to settle")
+            return
+        }
+        #expect(chosen.epoch == 10)
+
+        // Repeated caret-blink frames must stay waitingForChange.
+        var caretLuma = baseLuma
+        for y in 40..<54 {
+            caretLuma[y * FrameLumaFingerprint.width + 50] = 240
+            caretLuma[y * FrameLumaFingerprint.width + 51] = 240
+        }
+        var caretEval = FrameSettleEvaluator(
+            postActionEpoch: 1,
+            baselineLuma: baseLuma,
+            changeThreshold: 0.0005,
+            settleThreshold: 0.0002,
+            quietFramesRequired: 1,
+            hardDeadlineMs: 500
+        )
+        for idx in 0..<3 {
+            let luma = idx.isMultiple(of: 2) ? caretLuma : baseLuma
+            let sample = RawFrameSample(epoch: UInt64(2 + idx), timestamp: tStart.advanced(by: .milliseconds(25 * idx)), cgImage: baseImg, baseGeometry: geom, luma: luma)
+            guard case .waitingForChange = caretEval.ingest(sample, now: sample.timestamp, startedAt: tStart) else {
+                Issue.record("Expected repeated caret blinks to keep waitingForChange")
+                return
+            }
+        }
+    }
+
+    @Test func settleEvaluatorSilenceSettleHandlesStaticWindowAndDeadline() {
+        let geom = DisplayGeometry(logicalWidth: 1280, logicalHeight: 720, pixelWidth: 1280, pixelHeight: 720, backingScaleFactor: 1.0, imageWidth: 1280, imageHeight: 720)
+        let baseImg = makeTestCGImage(gray: 0.1)
+        let changedImg = makeTestCGImage(gray: 0.8)
+        let baseLuma = FrameLumaFingerprint.compute(from: baseImg)
+        let changedLuma = FrameLumaFingerprint.compute(from: changedImg)
+        let tStart = ContinuousClock.now
+
+        var evaluator = FrameSettleEvaluator(
+            postActionEpoch: 10,
+            baselineLuma: baseLuma,
+            changeThreshold: 0.01,
+            settleThreshold: 0.005,
+            quietFramesRequired: 2,
+            hardDeadlineMs: 1200
+        )
+
+        // Before any change, silence must NOT settle early.
+        #expect(evaluator.evaluateSilence(now: tStart.advanced(by: .milliseconds(300)), startedAt: tStart) == nil)
+
+        // After change, silence below window returns nil; at/above window returns .settled(latest).
+        let changed = RawFrameSample(epoch: 11, timestamp: tStart.advanced(by: .milliseconds(100)), cgImage: changedImg, baseGeometry: geom, luma: changedLuma)
+        _ = evaluator.ingest(changed, now: changed.timestamp, startedAt: tStart)
+        #expect(evaluator.evaluateSilence(now: tStart.advanced(by: .milliseconds(220)), startedAt: tStart) == nil)
+        guard case let .settled(settled) = evaluator.evaluateSilence(now: tStart.advanced(by: .milliseconds(100 + FrameSettleEvaluator.postChangeSilenceSettleMs)), startedAt: tStart) else {
+            Issue.record("Expected silence past postChangeSilenceSettleMs to settle")
+            return
+        }
+        #expect(settled.epoch == 11)
+
+        // Past hardDeadlineMs returns .timedOut.
+        guard case let .timedOut(timedOutSample) = evaluator.evaluateSilence(now: tStart.advanced(by: .milliseconds(1200)), startedAt: tStart) else {
+            Issue.record("Expected silence past hardDeadlineMs to return timedOut")
+            return
+        }
+        #expect(timedOutSample?.epoch == 11)
+    }
+
     @Test func distinctKeyframesSelectedBetween2And4() {
         let geom = DisplayGeometry(logicalWidth: 1280, logicalHeight: 720, pixelWidth: 1280, pixelHeight: 720, backingScaleFactor: 1.0, imageWidth: 1280, imageHeight: 720)
         let samples = [0.05, 0.05, 0.25, 0.50, 0.50, 0.80, 0.95].enumerated().map { idx, shade in

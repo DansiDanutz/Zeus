@@ -155,4 +155,65 @@ struct LiveScreenStreamV271Tests {
             #expect(await !stream.isStalled)
         }
     }
+
+    @Test func waitForSettledFrameUsesExplicitBaselineAndSilenceSettlesBeforeHardDeadline() async throws {
+        let recorder = Recorder()
+        let stream = LiveScreenStream(ringCapacity: 16, privacyWindowIDsProvider: { _ in [] }) {
+            dimension, ids, _, _ in
+            try await recorder.capture(maxDimension: dimension, blackoutBundleIDs: ids)
+        }
+        func makeSolidImage(gray: CGFloat) throws -> CGImage {
+            let ctx = try #require(CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.setFillColor(red: gray, green: gray, blue: gray, alpha: 1.0)
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            return try #require(ctx.makeImage())
+        }
+
+        let darkImg = try makeSolidImage(gray: 0.1)
+        let brightImg = try makeSolidImage(gray: 0.9)
+        let preActionLuma = FrameLumaFingerprint.compute(from: darkImg)
+
+        // Simulate a newly painted static window already sitting at epoch 2 (> afterEpoch 1)
+        // when waitForSettledFrame starts, with no further SCStream frames arriving.
+        let painted = RawFrameSample(epoch: 2, timestamp: .now, cgImage: brightImg, baseGeometry: Self.geometry)
+        await stream.seedForTesting(painted, stalenessThreshold: .seconds(30))
+
+        let start = ContinuousClock.now
+        let settled = try await stream.waitForSettledFrame(
+            afterEpoch: 1,
+            maxWaitMs: 2500,
+            maxDimension: 1280,
+            blackoutBundleIDs: LiveScreenStream.Configuration().blackoutBundleIDs,
+            incognitoShieldEnabled: true,
+            baselineLuma: preActionLuma
+        )
+        let elapsedMs = start.elapsedMilliseconds
+        #expect(settled.epoch == 2)
+        #expect(elapsedMs < 1500.0, "expected silence settle well below maxWaitMs=2500, got \(elapsedMs)ms")
+        #expect(await recorder.dimensions.isEmpty)
+
+        // Without any change after afterEpoch, silence must NOT settle early.
+        let unchangedStream = LiveScreenStream(ringCapacity: 16, privacyWindowIDsProvider: { _ in [] }) {
+            dimension, ids, _, _ in
+            try await recorder.capture(maxDimension: dimension, blackoutBundleIDs: ids)
+        }
+        let unchangedSample = RawFrameSample(epoch: 2, timestamp: .now, cgImage: darkImg, baseGeometry: Self.geometry)
+        await unchangedStream.seedForTesting(unchangedSample, stalenessThreshold: .seconds(30))
+
+        let unchangedStart = ContinuousClock.now
+        let unchangedResult = try await unchangedStream.waitForSettledFrame(
+            afterEpoch: 1,
+            maxWaitMs: 260,
+            maxDimension: 1280,
+            blackoutBundleIDs: LiveScreenStream.Configuration().blackoutBundleIDs,
+            incognitoShieldEnabled: true,
+            baselineLuma: preActionLuma
+        )
+        let unchangedElapsedMs = unchangedStart.elapsedMilliseconds
+        #expect(unchangedResult.epoch == 2)
+        #expect(unchangedElapsedMs >= 240.0)
+    }
 }

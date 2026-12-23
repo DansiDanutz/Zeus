@@ -248,6 +248,8 @@ public enum FrameSettleOutcome: @unchecked Sendable {
 /// Adaptive UI-settle state machine that replaces static `Task.sleep` delays with an
 /// event-clock watcher keyed by post-action display epochs.
 public struct FrameSettleEvaluator: Sendable {
+    public static let postChangeSilenceSettleMs: Int = 160
+
     public let postActionEpoch: UInt64
     public let changeThreshold: Double
     public let settleThreshold: Double
@@ -304,8 +306,17 @@ public struct FrameSettleEvaluator: Sendable {
         }
 
         if !sawChange {
+            let cumulativeDelta: Double
+            if let baselineLuma {
+                cumulativeDelta = FrameLumaFingerprint.effectiveMeanAbsoluteDifference(sample.luma, baselineLuma)
+            } else {
+                cumulativeDelta = stepDelta
+            }
+            if baselineLuma == nil && stepDelta < changeThreshold {
+                baselineLuma = sample.luma
+            }
             latestAfterEpoch = sample
-            if stepDelta >= changeThreshold {
+            if max(stepDelta, cumulativeDelta) >= changeThreshold {
                 sawChange = true
                 consecutiveQuietFrames = 0
                 if elapsedMs >= Double(hardDeadlineMs) {
@@ -333,6 +344,26 @@ public struct FrameSettleEvaluator: Sendable {
             return .timedOut(sample)
         }
         return .animating(latest: sample)
+    }
+
+    public func evaluateSilence(
+        now: ContinuousClock.Instant = .now,
+        startedAt: ContinuousClock.Instant,
+        silenceWindowMs: Int = FrameSettleEvaluator.postChangeSilenceSettleMs
+    ) -> FrameSettleOutcome? {
+        let elapsed = startedAt.duration(to: now)
+        let elapsedMs = Double(elapsed.components.seconds) * 1000.0 +
+            Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+        if elapsedMs >= Double(hardDeadlineMs) {
+            return .timedOut(latestAfterEpoch)
+        }
+        guard sawChange, let latest = latestAfterEpoch else {
+            return nil
+        }
+        let silence = latest.timestamp.duration(to: now)
+        let silentMs = Double(silence.components.seconds) * 1000.0 +
+            Double(silence.components.attoseconds) / 1_000_000_000_000_000.0
+        return silentMs >= Double(max(20, silenceWindowMs)) ? .settled(latest) : nil
     }
 }
 
