@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.21] — TextEdit Go-To double-click / Save-sheet settle guidance & no-Terminal output+draft step floor (H08)
+
+- **TextEdit Save / Go-To navigation & step-budget hardening (PR #90 — `v2.7.20-009-h08` follow-up)**:
+  - Updated `[NO-TERMINAL GUI WORKFLOW]`, `[TEXTEDIT PLAIN-TEXT SAVE]` (`Sources/ZeusBrain/PlannerPrompt.swift`), and `CompletionEvidence.wrongExtensionHint` (`Sources/ZeusBrain/AgentSession.swift`) to wait `800ms` after `Cmd+S` and Save submission, **double-click (`x2`)** highlighted macOS `NSSavePanel` `Go to:` folder suggestion rows (never single-click), and stop the turn without batching `.txt` checkbox (`AX element #N`) or filename actions until the folder dropdown confirms the target folder; scoped bare-Enter caution to read-only input documents so trailing-newline repair in the new output document stays unobstructed.
+  - Raised `AgentSession.effectiveStepLimit` for combined no-Terminal output-file + Mail-draft workflows (`forbidsTerminal && hasOutputFiles && needsDraft`) from `40` to `50` steps so GUI dialog retries retain recovery headroom.
+- **Verification milestone on `v2.7.20`**: L08 achieved 3/3 consecutive clean live passes (`v2.7.20-001-l08`..`003`), H01 revalidation passed, and H08 passed `005`/`008` before `009` exposed the single-click `Go to:` prompt bug.
+
 ## [2.7.20] — Natural-language saved workflow matching, safety clamping & observability (L08)
 
 - **Natural-language saved workflow matching & observability (PR #88 — `v2.7.19` L08)**:
