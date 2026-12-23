@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import ZeusBrain
 import ZeusCore
-import ZeusDesktop
+@testable import ZeusDesktop
 
 struct DesktopSessionCleanupV2712Tests {
     private func snapshot(_ apps: [RunningAppSnapshot], _ numbers: [UInt32]) -> DesktopWorkspaceSnapshot {
@@ -62,6 +62,24 @@ struct DesktopSessionCleanupV2712Tests {
         let newUntitled = browserPlan(["Inbox"], ["Inbox", ""])
         #expect(newUntitled.tabsToClose.isEmpty)
         #expect(newUntitled.skippedReasons == ["com.apple.Safari #1 untitled tab"])
+    }
+
+    @Test func windowTitleMatching() {
+        let chrome = "Example Domain - Google Chrome - Dan"
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: "Example Domain"))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: chrome))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "  Docs\n", axTitle: "\nDocs — Brave "))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(cgName: "Docs", axTitle: "Docs – Microsoft Edge"))
+        #expect(DesktopCleanupPlan.windowTitlesMatch(
+            cgName: "796.99 | 804.48 | 808.55 | 799.…utures Trading | KuCoin Futures",
+            axTitle: "796.99 | 804.48 | 808.55 | 799.50 | BTC Futures Trading | KuCoin Futures - Google Chrome - Dan"
+        ))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Inbox (19,980) - Gmail", axTitle: chrome))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "", axTitle: ""))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: " \n", axTitle: chrome))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Example Domain", axTitle: ""))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "a…b", axTitle: "alphabet b"))
+        #expect(!DesktopCleanupPlan.windowTitlesMatch(cgName: "Example", axTitle: chrome))
     }
 
     @Test func tabReport() throws {
@@ -141,7 +159,7 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(decoded == transcript)
     }
 
-    @Test(arguments: ["completed", "stopped", "ask", "guide", "dry", "disabled", "open", "url"])
+    @Test(arguments: ["completed", "stopped", "blocked", "failed", "ask", "guide", "dry", "disabled", "open", "url"])
     func lifecycle(_ scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -159,13 +177,17 @@ struct DesktopSessionCleanupV2712Tests {
         let manager = CleanupSpy()
         let goal = scenario == "open" ? "Open Notes" :
             scenario == "completed" ? "Create a Mail draft" : "Inspect this document"
+        let elements = scenario == "blocked" ? [UIElementSummary(elementID: 1, role: "AXButton", title: "Filter",
+            frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 30,
+            normalizedCenterX: 140, normalizedCenterY: 115)] : []
         let session = AgentSession(goal: goal, config: config, planner: CleanupPlanner(scenario: scenario),
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Mail",
-                    frontmostBundleID: "com.apple.mail", windowTitle: "Inbox", focusedRole: "AXTextArea"), elements: [])
+                    frontmostBundleID: "com.apple.mail", windowTitle: "Inbox", focusedRole: "AXTextArea"), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false },
+            decision2Judge: scenario == "blocked" ? SafetyBlockedJudge() : nil,
             desktopCleanupManager: manager)
         async let result = session.run(autoDenyConfirmations: true)
         var completed = false
@@ -180,13 +202,13 @@ struct DesktopSessionCleanupV2712Tests {
         if scenario == "url" {
             #expect(manager.urls.withLock { $0 } == [true])
             #expect(transcript.cleanupSummary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps.")
-        } else if scenario == "completed" || scenario == "stopped" {
+        } else if ["completed", "stopped", "blocked", "failed"].contains(scenario) {
             #expect(transcript.outcome == scenario)
             #expect(completed == (scenario == "completed"))
             #expect(manager.calls.count == 1)
             #expect(transcript.cleanupSummary == manager.report.summary)
             #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
-            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == 1)
+            #expect(transcript.steps.filter { $0.verdict == "executed" }.count == (["blocked", "failed"].contains(scenario) ? 0 : 1))
         } else {
             if scenario == "ask" { #expect(transcript.outcome == "asked_user") }
             #expect(manager.calls.isEmpty)
@@ -248,10 +270,22 @@ private struct CleanupSpy: DesktopCleanupManaging {
     }
 }
 
+private struct SafetyBlockedJudge: Decision2Judging {
+    func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot,
+                   previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
+        throw Decision2Error.safetyBlocked
+    }
+
+    func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict {
+        throw Decision2Error.unavailable("Unexpected speech")
+    }
+}
+
 private struct CleanupPlanner: VisionPlannerClient {
     let scenario: String
     func ping() async throws -> PingResult { throw CancellationError() }
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if scenario == "failed" { throw AgentSessionError.providerRefused("policy") }
         let call: ToolCallPayload
         if scenario == "url" && request.step == 1 {
             call = .init(name: "open_url", argumentsJSON: #"{"url":"https://example.com"}"#)

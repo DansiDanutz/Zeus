@@ -825,12 +825,22 @@ public struct ReticleOverlayView: View {
     public static let questionAnswerHeaderFontSize = CommandBarView.questionAnswerHeaderFontSize
     public static let questionAnswerCardMaxWidth: CGFloat = 780
 
+    /// The reticle panel floats above the HUD, so a duplicate card would cover its scroll and buttons.
+    func isMirroredInHUD(_ annotation: ScreenAnnotation) -> Bool {
+        let answer = String(annotation.label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_200))
+        return controller.isHUDVisible
+            && controller.isShowingQuestionAnswerCard
+            && controller.liveReplyText == answer
+    }
+
     @ViewBuilder
     private func floatingAnswerCardAnnotation(
         _ annotation: ScreenAnnotation, accent: Color, in screenSize: CGSize
     ) -> some View {
-        let isQA = controller.isActiveGoalQuestion
-        if isQA {
+        let isQA = controller.questionAnnotationIDs.contains(annotation.id)
+        if isQA && isMirroredInHUD(annotation) {
+            EmptyView()
+        } else if isQA {
             let maxCardWidth = min(Self.questionAnswerCardMaxWidth, max(320, screenSize.width - 64))
             let width = min(max(720, annotation.width), maxCardWidth)
             let height = min(560, max(240, screenSize.height - 160))

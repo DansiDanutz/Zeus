@@ -284,10 +284,8 @@ public struct GeminiDecision2Client: Decision2Judging, Sendable {
     public static let defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
     public static let modelID = "gemini-decision-2"
     public static let inputTokenPriceUSD: Double = 0.10 / 1_000_000.0
-    public static let clarityFloor: Double = 1.35
     public static let claritySure: Double = 1.65
     public static let promptInjectionBlockThreshold: Double = 0.70
-    public static let promptInjectionHighConfidenceThreshold: Double = 0.90
     public static let maxResponseBytes = 4 * 1024 * 1024
 
     private static let safetyErrorCodes: Set<String> = [

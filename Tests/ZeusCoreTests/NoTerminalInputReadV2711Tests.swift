@@ -23,6 +23,10 @@ struct NoTerminalInputReadV2711Tests {
             #expect(!frame(goal).contains(marker))
         }
         let noTermFrame = frame("No Terminal. Write out/reconciliation.csv")
+        #expect(noTermFrame.contains("Open/activate TextEdit FIRST (open \"TextEdit\")"))
+        #expect(noTermFrame.contains("NEVER Cmd+A open unrelated notes/memos or extra files."))
+        #expect(!noTermFrame.contains("Cmd+A + Enter opens all files"))
+        #expect(!PlannerPrompt.systemPrompt(interactionMode: .act).contains("to open all files inside"))
         #expect(noTermFrame.contains("STOP THE TURN so the folder switches"))
         #expect(noTermFrame.contains("do NOT press Enter unless a Convert dialog actually appears"))
         #expect(noTermFrame.contains("press Cmd+A before pasting"))
@@ -90,7 +94,7 @@ struct NoTerminalInputReadV2711Tests {
     }
 
     // H08 v2.7.10-001 (B0FF5CED): stale windows supplied the CSV and draft.
-    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen", "leadingNewline"])
+    @Test(arguments: ["stale", "open", "reference", "missing", "modified", "mailOpen", "finderOpen", "leadingNewline"])
     func completion(scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -118,7 +122,7 @@ struct NoTerminalInputReadV2711Tests {
             contextProvider: { _ in
                 let mail = scenario == "mailOpen" || scenario == "missing" || FileManager.default.fileExists(atPath: output.path)
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: mail ? "Mail" : "TextEdit",
+                    frontmostAppName: mail ? "Mail" : (scenario == "finderOpen" ? "Finder" : "TextEdit"),
                     windowTitle: "Old window", focusedRole: "AXTextArea"), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false })
         let result = await session.run(autoDenyConfirmations: true)
@@ -166,7 +170,7 @@ private actor InputPlanner: VisionPlannerClient {
         switch request.step {
         case 1:
             switch scenario {
-            case "open", "mailOpen", "leadingNewline":
+            case "open", "mailOpen", "finderOpen", "leadingNewline":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","o"]}"#)
             case "modified":
                 call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","o"]}"#)

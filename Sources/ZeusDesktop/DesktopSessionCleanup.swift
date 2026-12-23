@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import OSLog
 
 public struct DesktopWindowSnapshot: Sendable, Equatable {
     public let windowNumber: UInt32
@@ -74,6 +75,20 @@ public struct DesktopWorkspaceSnapshot: Sendable, Equatable {
 }
 
 public struct DesktopCleanupPlan: Sendable, Equatable {
+    static func windowTitlesMatch(cgName: String, axTitle: String) -> Bool {
+        let cg = cgName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ax = axTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cg.isEmpty, !ax.isEmpty else { return false }
+        if cg == ax { return true }
+        if ax.hasPrefix(cg + " - ") || ax.hasPrefix(cg + " — ") || ax.hasPrefix(cg + " – ") { return true }
+
+        // Core Graphics can elide the middle of a long title before the browser adds its profile suffix.
+        guard let ellipsis = cg.range(of: "…") else { return false }
+        let prefix = String(cg[..<ellipsis.lowerBound])
+        let suffix = String(cg[ellipsis.upperBound...])
+        return prefix.count >= 4 && suffix.count >= 4 && ax.hasPrefix(prefix) && ax.contains(suffix)
+    }
+
     public static let browserBundleIDs: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.canary",
         "com.brave.Browser", "company.thebrowser.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
@@ -236,6 +251,8 @@ public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
 }
 
 public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
+    private static let log = Logger(subsystem: "dev.danslab.zeus", category: "DesktopCleanup")
+
     public init() {}
 
     // Include hidden and minimized windows only in the protection set.
@@ -262,10 +279,20 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         var tabs = [DesktopBrowserTabSnapshot]()
         var capturedNumbers = Set<UInt32>()
         for target in windows where DesktopCleanupPlan.browserBundleIDs.contains(target.bundleID) {
-            guard let rows, let window = resolveAXWindow(for: target, rows: rows),
-                  let elements = axTabs(in: window) else { continue }
+            guard let rows, let window = resolveAXWindow(for: target, rows: rows) else {
+                Self.log.debug("Snapshot browser window #\(target.windowNumber) unresolved")
+                continue
+            }
+            guard let elements = axTabs(in: window) else {
+                Self.log.debug("Snapshot browser window #\(target.windowNumber) resolved, no tabs found")
+                continue
+            }
             let titles = elements.compactMap { tabTitle($0) }
-            guard titles.count == elements.count else { continue }
+            guard titles.count == elements.count else {
+                Self.log.debug("Snapshot browser window #\(target.windowNumber) resolved, unreadable tab title, skipped")
+                continue
+            }
+            Self.log.debug("Snapshot browser window #\(target.windowNumber) resolved, captured \(titles.count) tabs")
             capturedNumbers.insert(target.windowNumber)
             for (index, title) in titles.enumerated() {
                 tabs.append(.init(windowNumber: target.windowNumber, ownerPID: target.ownerPID,
@@ -376,7 +403,7 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == target.bundleID,
               let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement]
         else { return nil }
-        // Require a one-to-one exact frame match (disambiguated by exact title if stacked windows share bounds).
+        // Require a one-to-one frame match, preferring exact titles for stacked windows.
         let matches = windows.filter { window in
             guard let bounds = frame(window) else { return false }
             let sameFrame = rows.filter { row in
@@ -388,7 +415,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
             let title = attribute(window, kAXTitleAttribute) as? String ?? ""
             let candidates: [[String: Any]]
             if sameFrame.count > 1 && !title.isEmpty {
-                candidates = sameFrame.filter { ($0[kCGWindowName as String] as? String) == title }
+                let exact = sameFrame.filter { ($0[kCGWindowName as String] as? String) == title }
+                candidates = exact.count == 1 ? exact : sameFrame.filter {
+                    DesktopCleanupPlan.windowTitlesMatch(cgName: $0[kCGWindowName as String] as? String ?? "",
+                                                         axTitle: title)
+                }
             } else {
                 candidates = sameFrame
             }
@@ -400,41 +431,22 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     }
 
     private func axTabs(in window: AXUIElement) -> [AXUIElement]? {
-        func searchTabGroup(_ element: AXUIElement, depth: Int) -> [AXUIElement]? {
-            guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXWebArea",
-                  let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
-            if role == "AXTabGroup" {
-                var tabs = [AXUIElement]()
-                for child in children {
-                    guard let childRole = attribute(child, kAXRoleAttribute) as? String else { return nil }
-                    if childRole == "AXRadioButton" || childRole == "AXTab" { tabs.append(child) }
-                }
-                if !tabs.isEmpty { return tabs }
-            }
-            guard depth < 12 else { return nil }
-            for child in children {
-                if let tabs = searchTabGroup(child, depth: depth + 1) { return tabs }
-            }
-            return nil
-        }
-        if let grouped = searchTabGroup(window, depth: 0) { return grouped }
-
-        var directTabs = [AXUIElement]()
-        func collectTabButtons(_ element: AXUIElement, depth: Int) {
+        var tabs = [AXUIElement]()
+        func collect(_ element: AXUIElement, depth: Int, inTabGroup: Bool) {
             guard let role = attribute(element, kAXRoleAttribute) as? String, role != "AXWebArea" else { return }
-            let subrole = attribute(element, kAXSubroleAttribute) as? String
-            if subrole == "AXTabButton" || role == "AXTab" {
-                directTabs.append(element)
+            let groupedTab = inTabGroup && (role == "AXTab" || role == "AXRadioButton")
+            if groupedTab || role == "AXTabButton" || attribute(element, kAXSubroleAttribute) as? String == "AXTabButton" {
+                if !tabs.contains(where: { CFEqual($0, element) }) { tabs.append(element) }
                 return
             }
             guard depth < 12,
                   let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
             for child in children {
-                collectTabButtons(child, depth: depth + 1)
+                collect(child, depth: depth + 1, inTabGroup: inTabGroup || role == "AXTabGroup")
             }
         }
-        collectTabButtons(window, depth: 0)
-        return directTabs.isEmpty ? nil : directTabs
+        collect(window, depth: 0, inTabGroup: false)
+        return tabs.isEmpty ? nil : tabs
     }
 
     private func tabTitle(_ tab: AXUIElement) -> String? {
@@ -499,8 +511,17 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
         let snapshot = DesktopWindowSnapshot(windowNumber: target.windowNumber, ownerPID: target.ownerPID,
                                              title: "", bundleID: target.bundleID)
         guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-              let window = resolveAXWindow(for: snapshot, rows: rows),
-              let live = axTabs(in: window), live.count > 1, live.count > baseline.count else { return "tab unresolved" }
+              let window = resolveAXWindow(for: snapshot, rows: rows) else {
+            Self.log.debug("Tab close in window #\(target.windowNumber) unresolved")
+            return "tab unresolved"
+        }
+        guard let live = axTabs(in: window) else {
+            Self.log.debug("Tab close in window #\(target.windowNumber) resolved, no tabs found")
+            return "tab unresolved"
+        }
+        let liveCount = live.count
+        Self.log.debug("Tab close in window #\(target.windowNumber) resolved, \(liveCount) live tabs, \(baseline.count) baseline")
+        guard liveCount > 1, liveCount > baseline.count else { return "tab unresolved" }
         guard baseline.allSatisfy({ !$0.normalizedTitle.isEmpty }) else { return "unreadable baseline tab title" }
 
         // Verify every baseline tab title is still present live (a pre-existing tab may have renamed since planning).

@@ -221,6 +221,19 @@ public struct SelfLearningMemory: Codable, Sendable, Equatable {
         self.lessons = lessons
         self.updatedAtISO8601 = updatedAtISO8601
     }
+
+    /// Refresh the position and provenance of repeated lessons, counting only new rules.
+    @discardableResult
+    fileprivate mutating func recordLesson(_ lesson: LearnedLesson) -> Bool {
+        let scope = lesson.appBundleID?.lowercased()
+        let previousCount = lessons.count
+        lessons.removeAll {
+            $0.appBundleID?.lowercased() == scope && $0.rule.caseInsensitiveCompare(lesson.rule) == .orderedSame
+        }
+        let isNew = lessons.count == previousCount
+        lessons.append(lesson)
+        return isNew
+    }
 }
 
 public struct MemoryGuidance: Sendable, Equatable {
@@ -338,23 +351,28 @@ public final class SelfLearningStore: @unchecked Sendable {
                     return lhs.hitCount > rhs.hitCount
                 }
 
-            let matchingLessons = memory.lessons
-                .filter { lesson in
-                    if let scope = lesson.appBundleID, !scope.isEmpty {
+            let matchingLessons = memory.lessons.enumerated()
+                .filter { entry in
+                    if let scope = entry.element.appBundleID, !scope.isEmpty {
                         return scope.lowercased() == normalizedBundle
                     }
                     return true
                 }
                 .sorted { lhs, rhs in
-                    let lhsAppBoost = lhs.appBundleID != nil ? 0.2 : 0.0
-                    let rhsAppBoost = rhs.appBundleID != nil ? 0.2 : 0.0
-                    return (lhs.confidence + lhsAppBoost) > (rhs.confidence + rhsAppBoost)
+                    let lhsScore = lhs.element.confidence + (lhs.element.appBundleID != nil ? 0.2 : 0.0)
+                    let rhsScore = rhs.element.confidence + (rhs.element.appBundleID != nil ? 0.2 : 0.0)
+                    if lhsScore != rhsScore { return lhsScore > rhsScore }
+                    if lhs.element.createdAtISO8601 != rhs.element.createdAtISO8601 {
+                        return lhs.element.createdAtISO8601 > rhs.element.createdAtISO8601
+                    }
+                    // The timestamp has second precision. Later appends win the remaining ties.
+                    return lhs.offset > rhs.offset
                 }
 
             return MemoryGuidance(
                 playbooks: Array(scoredPlaybooks.prefix(3).map(\.0)),
                 anchors: Array(matchingAnchors.prefix(8)),
-                lessons: Array(matchingLessons.prefix(5))
+                lessons: matchingLessons.prefix(5).map { $0.element }
             )
         }
     }
@@ -472,38 +490,25 @@ public final class SelfLearningStore: @unchecked Sendable {
             for rawDirective in steeringDirectives {
                 let cleanRule = Self.sanitizeText(rawDirective)
                 guard Self.isDurablePreferenceDirective(cleanRule) else { continue }
-                let formattedRule = "User preference: \(cleanRule)"
-                let duplicate = memory.lessons.contains {
-                    $0.rule.caseInsensitiveCompare(formattedRule) == .orderedSame &&
-                        ($0.appBundleID ?? "") == bundle
-                }
-                if !duplicate {
-                    memory.lessons.append(
-                        LearnedLesson(
-                            appBundleID: bundle.isEmpty ? nil : bundle,
-                            rule: formattedRule,
-                            source: "steering",
-                            confidence: 0.90,
-                            createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
-                        )
-                    )
-                    recordedLessons += 1
-                }
+                let lesson = LearnedLesson(
+                    appBundleID: bundle.isEmpty ? nil : bundle,
+                    rule: "User preference: \(cleanRule)",
+                    source: "steering",
+                    confidence: 0.90,
+                    createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
+                )
+                if memory.recordLesson(lesson) { recordedLessons += 1 }
             }
 
             if recoveredFromStuckLoop && succeeded {
                 let rule = "If repeated coordinate clicks cause no visual change in \(displayApp), use element_id, query, or keyboard shortcut."
-                if !memory.lessons.contains(where: { $0.rule == rule }) {
-                    memory.lessons.append(
-                        LearnedLesson(
-                            appBundleID: bundle.isEmpty ? nil : bundle,
-                            rule: rule,
-                            source: "recovery",
-                            confidence: 0.85,
-                            createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
-                        )
-                    )
-                }
+                memory.recordLesson(LearnedLesson(
+                    appBundleID: bundle.isEmpty ? nil : bundle,
+                    rule: rule,
+                    source: "recovery",
+                    confidence: 0.85,
+                    createdAtISO8601: nowISO, sourceSessionID: sourceSessionID
+                ))
             }
 
             memory.totalSessionsLearned += 1
@@ -634,8 +639,8 @@ public final class SelfLearningStore: @unchecked Sendable {
                 source: "user",
                 confidence: 0.95
             )
-            memory.lessons.append(lesson)
-            memory.updatedAtISO8601 = ISO8601DateFormatter().string(from: Date())
+            memory.recordLesson(lesson)
+            memory.updatedAtISO8601 = lesson.createdAtISO8601
             prune(&memory)
             try saveUnlocked(memory)
             return lesson
@@ -836,6 +841,19 @@ public final class SelfLearningStore: @unchecked Sendable {
         String(redactSecrets(raw).prefix(240))
     }
 
+    // Keep provider prefixes case-sensitive. Only labels and the generic fallback ignore case.
+    private static let secretPatterns: [NSRegularExpression] = [
+        #"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#,
+        #"(?i)(?<![A-Za-z0-9_])(?:[A-Za-z0-9_]*_)?(?:api[_-]?key|access[_-]?token|secret[_-]?(?:access[_-]?)?key|token|secret|password)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|["']?[^\s&"',;]+)"#,
+        #"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#,
+        #"\b(?:github_pat_|gh[pousr]_|hf_|xox[baprs]-|gsk_)[A-Za-z0-9_-]{10,}\b"#,
+        #"\bsk-(?:ant|proj|or-v1)?-?[A-Za-z0-9_-]{8,}\b"#,
+        #"\bxai-[A-Za-z0-9_-]{8,}\b"#,
+        #"\bxai_[A-Za-z0-9_-]{12,}\b"#,
+        #"\bAIza[0-9A-Za-z_-]{10,}\b"#,
+        #"(?i)\b[A-Za-z0-9+/]{36,}={0,2}\b"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     public static func redactSecrets(_ raw: String) -> String {
         var text = raw
             .replacingOccurrences(of: "\r", with: " ")
@@ -843,19 +861,9 @@ public final class SelfLearningStore: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
 
-        let patterns = [
-            "sk-[A-Za-z0-9_-]{8,}",
-            "xai-[A-Za-z0-9_-]{8,}",
-            "AIza[A-Za-z0-9_-]{10,}",
-            "Bearer\\s+[A-Za-z0-9._-]+",
-            "(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;]+",
-            "\\b[A-Za-z0-9+/]{36,}={0,2}\\b",
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let range = NSRange(text.startIndex..<text.endIndex, in: text)
-                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "[REDACTED]")
-            }
+        for regex in secretPatterns {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[REDACTED]")
         }
         return text
     }
@@ -902,18 +910,30 @@ public final class SelfLearningStore: @unchecked Sendable {
             memory.uiAnchors = Array(memory.uiAnchors.prefix(Self.maxAnchors))
         }
         if memory.lessons.count > Self.maxLessons {
+            // Stable sorting keeps append order for ties, so the suffix retains the latest corrections.
             memory.lessons.sort {
-                ($0.confidence, $0.createdAtISO8601) > ($1.confidence, $1.createdAtISO8601)
+                ($0.confidence, $0.createdAtISO8601) < ($1.confidence, $1.createdAtISO8601)
             }
-            memory.lessons = Array(memory.lessons.prefix(Self.maxLessons))
+            memory.lessons = Array(memory.lessons.suffix(Self.maxLessons))
         }
     }
 
     private func loadUnlocked() -> SelfLearningMemory {
         guard FileManager.default.fileExists(atPath: memoryURL.path),
               let data = try? Data(contentsOf: memoryURL),
-              let decoded = try? JSONDecoder().decode(SelfLearningMemory.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(SelfLearningMemory.self, from: data) else {
             return SelfLearningMemory()
+        }
+        // Older stores may predate these redaction rules. Preserve full-length sample goals.
+        for index in decoded.lessons.indices {
+            decoded.lessons[index].rule = Self.redactSecrets(decoded.lessons[index].rule)
+        }
+        for index in decoded.playbooks.indices {
+            var book = decoded.playbooks[index]
+            book.goalPattern = Self.redactSecrets(book.goalPattern)
+            book.steps = book.steps.map(Self.redactSecrets)
+            book.sampleGoal = book.sampleGoal.map(Self.redactSecrets)
+            decoded.playbooks[index] = book
         }
         return decoded
     }
