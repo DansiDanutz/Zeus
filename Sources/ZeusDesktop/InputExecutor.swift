@@ -230,6 +230,79 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         return text.unicodeScalars.allSatisfy { calculatorChars.contains($0) }
     }
 
+    public static func isPureArithmeticExpression(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains("\n"), text.count <= 48 else { return false }
+        let allowed = CharacterSet(charactersIn: "0123456789+-*/=.() %")
+        guard text.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              text.unicodeScalars.contains(where: { $0.value >= 48 && $0.value <= 57 }) else {
+            return false
+        }
+        if text.contains("+") || text.contains("*") || text.contains("/") {
+            return true
+        }
+        guard text.contains("-") else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.wholeMatch(of: #/^\d{4}-\d{2}-\d{2}$/#) != nil
+            || trimmed.wholeMatch(of: #/^\d{3,4}(?:-\d{3,4}){1,2}$/#) != nil {
+            return false
+        }
+        return trimmed.contains(#/\d\s*-\s*\d/#)
+    }
+
+    public static func numericKeypadKeyCode(for scalar: UnicodeScalar) -> CGKeyCode? {
+        switch scalar {
+        case "0": 82
+        case "1": 83
+        case "2": 84
+        case "3": 85
+        case "4": 86
+        case "5": 87
+        case "6": 88
+        case "7": 89
+        case "8": 91
+        case "9": 92
+        case ".": 65
+        case "*": 67
+        case "+": 69
+        case "/": 75
+        case "-": 78
+        case "=": 81
+        default: nil
+        }
+    }
+
+    public static func postHotkeySettleMilliseconds(for keys: [String]) -> Int {
+        var normalized = Set<String>()
+        var hasModifier = false
+        for token in keys {
+            switch token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "cmd", "command", "meta", "super", "⌘":
+                normalized.insert("cmd")
+                hasModifier = true
+            case "shift", "⇧":
+                normalized.insert("shift")
+                hasModifier = true
+            case "opt", "option", "alt", "⌥":
+                normalized.insert("opt")
+                hasModifier = true
+            case "ctrl", "control", "⌃":
+                normalized.insert("ctrl")
+                hasModifier = true
+            case let other:
+                if !other.isEmpty { normalized.insert(other) }
+            }
+        }
+        if normalized == ["cmd", "o"]
+            || normalized == ["cmd", "shift", "g"]
+            || normalized == ["cmd", "shift", "a"] {
+            return 550
+        }
+        if normalized == ["cmd", "s"] {
+            return 350
+        }
+        return hasModifier ? 25 : 0
+    }
+
     /// Splits a line into UTF-16 event chunks without ever breaking surrogate pairs or grapheme
     /// clusters. When `preferPerCharacter` is true (short strings / Calculator expressions), each
     /// Swift `Character` is sent as its own event so apps that inspect only the first character
@@ -657,18 +730,22 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         // Send lines separated by explicit Return key events. Short strings and Calculator-style
         // numeric/operator input emit one grapheme cluster per event so non-textbox apps receive
         // every character; longer prose groups up to 16 UTF-16 units without splitting graphemes.
-        let perChar = Self.isCalculatorOrShortInput(text)
-        let delayMs = perChar ? 6 : 12
+        let arithmetic = Self.isPureArithmeticExpression(text)
+        let perChar = arithmetic || Self.isCalculatorOrShortInput(text)
+        let delayMs = arithmetic ? 15 : (perChar ? 6 : 12)
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         for (lineIdx, line) in lines.enumerated() {
             let chunks = Self.typingUTF16Chunks(for: String(line), preferPerCharacter: perChar)
             for var chunk in chunks {
-                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+                let mappedKey: CGKeyCode? = (arithmetic && chunk.count == 1)
+                    ? UnicodeScalar(chunk[0]).flatMap(Self.numericKeypadKeyCode(for:))
+                    : nil
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: mappedKey ?? 0, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: mappedKey ?? 0, keyDown: false) else {
                     throw InputExecutionError.eventCreationFailed("unicode key")
                 }
-                down.flags = []
-                up.flags = []
+                down.flags = mappedKey != nil ? [.maskNumericPad] : []
+                up.flags = mappedKey != nil ? [.maskNumericPad] : []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 try typingPostLock.withLock {
@@ -731,6 +808,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             throw InputExecutionError.invalidHotkey(keys.joined(separator: "+"))
         }
         try await pressVirtualKey(keyCode, flags: flags, source: source)
+        let extraMs = Self.postHotkeySettleMilliseconds(for: keys) - (flags.isEmpty ? 0 : 25)
+        if extraMs > 0 {
+            try await Task.sleep(for: .milliseconds(extraMs))
+        }
     }
 
     /// Skydive `spotlight "query"`: summon Spotlight without colliding with

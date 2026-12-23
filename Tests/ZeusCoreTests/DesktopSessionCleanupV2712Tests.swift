@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import os
 import Testing
@@ -357,6 +358,135 @@ struct DesktopSessionCleanupV2712Tests {
             hasCancelButton: true,
             isEdited: false
         ))
+    }
+
+    @Test func untitledDocumentTitleDetection() {
+        for title in ["Untitled", "Untitled 2", "Untitled 3.txt", "Untitled.rtf", "  untitled 12.rtfd  "] {
+            #expect(DesktopCleanupPlan.isUntitledDocumentTitle(title))
+        }
+        for title in ["", "tip.txt", "reconciliation.csv", "Untitled Notes", "My Untitled", "Untitled.csv"] {
+            #expect(!DesktopCleanupPlan.isUntitledDocumentTitle(title))
+        }
+    }
+
+    @Test func emptyUntitledSaveSheetDiscardGuard() {
+        let prompt = ["Do you want to keep this new document “Untitled 3”?"]
+        let buttons = ["Delete", "Cancel", "Save"]
+        #expect(DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled",
+            textAreaValues: [""],
+            documentByteSize: nil,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [" "],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 1,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: -1,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "tip.txt",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: ["Save changes to this file?"],
+            buttonTitles: buttons
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: ["Cancel", "Save"]
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: ["Delete", "Cancel", "Save", "Replace"]
+        ))
+        #expect(!DesktopCleanupPlan.canDiscardEmptyUntitledSaveSheet(
+            windowTitle: "Untitled 3",
+            textAreaValues: [""],
+            documentByteSize: 0,
+            sheetTexts: prompt,
+            buttonTitles: ["Delete", "Cancel", "Save", "Overwrite"]
+        ))
+    }
+
+    @Test func axAttributeAbsenceAndLeafErrorHelpers() {
+        for absent in [AXError.noValue, .attributeUnsupported] {
+            #expect(DesktopCleanupPlan.isConfirmedAbsentAXAttribute(absent))
+            #expect(DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(absent))
+        }
+        for failure in [AXError.cannotComplete, .failure, .invalidUIElement, .apiDisabled] {
+            #expect(!DesktopCleanupPlan.isConfirmedAbsentAXAttribute(failure))
+            #expect(!DesktopCleanupPlan.shouldTreatAXChildrenErrorAsLeaf(failure))
+        }
+    }
+
+    @Test func sheetButtonIdentificationRejectsUnreadableOrUnlabeledButtons() {
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: " Delete ",
+            descriptionError: .noValue, description: nil
+        ) == "Delete")
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .noValue, title: nil,
+            descriptionError: .success, description: "Cancel"
+        ) == "Cancel")
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .noValue, title: nil,
+            descriptionError: .attributeUnsupported, description: nil
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: "   ",
+            descriptionError: .success, description: ""
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .cannotComplete, title: nil,
+            descriptionError: .success, description: "Cancel"
+        ) == nil)
+        #expect(DesktopCleanupPlan.classifySheetButtonLabel(
+            titleError: .success, title: "Delete",
+            descriptionError: .cannotComplete, description: nil
+        ) == nil)
     }
 }
 
