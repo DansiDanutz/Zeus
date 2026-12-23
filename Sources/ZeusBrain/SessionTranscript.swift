@@ -56,6 +56,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
     public let model: String
     public let interactionMode: InteractionMode
     public let reviewMode: ReviewMode
+    public let matchedWorkflowID: String?
+    public let matchedWorkflowName: String?
     public let startedAt: String
     public var endedAt: String?
     public var outcome: String
@@ -74,6 +76,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         model: String,
         interactionMode: InteractionMode,
         reviewMode: ReviewMode,
+        matchedWorkflowID: String? = nil,
+        matchedWorkflowName: String? = nil,
         startedAt: String = SessionTranscript.iso8601String(from: Date()),
         endedAt: String? = nil,
         outcome: String = "running",
@@ -91,6 +95,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         self.model = Self.sanitize(model)
         self.interactionMode = interactionMode
         self.reviewMode = reviewMode
+        self.matchedWorkflowID = matchedWorkflowID.map { Self.sanitize($0) }
+        self.matchedWorkflowName = matchedWorkflowName.map { Self.sanitize($0) }
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.outcome = outcome
@@ -111,6 +117,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         model = try c.decode(String.self, forKey: .model)
         interactionMode = try c.decode(InteractionMode.self, forKey: .interactionMode)
         reviewMode = try c.decode(ReviewMode.self, forKey: .reviewMode)
+        matchedWorkflowID = try c.decodeIfPresent(String.self, forKey: .matchedWorkflowID).map { Self.sanitize($0) }
+        matchedWorkflowName = try c.decodeIfPresent(String.self, forKey: .matchedWorkflowName).map { Self.sanitize($0) }
         startedAt = try c.decode(String.self, forKey: .startedAt)
         endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
         outcome = try c.decode(String.self, forKey: .outcome)

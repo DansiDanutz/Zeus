@@ -139,9 +139,17 @@ public final class AppController: ObservableObject {
     @Published public private(set) var liveReplySequence: UInt64 = 0
     @Published public var isHUDVisible: Bool = true
     @Published public var isActiveGoalQuestion = false
+    @Published public var activeWorkflowName: String? = nil
+    @Published public var liveReplyWorkflowName: String? = nil
     private var sessionQuestionFlags: [ObjectIdentifier: Bool] = [:]
     /// Latest answer card per question session. It outranks the model's closing summary.
     private var sessionCardAnswers: [ObjectIdentifier: String] = [:]
+    var sessionWorkflowNames: [ObjectIdentifier: String] = [:]
+
+    func workflowName(for session: AgentSession?) -> String? {
+        guard let session else { return activeWorkflowName }
+        return sessionWorkflowNames[ObjectIdentifier(session)]
+    }
 
     func isQuestionSession(_ session: AgentSession?) -> Bool {
         guard let session else { return isActiveGoalQuestion }
@@ -187,9 +195,10 @@ public final class AppController: ObservableObject {
         goal.components(separatedBy: "\n\n[USER ANSWER TO YOUR CLARIFICATION QUESTION").first ?? goal
     }
 
-    public func showLiveReply(_ text: String, isQuestionAnswer: Bool, isNewReply: Bool = true) {
+    public func showLiveReply(_ text: String, isQuestionAnswer: Bool, isNewReply: Bool = true, workflowName: String? = nil) {
         isLiveReplyQuestionAnswer = isQuestionAnswer
         liveReplyText = isQuestionAnswer ? String(text.prefix(1_200)) : text
+        liveReplyWorkflowName = workflowName
         if isNewReply && !liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             liveReplySequence = liveReplySequence == .max ? 1 : liveReplySequence + 1
         }
@@ -690,7 +699,7 @@ public final class AppController: ObservableObject {
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        showLiveReply(merged, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn)
+        showLiveReply(merged, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn, workflowName: activeWorkflowName)
         lastSpokenText = merged
     }
 
@@ -712,7 +721,7 @@ public final class AppController: ObservableObject {
         liveReplyTurnSealed = false
         hasPendingLiveReplyTurn = true
         liveInputTurnSealed = true
-        showLiveReply(updated, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn)
+        showLiveReply(updated, isQuestionAnswer: isActiveGoalQuestion, isNewReply: isNewTurn, workflowName: activeWorkflowName)
         lastSpokenText = updated
     }
 
@@ -738,8 +747,12 @@ public final class AppController: ObservableObject {
 
     public func dismissLiveReply() {
         liveReplyText = ""
+        liveReplyWorkflowName = nil
         liveReplyTurnSealed = true
         hasPendingLiveReplyTurn = false
+        if !isRunning {
+            activeWorkflowName = nil
+        }
     }
 
     public var isPillExpandedIdle: Bool {
@@ -1515,6 +1528,11 @@ public final class AppController: ObservableObject {
         hasPendingLiveInputTurn = false
         lastHeardTranscript = ""
         activeFallbackNotice = nil
+        liveReplyWorkflowName = nil
+        if !isRunning && activeLanes.isEmpty {
+            activeWorkflowName = nil
+            sessionWorkflowNames.removeAll()
+        }
         conversationTurns.removeAll()
         lastTurnTimestamp = nil
     }
@@ -1653,7 +1671,7 @@ public final class AppController: ObservableObject {
         if isRunning {
             emergencyStop(endLiveSession: false)
         }
-        startSession(goal: workflow.prompt, useFakeDemo: config.provider == .demo)
+        startSession(goal: workflow.prompt, useFakeDemo: config.provider == .demo, matchedWorkflow: workflow)
     }
 
     public func runSafeDemoPreview() {
@@ -1760,11 +1778,29 @@ public final class AppController: ObservableObject {
         """
     }
 
+    func resolveSessionWorkflow(
+        goal: String,
+        useFakeDemo: Bool,
+        forcedMode: InteractionMode?,
+        forcedReview: ReviewMode?,
+        wasAnsweringClarification: Bool,
+        matchedWorkflow: SavedWorkflow?
+    ) -> (workflow: SavedWorkflow?, isExplicit: Bool) {
+        if let matchedWorkflow {
+            return (matchedWorkflow, true)
+        }
+        guard !useFakeDemo, forcedMode == nil, forcedReview == nil, !wasAnsweringClarification else {
+            return (nil, false)
+        }
+        return (SavedWorkflowMatcher.match(goal: goal, in: config.workflows)?.workflow, false)
+    }
+
     public func startSession(
         goal: String,
         useFakeDemo: Bool = false,
         forcedMode: InteractionMode? = nil,
-        forcedReview: ReviewMode? = nil
+        forcedReview: ReviewMode? = nil,
+        matchedWorkflow: SavedWorkflow? = nil
     ) {
         if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= TaskLaneCoordinator.maxConcurrentLanes {
             appendLog("Task refused: concurrent lane capacity reached.")
@@ -1785,15 +1821,42 @@ public final class AppController: ObservableObject {
         turnFlushTask = nil
         turnAssembler.reset()
 
+        let wasAnsweringClarification = (pendingQuestion != nil)
         let priorTurns = conversationTurns
         let sessionGoal = consumeSessionGoal(goal)
-        let sessionIsQuestion = Self.isQuestionGoal(Self.originalGoal(from: sessionGoal))
+        let (resolvedWorkflow, isExplicitWorkflowTrigger) = resolveSessionWorkflow(
+            goal: goal,
+            useFakeDemo: useFakeDemo,
+            forcedMode: forcedMode,
+            forcedReview: forcedReview,
+            wasAnsweringClarification: wasAnsweringClarification,
+            matchedWorkflow: matchedWorkflow
+        )
+        let effectiveSessionGoal = resolvedWorkflow.map {
+            SavedWorkflowMatcher.effectiveGoal(for: $0, userGoal: goal)
+        } ?? sessionGoal
+        let sessionIsQuestion = Self.isQuestionGoal(Self.originalGoal(from: effectiveSessionGoal))
         isActiveGoalQuestion = sessionIsQuestion
 
         var runConfig = config
-        if sessionGoal != goal { runConfig.fastCommandRoutingEnabled = false }
+        if sessionGoal != goal || resolvedWorkflow != nil { runConfig.fastCommandRoutingEnabled = false }
         if let forcedMode { runConfig.interactionMode = forcedMode }
         if let forcedReview { runConfig.reviewMode = forcedReview }
+        if let workflow = resolvedWorkflow {
+            let effectiveMode = SavedWorkflowMatcher.resolvedMode(
+                current: runConfig.interactionMode,
+                workflow: workflow,
+                isExplicitTrigger: isExplicitWorkflowTrigger
+            )
+            runConfig.interactionMode = effectiveMode
+            runConfig.reviewMode = SavedWorkflowMatcher.resolvedReviewMode(
+                current: runConfig.reviewMode,
+                workflow: workflow,
+                effectiveMode: effectiveMode,
+                isExplicitTrigger: isExplicitWorkflowTrigger
+            )
+            runConfig.fastCommandRoutingEnabled = false
+        }
 
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
             ? DryRunInputDriver()
@@ -1845,18 +1908,29 @@ public final class AppController: ObservableObject {
             laneCoordinator.resetPrompts()
             sessionQuestionFlags.removeAll()
             sessionCardAnswers.removeAll()
+            sessionWorkflowNames.removeAll()
             if isShowingQuestionAnswerCard {
                 dismissLiveReply()
             }
+            activeWorkflowName = resolvedWorkflow?.name
+        } else if activeWorkflowName == nil, let wfName = resolvedWorkflow?.name {
+            activeWorkflowName = wfName
         }
         activeFallbackNotice = nil
         lastResolvedTargetPoint = nil
         isRunning = true
         isPaused = false
         lastPlannedIsAnnotation = false
-        liveActionVerb = canAddConcurrentLane ? "Starting lane \(activeLanes.count + 1)…" : "Starting…"
-        statusLabel = liveActionVerb
-        appendLog("Goal: \(goal)")
+        if let workflow = resolvedWorkflow {
+            liveActionVerb = canAddConcurrentLane ? "Starting lane \(activeLanes.count + 1)…" : "Workflow: \(workflow.name)"
+            statusLabel = liveActionVerb
+            appendLog("⚡ Workflow: \(workflow.name) [\(runConfig.interactionMode.rawValue)/\(runConfig.reviewMode.rawValue)]")
+            appendLog("Goal: \(effectiveSessionGoal)")
+        } else {
+            liveActionVerb = canAddConcurrentLane ? "Starting lane \(activeLanes.count + 1)…" : "Starting…"
+            statusLabel = liveActionVerb
+            appendLog("Goal: \(goal)")
+        }
 
         activeRunMode = runConfig.interactionMode
         activeRunReview = runConfig.reviewMode
@@ -1872,7 +1946,7 @@ public final class AppController: ObservableObject {
             ? SyntheticScreenCapture()
             : liveScreenStream
 
-        let prePlan = sessionGoal == goal ? parkedPreplan : nil
+        let prePlan = (sessionGoal == goal && resolvedWorkflow == nil) ? parkedPreplan : nil
         parkedPreplan = nil
         let preFrame = parkedPrefetchedFrame
         parkedPrefetchedFrame = nil
@@ -1890,7 +1964,7 @@ public final class AppController: ObservableObject {
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
         let session = AgentSession(
-            goal: sessionGoal,
+            goal: effectiveSessionGoal,
             config: runConfig,
             planner: planner,
             capturer: capturer,
@@ -1902,9 +1976,14 @@ public final class AppController: ObservableObject {
             laneID: runConfig.allowConcurrentLanes ? laneID : nil,
             conversationContext: priorTurns,
             prefetchedFrame: useFakeDemo ? nil : preFrame,
-            prefetchedPlan: useFakeDemo ? nil : prePlan
+            prefetchedPlan: useFakeDemo ? nil : prePlan,
+            matchedWorkflowID: resolvedWorkflow?.id,
+            matchedWorkflowName: resolvedWorkflow?.name
         )
         sessionQuestionFlags[ObjectIdentifier(session)] = sessionIsQuestion
+        if let workflow = resolvedWorkflow {
+            sessionWorkflowNames[ObjectIdentifier(session)] = workflow.name
+        }
         activeSession = session
 
         if runConfig.fastCommandRoutingEnabled,
@@ -1929,16 +2008,19 @@ public final class AppController: ObservableObject {
                     self.laneCoordinator.removeLane(id: laneID)
                     self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                     self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                    self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                     self.isRunning = !self.activeLanes.isEmpty
                     self.syncAggregatePausedState()
                     if let remaining = self.activeLanes.values.first {
                         self.activeSession = remaining.session
                         self.activeTask = remaining.task
                         self.isActiveGoalQuestion = self.isQuestionSession(remaining.session)
+                        self.activeWorkflowName = self.sessionWorkflowNames[ObjectIdentifier(remaining.session)]
                     } else {
                         self.activeSession = nil
                         self.activeTask = nil
                         self.isActiveGoalQuestion = false
+                        self.activeWorkflowName = nil
                     }
                     self.statusLabel = self.isRunning ? "Running…" : "Ready"
                     return
@@ -1975,11 +2057,13 @@ public final class AppController: ObservableObject {
                 self.laneCoordinator.discardPrompts(for: session)
                 self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                 self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
                     self.activeSession = remaining.session
                     self.activeTask = remaining.task
                     self.isActiveGoalQuestion = self.isQuestionSession(remaining.session)
+                    self.activeWorkflowName = self.sessionWorkflowNames[ObjectIdentifier(remaining.session)]
                     self.syncAggregatePausedState()
                 } else {
                     self.isRunning = false
@@ -1987,6 +2071,9 @@ public final class AppController: ObservableObject {
                     self.showingParallelPrompt = false
                     self.activeSession = nil
                     self.isActiveGoalQuestion = false
+                    if !self.isShowingDonePill && self.liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.activeWorkflowName = nil
+                    }
                     self.liveActionVerb = ""
                     self.scheduleCompanionClear()
                     if self.isLiveVoiceMode {
@@ -2927,7 +3014,7 @@ public final class AppController: ObservableObject {
     }
 
     /// Silent Act by default: ONLY speaks audio when `config.voiceSpeakBackEnabled == true`.
-    private func speakUpdate(_ text: String, isQuestionAnswer: Bool = false, isNewReply: Bool = true) {
+    private func speakUpdate(_ text: String, isQuestionAnswer: Bool = false, isNewReply: Bool = true, workflowName: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = VoiceSpeaker.sanitizeForSpeech(trimmed, maxChars: 200)
@@ -2935,7 +3022,7 @@ public final class AppController: ObservableObject {
         // Status text must not replace an answer the user is still reading.
         let showsStatus = !config.voiceSpeakBackEnabled && !sanitized.isEmpty && !isShowingQuestionAnswerCard
         if isQuestionAnswer || showsStatus {
-            showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer, isNewReply: isNewReply)
+            showLiveReply(isQuestionAnswer ? trimmed : sanitized, isQuestionAnswer: isQuestionAnswer, isNewReply: isNewReply, workflowName: workflowName)
             liveReplyTurnSealed = true
             hasPendingLiveReplyTurn = false
         }
@@ -3208,6 +3295,11 @@ public final class AppController: ObservableObject {
         activeSession = nil
         sessionQuestionFlags.removeAll()
         sessionCardAnswers.removeAll()
+        sessionWorkflowNames.removeAll()
+        activeWorkflowName = nil
+        if liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            liveReplyWorkflowName = nil
+        }
         isRunning = false
         isPaused = false
         statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
@@ -3830,15 +3922,20 @@ public final class AppController: ObservableObject {
             case .stopped, .completed, .failed:
                 laneCoordinator.discardPrompts(for: session)
                 if activeLanes.count > 1 {
-                    appendLog("Lane finished: \(event)")
-                    if case let .completed(summary) = event, isQuestionSession(session) {
-                        let cardAnswer = sessionCardAnswers[ObjectIdentifier(session)]
-                        let answer = cardAnswer ?? summary
-                        let alreadyDisplayed = cardAnswer.map {
-                            isShowingQuestionAnswerCard && liveReplyText == String($0.prefix(1_200))
-                        } ?? false
-                        appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
-                        speakUpdate(answer, isQuestionAnswer: true, isNewReply: !alreadyDisplayed)
+                    if case let .completed(summary) = event {
+                        let wfName = sessionWorkflowNames[ObjectIdentifier(session)]
+                        appendLog(wfName.map { "✓ Workflow \"\($0)\" (lane finished): \(summary)" } ?? "Lane finished: \(event)")
+                        if isQuestionSession(session) {
+                            let cardAnswer = sessionCardAnswers[ObjectIdentifier(session)]
+                            let answer = cardAnswer ?? summary
+                            let alreadyDisplayed = cardAnswer.map {
+                                isShowingQuestionAnswerCard && liveReplyText == String($0.prefix(1_200))
+                            } ?? false
+                            appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
+                            speakUpdate(answer, isQuestionAnswer: true, isNewReply: !alreadyDisplayed, workflowName: wfName)
+                        }
+                    } else {
+                        appendLog("Lane finished: \(event)")
                     }
                     if pendingConfirmation == nil && pendingReview == nil {
                         liveActionVerb = ""
@@ -3908,7 +4005,7 @@ public final class AppController: ObservableObject {
                 let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { sessionCardAnswers[ObjectIdentifier(session)] = trimmed }
             }
-            addAnnotation(annotation, isQuestionAnswer: isQuestion)
+            addAnnotation(annotation, isQuestionAnswer: isQuestion, workflowName: workflowName(for: session))
             appendLog("Highlight: \(annotation.label)")
 
         case let .annotationErased(targetID):
@@ -4078,6 +4175,9 @@ public final class AppController: ObservableObject {
             liveActionVerb = ""
             isShowingDonePill = false
             statusLabel = isLiveVoiceMode ? "Live Voice…" : "Stopped"
+            if liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                activeWorkflowName = nil
+            }
             appendLog("Stopped: \(reason)")
             if isLiveVoiceMode {
                 if config.showCompanionPointer {
@@ -4093,7 +4193,7 @@ public final class AppController: ObservableObject {
 
         case let .spoke(utterance):
             appendLog("🔊 \(utterance)")
-            speakUpdate(utterance, isQuestionAnswer: isQuestionSession(session))
+            speakUpdate(utterance, isQuestionAnswer: isQuestionSession(session), workflowName: workflowName(for: session))
 
         case let .askedUser(question):
             let hasOtherLanes = activeLanes.count > 1
@@ -4111,7 +4211,7 @@ public final class AppController: ObservableObject {
             if !hasOtherLanes && config.showCompanionPointer {
                 buddy.setWaiting(verb: "Waiting for reply")
             }
-            speakUpdate(question)
+            speakUpdate(question, workflowName: workflowName(for: session))
             if !hasOtherLanes { scheduleCompanionClear() }
 
         case .hangupRequested:
@@ -4152,13 +4252,15 @@ public final class AppController: ObservableObject {
                 isShowingQuestionAnswerCard && liveReplyText == String($0.prefix(1_200))
             } ?? false
             appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
-            appendLog("✓ \(summary)")
+            let workflowName = session.flatMap { sessionWorkflowNames[ObjectIdentifier($0)] }
+            activeWorkflowName = workflowName
+            appendLog(workflowName.map { "✓ Workflow \"\($0)\": \(summary)" } ?? "✓ \(summary)")
             playCueKind("done")
-            triggerDonePill(message: "Done")
+            triggerDonePill(message: workflowName.map { "Done · \($0)" } ?? "Done")
             if config.showCompanionPointer {
                 buddy.setDone(ok: true, verb: "Done")
             }
-            speakUpdate(answer, isQuestionAnswer: cardAnswer != nil || isQuestionSession(session), isNewReply: !alreadyDisplayed)
+            speakUpdate(answer, isQuestionAnswer: cardAnswer != nil || isQuestionSession(session), isNewReply: !alreadyDisplayed, workflowName: workflowName)
             scheduleCompanionClear()
 
         case let .failed(error):
@@ -4171,6 +4273,9 @@ public final class AppController: ObservableObject {
             liveActionVerb = ""
             statusLabel = "Error"
             appendConversationTurn(ConversationTurn(role: .assistant, text: "Error: \(error)", isQuestion: false))
+            if liveReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                activeWorkflowName = nil
+            }
             appendLog("✗ \(error)")
             playCueKind("error")
             if config.showCompanionPointer {
@@ -4317,7 +4422,7 @@ public final class AppController: ObservableObject {
         })?.label
     }
 
-    private func addAnnotation(_ annotation: ScreenAnnotation, isQuestionAnswer: Bool? = nil) {
+    private func addAnnotation(_ annotation: ScreenAnnotation, isQuestionAnswer: Bool? = nil, workflowName: String? = nil) {
         annotationExpirationTasks[annotation.id]?.cancel()
         annotations.removeAll { $0.id == annotation.id }
         if let named = ScreenAnnotation.normalizeOptionalID(annotation.annotationID) {
@@ -4344,7 +4449,7 @@ public final class AppController: ObservableObject {
             questionAnnotationIDs.insert(annotation.id)
             let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                showLiveReply(trimmed, isQuestionAnswer: true)
+                showLiveReply(trimmed, isQuestionAnswer: true, workflowName: workflowName)
                 liveReplyTurnSealed = true
                 hasPendingLiveReplyTurn = false
             }

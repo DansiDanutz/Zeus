@@ -355,20 +355,47 @@ struct ZeusCLI {
             config.maxSteps = maxVal
         }
 
+        let explicitMode = flagValue("--mode", in: args) != nil
+        let explicitReview = args.contains("--dry-run") || flagValue("--review", in: args) != nil
         let fake = args.contains("--fake") || config.provider == .demo
+        let matchedWorkflow: SavedWorkflow? = (!fake && !explicitMode && !explicitReview)
+            ? SavedWorkflowMatcher.match(goal: goal, in: config.workflows)?.workflow
+            : nil
+        let effectiveGoal: String
+        if let workflow = matchedWorkflow {
+            let effectiveMode = SavedWorkflowMatcher.resolvedMode(
+                current: config.interactionMode,
+                workflow: workflow,
+                isExplicitTrigger: false
+            )
+            config.interactionMode = effectiveMode
+            config.reviewMode = SavedWorkflowMatcher.resolvedReviewMode(
+                current: config.reviewMode,
+                workflow: workflow,
+                effectiveMode: effectiveMode,
+                isExplicitTrigger: false
+            )
+            config.fastCommandRoutingEnabled = false
+            effectiveGoal = SavedWorkflowMatcher.effectiveGoal(for: workflow, userGoal: goal)
+            print("⚡ Workflow: \(workflow.name) [\(config.interactionMode.rawValue)/\(config.reviewMode.rawValue)]")
+        } else {
+            effectiveGoal = goal
+        }
         let autoAllow = args.contains("--yes")
         let capturer: ScreenCapturing = fake ? SyntheticScreenCapture() : ScreenCaptureKitDriver()
-        let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun)
+        let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun || config.interactionMode == .guide)
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
         let planner = ProviderFactory.makeClient(config: config)
 
         let session = AgentSession(
-            goal: goal,
+            goal: effectiveGoal,
             config: config,
             planner: planner,
             capturer: capturer,
-            inputDriver: driver
+            inputDriver: driver,
+            matchedWorkflowID: matchedWorkflow?.id,
+            matchedWorkflowName: matchedWorkflow?.name
         )
 
         let loggerTask = Task {
