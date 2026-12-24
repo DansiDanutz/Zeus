@@ -1035,14 +1035,25 @@ struct ReusablePlaybookL03Tests {
     }
 
     @Test func calculatorTypedArithmeticCompactsAndTextEditEphemeralClicksStrip() {
-        // Calculator type "<arith>" + single trailing click #22 compacts without stale numbers or escape.
+        // Calculator type "<arith>" + known "Equals" click compacts without stale numbers or escape.
         let calcClickEquals = SelfLearningStore.distillPlaybookTemplate(
             goal: "Open Calculator and calculate 13 × 7.",
-            steps: ["open app \"Calculator\"", "type \"13*7\"", "click #22"]
+            steps: ["open app \"Calculator\"", "type \"13*7\"", "click \"Equals\""]
         )
         #expect(calcClickEquals.steps == [
             #"open app "Calculator""#,
             #"type "<expression using digits and + - * />" + Enter"#,
+        ])
+
+        // Unknown indexed click after an unsubmitted expression is preserved (could be Clear or Copy).
+        let calcUnknownIndexedClick = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open Calculator and calculate 13 × 7.",
+            steps: ["open app \"Calculator\"", "type \"13*7\"", "click #22"]
+        )
+        #expect(calcUnknownIndexedClick.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+            "click #22",
         ])
 
         // Calculator type "<arith>" + Enter scrubs stale expression.
@@ -1128,14 +1139,26 @@ struct ReusablePlaybookL03Tests {
             #"type "<expression using digits and + - * />" + Enter"#,
         ])
 
-        // Non-expression click after a single trailing submit click is preserved.
+        // Non-expression click after an explicit Equals submit click is preserved,
+        // and an unknown indexed click before Copy is also preserved.
         let trailingCopy = SelfLearningStore.distillPlaybookTemplate(
             goal: "Open Calculator and copy 1+2",
-            steps: ["open app \"Calculator\"", "type \"1+2\"", "click #22", "click \"Copy\""]
+            steps: ["open app \"Calculator\"", "type \"1+2\"", "click \"Equals\"", "click \"Copy\""]
         )
         #expect(trailingCopy.steps == [
             #"open app "Calculator""#,
             #"type "<expression using digits and + - * />" + Enter"#,
+            #"click "Copy""#,
+        ])
+
+        let unknownIndexedBeforeCopy = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open Calculator and copy 1+2",
+            steps: ["open app \"Calculator\"", "type \"1+2\"", "click #22", "click \"Copy\""]
+        )
+        #expect(unknownIndexedBeforeCopy.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+            "click #22",
             #"click "Copy""#,
         ])
 
@@ -1517,6 +1540,77 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(!okNotifCenter.transcript.steps.contains(where: { $0.actionSummary.contains("inspect (screenshot)") }))
     }
+
+    @Test func calculatorResolvedEqualsClickCompactsWhileClearPreserves() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func runCalcSession(name: String, elementID: Int) async throws -> (transcript: SessionTranscript, steps: [String]) {
+            let sub = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            let localStore = SelfLearningStore(memoryURL: sub.appendingPathComponent("memory.json"))
+            var config = ZeusConfig()
+            config.interactionMode = .act
+            config.reviewMode = .never
+            config.provider = .demo
+            config.fastCommandRoutingEnabled = false
+            config.selfLearningEnabled = true
+            config.useStreamingCommands = false
+            config.enableVisualActionVerifier = false
+            config.enableLocalROIGrounder = false
+            config.autoCleanupOpenedWindows = false
+            config.maxSteps = 4
+            config.speedProfile = .fastest
+            let planner = ScriptedInspectPlanner(turns: [[
+                .typeText(text: "13*7", submit: false),
+                .click(target: .elementID(elementID), button: .left, clicks: 1),
+            ]])
+            let session = AgentSession(
+                goal: "Open Calculator and calculate 13 × 7.",
+                config: config,
+                planner: planner,
+                capturer: SyntheticScreenCapture(),
+                inputDriver: DryRunInputDriver(),
+                auditLogger: AuditLogger(logURL: sub.appendingPathComponent("audit.jsonl")),
+                contextProvider: { _ in
+                    AccessibilitySnapshot(
+                        windowContext: WindowContextSnapshot(
+                            frontmostAppName: "Calculator",
+                            frontmostBundleID: "com.apple.calculator",
+                            windowTitle: "Calculator"
+                        ),
+                        elements: [
+                            UIElementSummary(
+                                elementID: 1, role: "AXButton", title: "Equals",
+                                frameX: 0, frameY: 0, frameWidth: 100, frameHeight: 40,
+                                normalizedCenterX: 50, normalizedCenterY: 20
+                            ),
+                            UIElementSummary(
+                                elementID: 2, role: "AXButton", title: "Clear",
+                                frameX: 0, frameY: 50, frameWidth: 100, frameHeight: 40,
+                                normalizedCenterX: 50, normalizedCenterY: 70
+                            ),
+                        ]
+                    )
+                },
+                ocrProvider: { _, _ in [] },
+                sessionsDirectory: sub,
+                learningStore: localStore,
+                screenLockChecker: { false }
+            )
+            _ = try (await session.run(autoDenyConfirmations: true)).get()
+            let transcript = try #require(await session.lastTranscript)
+            return (transcript, localStore.load().playbooks.first?.steps ?? [])
+        }
+
+        let equalsRun = try await runCalcSession(name: "calc-equals", elementID: 1)
+        #expect(equalsRun.steps == [#"type "<expression using digits and + - * />" + Enter"#])
+        #expect(equalsRun.transcript.steps.contains(where: { $0.actionSummary == "click #1" }))
+
+        let clearRun = try await runCalcSession(name: "calc-clear", elementID: 2)
+        #expect(clearRun.steps == [
+            #"type "<expression using digits and + - * />" + Enter"#,
+            #"click "Clear""#,
+        ])
+    }
 }
 
 private actor PlaybookWarmPlanner: VisionPlannerClient {
@@ -1816,6 +1910,8 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
             case let .openApp(name):
                 let escaped = name.replacingOccurrences(of: "\"", with: "\\\"")
                 return ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(escaped)\"}")
+            case let .click(target: .elementID(id), _, _):
+                return ToolCallPayload(name: "click", argumentsJSON: "{\"element_id\":\(id)}")
             case .openNotificationCenter:
                 return ToolCallPayload(name: "open_notification_center", argumentsJSON: "{}")
             case let .hotkey(keys):

@@ -1295,11 +1295,8 @@ extension SelfLearningStore {
                 var end = idx + 1
                 if !alreadySubmitted, end < result.count {
                     let next = result[end]
-                    let isSingleTrailingIndexedClick = next.contains(/(?i)^click\s+#\d+$/)
-                        && (end + 1 >= result.count || !isCalculatorExpressionClick(result[end + 1]))
                     let isExplicitSubmit = next.contains(/(?i)^hotkey\s+(?:enter|return)$/)
                         || next.contains(/(?i)^click\s+@?"(?:=|equals?)"$/)
-                        || isSingleTrailingIndexedClick
                     if isExplicitSubmit {
                         end += 1
                     }

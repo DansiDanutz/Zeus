@@ -487,6 +487,7 @@ public actor AgentSession {
         frameEpochCounter = 0
         stepFrameData = [:]
 
+        recordedClickLabelsByTranscriptIndex.removeAll()
         var transcript = SessionTranscript(
             sessionID: sessionID,
             goal: goal,
@@ -554,8 +555,15 @@ public actor AgentSession {
             }
         } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
             let isSuccess = completedExplicitly
-            let executedSteps = transcript.steps.filter {
-                $0.verdict == "executed"
+            let executedEntries = transcript.steps.enumerated().filter {
+                $0.element.verdict == "executed"
+            }
+            let executedSteps = executedEntries.map(\.element)
+            let learnedSteps = executedEntries.map { entry -> String in
+                if let label = recordedClickLabelsByTranscriptIndex[entry.offset] {
+                    return "click \"\(label)\""
+                }
+                return entry.element.actionSummary
             }
             let avgLatency = executedSteps.isEmpty
                 ? 0
@@ -568,7 +576,7 @@ public actor AgentSession {
                 appBundleID: lastObservedBundleID,
                 appName: lastObservedAppName,
                 succeeded: isSuccess,
-                steps: executedSteps.map(\.actionSummary),
+                steps: learnedSteps,
                 avgLatencyMs: avgLatency,
                 steeringDirectives: (isSuccess && !endedByAskUser) ? allSteering : [],
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
@@ -587,6 +595,7 @@ public actor AgentSession {
     private var frameEpochCounter: UInt64 = 0
 
     private var observedApps: [(id: String, name: String)] = []
+    private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
     private var pendingOpenedApp: String?
     private var expectedLaunchedAppName: String?
     private var expectedLaunchThroughStep = 0
@@ -3523,6 +3532,16 @@ public actor AgentSession {
                     }
                 }
 
+                if stepVerdict == "executed",
+                   case .click(target: .elementID, button: .left, clicks: 1) = action,
+                   axSnapshot.windowContext.frontmostBundleID.lowercased() == "com.apple.calculator",
+                   !(safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"),
+                   let rawLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawLabel.isEmpty,
+                   rawLabel.count <= 40,
+                   !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
+                    recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
+                }
                 let changed = frameChangedSincePreviousCapture
                 transcript.append(TranscriptStep(
                     step: step,
