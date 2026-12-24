@@ -104,6 +104,37 @@ struct PlannerPromptPair3Tests {
         #expect(AgentSession.goalRequestsOutputFile("Do not change the original, save as report.txt."))
     }
 
+    @Test func completedRestrictionsLeaveTheNextWriteIntact() {
+        let destination = "/tmp/report.txt"
+        for (restriction, verb) in [("Do not modify the original\n", "Write"),
+                                    ("Without using the clipboard please ", "save to"),
+                                    ("Without opening Terminal, ", "write"),
+                                    ("Without using a script please ", "write")] {
+            let goal = "\(restriction)\(verb) \(destination)."
+            #expect(AgentSession.goalOutputFilePaths(from: goal) == [destination])
+            #expect(AgentSession.goalRequestsOutputFile(goal))
+            #expect(SelfLearningStore.textEditCreationPath(in: goal) == destination)
+            #expect(!AgentSession.isOutputOnlyTextEditCreation(goal))
+            let creation = "Use TextEdit. \(restriction)make a new file at \(destination)."
+            #expect(AgentSession.isOutputOnlyTextEditCreation(creation))
+        }
+        #expect(AgentSession.isOutputOnlyTextEditCreation(
+            "Use TextEdit. Without using the clipboard create a new file at \(destination) containing hello."))
+        for intent in ["In Mail", "Read /tmp/source.txt then", "Edit the existing document and"] {
+            #expect(SelfLearningStore.textEditCreationPath(in: "\(intent) write \(destination).") == nil)
+        }
+        for phrase in ["Do not\nwrite", "Do not under any circumstances\nsave to",
+                       "Do not\nmake a new file at", "Without saving", "Without writing",
+                       "Without creating", "Without making a new file at", "Without trying to write",
+                       "Do not touch the original or\nwrite", "Do not modify the original\nor write",
+                       "Without using the clipboard do not save to"] {
+            let goal = "Use TextEdit. \(phrase) \(destination)."
+            #expect(AgentSession.goalOutputFilePaths(from: goal).isEmpty)
+            #expect(!AgentSession.goalRequestsOutputFile(goal))
+            #expect(SelfLearningStore.textEditCreationPath(in: goal) == nil)
+        }
+    }
+
     @Test func parentheticalsAndRenewedNegationsStillBlockWrites() {
         for goal in [
             "Do not, under any circumstances, make a new file at /tmp/x.txt.",
@@ -186,6 +217,54 @@ struct PlannerPromptPair3Tests {
         }
         let literal = start + [#"type "cat""#, #"type "cat file""#]
         #expect(SelfLearningStore.distillPlaybookTemplate(goal: "Write in TextEdit", steps: literal).steps == literal)
+    }
+
+    @Test func literalShellExamplesStayInTheDocumentAndComputedValuesStayAbstract() {
+        let end = ["hotkey cmd+s", "hotkey cmd+shift+g", #"type "/tmp" + Enter"#, #"type "tip.txt" + Enter"#]
+        let computed = "write computed output to <output_file>"
+        for example in [#"type "echo hi > /tmp/a.txt""#, #"paste "printf hello > /tmp/a.txt""#, #"type "cat <<EOF""#] {
+            let steps = SelfLearningStore.distillPlaybookTemplate(goal: warm, steps: ["hotkey cmd+n", example] + end).steps
+            #expect(steps.dropFirst().first == example.replacing("/tmp/a.txt", with: "<output_file_2>"))
+            #expect(steps.last == end.last)
+            let shell = SelfLearningStore.distillPlaybookTemplate(goal: "Write a report", steps: ["open app Terminal", example])
+            #expect(shell.steps == ["open app Terminal", computed])
+        }
+        let exampleGoal = warm + " The body should contain echo hi > /tmp/a.txt."
+        let literal = SelfLearningStore.distillPlaybookTemplate(goal: exampleGoal,
+            steps: ["open app TextEdit", "hotkey cmd+n", #"type "echo hi > /tmp/a.txt""#])
+        #expect(literal.steps.last?.hasPrefix(#"type "echo hi > "#) == true)
+        for row in [#"type "order,amount,1234""#, computed] {
+            let steps = SelfLearningStore.distillPlaybookTemplate(goal: warm,
+                steps: ["hotkey cmd+n", "click #1", "hotkey cmd+a", row] + end).steps
+            #expect(steps.prefix(3) == ["hotkey cmd+n", computed, "hotkey cmd+s"])
+            #expect(steps.last == end.last)
+        }
+    }
+
+    @Test func saveCompactionPreservesFieldTargeting() {
+        let start = ["hotkey cmd+n", body, "hotkey cmd+s", "hotkey cmd+shift+g"]
+        let name = ["hotkey cmd+a", #"type "tip.txt" + Enter"#]
+        for (beforeFolder, beforeName) in [([], []), (["click #4"], ["hotkey tab"]),
+                                           (["hotkey tab"], [#"click @"Save As""#]),
+                                           (["click (201, 88)"], ["hotkey tab", "hotkey tab"])] {
+            let raw = start + beforeFolder + [#"type "/tmp" + Enter"#] + beforeName + name
+            let expected = start + beforeFolder + [#"type "<output_dir>" + Enter"#] + beforeName + name
+            #expect(SelfLearningStore.distillPlaybookTemplate(goal: cold, steps: raw).steps == expected)
+        }
+    }
+
+    @Test func scrubbedRunFilenameStillProtectsCompleteSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        for (id, steps) in [("complete", coldSteps), ("partial", ["hotkey cmd+n", body])] {
+            _ = store.recordSessionOutcome(goal: cold.replacing("tip.txt", with: "run-001.txt"),
+                appBundleID: "com.apple.TextEdit", appName: "TextEdit", succeeded: true,
+                steps: steps.map { $0.replacing("tip.txt", with: "run-001.txt") }, avgLatencyMs: 20, sourceSessionID: id)
+            let book = try #require(store.load().playbooks.first)
+            #expect(book.steps.last == #"type "<id>.txt" + Enter"#)
+            #expect(book.sourceSessionID == "complete")
+        }
     }
 
     @Test func saveMilestonesSurviveCap() {

@@ -1344,8 +1344,8 @@ struct ReusablePlaybookL03Tests {
         ) == nil)
     }
 
-    @Test(arguments: [true, false])
-    func verifiedSaveConsumesOnlyTheImmediatelyFollowingWait(streaming: Bool) async throws {
+    @Test(arguments: [true, false], ["", "Wait after Save and Go to Folder."])
+    func verifiedSaveConsumesOnlyTheImmediatelyFollowingWait(streaming: Bool, instructions: String) async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var config = ZeusConfig()
         config.interactionMode = .act
@@ -1358,6 +1358,7 @@ struct ReusablePlaybookL03Tests {
         config.enableVisualActionVerifier = false
         config.enableLocalROIGrounder = false
         config.decision2Enabled = false
+        config.customInstructions = instructions
         config.maxSteps = 3
         // Change AX evidence after each plan. An Open panel can expose the same Go To field.
         let turn = OSAllocatedUnfairLock(initialState: 0)
@@ -1384,8 +1385,13 @@ struct ReusablePlaybookL03Tests {
         _ = await session.run(autoDenyConfirmations: true)
         let transcript = try #require(await session.lastTranscript)
         let executed = transcript.steps.filter { $0.verdict == "executed" }.map(\.actionSummary)
-        #expect(executed == ["hotkey cmd+s", "wait 0.1s", "hotkey cmd+n", "wait 0.2s",
-                             "hotkey cmd+shift+g", "wait 0.4s", "hotkey cmd+shift+g"])
+        var expected = ["hotkey cmd+s", "wait 0.1s", "hotkey cmd+n", "wait 0.2s",
+                        "hotkey cmd+shift+g", "wait 0.4s", "hotkey cmd+shift+g"]
+        if !instructions.isEmpty {
+            expected.insert("wait 0.3s", at: 1)
+            expected.append("wait 0.5s")
+        }
+        #expect(executed == expected)
     }
 
     @Test func trailingInspectSkippedAfterMutatingActionUnlessStandaloneOrOnDemandVision() async throws {

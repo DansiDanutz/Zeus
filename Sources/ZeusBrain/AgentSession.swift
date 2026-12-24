@@ -1303,7 +1303,7 @@ public actor AgentSession {
     }
 
     static func isOutputOnlyTextEditCreation(_ goal: String) -> Bool {
-        guard let path = SelfLearningStore.textEditCreationPath(in: goal),
+        guard let path = SelfLearningStore.textEditCreationPath(in: goal, requireExplicitCreation: true),
               !PlannerPrompt.goalRequestsRichTextOutput(goal),
               goalOutputFilePaths(from: goal) == [path] else { return false }
         return goalInputPaths(from: goal, excluding: [path]).isEmpty
@@ -2855,7 +2855,8 @@ public actor AgentSession {
                     }
                 }
                 if case let .wait(seconds) = action, interactionMode == .act, reviewMode != .dryRun,
-                   activeSteeringDirectives.isEmpty, axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit",
+                   activeSteeringDirectives.isEmpty, config.resolvedCustomInstructions.isEmpty,
+                   axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit",
                    Self.shouldSkipTextEditWait(seconds: seconds, after: precedingAction, eligible: optimizeTextEditWaits,
                        needsPostDialogSettle: needsPostDialogSettle, observe: {
                            AccessibilityInspector.privacyFilteredSnapshot(
