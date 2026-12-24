@@ -47,7 +47,9 @@ private final class DriftPlanner: VisionPlannerClient {
         let actions = request.step <= turns.count ? turns[request.step - 1] : [.done(summary: "Finished")]
         return AsyncThrowingStream { stream in
             for action in actions { stream.yield(.action(action)) }
-            stream.yield(.completed(modelUsed: "test", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
+            // The assistant can also echo field contents in its rationale.
+            let reply = actions.map(\.summary).joined(separator: "\n") + request.windowContext.focusedValuePreview
+            stream.yield(.completed(modelUsed: "test", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: reply))
             stream.finish()
         }
     }
@@ -66,6 +68,8 @@ struct ClickTargetDriftV2727Tests {
         let transcript: String
         let history: [String]
         let anchors: [String]
+        let priorTurns: [AppendOnlyTurn]
+        let observedRecipient: Bool
     }
 
     private func run(
@@ -79,7 +83,7 @@ struct ClickTargetDriftV2727Tests {
         identityLabels: [String?] = ["To", "Recipients", "To", "To"],
         turns: [[DesktopAction]]? = nil, privateLabel: String? = nil,
         focusedWindows: [Bool] = [true], stale: Bool = false, changeAfterRead: Int = 2, pressSucceeds: Bool = false,
-        runTwice: Bool = false
+        runTwice: Bool = false, recoveredFocus: String? = nil, snapshotHashes: [Int?] = [91]
     ) async -> Outcome {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -101,6 +105,7 @@ struct ClickTargetDriftV2727Tests {
         config.selfLearningEnabled = privateLabel != nil
         config.useStreamingCommands = true
         config.decision2Enabled = false
+        config.deepSeekFastMode = true
         config.enableVisualActionVerifier = false
         config.preferBackgroundAXClicks = true
         config.maxSteps = 4
@@ -110,15 +115,27 @@ struct ClickTargetDriftV2727Tests {
             auditLogger: AuditLogger(logURL: audit),
             contextProvider: { _ in
                 let live = reads.withLock { $0 >= changeAfterRead }
-                let x: Double = capture.invalidations.withLock { $0 > 0 } ? 300 : 100
+                let generation = capture.invalidations.withLock { $0 }
+                let refreshed = generation > 0
+                var snapshotIdentities: [Int: AXClickTargetIdentity] = [:]
+                if let hash = snapshotHashes[min(generation, snapshotHashes.count - 1)] {
+                    snapshotIdentities[1] = AXClickTargetIdentity(
+                        label: "To", role: originalRole, subrole: subrole, pid: 23, windowTitle: "New Message",
+                        elementIdentityHash: hash, matchesFocusedWindow: true
+                    )
+                }
+                let x: Double = refreshed ? 300 : 100
+                let focus = live ? liveFocus : "AXTextField"
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "Mail", frontmostBundleID: live ? liveBundle ?? bundle : bundle,
-                    windowTitle: "New Message", focusedRole: live ? liveFocus : "AXTextField",
-                    isSecureTextFieldFocused: live && secure, frontmostPID: live ? livePID : 23,
+                    windowTitle: "New Message", focusedRole: refreshed ? recoveredFocus ?? focus : focus,
+                    isSecureTextFieldFocused: live && secure, focusedValuePreview: privateLabel ?? "",
+                    frontmostPID: live ? livePID : 23,
                     windowNumber: live ? liveWindow : 7
                 ), elements: [UIElementSummary(elementID: 1, role: originalRole, title: privateLabel ?? "To",
+                    value: privateLabel ?? "",
                     frameX: x, frameY: 100, frameWidth: 80, frameHeight: 30,
-                    normalizedCenterX: 140, normalizedCenterY: 115)])
+                    normalizedCenterX: 140, normalizedCenterY: 115)], elementIdentities: snapshotIdentities)
             },
             ocrProvider: { _, _ in [] }, sessionsDirectory: directory.appendingPathComponent("sessions"),
             learningStore: learning,
@@ -160,7 +177,11 @@ struct ClickTargetDriftV2727Tests {
                        presses: presses.withLock { $0 }, epochs: requests.map { $0.frame.epoch },
                        settledAfter: capture.settledAfter.withLock { $0 },
                        transcript: String(decoding: (try? JSONEncoder().encode(transcript)) ?? Data(), as: UTF8.self),
-                       history: requests.flatMap(\.history), anchors: learning.load().uiAnchors.map(\.label))
+                       history: requests.flatMap(\.history), anchors: learning.load().uiAnchors.map(\.label),
+                       priorTurns: requests.flatMap(\.priorTurns),
+                       observedRecipient: privateLabel.map { recipient in
+                           requests.contains { $0.formattedUserText().contains(recipient) }
+                       } ?? false)
     }
 
     @Test func stableRecipientClicksOnce() async throws {
@@ -191,7 +212,7 @@ struct ClickTargetDriftV2727Tests {
     @Test func emptyRecipientAndTokenFieldCanReobserve() async throws {
         for (role, subrole) in [("AXTextField", nil), ("AXGroup", "AXTokenField")] as [(String, String?)] {
             let outcome = await run(labels: ["To", nil, "To", "To"], retry: true, role: role, subrole: subrole,
-                                    identityLabels: ["To", nil, "To", "To"])
+                                    originalRole: role, identityLabels: ["To", nil, "To", "To"])
             _ = try outcome.result.get()
             #expect(outcome.skipped.count == 1)
             #expect(outcome.operations == ["click(340, 115, left, x1)"])
@@ -296,6 +317,62 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.presses == 0)
     }
 
+    @Test func snapshotMustIdentifyTheSameFieldBeforeEitherHit() async {
+        // Both point probes agree, but a different text field replaced the original.
+        expectBlocked(await run(hashes: [92, 92], snapshotHashes: [91]))
+        expectBlocked(await run(snapshotHashes: [nil]))
+        for snapshot in [nil, 92] as [Int?] {
+            expectBlocked(await run(labels: ["To", "Recipients", "To", "To"], retry: true,
+                                    pressSucceeds: true, snapshotHashes: [91, snapshot]), deferrals: 1)
+        }
+    }
+
+    @Test func recoveredClickNeedsPositiveFocusEvidence() async {
+        for focus in ["", "  ", SafetyGate.unavailableControlLabel] {
+            expectBlocked(await run(labels: ["To", "Recipients", "To", "To"], retry: true,
+                                    pressSucceeds: true, recoveredFocus: focus), deferrals: 1)
+        }
+    }
+
+    @Test func mouseHeldInPreviousTurnBlocksDeferralAndReleases() async {
+        let outcome = await run(turns: [[.holdMouse(button: .left)], [fieldClick, .releaseMouse(button: .left)]])
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("A held button from an earlier turn must prevent recovery")
+            return
+        }
+        #expect(outcome.operations == ["holdMouse(left)", "releaseMouse(left)"])
+        #expect(outcome.skipped.isEmpty)
+        #expect(outcome.steps == [1, 2])
+        #expect(outcome.presses == 0)
+    }
+
+    @Test func executedReleaseClearsEarlierHold() async throws {
+        for release in [DesktopAction.releaseMouse(button: .left), .releaseAll] {
+            let outcome = await run(turns: [[.holdMouse(button: .left)], [release, fieldClick]])
+            _ = try outcome.result.get()
+            #expect(outcome.operations == ["holdMouse(left)", "releaseMouse(left)"])
+            #expect(outcome.skipped.count == 1)
+            #expect(outcome.steps == [1, 2, 3])
+            #expect(outcome.presses == 0)
+        }
+    }
+
+    @Test func priorMailTurnsDoNotReplayRecipientData() async throws {
+        let recipient = "replay-private@example.test"
+        for retry in [false, true] {
+            let hits = retry ? ["To", "Recipients", "To", "To"] : ["To", "To"]
+            let outcome = await run(labels: hits, retry: retry, privateLabel: recipient)
+            _ = try outcome.result.get()
+            #expect(outcome.observedRecipient)
+            try #require(!outcome.priorTurns.isEmpty)
+            for turn in outcome.priorTurns {
+                #expect(!turn.userText.contains(recipient))
+                #expect(!turn.assistantText.contains(recipient))
+                #expect(turn.frameJPEGData == nil)
+            }
+        }
+    }
+
     @Test func earlierInputCannotPrefetchAcrossDrift() async throws {
         let outcome = await run(turns: [[.hotkey(keys: ["tab"]), fieldClick]])
         _ = try outcome.result.get()
@@ -329,7 +406,8 @@ struct ClickTargetDriftV2727Tests {
     @Test func successfulRecoveryCannotReplenishBudget() async {
         let hits = ["To", "Recipients", "To", "To", "Cc", "Copy"]
         let outcome = await run(labels: hits, hashes: [91, 91, 91, 91, 92, 92], identityLabels: hits,
-                                turns: [[fieldClick], [fieldClick], [fieldClick]], pressSucceeds: true)
+                                turns: [[fieldClick], [fieldClick], [fieldClick]], pressSucceeds: true,
+                                snapshotHashes: [91, 91, 92])
         guard case .failure(AgentSessionError.blocked) = outcome.result else {
             Issue.record("Second drift must block after a successful recovery")
             return
@@ -343,7 +421,7 @@ struct ClickTargetDriftV2727Tests {
     @Test func interveningObservationDoesNotResetBudget() async {
         let hits = ["To", "Recipients", "To", "Recipients"]
         let outcome = await run(labels: hits, hashes: [91, 91, 92, 92], identityLabels: hits,
-                                turns: [[fieldClick], [.inspect(reason: "Check")], [fieldClick]])
+                                turns: [[fieldClick], [.inspect(reason: "Check")], [fieldClick]], snapshotHashes: [91, 92])
         guard case .failure(AgentSessionError.blocked) = outcome.result else {
             Issue.record("Second deferral must block")
             return
