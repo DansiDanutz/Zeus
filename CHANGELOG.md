@@ -4,6 +4,17 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.26] — Compact typed Calculator playbooks, trailing-inspect coalescing & OverlayIPC race fixes
+
+- **Typed Calculator playbook compaction & trailing-inspect coalescing (PR #101 — `SelfLearningStore.swift`, `AgentSession.swift`)**:
+  - Compacts typed Calculator arithmetic expressions (`type "<expr>"` with optional `hotkey enter`/`return` or explicit `click "="`/`"Equals"`/`"Equal"`) into `type "<expression using digits and + - * />" + Enter` only when Calculator context is confirmed (excluding ISO/slash dates, phone numbers, and numeric paths, preserving distinct calculation boundaries, and never dropping unknown `click #N`).
+  - Passes sanitized resolved AX button labels for executed single-left `.elementID` Calculator clicks to `SelfLearningStore.recordSessionOutcome` (leaving transcript summaries unchanged) so real Calculator `Equals` clicks compact while `Clear` or unknown controls stay intact.
+  - Strips leading ephemeral `click #N` before `open app "<App>"` only when the goal has positive initial launch intent for that app (whole-word, unnegated, no clause breaks, prerequisite steps, or earlier competing app), and restricts TextEdit `click #N` removal before `hotkey cmd+n` strictly to the initial `open app "TextEdit" -> click #N -> hotkey cmd+n` activation sequence.
+  - Scopes `MemoryGuidance.formattedPromptSection`'s `"omit trailing screenshot after actions"` hint to standard vision mode (`!config.preferAXFirstOnDemandVision`), adds 1-action stream lookahead in `AgentSession` so only confirmed trailing `.inspect` actions after live mutating input (`actionSentInput == true`) are skipped in non-dry-run standard vision mode, and preserves mid-batch, standalone, on-demand-vision, Guide, Dry Run, and non-dispatched inspections.
+- **OverlayIPCBridge watcher/ACK race fixes & 3-vCPU CI test stabilization (PR #102 — `OverlayIPCBridge.swift`, `Tests/ZeusCoreTests/`)**:
+  - Registers `source.setRegistrationHandler(handler: wake)` on `OverlayIPCReceiver`'s `DispatchSourceFileSystemObject` watcher so commands written during asynchronous registration drain immediately once armed, and checks the correlated on-disk ACK before exiting after a delayed poll past the deadline in `OverlayIPCClient` (preserving production timeout budgets and negative delivery checks).
+  - Replaces brittle wall-clock CI test bounds with direct subprocess exit/reap, cancellation latency/stream startup, published review-state observation, and filesystem-only IPC wakeup tests.
+
 ## [2.7.25] — Post-openApp silence settle, cumulative frame diff & lightweight verification AX
 
 - **Static-window silence settle & cumulative change detection (PR #99 — `FrameSettleClock.swift`, `ScreenCapture.swift`)**:
