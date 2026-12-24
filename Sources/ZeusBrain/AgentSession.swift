@@ -635,8 +635,7 @@ public actor AgentSession {
 
     static func goalOutputFilePaths(from goal: String) -> [String] {
         let pathPattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
-        let sentenceBreak = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
-        let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output)\b/#.ignoresCase()
+        let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output|make(?=\s+a\s+new\s+(?:[\w-]+\s+){0,3}file\s+at\s*$))\b/#.ignoresCase()
         let nonOutputBridgeWords: Set<String> = [
             "from", "of", "using", "against", "with", "for", "about", "like", "than",
             "based", "on", "by", "via", "through", "per",
@@ -655,9 +654,9 @@ public actor AgentSession {
         return goal.matches(of: pathPattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
             let prefix = goal[..<match.range.lowerBound]
-            let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
-            let clause = String(goal[clauseStart..<match.range.lowerBound])
+            let clause = SelfLearningStore.writeClause(in: prefix)
             guard let lastWrite = clause.matches(of: writeVerbPattern).last else { return nil }
+            guard !SelfLearningStore.negatesWrite(before: clause[..<lastWrite.range.lowerBound]) else { return nil }
             let between = String(clause[lastWrite.range.upperBound...])
             guard !between.contains("/"), !between.contains(",") else { return nil }
             if let newlineIndex = between.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
@@ -1296,9 +1295,58 @@ public actor AgentSession {
     }
 
     static func goalRequestsOutputFile(_ goal: String) -> Bool {
-        goal.lowercased().contains(
-            /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
-        )
+        let text = goal.lowercased()
+        let request = /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
+        return text.matches(of: request).contains { match in
+            !SelfLearningStore.negatesWrite(before: text[..<match.range.lowerBound])
+        } || (text.contains(/\b(?:make|create)\s+a\s+new\b/) && !goalOutputFilePaths(from: goal).isEmpty)
+    }
+
+    static func isOutputOnlyTextEditCreation(_ goal: String) -> Bool {
+        guard let path = SelfLearningStore.textEditCreationPath(in: goal, requireExplicitCreation: true),
+              !PlannerPrompt.goalRequestsRichTextOutput(goal),
+              goalOutputFilePaths(from: goal) == [path] else { return false }
+        return goalInputPaths(from: goal, excluding: [path]).isEmpty
+    }
+
+    static func canOptimizeTextEditWaits(_ goal: String) -> Bool {
+        isOutputOnlyTextEditCreation(goal)
+            && !goal.contains(/(?i)\b(?:wait|pause|delay|sleep|hold|seconds?|milliseconds?|ms)\b|\d\s*(?:ms|s|sec)\b/)
+    }
+
+    static func shouldSkipTextEditWait(
+        seconds: Double, after previous: DesktopAction?, eligible: Bool,
+        needsPostDialogSettle: Bool, observe: () -> AccessibilitySnapshot
+    ) -> Bool {
+        guard eligible, !needsPostDialogSettle, seconds > 0, seconds <= 1,
+              case let .hotkey(keys) = previous else { return false }
+        let chord = Set(keys.map { $0.lowercased() })
+        let save = chord == ["cmd", "s"]
+        guard chord.count == keys.count, save || chord == ["cmd", "shift", "g"] else { return false }
+
+        // A filename in the document or a stale Save button behind another panel isn't proof.
+        let snapshot = observe()
+        let context = snapshot.windowContext
+        guard context.frontmostBundleID == "com.apple.TextEdit", !context.isSecureTextFieldFocused,
+              ["AXTextField", "AXComboBox"].contains(context.focusedRole) else { return false }
+        let buttons = snapshot.elements.filter { $0.role == "AXButton" }.map { $0.bestLabel.lowercased() }
+        guard !buttons.contains(where: { ["open", "new document", "convert", "replace"].contains($0) }) else {
+            return false
+        }
+        let label = context.focusedElementLabel.lowercased()
+        if save {
+            return buttons.contains("save") && label.contains(/^save as\b/)
+        }
+        // Go to Folder also appears in Open panels. AX traversal can omit their buttons.
+        guard label.contains(/^go to (?:the )?folder\b/) else { return false }
+        return snapshot.elements.contains { element in
+            guard ["AXButton", "AXTextField", "AXComboBox"].contains(element.role) else { return false }
+            return [element.title, element.label].contains { name in
+                let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return (element.role == "AXButton" && normalized == "save")
+                    || normalized == "save as" || normalized == "save as:"
+            }
+        }
     }
 
     static func effectiveStepLimit(
@@ -1406,6 +1454,7 @@ public actor AgentSession {
         var consecutiveAllRefusedTurns = 0
         var emptyPlanRelookCount = 0
         var evidence = CompletionEvidence(goal: goal)
+        let optimizeTextEditWaits = Self.canOptimizeTextEditWaits(goal)
         var pendingOverrideHint: String?
         var consecutiveTargetResolutionFailures = 0
         var dryRunPreviewedSummaries: [String] = []
@@ -2641,6 +2690,7 @@ public actor AgentSession {
             var movesInCurrentStroke = 0
             var isMouseHeldInTurn = false
             var previewedMutatingInTurn = false
+            var previousMutation: DesktopAction?
             var needsPostDialogSettle = false
             var waitedAfterDialogSubmit = false
             var peekedStreamAction: DesktopAction? = nil
@@ -2731,6 +2781,8 @@ public actor AgentSession {
                     break
                 }
                 actionIndex += 1
+                let precedingAction = previousMutation
+                previousMutation = nil // Consume once, even if this action is refused or skipped.
 
                 switch action {
                 case .holdMouse:
@@ -2801,6 +2853,18 @@ public actor AgentSession {
                     default:
                         break
                     }
+                }
+                if case let .wait(seconds) = action, interactionMode == .act, reviewMode != .dryRun,
+                   activeSteeringDirectives.isEmpty, config.resolvedCustomInstructions.isEmpty,
+                   axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit",
+                   Self.shouldSkipTextEditWait(seconds: seconds, after: precedingAction, eligible: optimizeTextEditWaits,
+                       needsPostDialogSettle: needsPostDialogSettle, observe: {
+                           AccessibilityInspector.privacyFilteredSnapshot(
+                               observeAXSnapshot(geometry: frame.geometry),
+                               blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                               incognitoShieldEnabled: config.incognitoShieldEnabled)
+                       }) {
+                    continue
                 }
                 let isFirstActionInTurn = actionIndex == 0
                 var checkTrailingInspect = false
@@ -3480,6 +3544,7 @@ public actor AgentSession {
                 }
 
                 if action.isMutating && !skippedRedundantExecution && actionSentInput {
+                    previousMutation = action
                     let resolvedPt: (x: Double, y: Double)? = if let logicalX, let logicalY {
                         (logicalX, logicalY)
                     } else {

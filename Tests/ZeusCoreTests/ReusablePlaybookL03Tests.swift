@@ -1344,6 +1344,56 @@ struct ReusablePlaybookL03Tests {
         ) == nil)
     }
 
+    @Test(arguments: [true, false], ["", "Wait after Save and Go to Folder."])
+    func verifiedSaveConsumesOnlyTheImmediatelyFollowingWait(streaming: Bool, instructions: String) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = streaming
+        config.includeAccessibilityContext = true
+        config.enableVisualActionVerifier = false
+        config.enableLocalROIGrounder = false
+        config.decision2Enabled = false
+        config.customInstructions = instructions
+        config.maxSteps = 3
+        // Change AX evidence after each plan. An Open panel can expose the same Go To field.
+        let turn = OSAllocatedUnfairLock(initialState: 0)
+        let planner = ScriptedInspectPlanner(turns: [[
+            .hotkey(keys: ["cmd", "s"]), .wait(seconds: 0.3), .wait(seconds: 0.1),
+            .hotkey(keys: ["cmd", "n"]), .wait(seconds: 0.2),
+        ], [
+            .hotkey(keys: ["cmd", "shift", "g"]), .wait(seconds: 0.4),
+        ], [
+            .hotkey(keys: ["cmd", "shift", "g"]), .wait(seconds: 0.5),
+        ]], onTurn: { index in turn.withLock { $0 = index } })
+        let session = AgentSession(
+            goal: "Use TextEdit to make a new plain text file at /tmp/tip.txt.",
+            config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: directory.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                let index = turn.withLock { $0 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    focusedRole: "AXTextField", focusedElementLabel: index == 0 ? "Save As:" : "Go to the folder:"),
+                    elements: index == 1 ? [] : [UIElementSummary(elementID: 1, role: "AXButton", title: "Save",
+                        frameX: 0, frameY: 0, frameWidth: 10, frameHeight: 10, normalizedCenterX: 5, normalizedCenterY: 5)])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: directory, screenLockChecker: { false })
+        _ = await session.run(autoDenyConfirmations: true)
+        let transcript = try #require(await session.lastTranscript)
+        let executed = transcript.steps.filter { $0.verdict == "executed" }.map(\.actionSummary)
+        var expected = ["hotkey cmd+s", "wait 0.1s", "hotkey cmd+n", "wait 0.2s",
+                        "hotkey cmd+shift+g", "wait 0.4s", "hotkey cmd+shift+g"]
+        if !instructions.isEmpty {
+            expected.insert("wait 0.3s", at: 1)
+            expected.append("wait 0.5s")
+        }
+        #expect(executed == expected)
+    }
+
     @Test func trailingInspectSkippedAfterMutatingActionUnlessStandaloneOrOnDemandVision() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         func runCase(
@@ -2022,10 +2072,16 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
     private(set) var receivedScreenshotFlags: [Bool] = []
 
     private let afterFirstEmission: (@Sendable () async throws -> Void)?
+    private let onTurn: @Sendable (Int) -> Void
 
-    init(turns: [[DesktopAction]], afterFirstEmission: (@Sendable () async throws -> Void)? = nil) {
-        self.afterFirstEmission = afterFirstEmission
+    init(
+        turns: [[DesktopAction]],
+        afterFirstEmission: (@Sendable () async throws -> Void)? = nil,
+        onTurn: @escaping @Sendable (Int) -> Void = { _ in }
+    ) {
         self.turns = turns
+        self.afterFirstEmission = afterFirstEmission
+        self.onTurn = onTurn
     }
 
     func ping() async throws -> PingResult { throw CancellationError() }
@@ -2033,6 +2089,7 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
     private func nextActions(for request: PlannerRequest) -> [DesktopAction] {
         receivedScreenshotFlags.append(request.includeImage)
         let idx = calls
+        onTurn(idx)
         calls += 1
         if idx < turns.count {
             return turns[idx]
@@ -2057,6 +2114,8 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
             case let .hotkey(keys):
                 let encoded = keys.map { "\"\($0)\"" }.joined(separator: ",")
                 return ToolCallPayload(name: "hotkey", argumentsJSON: "{\"keys\":[\(encoded)]}")
+            case let .wait(seconds):
+                return ToolCallPayload(name: "wait", argumentsJSON: "{\"seconds\":\(seconds)}")
             case let .inspect(reason):
                 return ToolCallPayload(name: "inspect", argumentsJSON: "{\"reason\":\"\(reason)\"}")
             default:

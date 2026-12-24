@@ -500,15 +500,18 @@ public final class SelfLearningStore: @unchecked Sendable {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
-                    existing.steps = template.steps
-                    existing.sampleGoal = template.sampleGoal
-                    existing.sourceSessionID = sourceSessionID
-                    existing.goalPattern = template.goalPattern
-                    existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
-                    existing.appBundleID = template.appBundleID
-                    existing.appBundleIDs = template.appBundleIDs
-                    existing.appName = template.appName
-                    existing.appNames = template.appNames
+                    // Count the success, but keep the provenance and instructions of a complete save.
+                    if !Self.shouldPreserveTextEditSave(existing, over: template) {
+                        existing.steps = template.steps
+                        existing.sampleGoal = template.sampleGoal
+                        existing.sourceSessionID = sourceSessionID
+                        existing.goalPattern = template.goalPattern
+                        existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
+                        existing.appBundleID = template.appBundleID
+                        existing.appBundleIDs = template.appBundleIDs
+                        existing.appName = template.appName
+                        existing.appNames = template.appNames
+                    }
                     let total = existing.successCount + existing.failureCount
                     existing.avgLatencyMs = ((existing.avgLatencyMs * max(1, total - 1)) + avgLatencyMs) / max(1, total)
                 } else {
@@ -1125,9 +1128,120 @@ extension SelfLearningStore {
         return true
     }
 
+    package static func writeClause(in prefix: Substring) -> Substring {
+        let boundary = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
+        let start = prefix.matches(of: boundary).last?.range.upperBound ?? prefix.startIndex
+        return prefix[start...]
+    }
+
+    private static func removingMethodRestrictions(_ text: String) -> String {
+        text.replacing(/(?i)\b(?:no|without|do\s+not|don['’]t|never|avoid|skip)\s+(?:(?:use|using|open|opening|launch|launching)\s+)?(?:the\s+)?(?:terminal|shell(?:\s+commands?)?)\b/, with: " ")
+            .replacing(/(?i)\bwithout\s+(?:using|opening|launching|running|accessing)\s+(?:(?:the|a|an)\s+)?(?!textedit\b)[\w-]+(?=\s*(?:$|[.,]|\bplease\b|\b(?:write|save|create|make)\b))/, with: " ")
+    }
+
+    package static func negatesWrite(before prefix: Substring) -> Bool {
+        let clause = removingMethodRestrictions(String(writeClause(in: prefix))).lowercased()
+        // Treat "do not, no matter what," as one negation, including the parenthetical.
+        let negation = /\b(?:no|not|never|avoid|skip|without|cannot|[a-z]+n['’]t)\b(?:\s*,[^,]+,)?/
+        guard let last = clause.matches(of: negation).last else { return false }
+        let tail = clause[last.range.upperBound...]
+        // A completed prohibition can end a line. "Do not\nwrite" is still a single instruction.
+        let remainder = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tail.contains(/\b(?:modify|change|alter|edit|touch|delete|overwrite)\h+\S+[^\r\n]*\R\s*(?:please\s*)?$/),
+           !remainder.contains(/\b(?:or|nor|to|and)$/) { return false }
+        if remainder.contains(/^[^,]+,|\b(?:but|instead|however|then)\b/) { return false }
+
+        // "Do not touch the original and write" differs from "never try and write".
+        return !remainder.contains(/\b(?:modify|change|alter|edit|touch|delete|overwrite)\s+\S+.*\s+and\b/)
+    }
+
+    // Learning can run after the directory disappears. The live planner also validates the path on disk.
+    package static func textEditCreationPath(in goal: String, requireExplicitCreation: Bool = false) -> String? {
+        guard !requireExplicitCreation || goal.contains(/(?i)\btextedit\b/) else { return nil }
+        // A direct write names a destination but never authorizes a new TextEdit document.
+        let request = #/(?i)\b(?:(?:create|make)\s+a\s+new\s+(?:(?:plain[ -])?text\s+)?file\s+at|(write|save)(?:\s+to)?)\s+(?:"(/[^"\n]+\.txt)"|'(/[^'\n]+\.txt)'|(/[^\s]+\.txt)(?=[.,;!?\s]|$))/#
+        guard let match = goal.firstMatch(of: request),
+              let path = match.2 ?? match.3 ?? match.4 else { return nil }
+        let directWrite = match.1 != nil
+        guard !directWrite || !requireExplicitCreation else { return nil }
+        let prefix = goal[..<match.range.lowerBound]
+        let suffix = goal[match.range.upperBound...]
+        let intent = (removingMethodRestrictions(String(prefix)) + " " + removingMethodRestrictions(String(suffix)))
+            .replacing(/(?i)\b(?:do\s+not|don['’]t|never)\s+(?:modify|edit|overwrite)\s+(?:the\s+)?original(?:\s+file)?\h*\R/, with: " ")
+        guard !negatesWrite(before: prefix),
+              !intent.contains("/"),
+              !intent.contains(/(?i)\b[\w-]+\.[a-z][a-z0-9]{0,9}\b/),
+              !intent.contains(/(?i)\b(?:from|based\s+on|clipboard|copied|pasted|selected\s+text|web\s*pages?|browsers?|emails?|messages?)\b/),
+              // An app may be absent from knownAppNames. Require an unambiguous TextEdit target.
+              !intent.contains(/(?i)\b(?:use|using|open|launch|activate|start|run|switch\s+to|via|in)\b(?!\s+(?:textedit|plain[ -]text|utf-?8)\b)\s+[\w"'“]/),
+              !intent.contains(/(?i:\b(?:with|textedit\s+(?:and|or))\s+)(?!(?i:textedit)\b)[A-Z]/),
+              !hasOtherKnownAppMention(excluding: "TextEdit", in: intent),
+              !intent.contains(/(?i)\b(?:mail|email|draft|attach|read|input|source|existing|current|edit|modify|update|append|overwrite|replace|convert|inspect|review|summari[sz]e)\b/) else { return nil }
+        if directWrite && !intent.contains(/(?i)\btextedit\b/) { return String(path) }
+        guard intent.contains(/(?i)(?:^|\b(?:use|using|in|with|open|activate|launch|via)\s+)textedit\b/),
+              firstPositiveAppMentionOffset(appName: "TextEdit", in: intent) != nil else { return nil }
+        return String(path)
+    }
+
+    private static func scrubbedFilename(_ path: String) -> String {
+        var paths: [String: String] = [:]
+        return scrub((path as NSString).lastPathComponent, paths: &paths)
+    }
+
+    private static func shouldPreserveTextEditSave(_ existing: LearnedPlaybook, over incoming: LearnedPlaybook) -> Bool {
+        func filename(_ book: LearnedPlaybook) -> String? {
+            guard Set(book.appBundleIDs) == ["com.apple.TextEdit"], let goal = book.sampleGoal,
+                  let path = textEditCreationPath(in: goal, requireExplicitCreation: true) else { return nil }
+            return scrubbedFilename(path)
+        }
+        guard let original = filename(existing), let replacement = filename(incoming) else { return false }
+        return textEditSaveSteps(existing.steps, filename: original)?.submitted == true
+            && textEditSaveSteps(incoming.steps, filename: replacement)?.submitted != true
+    }
+
+    private static let computedOutput = "write computed output to <output_file>"
+
+    // Select the actual ordered save sequence before applying the generic ten-step limit.
+    private static func textEditSaveSteps(_ steps: [String], filename: String) -> (steps: [String], submitted: Bool)? {
+        guard let new = steps.firstIndex(of: "hotkey cmd+n"),
+              let save = steps[new...].firstIndex(of: "hotkey cmd+s"),
+              let body = steps[new..<save].firstIndex(where: { $0 == computedOutput || $0.contains(/^(?:type|paste) ".+"/) }),
+              let go = steps[save...].lastIndex(of: "hotkey cmd+shift+g"),
+              let folder = steps[go...].firstIndex(of: #"type "<output_dir>" + Enter"#),
+              let name = steps[folder...].firstIndex(where: { step in
+                  guard let typed = step.wholeMatch(of: /type "([^"]+\.txt)"(?: \+ Enter)?/.ignoresCase()) else { return false }
+                  return typed.1 == filename
+              }) else { return nil }
+        var keep = [new]
+        if let plain = steps[new..<body].firstIndex(of: "hotkey cmd+shift+t") { keep.append(plain) }
+        keep += body...save
+        // A click or Tab can determine which field receives the folder or filename.
+        keep += go...name
+        var submitted = steps[name].hasSuffix(" + Enter")
+        if !submitted, name + 1 < steps.count {
+            let next = steps[name + 1]
+            submitted = next.contains(#/(?i)^(?:click @?"save"|hotkey (?:enter|return))$/#)
+            // Retain the observed indexed click in the trace, never as proof of submission.
+            if submitted || next.contains(/^click #\d+$/) { keep.append(name + 1) }
+        }
+        if keep.count < 10,
+           let launch = steps[..<new].lastIndex(where: { $0.contains(/(?i)^(?:open|launch) app "?textedit"?$/) }) {
+            keep.insert(launch, at: 0)
+        }
+        return (keep.map { steps[$0] }, submitted)
+    }
+
     public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
         var paths: [String: String] = [:]
-        let pattern = sanitizeText(scrub(goal, paths: &paths))
+        let creationPath = textEditCreationPath(in: goal, requireExplicitCreation: true)
+        var goalText = goal
+        if let creationPath {
+            let folder = (creationPath as NSString).deletingLastPathComponent
+            paths[folder.replacing(" ", with: "\\ ")] = "<output_dir>"
+            paths[creationPath.replacing(" ", with: "\\ ")] = "<output_file>"
+            goalText = goal.replacing(creationPath, with: "<output_file>")
+        }
+        let pattern = sanitizeText(scrub(goalText, paths: &paths))
         let semantic = steps.contains { $0.contains(/(?i)^(?:open |hotkey |type |paste |click [#@"])/) }
         var result: [String] = []
         var previousDiscovery = false
@@ -1135,6 +1249,8 @@ extension SelfLearningStore {
         var activeApp = goal.contains(/(?i)\btextedit\b/)
             && !steps.contains(where: { $0.contains(/(?i)^(?:open|launch)\s+app\b/) }) ? "textedit" : ""
         var fallback: String?
+        var inNewTextEditDocument = false
+        var targetingSaveFields = false
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
             guard !step.isEmpty else { continue }
@@ -1142,7 +1258,7 @@ extension SelfLearningStore {
                 fallback = step
                 continue
             }
-            if semantic && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
+            if semantic && !targetingSaveFields && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
             if let match = step.wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
                 activeApp = match.1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             } else if step.contains(/(?i)^open\s+url\b/)
@@ -1156,8 +1272,14 @@ extension SelfLearningStore {
             let hasOutputRedirect = raw.replacing(#/\b2>\s*/dev/null(?=\s|[;"']|$)/#, with: "").contains(/(?:>>?\s*\S|\|\s*tee\b)/)
             let shellWrite = (raw.contains(/\bprintf\b/) && (hasOutputRedirect || raw.contains(",") || raw.contains(/\bmkdir\b/)))
                 || (raw.contains(/\becho\b/) && (hasOutputRedirect || (raw.count > 80 && !raw.contains(/\b(?:for|cat|ls|head|tail|find|grep|awk)\b/))))
-            if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
-                step = "write computed output to <output_file>"
+            if activeApp != "textedit" {
+                inNewTextEditDocument = false
+                targetingSaveFields = false
+            }
+            let documentText = inNewTextEditDocument && step.contains(/^(?:type|paste) "/)
+            let shellSnippet = shellWrite || raw.contains(/\bcat\b.*<</)
+            if shellSnippet ? !documentText : literalRows {
+                step = computedOutput
             }
             // Drop ephemeral indexed click only right after opening TextEdit before its initial Cmd+N.
             let priorBeforeClick = result.count >= 2 ? result[result.count - 2] : nil
@@ -1179,23 +1301,32 @@ extension SelfLearningStore {
                     continue
                 }
             }
+            if step == "hotkey cmd+n" {
+                inNewTextEditDocument = activeApp == "textedit"
+                targetingSaveFields = false
+            }
+            if step == "hotkey cmd+s" {
+                targetingSaveFields = creationPath != nil && inNewTextEditDocument
+                inNewTextEditDocument = false
+            }
             // Fold `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (except TextEdit document bodies).
             if step.contains(/(?i)^hotkey\s+(?:enter|return)$/),
                let last = result.last,
                last.hasPrefix("type \""),
                last.hasSuffix("\""),
                last.count <= 160,
-               last != "write computed output to <output_file>" {
+               last != computedOutput {
                 let beforeType = result.count >= 2 ? result[result.count - 2] : ""
                 let isDocumentBody = beforeType.contains(/(?i)^hotkey\s+cmd\+(?:n|shift\+t)$/)
-                if !isDocumentBody {
+                if !inNewTextEditDocument && !isDocumentBody {
                     result[result.count - 1] = "\(last) + Enter"
                     continue
                 }
             }
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
-            let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
+            let discovery = activeApp != "textedit" && !inNewTextEditDocument
+                && (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
                 && !hasOutputRedirect && !raw.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
             let exploratory = discovery && command.contains(/\*|;|&&|\b(?:for|ls|file)\s|\|\s*head\b/)
             if discovery, previousDiscovery, let prev = result.last,
@@ -1203,7 +1334,10 @@ extension SelfLearningStore {
                || isRedundantDiscoveryRetry(previous: prev, current: step) {
                 result.removeLast()
             }
-            if result.last != step { result.append(step) }
+            if inNewTextEditDocument || targetingSaveFields || result.last != step { result.append(step) }
+            if targetingSaveFields && step.contains(/^(?:type|paste) "[^"]+\.txt"/.ignoresCase()) {
+                targetingSaveFields = false
+            }
             previousDiscovery = discovery
             previousExploratory = exploratory
         }
@@ -1216,6 +1350,18 @@ extension SelfLearningStore {
             let openedApp = openMatch.1.trimmingCharacters(in: .whitespacesAndNewlines)
             if !openedApp.isEmpty && hasInitialPositiveAppLaunchIntent(appName: openedApp, in: goal) {
                 result.removeFirst()
+            }
+        }
+        if let creationPath, let new = result.firstIndex(of: "hotkey cmd+n"),
+           !result.contains(where: { $0.contains(/(?i)^(?:open|launch) app\s/) && !$0.contains(/(?i) "?textedit"?$/) }) {
+            // The initial Open panel is never a destination for an output-only goal.
+            if let go = result[..<new].firstIndex(of: "hotkey cmd+shift+g") {
+                result.removeSubrange(go..<new)
+            }
+            result.removeAll { $0 == "hotkey cmd+opt+w" }
+            if let save = textEditSaveSteps(result, filename: scrubbedFilename(creationPath)) {
+                // Never learn a partial document just to fit the step budget.
+                return (pattern, save.steps.count <= 10 ? save.steps : [])
             }
         }
         // Collapse ephemeral Calculator arithmetic click runs and typed arithmetic expressions only while Calculator is active.
@@ -1341,7 +1487,7 @@ extension SelfLearningStore {
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
             let withoutPlaceholders = step.replacing(
-                #/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>/#,
+                #/<(?:input_dir|input_file|output_dir|output_file|path|id)(?:_\d+)?>/#,
                 with: "PATH"
             )
             let hasOutputRedirect = withoutPlaceholders
@@ -1495,7 +1641,7 @@ extension SelfLearningStore {
     public static func canonicalTokens(_ text: String) -> Set<String> {
         var paths: [String: String] = [:]
         let clean = scrub(redactSecrets(text), paths: &paths)
-            .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
+            .replacing(/<(?:input_dir|input_file|output_dir|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
         return Set(tokenize(clean).compactMap { token in
             guard !grammaticalFiller.contains(token), token.contains(where: \.isLetter) else { return nil }
             if let word = synonyms[token] { return word }
