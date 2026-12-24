@@ -1,6 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import Foundation
+import Synchronization
 import ZeusCore
 
 public struct AccessibilitySnapshot: Sendable {
@@ -22,10 +23,12 @@ public struct AXClickTargetIdentity: Sendable {
     public let windowTitle: String?
     public let timedOut: Bool
     public let elementIdentityHash: Int?
+    public let matchesFocusedWindow: Bool
+    fileprivate var native: NativeHit?
 
     public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
                 pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
-                elementIdentityHash: Int? = nil) {
+                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false) {
         self.label = label
         self.role = role
         self.subrole = subrole
@@ -33,6 +36,39 @@ public struct AXClickTargetIdentity: Sendable {
         self.windowTitle = windowTitle
         self.timedOut = timedOut
         self.elementIdentityHash = elementIdentityHash
+        self.matchesFocusedWindow = matchesFocusedWindow
+    }
+
+    /// The hash is a prefilter. Live hits also require equality of both AX objects.
+    public func isSameControl(as other: Self) -> Bool {
+        guard !timedOut, !other.timedOut, matchesFocusedWindow, other.matchesFocusedWindow,
+              let elementIdentityHash, elementIdentityHash == other.elementIdentityHash,
+              let pid, pid > 0, pid == other.pid, let windowTitle, !windowTitle.isEmpty,
+              windowTitle == other.windowTitle, let role, role == other.role,
+              subrole == other.subrole else { return false }
+        switch (native, other.native) {
+        case let (lhs?, rhs?): return lhs.matches(rhs)
+        case (nil, nil): return true // Explicitly injected identities.
+        default: return false
+        }
+    }
+
+    /// Keep non-Sendable AX references isolated and transient across the input lock.
+    fileprivate final class NativeHit: Sendable {
+        private let handles: Mutex<(element: AXUIElement, window: AXUIElement)>
+
+        init(_ pair: sending (AXUIElement, AXUIElement)) { handles = Mutex(pair) }
+
+        func matches(_ other: NativeHit) -> Bool {
+            if self === other { return true }
+            // Always acquire the two locks in the same order.
+            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self) }
+            return handles.withLock { a in
+                other.handles.withLock { b in
+                    CFEqual(a.element, b.element) && CFEqual(a.window, b.window)
+                }
+            }
+        }
     }
 }
 
@@ -178,7 +214,7 @@ public enum AccessibilityInspector {
         return hit.element.flatMap(actionLabel)
     }
 
-    /// Enrich only a disputed hit. Read the label and identity from the same
+    /// Read the label and identity for a candidate Mail field from the same
     /// element, without consulting AXValue or doing another point lookup.
     public static func clickTargetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
         let hit = actionHit(at: point)
@@ -189,18 +225,27 @@ public enum AccessibilityInspector {
         var pid: pid_t = 0
         let pidStatus = AXUIElementGetPid(element, &pid)
         let window = copyElementResult(element, attribute: kAXWindowAttribute as String)
-        let title = window.value.map {
-            AXUIElementSetMessagingTimeout($0, 0.25)
-            return copyStringResult($0, attribute: kAXTitleAttribute as String)
-        }
-        let timedOut = label == SafetyGate.unavailableControlLabel || title?.status == .cannotComplete
+        let timedOut = label == SafetyGate.unavailableControlLabel
             || [role.status, subrole.status, pidStatus, window.status].contains(.cannotComplete)
-        let knownSubrole = [.success, .attributeUnsupported, .noValue].contains(subrole.status)
-        return AXClickTargetIdentity(
-            label: label, role: knownSubrole ? role.value : nil, subrole: subrole.value,
-            pid: pidStatus == .success ? pid : nil, windowTitle: title?.value, timedOut: timedOut,
-            elementIdentityHash: Int(bitPattern: CFHash(element))
+        guard !timedOut, pidStatus == .success, pid > 0, let hitWindow = window.value,
+              [.success, .attributeUnsupported, .noValue].contains(subrole.status) else {
+            return AXClickTargetIdentity(label: label, timedOut: timedOut)
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let focused = copyElementResult(app, attribute: kAXFocusedWindowAttribute as String)
+        guard let focusedWindow = focused.value, CFEqual(hitWindow, focusedWindow) else {
+            return AXClickTargetIdentity(label: label, timedOut: focused.status == .cannotComplete)
+        }
+        AXUIElementSetMessagingTimeout(hitWindow, 0.25)
+        let title = copyStringResult(hitWindow, attribute: kAXTitleAttribute as String)
+        var identity = AXClickTargetIdentity(
+            label: label, role: role.value, subrole: subrole.value, pid: pid,
+            windowTitle: title.value, timedOut: title.status == .cannotComplete,
+            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true
         )
+        identity.native = AXClickTargetIdentity.NativeHit((element, hitWindow))
+        return identity
     }
 
     private static func actionHit(at point: CGPoint) -> (element: AXUIElement?, timedOut: Bool) {

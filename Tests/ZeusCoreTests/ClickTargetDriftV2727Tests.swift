@@ -7,9 +7,24 @@ import ZeusDesktop
 
 private final class DriftCapture: ScreenCapturing {
     let invalidations = Mutex(0)
+    let settledAfter = Mutex<[UInt64]>([])
+    let returnStale: Bool
+
+    init(returnStale: Bool) { self.returnStale = returnStale }
+
+    func currentFrameEpoch() async -> UInt64 { invalidations.withLock { 10 + UInt64($0) * 2 } }
 
     func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
-        try await SyntheticScreenCapture().capture(maxDimension: 128)
+        let epoch = await currentFrameEpoch()
+        return CapturedFrame(geometry: SyntheticScreenCapture().geometry, imageData: Data(),
+                             mimeType: "image/jpeg", cgImage: nil, thumbnail16x16: [UInt8(epoch)],
+                             epoch: returnStale && epoch > 10 ? epoch : epoch + 1)
+    }
+
+    func waitForSettledFrame(afterEpoch: UInt64, maxWaitMs: Int, maxDimension: Int,
+                             blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+        settledAfter.withLock { $0.append(afterEpoch) }
+        return try await capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
     }
 
     func invalidateCachedFrame() async {
@@ -17,29 +32,24 @@ private final class DriftCapture: ScreenCapturing {
     }
 }
 
-private actor DriftPlanner: VisionPlannerClient {
-    let first: ToolCallPayload
-    let retry: Bool
-    private(set) var steps: [Int] = []
+private let fieldClick = DesktopAction.click(target: .elementID(1), button: .left, clicks: 1)
 
-    init(first: ToolCallPayload, retry: Bool) {
-        self.first = first
-        self.retry = retry
-    }
+private final class DriftPlanner: VisionPlannerClient {
+    let requests = Mutex<[PlannerRequest]>([])
+    let turns: [[DesktopAction]]
 
+    init(turns: [[DesktopAction]]) { self.turns = turns }
     func ping() async throws -> PingResult { throw CancellationError() }
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse { throw CancellationError() }
 
-    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        steps.append(request.step)
-        let calls: [ToolCallPayload]
-        if steps.count == 1 {
-            calls = retry ? [first, ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"stale"}"#)] : [first]
-        } else if steps.count == 2 && retry {
-            calls = [first]
-        } else {
-            calls = [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#)]
+    func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
+        requests.withLock { $0.append(request) }
+        let actions = request.step <= turns.count ? turns[request.step - 1] : [.done(summary: "Finished")]
+        return AsyncThrowingStream { stream in
+            for action in actions { stream.yield(.action(action)) }
+            stream.yield(.completed(modelUsed: "test", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
+            stream.finish()
         }
-        return PlannerResponse(toolCalls: calls, assistantText: nil, modelUsed: "test", latencyMs: 1)
     }
 }
 
@@ -50,52 +60,72 @@ struct ClickTargetDriftV2727Tests {
         let steps: [Int]
         let skipped: [TranscriptStep]
         let audit: String
+        let presses: Int
+        let epochs: [UInt64]
+        let settledAfter: [UInt64]
+        let transcript: String
+        let history: [String]
+        let anchors: [String]
     }
 
     private func run(
-        name: String = "click", arguments: String = #"{"element_id":1}"#,
+        action: DesktopAction = fieldClick,
         labels: [String?] = ["To", "Recipients"], retry: Bool = false,
         bundle: String = "com.apple.mail", liveBundle: String? = nil,
         livePID: Int32 = 23, liveWindow: UInt32 = 7, secure: Bool = false,
         review: ReviewMode = .safe, approve: Bool = true, role: String? = "AXTextField", subrole: String? = nil,
         timedOut: Bool = false, pid: Int32? = 23, title: String? = "New Message",
-        hash: Int? = 91, originalRole: String = "AXTextField", liveFocus: String = "AXTextField"
+        hashes: [Int?] = [91], originalRole: String = "AXTextField", liveFocus: String = "AXTextField",
+        identityLabels: [String?] = ["To", "Recipients", "To", "To"],
+        turns: [[DesktopAction]]? = nil, privateLabel: String? = nil,
+        focusedWindows: [Bool] = [true], stale: Bool = false, changeAfterRead: Int = 2, pressSucceeds: Bool = false,
+        runTwice: Bool = false
     ) async -> Outcome {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let audit = directory.appendingPathComponent("audit.jsonl")
-        let capture = DriftCapture()
+        let capture = DriftCapture(returnStale: stale)
         let driver = DryRunInputDriver()
-        let planner = DriftPlanner(first: ToolCallPayload(name: name, argumentsJSON: arguments), retry: retry)
+        let planner = DriftPlanner(turns: turns ?? (retry
+            ? [[action, .typeText(text: "stale", submit: false)], [action]]
+            : [[action]]))
+        let presses = Mutex(0)
+        let identityReads = Mutex(0)
+        let learning = SelfLearningStore(memoryURL: directory.appendingPathComponent("learning.json"))
         let reads = Mutex(0)
         var config = ZeusConfig()
         config.interactionMode = .act
         config.reviewMode = review
         config.provider = .demo
         config.fastCommandRoutingEnabled = false
-        config.selfLearningEnabled = false
-        config.useStreamingCommands = false
+        config.selfLearningEnabled = privateLabel != nil
+        config.useStreamingCommands = true
         config.decision2Enabled = false
         config.enableVisualActionVerifier = false
-        config.preferBackgroundAXClicks = false
+        config.preferBackgroundAXClicks = true
         config.maxSteps = 4
         config.speedProfile = .fastest
         let session = AgentSession(
             goal: "Select a field", config: config, planner: planner, capturer: capture, inputDriver: driver,
             auditLogger: AuditLogger(logURL: audit),
             contextProvider: { _ in
-                let live = reads.withLock { $0 >= 2 }
+                let live = reads.withLock { $0 >= changeAfterRead }
                 let x: Double = capture.invalidations.withLock { $0 > 0 } ? 300 : 100
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "Mail", frontmostBundleID: live ? liveBundle ?? bundle : bundle,
                     windowTitle: "New Message", focusedRole: live ? liveFocus : "AXTextField",
                     isSecureTextFieldFocused: live && secure, frontmostPID: live ? livePID : 23,
                     windowNumber: live ? liveWindow : 7
-                ), elements: [UIElementSummary(elementID: 1, role: originalRole, title: "To",
+                ), elements: [UIElementSummary(elementID: 1, role: originalRole, title: privateLabel ?? "To",
                     frameX: x, frameY: 100, frameWidth: 80, frameHeight: 30,
                     normalizedCenterX: 140, normalizedCenterY: 115)])
             },
-            ocrProvider: { _, _ in [] }, sessionsDirectory: directory,
+            ocrProvider: { _, _ in [] }, sessionsDirectory: directory.appendingPathComponent("sessions"),
+            learningStore: learning,
+            backgroundPressProvider: { _, _ in
+                presses.withLock { $0 += 1 }
+                return pressSucceeds
+            },
             closeButtonInspector: { _ in
                 reads.withLock { index in
                     defer { index += 1 }
@@ -103,16 +133,34 @@ struct ClickTargetDriftV2727Tests {
                 }
             },
             clickTargetIdentityInspector: { _ in
-                let index = reads.withLock { min($0 - 1, labels.count - 1) }
-                return AXClickTargetIdentity(label: labels[index], role: role, subrole: subrole, pid: pid,
-                                             windowTitle: title, timedOut: timedOut, elementIdentityHash: hash)
+                let index = identityReads.withLock { count in
+                    defer { count += 1 }
+                    return count
+                }
+                return AXClickTargetIdentity(
+                    label: identityLabels[min(index, identityLabels.count - 1)], role: role, subrole: subrole,
+                    pid: pid, windowTitle: title, timedOut: timedOut,
+                    elementIdentityHash: hashes[min(index, hashes.count - 1)],
+                    matchesFocusedWindow: focusedWindows[min(index, focusedWindows.count - 1)]
+                )
             },
             confirmationHandler: { _ in approve }, screenLockChecker: { false }
         )
+        if runTwice {
+            let first = await session.run()
+            if case .failure(let error) = first { Issue.record("First run failed: \(error)") }
+            #expect(await session.lastTranscript?.steps.filter { $0.verdict == "skipped" }.count == 1)
+        }
         let result = await session.run()
-        return Outcome(result: result, operations: await driver.recordedOperations, steps: await planner.steps,
-                       skipped: await session.lastTranscript?.steps.filter { $0.verdict == "skipped" } ?? [],
-                       audit: (try? String(contentsOf: audit, encoding: .utf8)) ?? "")
+        let transcript = await session.lastTranscript
+        let requests = planner.requests.withLock { $0 }
+        return Outcome(result: result, operations: await driver.recordedOperations, steps: requests.map(\.step),
+                       skipped: transcript?.steps.filter { $0.verdict == "skipped" } ?? [],
+                       audit: (try? String(contentsOf: audit, encoding: .utf8)) ?? "",
+                       presses: presses.withLock { $0 }, epochs: requests.map { $0.frame.epoch },
+                       settledAfter: capture.settledAfter.withLock { $0 },
+                       transcript: String(decoding: (try? JSONEncoder().encode(transcript)) ?? Data(), as: UTF8.self),
+                       history: requests.flatMap(\.history), anchors: learning.load().uiAnchors.map(\.label))
     }
 
     @Test func stableRecipientClicksOnce() async throws {
@@ -123,18 +171,27 @@ struct ClickTargetDriftV2727Tests {
     }
 
     @Test func driftDiscardsBatchAndResolvesMovedField() async throws {
-        let outcome = await run(labels: ["To", "private@example.test", "To", "To"], retry: true)
+        let recipient = "private@example.test"
+        let outcome = await run(labels: ["To", recipient, "To", "To"], retry: true,
+                                identityLabels: ["To", recipient, "To", "To"], privateLabel: recipient)
         _ = try outcome.result.get()
         #expect(outcome.operations == ["click(340, 115, left, x1)"])
         #expect(outcome.steps == [1, 2, 3])
         #expect(outcome.skipped.count == 1)
-        #expect(!outcome.audit.contains("private@example.test"))
+        #expect(!outcome.audit.contains(recipient))
+        #expect(!outcome.transcript.contains(recipient))
+        #expect(!outcome.history.joined().contains(recipient))
+        #expect(outcome.anchors.isEmpty)
+        #expect(!outcome.history.isEmpty)
+        #expect(!outcome.transcript.isEmpty)
+        #expect(outcome.presses == 1)
         #expect(outcome.audit.contains("AXTextField"))
     }
 
     @Test func emptyRecipientAndTokenFieldCanReobserve() async throws {
         for (role, subrole) in [("AXTextField", nil), ("AXGroup", "AXTokenField")] as [(String, String?)] {
-            let outcome = await run(labels: ["To", nil, "To", "To"], retry: true, role: role, subrole: subrole)
+            let outcome = await run(labels: ["To", nil, "To", "To"], retry: true, role: role, subrole: subrole,
+                                    identityLabels: ["To", nil, "To", "To"])
             _ = try outcome.result.get()
             #expect(outcome.skipped.count == 1)
             #expect(outcome.operations == ["click(340, 115, left, x1)"])
@@ -159,6 +216,7 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.operations.isEmpty)
         #expect(outcome.skipped.count == deferrals)
         #expect(outcome.steps.count == deferrals + 1)
+        #expect(outcome.presses == 0)
     }
 
     @Test(arguments: ["Send", "Delete", "AXCloseButton", SafetyGate.unavailableControlLabel])
@@ -170,13 +228,13 @@ struct ClickTargetDriftV2727Tests {
         expectBlocked(await run(role: nil))
         expectBlocked(await run(role: "AXButton"))
         expectBlocked(await run(role: "AXGroup"))
-        expectBlocked(await run(role: "AXGroup", originalRole: "AXButton"))
+        expectBlocked(await run(role: "AXGroup", subrole: "AXTokenField", originalRole: "AXButton"))
         expectBlocked(await run(subrole: "AXSecureTextField"))
         expectBlocked(await run(subrole: "AXCloseButton"))
         expectBlocked(await run(timedOut: true))
         expectBlocked(await run(pid: 24))
         expectBlocked(await run(title: "Another Message"))
-        expectBlocked(await run(hash: nil))
+        expectBlocked(await run(hashes: [nil]))
     }
 
     @Test func changedContextOrConfirmationBlocks() async {
@@ -194,12 +252,105 @@ struct ClickTargetDriftV2727Tests {
     }
 
     @Test func ineligibleClicksBlockImmediately() async {
-        for name in ["right_click", "double_click", "triple_click"] {
-            expectBlocked(await run(name: name))
-        }
-        expectBlocked(await run(arguments: #"{"element_id":1,"button":"right"}"#))
-        expectBlocked(await run(arguments: #"{"element_id":1,"clicks":2}"#))
-        expectBlocked(await run(arguments: #"{"x":200,"y":150}"#))
+        let target = ActionTarget.elementID(1)
+        let actions: [DesktopAction] = [
+            .rightClick(target: target), .doubleClick(target: target), .tripleClick(target: target),
+            .click(target: target, button: .right, clicks: 1), .click(target: target, button: .left, clicks: 2),
+            .click(target: .point(PointSpec(x: 200, y: 150)), button: .left, clicks: 1)
+        ]
+        for action in actions { expectBlocked(await run(action: action)) }
         expectBlocked(await run(bundle: "com.apple.TextEdit"))
+    }
+
+    @Test func rejectedIdentityNeverReachesEitherBackend() async {
+        expectBlocked(await run(hashes: [91, 92]))
+        expectBlocked(await run(identityLabels: ["Other", "Recipients"]))
+        expectBlocked(await run(identityLabels: ["To", "Send"]))
+        for label in ["To", nil] as [String?] {
+            let hits = ["To", "Recipients", label, label]
+            for hashes in [[91, 91, 91, nil], [91, 91, 92, 92], [91, 91, 91, 92]] as [[Int?]] {
+                expectBlocked(await run(labels: hits, retry: true, hashes: hashes, identityLabels: hits,
+                                        pressSucceeds: true), deferrals: 1)
+            }
+        }
+        expectBlocked(await run(labels: ["To", "Recipients", "To", "To"], retry: true,
+                                liveWindow: 8, changeAfterRead: 4), deferrals: 1)
+    }
+
+    @Test func sameTitleDifferentAXWindowBlocks() async {
+        expectBlocked(await run(focusedWindows: [false, true]))
+        expectBlocked(await run(focusedWindows: [true, false]))
+        expectBlocked(await run(labels: ["To", "Recipients", "To", "To"], retry: true,
+                                focusedWindows: [true, true, true, false]), deferrals: 1)
+    }
+
+    @Test func heldMouseBlocksAndCleansUp() async {
+        let outcome = await run(turns: [[.holdMouse(button: .left), fieldClick, .releaseMouse(button: .left)]])
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("Expected terminal failure with held mouse")
+            return
+        }
+        #expect(outcome.operations == ["holdMouse(left)", "releaseMouse(left)"])
+        #expect(outcome.skipped.isEmpty)
+        #expect(outcome.steps == [1])
+        #expect(outcome.presses == 0)
+    }
+
+    @Test func earlierInputCannotPrefetchAcrossDrift() async throws {
+        let outcome = await run(turns: [[.hotkey(keys: ["tab"]), fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.settledAfter.isEmpty)
+        #expect(outcome.epochs == [11, 15])
+        #expect(outcome.operations.count == 1)
+        #expect(outcome.presses == 0)
+    }
+
+    @Test func staleFrameStopsBeforeReplanning() async {
+        let outcome = await run(stale: true)
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("Stale capture must block")
+            return
+        }
+        #expect(outcome.steps == [1])
+        #expect(outcome.operations.isEmpty)
+        #expect(outcome.presses == 0)
+    }
+
+    @Test func freshRunHasItsOwnBudget() async throws {
+        let hits = ["To", "Recipients", "To", "Recipients"]
+        let outcome = await run(labels: hits, identityLabels: hits, runTwice: true)
+        _ = try outcome.result.get()
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.steps == [1, 2, 1, 2])
+        #expect(outcome.operations.isEmpty)
+    }
+
+    @Test func successfulRecoveryCannotReplenishBudget() async {
+        let hits = ["To", "Recipients", "To", "To", "Cc", "Copy"]
+        let outcome = await run(labels: hits, hashes: [91, 91, 91, 91, 92, 92], identityLabels: hits,
+                                turns: [[fieldClick], [fieldClick], [fieldClick]], pressSucceeds: true)
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("Second drift must block after a successful recovery")
+            return
+        }
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.steps == [1, 2, 3])
+        #expect(outcome.operations.isEmpty)
+        #expect(outcome.presses == 1)
+    }
+
+    @Test func interveningObservationDoesNotResetBudget() async {
+        let hits = ["To", "Recipients", "To", "Recipients"]
+        let outcome = await run(labels: hits, hashes: [91, 91, 92, 92], identityLabels: hits,
+                                turns: [[fieldClick], [.inspect(reason: "Check")], [fieldClick]])
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("Second deferral must block")
+            return
+        }
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.steps == [1, 2, 3])
+        #expect(outcome.operations.isEmpty)
+        #expect(outcome.presses == 0)
     }
 }

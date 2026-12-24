@@ -103,8 +103,6 @@ public actor AgentSession {
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
-    private var deferredClickHashes: Set<Int> = []
-    private var lastClickDriftStep: Int?
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
     private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
@@ -1451,6 +1449,10 @@ public actor AgentSession {
             return items.reversed()
         }
 
+        // Run-local: neither replanning nor a changed AX hash can replenish the budget.
+        var didDeferMailClick = false
+        var pendingMailClick: MailClickTarget?
+        var driftCaptureBarrier: UInt64?
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         await capturer.clearFrameBarrier()
 
@@ -1693,6 +1695,15 @@ public actor AgentSession {
                     return .failure(error)
                 }
                 captureMs = captureStart.elapsedMilliseconds
+            }
+            if let barrier = driftCaptureBarrier {
+                // Non-streaming capturers (epoch zero) just performed a new capture.
+                guard barrier == 0 || frame.epoch > barrier else {
+                    let error = AgentSessionError.blocked("No fresh frame after click target changed.")
+                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    return .failure(error)
+                }
+                driftCaptureBarrier = nil
             }
             if !frame.imageData.isEmpty {
                 stepFrameData[step] = frame.imageData
@@ -3016,6 +3027,16 @@ public actor AgentSession {
                     break
                 }
 
+                let mailElement: UIElementSummary?
+                if safetyContext.frontmostBundleID == "com.apple.mail", case let .elementID(id) = action.primaryTarget {
+                    mailElement = AccessibilityInspector.resolveElementID(id, in: axSnapshot.elements)
+                } else {
+                    mailElement = nil
+                }
+                // A field's bestLabel may be its value. Keep it local to resolution and safety.
+                let privateMailLabel = safetyContext.frontmostBundleID == "com.apple.mail"
+                    && (mailElement.map { MailClickTarget.privateRoles.contains($0.role) } ?? true)
+                let reportLabel = privateMailLabel ? nil : resolution.resolvedLabel
                 let logicalX = resolution.primaryPoint.map { Double($0.x) }
                 let logicalY = resolution.primaryPoint.map { Double($0.y) }
                 if let logicalX, let logicalY {
@@ -3023,18 +3044,26 @@ public actor AgentSession {
                         step: step,
                         logicalX: logicalX,
                         logicalY: logicalY,
-                        label: resolution.resolvedLabel ?? report.summary
+                        label: reportLabel ?? report.summary
                     ))
                 }
 
                 // An earlier click in this turn may have moved focus into a password field.
                 let safetyStart = ContinuousClock.now
                 var observedHit: String?
+                var initialMailClick: MailClickTarget?
                 var effectiveTargetLabel = resolution.resolvedLabel
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
                         observedHit = closeButtonInspector(pt)
+                        if case .click(.elementID, .left, 1) = action, let mailElement,
+                           MailClickTarget.fieldRoles.contains(mailElement.role) {
+                            initialMailClick = MailClickTarget(
+                                element: mailElement, identity: clickTargetIdentityInspector(pt),
+                                label: observedHit, expected: safetyContext
+                            )
+                        }
                         if let hit = observedHit,
                            SafetyGate.classifyRisk(action: action, context: safetyContext, resolvedTargetLabel: hit) == .destructive {
                             effectiveTargetLabel = hit
@@ -3303,10 +3332,13 @@ public actor AgentSession {
                         let executionResult = try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
+                            initialMailClick: risk == .low && !awaitedConfirmationInAction ? initialMailClick : nil,
+                            pendingMailClick: pendingMailClick,
                             allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction
                         )
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
+                        if actionSentInput, case .click = action { pendingMailClick = nil }
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -3351,19 +3383,19 @@ public actor AgentSession {
                     }
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch let drift as ClickTargetDriftError where risk == .low && !awaitedConfirmationInAction
-                    && lastClickDriftStep != step - 1 && !deferredClickHashes.contains(drift.hash)
-                    && drift.matchesOriginal(in: axSnapshot) {
+                    && !isMouseHeldInTurn && !didDeferMailClick {
                     // AX IDs are snapshot-local. Never replay this coordinate or any queued input.
-                    deferredClickHashes.insert(drift.hash)
-                    lastClickDriftStep = step
+                    didDeferMailClick = true
+                    pendingMailClick = drift.target
                     planInvalidated = true
                     inFlightPlannerCancel?()
                     pendingZoomCrop = nil
                     prefetchedNextFrame = nil
                     needsVisionImage = true
                     await capturer.invalidateCachedFrame()
+                    driftCaptureBarrier = max(turnBaselineEpoch, await capturer.currentFrameEpoch())
                     let duration = elapsedMs(since: stepStart)
-                    let note = "Mail click label changed (role=\(drift.role), pid/window=matched, timeout=false)"
+                    let note = "Mail click label changed (role=\(drift.target.role), element/window=matched, timeout=false)"
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: "Mail field click", risk: risk,
                         verdict: "skipped", durationMs: duration, note: note
@@ -3493,7 +3525,7 @@ public actor AgentSession {
                         executedCommands.append(safeSummary)
                     }
                     let isSensitive = safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"
-                    let cleanLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let cleanLabel = reportLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !isSensitive,
                        !cleanLabel.isEmpty,
                        !safeSummary.localizedCaseInsensitiveContains(cleanLabel) {
@@ -3547,7 +3579,7 @@ public actor AgentSession {
                     ))
                     if let pt = resolution.primaryPoint,
                        !axSnapshot.windowContext.frontmostBundleID.isEmpty,
-                       let label = resolution.resolvedLabel ?? action.primaryTarget?.queryText {
+                       !privateMailLabel, let label = reportLabel ?? action.primaryTarget?.queryText {
                         let normX = ((Double(pt.x) - frame.geometry.logicalOriginX) / max(1.0, frame.geometry.logicalWidth)) * 1000.0
                         let normY = ((Double(pt.y) - frame.geometry.logicalOriginY) / max(1.0, frame.geometry.logicalHeight)) * 1000.0
                         let strategy: String
@@ -3678,7 +3710,7 @@ public actor AgentSession {
             }
             let settledChangeMs: Double
             inFlightPlannerCancel = nil
-            if step < totalSteps {
+            if step < totalSteps, driftCaptureBarrier == nil {
                 let settleStart = ContinuousClock.now
                 prefetchedNextFrame = await postActionSettler.settle(PostActionSettleRequest(
                     beforeFrame: frame,
@@ -4078,22 +4110,38 @@ public actor AgentSession {
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
     }
 
-    private struct ClickTargetDriftError: Error {
-        let elementID: Int
+    private struct MailClickTarget: Sendable {
+        static let fieldRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXGroup"]
+        static let privateRoles = fieldRoles.union(["AXSecureTextField", "AXSearchField", "AXTokenField"])
+        let identity: AXClickTargetIdentity
         let role: String
-        let hash: Int
+        let windowNumber: UInt32
 
-        func matchesOriginal(in snapshot: AccessibilitySnapshot) -> Bool {
-            guard let original = AccessibilityInspector.resolveElementID(elementID, in: snapshot.elements) else {
-                return false
-            }
+        init?(element: UIElementSummary, identity: AXClickTargetIdentity, label: String?,
+              expected: WindowContextSnapshot) {
+            guard expected.frontmostBundleID == "com.apple.mail", expected.frontmostPID > 0,
+                  expected.windowNumber > 0, !expected.windowTitle.isEmpty,
+                  !expected.isSecureTextFieldFocused, expected.focusedRole != "AXSecureTextField",
+                  identity.matchesFocusedWindow, !identity.timedOut, identity.elementIdentityHash != nil,
+                  identity.pid == expected.frontmostPID, identity.windowTitle == expected.windowTitle,
+                  identity.label == label, let role = identity.role, Self.fieldRoles.contains(role),
+                  identity.subrole == nil || identity.subrole == "AXTokenField" else { return nil }
             if role == "AXGroup" {
-                let recipient = original.bestLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                return ["AXTextField", "AXComboBox", "AXGroup"].contains(original.role)
-                    && ["to", "to:", "cc", "cc:", "bcc", "bcc:"].contains(recipient)
+                let recipient = element.bestLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard identity.subrole == "AXTokenField",
+                      ["AXTextField", "AXComboBox", "AXGroup"].contains(element.role),
+                      ["to", "to:", "cc", "cc:", "bcc", "bcc:"].contains(recipient) else { return nil }
+            } else if element.role != role {
+                return nil
             }
-            return original.role == role
+            self.identity = identity
+            self.role = role
+            self.windowNumber = expected.windowNumber
         }
+    }
+
+    private struct ClickTargetDriftError: Error {
+        let target: MailClickTarget
     }
 
     private struct MidBatchFocusShiftError: Error {
@@ -4104,6 +4152,7 @@ public actor AgentSession {
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
+        initialMailClick: MailClickTarget? = nil, pendingMailClick: MailClickTarget? = nil,
         allowMidBatchSameAppReobserve: Bool = false
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
@@ -4140,12 +4189,10 @@ public actor AgentSession {
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     let finalHit = point.flatMap(hitTest)
-                    guard finalHit == observedHit else {
+                    // Recovered clicks must prove identity even when both label reads agree.
+                    if finalHit != observedHit || pendingMailClick != nil {
                         let blocked = AgentSessionError.blocked("Click target changed before input.")
-                        guard case let .click(.elementID(id), .left, 1) = action, let point,
-                              expected.frontmostBundleID == "com.apple.mail",
-                              expected.frontmostPID > 0, expected.windowNumber > 0, !expected.windowTitle.isEmpty,
-                              !expected.isSecureTextFieldFocused, expected.focusedRole != "AXSecureTextField",
+                        guard let point, let initialMailClick,
                               [observedHit, finalHit].allSatisfy({ label in
                                   label != SafetyGate.unavailableControlLabel && label != "AXCloseButton"
                                       && SafetyGate.classifyRisk(action: action, context: expected,
@@ -4153,12 +4200,11 @@ public actor AgentSession {
                               }) else { throw blocked }
 
                         let hit = inspectIdentity(point)
-                        guard !hit.timedOut, hit.label == finalHit, let hash = hit.elementIdentityHash,
-                              hit.pid == expected.frontmostPID, hit.windowTitle == expected.windowTitle,
-                              let role = hit.role, ["AXTextField", "AXTextArea", "AXComboBox", "AXGroup"].contains(role),
-                              hit.subrole == "AXTokenField" || (role != "AXGroup" && hit.subrole == nil)
-                        else { throw blocked }
-
+                        guard hit.label == finalHit, initialMailClick.identity.isSameControl(as: hit) else { throw blocked }
+                        if let pendingMailClick {
+                            guard pendingMailClick.windowNumber == expected.windowNumber,
+                                  pendingMailClick.identity.isSameControl(as: hit) else { throw blocked }
+                        }
                         let live = useLiveWindowInspector
                             ? AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
                             : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
@@ -4167,7 +4213,10 @@ public actor AgentSession {
                               live.windowTitle == expected.windowTitle, !live.isSecureTextFieldFocused,
                               live.focusedRole == expected.focusedRole,
                               live.focusedElementLabel == expected.focusedElementLabel else { throw blocked }
-                        throw ClickTargetDriftError(elementID: id, role: role, hash: hash)
+                    }
+                    guard finalHit == observedHit else {
+                        guard let initialMailClick else { throw AgentSessionError.blocked("Click target changed before input.") }
+                        throw ClickTargetDriftError(target: initialMailClick)
                     }
                 default: break
                 }
