@@ -326,7 +326,15 @@ public enum PlannerPrompt {
     ) -> String {
         var lines: [String] = []
         lines.append("USER GOAL: \(goal)")
-        if Self.goalForbidsTerminal(goal) {
+        if AgentSession.isOutputOnlyTextEditCreation(goal) {
+            lines.append("""
+            [TEXTEDIT NEW PLAIN-TEXT FILE] Use only TextEdit. Confirm it is frontmost before input. Leave other windows alone.
+            An Open panel (New Document, Open, Cancel, no Save As field) is not a Save sheet. NEVER navigate to the output folder there. Choose New Document or dismiss the panel with Cancel. Press Cmd+N unless New Document already created the document.
+            If needed, use Cmd+Shift+T for plain text and confirm only a visible Convert dialog. Type exactly the requested body, then Cmd+S.
+            ONLY inside a verified Save sheet (Save As field and Save button), press Cmd+Shift+G. In Go to Folder type only the output directory + Enter. Stop and verify the folder switched before replacing Save As with the exact filename + Enter. Verify the saved file and its contents before finishing.
+            Use fresh AX evidence when available. Avoid redundant screenshots and routine fixed waits after Cmd+S or Cmd+Shift+G. If the expected field is missing, wait and recheck before typing.
+            """)
+        } else if Self.goalForbidsTerminal(goal) {
             lines.append("""
             [NO-TERMINAL GUI WORKFLOW]
             Never trust, read or edit earlier runs’ TextEdit windows or Mail drafts. Ignore unrelated TextEdit windows or close them (Cmd+Opt+W).

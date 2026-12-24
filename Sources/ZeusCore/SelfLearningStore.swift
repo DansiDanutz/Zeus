@@ -500,15 +500,18 @@ public final class SelfLearningStore: @unchecked Sendable {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
-                    existing.steps = template.steps
-                    existing.sampleGoal = template.sampleGoal
-                    existing.sourceSessionID = sourceSessionID
-                    existing.goalPattern = template.goalPattern
-                    existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
-                    existing.appBundleID = template.appBundleID
-                    existing.appBundleIDs = template.appBundleIDs
-                    existing.appName = template.appName
-                    existing.appNames = template.appNames
+                    // Count the success, but keep the provenance and instructions of a complete save.
+                    if !Self.hasCompleteTextEditSave(existing) || Self.hasCompleteTextEditSave(template) {
+                        existing.steps = template.steps
+                        existing.sampleGoal = template.sampleGoal
+                        existing.sourceSessionID = sourceSessionID
+                        existing.goalPattern = template.goalPattern
+                        existing.keywords = Set(existing.keywords).union(goalTokens).sorted()
+                        existing.appBundleID = template.appBundleID
+                        existing.appBundleIDs = template.appBundleIDs
+                        existing.appName = template.appName
+                        existing.appNames = template.appNames
+                    }
                     let total = existing.successCount + existing.failureCount
                     existing.avgLatencyMs = ((existing.avgLatencyMs * max(1, total - 1)) + avgLatencyMs) / max(1, total)
                 } else {
@@ -1125,9 +1128,69 @@ extension SelfLearningStore {
         return true
     }
 
+    // Learning can run after the directory disappears. The live planner also validates the path on disk.
+    package static func textEditCreationPath(in goal: String) -> String? {
+        guard goal.contains(/(?i)\btextedit\b/),
+              let match = goal.firstMatch(of: #/(?i)\b(?:create|make)\s+a\s+new\s+(?:(?:plain[ -])?text\s+)?file\s+at\s+(?:"(/[^"\n]+\.txt)"|'(/[^'\n]+\.txt)'|(/[^\s]+\.txt)(?=[.,;!?\s]|$))/#),
+              let path = match.1 ?? match.2 ?? match.3 else { return nil }
+        let intent = goal.replacingCharacters(in: match.range, with: " ")
+        guard !intent.contains("/"),
+              intent.contains(/(?i)(?:^|\b(?:use|using|in|with|open|activate|launch|via)\s+)textedit\b/),
+              !goal[..<match.range.lowerBound].contains(/(?i)\b(?:not|never|avoid|don['’]t)\s*$/),
+              !intent.contains(/(?i)\b(?:mail|email|draft|attach|read|input|source|existing|current|edit|modify|update|append|overwrite|replace|convert|inspect|review|summari[sz]e)\b/),
+              !intent.contains(/(?i)\bopen\s+(?:(?:the|a|an)\s+)?(?:file|document|folder)\b/),
+              firstPositiveAppMentionOffset(appName: "TextEdit", in: intent) != nil else { return nil }
+        return String(path)
+    }
+
+    private static func hasCompleteTextEditSave(_ book: LearnedPlaybook) -> Bool {
+        guard book.appBundleIDs.contains("com.apple.TextEdit") else { return false }
+        let path = book.sampleGoal.flatMap { textEditCreationPath(in: $0) }
+        return textEditSaveSteps(book.steps, filename: path.map { ($0 as NSString).lastPathComponent }) != nil
+    }
+
+    // Select the actual ordered save sequence before applying the generic ten-step limit.
+    private static func textEditSaveSteps(_ steps: [String], filename: String?) -> [String]? {
+        guard let new = steps.firstIndex(of: "hotkey cmd+n"),
+              let save = steps[new...].firstIndex(of: "hotkey cmd+s"),
+              let body = steps[new..<save].lastIndex(where: { $0.contains(/^(?:type|paste) ".+"/) }),
+              let go = steps[save...].lastIndex(of: "hotkey cmd+shift+g"),
+              let folder = steps[go...].firstIndex(where: {
+                  // Older playbooks labeled the output folder as a second output file.
+                  $0.contains(/^type "<output_(?:dir|file(?:_\d+)?)>" \+ Enter$/)
+              }),
+              let name = steps[folder...].firstIndex(where: { step in
+                  guard let typed = step.wholeMatch(of: /type "([^"]+\.txt)"(?: \+ Enter)?/.ignoresCase()) else { return false }
+                  return filename == nil || String(typed.1) == filename
+              }) else { return nil }
+        var keep: [Int] = []
+        if let launch = steps[..<new].lastIndex(where: { $0.contains(/(?i)^(?:open|launch) app "?textedit"?$/) }) {
+            keep.append(launch)
+        }
+        keep.append(new)
+        if let plain = steps[new..<body].firstIndex(of: "hotkey cmd+shift+t") { keep.append(plain) }
+        keep += [body, save, go, folder]
+        if let select = steps[folder..<name].lastIndex(of: "hotkey cmd+a") { keep.append(select) }
+        keep.append(name)
+        if !steps[name].hasSuffix(" + Enter") {
+            guard name + 1 < steps.count,
+                  steps[name + 1].contains(#/(?i)^(?:click (?:#\d+|@?"save")|hotkey (?:enter|return))$/#) else { return nil }
+            keep.append(name + 1)
+        }
+        return keep.map { steps[$0] }
+    }
+
     public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
         var paths: [String: String] = [:]
-        let pattern = sanitizeText(scrub(goal, paths: &paths))
+        let creationPath = textEditCreationPath(in: goal)
+        var goalText = goal
+        if let creationPath {
+            let folder = (creationPath as NSString).deletingLastPathComponent
+            paths[folder.replacing(" ", with: "\\ ")] = "<output_dir>"
+            paths[creationPath.replacing(" ", with: "\\ ")] = "<output_file>"
+            goalText = goal.replacing(creationPath, with: "<output_file>")
+        }
+        let pattern = sanitizeText(scrub(goalText, paths: &paths))
         let semantic = steps.contains { $0.contains(/(?i)^(?:open |hotkey |type |paste |click [#@"])/) }
         var result: [String] = []
         var previousDiscovery = false
@@ -1216,6 +1279,17 @@ extension SelfLearningStore {
             let openedApp = openMatch.1.trimmingCharacters(in: .whitespacesAndNewlines)
             if !openedApp.isEmpty && hasInitialPositiveAppLaunchIntent(appName: openedApp, in: goal) {
                 result.removeFirst()
+            }
+        }
+        if let creationPath, let new = result.firstIndex(of: "hotkey cmd+n"),
+           !result.contains(where: { $0.contains(/(?i)^(?:open|launch) app\s/) && !$0.contains(/(?i) "?textedit"?$/) }) {
+            // The initial Open panel is never a destination for an output-only goal.
+            if let go = result[..<new].firstIndex(of: "hotkey cmd+shift+g") {
+                result.removeSubrange(go..<new)
+            }
+            result.removeAll { $0 == "hotkey cmd+opt+w" }
+            if let save = textEditSaveSteps(result, filename: (creationPath as NSString).lastPathComponent) {
+                return (pattern, save)
             }
         }
         // Collapse ephemeral Calculator arithmetic click runs and typed arithmetic expressions only while Calculator is active.
@@ -1341,7 +1415,7 @@ extension SelfLearningStore {
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
             let withoutPlaceholders = step.replacing(
-                #/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>/#,
+                #/<(?:input_dir|input_file|output_dir|output_file|path|id)(?:_\d+)?>/#,
                 with: "PATH"
             )
             let hasOutputRedirect = withoutPlaceholders
@@ -1495,7 +1569,7 @@ extension SelfLearningStore {
     public static func canonicalTokens(_ text: String) -> Set<String> {
         var paths: [String: String] = [:]
         let clean = scrub(redactSecrets(text), paths: &paths)
-            .replacing(/<(?:input_dir|input_file|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
+            .replacing(/<(?:input_dir|input_file|output_dir|output_file|path|id)(?:_\d+)?>|\[REDACTED\]/, with: " ")
         return Set(tokenize(clean).compactMap { token in
             guard !grammaticalFiller.contains(token), token.contains(where: \.isLetter) else { return nil }
             if let word = synonyms[token] { return word }

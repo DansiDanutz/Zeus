@@ -1344,6 +1344,41 @@ struct ReusablePlaybookL03Tests {
         ) == nil)
     }
 
+    @Test func verifiedSaveConsumesOnlyTheImmediatelyFollowingStreamedWait() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.provider = .demo
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = true
+        config.includeAccessibilityContext = true
+        config.enableVisualActionVerifier = false
+        config.enableLocalROIGrounder = false
+        config.decision2Enabled = false
+        config.maxSteps = 1
+        let planner = ScriptedInspectPlanner(turns: [[
+            .hotkey(keys: ["cmd", "s"]), .wait(seconds: 0.3), .wait(seconds: 0.1),
+            .hotkey(keys: ["cmd", "n"]), .wait(seconds: 0.2),
+        ]])
+        let session = AgentSession(
+            goal: "Use TextEdit to make a new plain text file at /tmp/tip.txt.",
+            config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: directory.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit",
+                    focusedRole: "AXTextField", focusedElementLabel: "Save As:"),
+                    elements: [UIElementSummary(elementID: 1, role: "AXButton", title: "Save",
+                        frameX: 0, frameY: 0, frameWidth: 10, frameHeight: 10, normalizedCenterX: 5, normalizedCenterY: 5)])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: directory, screenLockChecker: { false })
+        _ = await session.run(autoDenyConfirmations: true)
+        let transcript = try #require(await session.lastTranscript)
+        let executed = transcript.steps.filter { $0.verdict == "executed" }.map(\.actionSummary)
+        #expect(executed == ["hotkey cmd+s", "wait 0.1s", "hotkey cmd+n", "wait 0.2s"])
+    }
+
     @Test func trailingInspectSkippedAfterMutatingActionUnlessStandaloneOrOnDemandVision() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         func runCase(
