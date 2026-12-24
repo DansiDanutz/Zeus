@@ -2628,8 +2628,8 @@ public actor AgentSession {
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
             var containsSecureInput = false
+            let mailTurn = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
             var executedCommands: [String] = []
-            var executedToolNames: [String] = []
             var nonMoveMutatingInStep = false
             var postMutatingEpoch: UInt64 = 0
             var strokesInTurn = 0
@@ -3532,21 +3532,21 @@ public actor AgentSession {
                     pendingOverrideHint = PlannerPrompt.zoomBlockedHint(reason: blockedZoomReason)
                 } else if !skippedRedundantExecution {
                     consecutiveTargetResolutionFailures = 0
-                    executedToolNames.append(report.toolName)
-                    switch report {
-                    case let .typeText(text, _), let .paste(text):
+                    let historySummary = mailTurn ? Self.mailReplaySummary(report) : safeSummary
+                    switch (mailTurn, report) {
+                    case (false, let .typeText(text, _)), (false, let .paste(text)):
                         executedCommands.append("\(report.toolName) " + String(SelfLearningStore.redactSecretsPreservingLines(text).prefix(1200)))
                     default:
-                        executedCommands.append(safeSummary)
+                        executedCommands.append(historySummary)
                     }
                     let isSensitive = safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"
                     let cleanLabel = reportLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !isSensitive,
                        !cleanLabel.isEmpty,
-                       !safeSummary.localizedCaseInsensitiveContains(cleanLabel) {
-                        history.append("Step \(step): \(safeSummary) [\(cleanLabel)]")
+                       !historySummary.localizedCaseInsensitiveContains(cleanLabel) {
+                        history.append("Step \(step): \(historySummary) [\(cleanLabel)]")
                     } else {
-                        history.append("Step \(step): \(safeSummary)")
+                        history.append("Step \(step): \(historySummary)")
                     }
                 }
 
@@ -3765,11 +3765,8 @@ public actor AgentSession {
                !isContextualFastPath, !planInvalidated, !stepUsedZoomCrop,
                interruptionEpoch == planEpoch, !executedCommands.isEmpty {
                 let assistant = streamMeta.rawAssistantText ?? nonStreamingAssistantText
-                // Mail prompts, screenshots and assistant responses can all echo editable
-                // values. Retain only the executed action categories for later turns.
-                let mailTurn = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
-                let text = mailTurn ? executedToolNames.joined(separator: "\n")
-                    : SelfLearningStore.redactSecretsPreservingLines(executedCommands.joined(separator: "\n"))
+                // Mail replay uses the executed commands, never the original prompt, frame or model response.
+                let text = SelfLearningStore.redactSecretsPreservingLines(executedCommands.joined(separator: "\n"))
                 // Keep JSON replay separate from the decoded multiline writes in the digest.
                 // Injected screens are never replayed verbatim; only the sanitized digest entry survives.
                 var appendTurn = false
@@ -4125,6 +4122,31 @@ public actor AgentSession {
             return contextProvider(geometry)
         }
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
+    }
+
+    /// Keep shortcuts and structural targets without copying recipient queries or free-form text.
+    private static func mailReplaySummary(_ action: DesktopAction) -> String {
+        switch action {
+        case .typeText, .paste:
+            return "\(action.toolName) (redacted)"
+        case let .openApp(name):
+            guard !name.contains("@"), !name.contains("/"), !name.contains(where: \.isNewline) else { return action.toolName }
+            return "open_app \(SelfLearningStore.redactSecrets(name))"
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .confirmPause:
+            return action.primaryTarget?.queryText == nil ? action.summary : action.toolName
+        case let .drag(from, to):
+            return from.queryText == nil && to.queryText == nil ? action.summary : action.toolName
+        case let .hotkey(keys):
+            let tokens = keys.map(ShortcutNormalizer.normalizeKeyName)
+            guard tokens.allSatisfy({
+                ShortcutNormalizer.modifierOrder.contains($0) || $0 == "fn" || ShortcutNormalizer.keyCodesByName[$0] != nil
+            }) else { return action.toolName }
+            return "hotkey \(tokens.joined(separator: "+"))"
+        case .wait, .scroll, .holdMouse, .releaseMouse, .drawPath, .drawArc:
+            return action.summary
+        default:
+            return action.toolName
+        }
     }
 
     private struct MailClickTarget: Sendable {

@@ -143,6 +143,7 @@ struct ClickTargetDriftV2727Tests {
                 presses.withLock { $0 += 1 }
                 return pressSucceeds
             },
+            backgroundTypeProvider: { _, _ in false },
             closeButtonInspector: { _ in
                 reads.withLock { index in
                     defer { index += 1 }
@@ -359,18 +360,42 @@ struct ClickTargetDriftV2727Tests {
 
     @Test func priorMailTurnsDoNotReplayRecipientData() async throws {
         let recipient = "replay-private@example.test"
+        let body = "Confidential draft body"
+        let actions: [DesktopAction] = [
+            .hotkey(keys: ["cmd", "n"]), fieldClick,
+            .typeText(text: recipient, submit: false), .paste(text: body),
+            .hotkey(keys: ["cmd", "shift", "a"]), .wait(seconds: 0.1), .openApp(name: "Finder")
+        ]
         for retry in [false, true] {
             let hits = retry ? ["To", "Recipients", "To", "To"] : ["To", "To"]
-            let outcome = await run(labels: hits, retry: retry, privateLabel: recipient)
+            let outcome = await run(labels: hits, turns: retry ? [[fieldClick], actions] : [actions],
+                                    privateLabel: recipient)
             _ = try outcome.result.get()
             #expect(outcome.observedRecipient)
+            #expect(!outcome.history.joined().contains(recipient))
+            #expect(!outcome.history.joined().contains(body))
             try #require(!outcome.priorTurns.isEmpty)
             for turn in outcome.priorTurns {
-                #expect(!turn.userText.contains(recipient))
-                #expect(!turn.assistantText.contains(recipient))
+                #expect(turn.userText == "Step \(retry ? 2 : 1): Mail observation omitted for privacy.")
                 #expect(turn.frameJPEGData == nil)
+                #expect(!turn.assistantText.contains(recipient))
+                #expect(!turn.assistantText.contains(body))
+                #expect(turn.assistantText.components(separatedBy: "\n") == [
+                    "hotkey cmd+n", "click #1", "type_text (redacted)", "paste (redacted)",
+                    "hotkey cmd+shift+a", "wait 0.1s", "open_app Finder"
+                ])
             }
         }
+    }
+
+    @Test func mailReplayDoesNotEchoQueryTargets() async throws {
+        let recipient = "query-private@example.test"
+        let outcome = await run(action: .click(target: .query(recipient), button: .left, clicks: 1),
+                                labels: ["To"], privateLabel: recipient)
+        _ = try outcome.result.get()
+        let replay = try #require(outcome.priorTurns.last)
+        #expect(replay.assistantText == "click")
+        #expect(!replay.userText.contains(recipient))
     }
 
     @Test func earlierInputCannotPrefetchAcrossDrift() async throws {
