@@ -1879,12 +1879,152 @@ private struct RecoveryInjectionDecision2Judge: Decision2Judging {
     }
 }
 
+@Suite
+struct TypeEnterCoalescingV2727Tests {
+    private let type = DesktopAction.typeText(text: "37+65", submit: false)
+    private let enter = DesktopAction.hotkey(keys: ["enter"])
+    private let inspect = DesktopAction.inspect(reason: "screenshot")
+
+    private func run(
+        _ turns: [[DesktopAction]], streaming: Bool = false,
+        mode: InteractionMode = .act, review: ReviewMode = .never,
+        context: WindowContextSnapshot = .init(frontmostAppName: "Calculator", frontmostBundleID: "com.apple.calculator"),
+        steering: String? = nil, expectFailure: Bool = false,
+        driver: DryRunInputDriver = DryRunInputDriver(),
+        afterFirstEmission: (@Sendable () async throws -> Void)? = nil
+    ) async throws -> (steps: [TranscriptStep], operations: [String]) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var config = ZeusConfig()
+        config.interactionMode = mode
+        config.reviewMode = review
+        config.provider = .demo
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = streaming
+        config.preferAXFirstOnDemandVision = false
+        config.decision2Enabled = false
+        config.enableVisualActionVerifier = false
+        config.enableLocalROIGrounder = false
+        config.autoCleanupOpenedWindows = false
+        config.allowDestructiveInNeverMode = false
+        config.maxSteps = 5
+        config.speedProfile = .fastest
+        let session = AgentSession(
+            goal: "Calculate 37 + 65", config: config,
+            planner: ScriptedInspectPlanner(turns: turns, afterFirstEmission: afterFirstEmission),
+            capturer: SyntheticScreenCapture(), inputDriver: driver,
+            auditLogger: AuditLogger(logURL: directory.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: context, elements: []) },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: directory, screenLockChecker: { false }
+        )
+        if let steering { await session.steer(steering) }
+        let result = await session.run(autoDenyConfirmations: true)
+        if expectFailure {
+            if case .success = result { Issue.record("Expected session to stop") }
+        } else {
+            _ = try result.get()
+        }
+        let transcript = try #require(await session.lastTranscript)
+        return (transcript.steps, await driver.recordedOperations)
+    }
+
+    @Test(arguments: ["enter", "return", "ReTuRn"])
+    func queuedSubmitKeepsFirstActionSteering(_ key: String) async throws {
+        let result = try await run([[type, .hotkey(keys: [key]), .hotkey(keys: ["escape"])]], steering: "Continue here")
+        #expect(result.operations == ["type(37+65, submit:true)", "hotkey(escape)"])
+        #expect(result.steps.first?.actionSummary == #"type "37+65" + Enter"#)
+        #expect(result.steps.first?.steeringDirectives == ["Continue here"])
+        #expect(result.steps.dropFirst().allSatisfy { $0.steeringDirectives.isEmpty })
+    }
+
+    @Test func streamedSecondTurnFoldsAndSkipsTrailingInspect() async throws {
+        let result = try await run([[inspect], [type, enter, inspect]], streaming: true)
+        #expect(result.operations == ["type(37+65, submit:true)"])
+        #expect(result.steps.filter { $0.step == 2 }.map(\.actionSummary) == [#"type "37+65" + Enter"#])
+    }
+
+    @Test func firstStreamedActionExecutesBeforeSecondEmission() async throws {
+        let driver = DryRunInputDriver()
+        let result = try await run([[type, enter]], streaming: true, driver: driver) {
+            // Withhold Enter until dispatch. Bound the wait so a regression fails instead of hanging.
+            for _ in 0..<200 {
+                if await !driver.recordedOperations.isEmpty { return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("First dispatch waited for stream lookahead")
+        }
+        #expect(result.operations == ["type(37+65, submit:false)", "hotkey(enter)"])
+    }
+
+    @Test func streamedLookaheadPreservesOrderAndCanFoldLaterPair() async throws {
+        let result = try await run([[inspect, type, .hotkey(keys: ["escape"]), type, .hotkey(keys: ["RETURN"])]], streaming: true)
+        #expect(result.operations == ["type(37+65, submit:false)", "hotkey(escape)", "type(37+65, submit:true)"])
+    }
+
+    @Test func cancelledLookaheadDoesNotDispatchPendingText() async throws {
+        let result = try await run([[inspect], [type, enter]], streaming: true, expectFailure: true) {
+            throw CancellationError()
+        }
+        #expect(result.operations.isEmpty)
+    }
+
+    @Test func truncatedLookaheadKeepsOnlyTheOriginalText() async throws {
+        let result = try await run([[inspect], [type, enter]], streaming: true) {
+            throw AgentSessionError.incompleteResponse("length")
+        }
+        #expect(result.operations == ["type(37+65, submit:false)"])
+    }
+
+    @Test func separateTurnsNeverFold() async throws {
+        let result = try await run([[inspect], [type], [enter]], streaming: true)
+        #expect(result.operations == ["type(37+65, submit:false)", "hotkey(enter)"])
+    }
+
+    @Test func modifiedKeysAndIneligibleTextStaySeparate() async throws {
+        let result = try await run([
+            [type, .hotkey(keys: ["cmd", "enter"]), type, .hotkey(keys: ["shift", "return"])],
+            [.typeText(text: "13*7", submit: true), enter, .typeText(text: "", submit: false), enter]
+        ])
+        #expect(result.operations == [
+            "type(37+65, submit:false)", "hotkey(cmd+enter)", "type(37+65, submit:false)", "hotkey(shift+return)",
+            "type(13*7, submit:true)", "hotkey(enter)", "type(, submit:false)", "hotkey(enter)"
+        ])
+    }
+
+    @Test func previewModesPreserveBothActions() async throws {
+        for (mode, review) in [(InteractionMode.guide, ReviewMode.never), (.act, .dryRun)] {
+            let result = try await run([[type, enter]], mode: mode, review: review)
+            #expect(result.operations.isEmpty)
+            #expect(result.steps.prefix(2).map(\.actionSummary) == [type.summary, enter.summary])
+        }
+    }
+
+    @Test(arguments: [
+        WindowContextSnapshot(frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal"),
+        WindowContextSnapshot(frontmostBundleID: "com.example.bank", windowTitle: "Transfer money"),
+        WindowContextSnapshot(frontmostBundleID: "com.apple.Safari", focusedRole: "AXSecureTextField")
+    ])
+    func dangerousSubmitRequiresApprovalBeforeTyping(_ context: WindowContextSnapshot) async throws {
+        let result = try await run([[type, enter]], context: context, expectFailure: true)
+        #expect(result.operations.isEmpty)
+        let denied = try #require(result.steps.first)
+        let text = context.focusedRole == "AXSecureTextField" ? "[REDACTED_SECRET]" : "37+65"
+        #expect(denied.actionSummary == DesktopAction.typeText(text: text, submit: true).summary)
+        #expect(denied.risk == RiskLevel.destructive.rawValue)
+        #expect(denied.verdict == "denied")
+    }
+}
+
 private actor ScriptedInspectPlanner: VisionPlannerClient {
     private let turns: [[DesktopAction]]
     private var calls = 0
     private(set) var receivedScreenshotFlags: [Bool] = []
 
-    init(turns: [[DesktopAction]]) {
+    private let afterFirstEmission: (@Sendable () async throws -> Void)?
+
+    init(turns: [[DesktopAction]], afterFirstEmission: (@Sendable () async throws -> Void)? = nil) {
+        self.afterFirstEmission = afterFirstEmission
         self.turns = turns
     }
 
@@ -1930,8 +2070,15 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
         AsyncThrowingStream { continuation in
             let task = Task {
                 let actions = await self.nextActions(for: request)
-                for action in actions {
+                for (index, action) in actions.enumerated() {
                     continuation.yield(.action(action))
+                    if index == 0 && actions.count > 1 {
+                        do { try await self.afterFirstEmission?() }
+                        catch {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                    }
                 }
                 continuation.yield(.completed(modelUsed: "mock-vlm", latencyMs: 1))
                 continuation.finish()
