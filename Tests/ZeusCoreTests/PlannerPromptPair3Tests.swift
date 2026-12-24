@@ -222,7 +222,7 @@ struct PlannerPromptPair3Tests {
     @Test func literalShellExamplesStayInTheDocumentAndComputedValuesStayAbstract() {
         let end = ["hotkey cmd+s", "hotkey cmd+shift+g", #"type "/tmp" + Enter"#, #"type "tip.txt" + Enter"#]
         let computed = "write computed output to <output_file>"
-        for example in [#"type "echo hi > /tmp/a.txt""#, #"paste "printf hello > /tmp/a.txt""#, #"type "cat <<EOF""#] {
+        for example in [#"type "echo hi > /tmp/a.txt""#, #"paste "printf hello > /tmp/a.txt""#, #"type "printf alpha,beta,3 > /tmp/a.txt""#, #"type "cat <<EOF""#] {
             let steps = SelfLearningStore.distillPlaybookTemplate(goal: warm, steps: ["hotkey cmd+n", example] + end).steps
             #expect(steps.dropFirst().first == example.replacing("/tmp/a.txt", with: "<output_file_2>"))
             #expect(steps.last == end.last)

@@ -1277,7 +1277,8 @@ extension SelfLearningStore {
                 targetingSaveFields = false
             }
             let documentText = inNewTextEditDocument && step.contains(/^(?:type|paste) "/)
-            if literalRows || (!documentText && (shellWrite || raw.contains(/\bcat\b.*<</))) {
+            let shellSnippet = shellWrite || raw.contains(/\bcat\b.*<</)
+            if shellSnippet ? !documentText : literalRows {
                 step = computedOutput
             }
             // Drop ephemeral indexed click only right after opening TextEdit before its initial Cmd+N.
