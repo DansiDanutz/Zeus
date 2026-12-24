@@ -81,6 +81,34 @@ private func writeExecutableScript(_ body: String, name: String, in dir: URL) th
     return url
 }
 
+// A PID alone can be reused while the test waits for cancellation.
+private func mockChildStartTime(_ pid: pid_t) -> UInt64? {
+    guard pid > 1 else { return nil }
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+          info.pbi_pid == pid, info.pbi_ppid == getpid() else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+private func waitForMockExit(_ pid: pid_t, timeout: Duration) async throws -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while kill(pid, 0) == 0 && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return kill(pid, 0) == -1 && errno == ESRCH
+}
+
+private func cleanUpMockChild(_ pid: pid_t, startedAt: UInt64) async throws -> Bool {
+    for signal in [SIGTERM, SIGKILL] {
+        // Recheck ownership and start time immediately before each signal.
+        guard mockChildStartTime(pid) == startedAt else { return kill(pid, 0) == -1 && errno == ESRCH }
+        if kill(pid, signal) == -1 { return errno == ESRCH }
+        if try await waitForMockExit(pid, timeout: .seconds(2)) { return true }
+    }
+    return false
+}
+
 private actor StaticCapturerV205: ScreenCapturing {
     let frame: CapturedFrame
     init(frame: CapturedFrame) { self.frame = frame }
@@ -229,7 +257,7 @@ struct LiveBugFixesV205Tests {
         #expect(lingerActions == [.done(summary: "fast")])
     }
 
-    @Test("ChatGPTCodexCLIClient terminates subprocess promptly when stream consumer cancels")
+    @Test("ChatGPTCodexCLIClient terminates subprocess promptly when stream consumer cancels", .timeLimit(.minutes(1)))
     func codexCancellationTerminatesSubprocess() async throws {
         let dir = try makeSafeScriptDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -237,31 +265,52 @@ struct LiveBugFixesV205Tests {
         let sleepScript = try writeExecutableScript(
             """
             #!/bin/sh
-            exec sleep 30
+            echo $$ > "$0.pid"
+            exec sleep 60
             """,
             name: "mock-codex-sleep",
             in: dir
         )
         let client = ChatGPTCodexCLIClient(
             model: "gpt-6-luna",
-            turnTimeoutSeconds: 10.0,
+            turnTimeoutSeconds: 45.0,
             executablePathOverride: sleepScript.path
         )
-        let start = ContinuousClock.now
         let consumer = Task {
             do {
                 for try await _ in client.streamNextStep(request: makePlannerRequestV205()) {}
+            } catch is CancellationError {
+                // Stream cancellation can also end iteration without throwing.
             } catch {
-                // CancellationError expected
+                Issue.record(error)
             }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        defer { consumer.cancel() }
+
+        // Wait for this specific subprocess to start. Ending iteration alone does
+        // not prove that cancellation terminated the process behind the stream.
+        let pidURL = sleepScript.appendingPathExtension("pid")
+        let launchDeadline = ContinuousClock.now + .seconds(20)
+        var childPID: pid_t?
+        while childPID == nil && ContinuousClock.now < launchDeadline {
+            if let text = try? String(contentsOf: pidURL, encoding: .utf8), text.hasSuffix("\n") {
+                childPID = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            if childPID == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        let pid = try #require(childPID)
+        let startedAt = try #require(mockChildStartTime(pid))
         consumer.cancel()
+        let exited = try await waitForMockExit(pid, timeout: .seconds(20))
+        #expect(exited, "Cancelling the stream left the mock subprocess running")
+        if !exited {
+            let cleanedUp = try await cleanUpMockChild(pid, startedAt: startedAt)
+            #expect(cleanedUp, "Could not confirm mock subprocess exit after cleanup")
+        }
         await consumer.value
-        #expect(start.elapsedMilliseconds < 10_000.0)
     }
 
-    @Test("AgentSession dry-run skips post-preview wait/inspect and rewrites unqualified done summaries")
+    @Test("AgentSession dry-run skips post-preview wait/inspect and rewrites unqualified done summaries", .timeLimit(.minutes(1)))
     func dryRunGuardAndSummaryRewrite() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-v205-dryrun-\(UUID().uuidString)", isDirectory: true)
@@ -284,7 +333,7 @@ struct LiveBugFixesV205Tests {
             return cfg
         }()
 
-        // 1. Batched wait 5.0 + inspect skipped, unqualified done rewritten
+        // 1. Batched wait + inspect skipped, unqualified done rewritten
         let driver1 = DryRunInputDriver()
         let session1 = AgentSession(
             goal: "Open Calculator and compute 42 * 17",
@@ -304,9 +353,16 @@ struct LiveBugFixesV205Tests {
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
-        let start = ContinuousClock.now
         let res1 = await session1.run(autoDenyConfirmations: true)
-        #expect(start.elapsedMilliseconds < 10_000.0)
+        // The dry-run guard skips wait and inspect before emitting .planned.
+        var planned: [DesktopAction] = []
+        for await event in session1.events {
+            if case let .planned(_, action, _) = event { planned.append(action) }
+        }
+        #expect(planned == [
+            .openApp(name: "Calculator"),
+            .done(summary: "Opened Calculator; next step is entering 42 * 17."),
+        ])
         #expect(await driver1.recordedOperations.isEmpty)
         if case let .success(summary) = res1 {
             #expect(summary == "Dry run previewed: open app \"Calculator\". No live actions were executed.")

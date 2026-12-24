@@ -640,7 +640,7 @@ struct InkOverlayIPCAndMCPTests {
         controller.startOverlayIPC(directory: ipcDir, notificationName: notif)
         defer { controller.stopOverlayIPC() }
 
-        let client = OverlayIPCClient(directory: ipcDir, notificationName: notif, defaultWaitForAckMs: 3_000)
+        let client = OverlayIPCClient(directory: ipcDir, notificationName: notif, defaultWaitForAckMs: liveOverlayAckTimeoutMs)
         let delivery = await client.send(.ink([
             .circle(cx: 500, cy: 500, radius: 100, options: InkShapeOptions()),
             .label(x: 100, y: 200, text: "Hello", options: InkLabelOptions()),
@@ -696,7 +696,7 @@ struct InkOverlayIPCAndMCPTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             learningStore: SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json")),
-            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notif, defaultWaitForAckMs: 3_000),
+            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notif, defaultWaitForAckMs: liveOverlayAckTimeoutMs),
             dryRunByDefault: true,
             historyStore: HistoryStore(directory: sessionsDir)
         )

@@ -263,7 +263,7 @@ public final class OverlayIPCClient: @unchecked Sendable {
         let deadline = clock.now + .milliseconds(effectiveWaitMs)
         let fm = FileManager.default
 
-        while clock.now < deadline {
+        while true {
             if Task.isCancelled {
                 try? fm.removeItem(at: cmdURL)
                 return OverlayIPCDeliveryResult(
@@ -281,8 +281,12 @@ public final class OverlayIPCClient: @unchecked Sendable {
                 try? fm.removeItem(at: cmdURL)
                 return OverlayIPCDeliveryResult(delivered: ack.ok, ack: ack, note: ack.error)
             }
+            // A delayed poll can resume past the deadline with a valid ack
+            // already on disk. Check it before deciding to stop waiting.
+            let now = clock.now
+            guard now < deadline else { break }
             do {
-                try await Task.sleep(for: .milliseconds(15))
+                try await clock.sleep(until: min(deadline, now + .milliseconds(15)))
             } catch {
                 try? fm.removeItem(at: cmdURL)
                 return OverlayIPCDeliveryResult(
@@ -455,16 +459,17 @@ public final class OverlayIPCReceiver {
         receiver: OverlayIPCReceiver,
         resources: Resources
     ) {
-        let observer = DistributedNotificationCenter.default().addObserver(
-            forName: notificationName,
-            object: nil,
-            queue: nil
-        ) { [weak receiver] _ in
+        let wake: @Sendable () -> Void = { [weak receiver] in
             Task { @MainActor [weak receiver] in
                 guard let receiver, receiver.isRunning, receiver.startGeneration == generation else { return }
                 receiver.drainPendingCommands()
             }
         }
+        let observer = DistributedNotificationCenter.default().addObserver(
+            forName: notificationName,
+            object: nil,
+            queue: nil
+        ) { _ in wake() }
 
         var dirSource: (any DispatchSourceFileSystemObject)?
         let fd = open(directory.path, O_EVTONLY)
@@ -475,12 +480,10 @@ public final class OverlayIPCReceiver {
                 eventMask: [.write, .rename, .extend],
                 queue: watchQueue
             )
-            source.setEventHandler { [weak receiver] in
-                Task { @MainActor [weak receiver] in
-                    guard let receiver, receiver.isRunning, receiver.startGeneration == generation else { return }
-                    receiver.drainPendingCommands()
-                }
-            }
+            // Registration is asynchronous. Once armed, drain any writes
+            // that raced the initial scan in start().
+            source.setRegistrationHandler(handler: wake)
+            source.setEventHandler(handler: wake)
             source.setCancelHandler {
                 close(fd)
             }

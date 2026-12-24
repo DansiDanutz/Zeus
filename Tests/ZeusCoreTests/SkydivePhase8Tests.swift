@@ -45,10 +45,46 @@ private func rgbaBytesP8(from image: CGImage) -> [UInt8] {
     return bytes
 }
 
+private struct FirstTurnP8: Sendable {
+    private let started = AsyncStream<Void>.makeStream()
+    private let cancelled = AsyncStream<ContinuousClock.Instant>.makeStream()
+
+    func waitForSteering() async throws {
+        try await withTaskCancellationHandler {
+            started.continuation.yield(())
+            try await Task.sleep(for: .seconds(30))
+            cancelled.continuation.finish() // The slow turn completed without cancellation.
+        } onCancel: {
+            // Timestamp cancellation here, before either task has to be scheduled again.
+            cancelled.continuation.yield(.now)
+            cancelled.continuation.finish()
+        }
+    }
+
+    func runAndSteer(_ session: AgentSession) async throws -> Result<String, Error> {
+        let task = Task {
+            // Release the startup wait even if the session never invokes the planner.
+            defer { started.continuation.finish() }
+            return await session.run(autoDenyConfirmations: true)
+        }
+        defer { task.cancel() }
+        let didStart = await started.stream.first { _ in true } != nil
+        try Task.checkCancellation()
+        try #require(didStart, "Session ended before the first planner turn")
+
+        let steeredAt = ContinuousClock.now
+        await session.steer("Click top-left instead")
+        let timestamp = await cancelled.stream.first { _ in true }
+        let cancelledAt = try #require(timestamp, "First planner turn was not cancelled")
+        let latency = steeredAt.duration(to: cancelledAt)
+        #expect(latency >= .zero && latency < .seconds(5))
+        return await task.value
+    }
+}
+
 private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
+    nonisolated let firstTurn = FirstTurnP8()
     private(set) var callCount = 0
-    private var turn1Started = false
-    private var turn1Waiter: CheckedContinuation<Void, Never>?
 
     func ping() async throws -> PingResult {
         PingResult(ok: true, provider: .demo, model: "slow-stream-p8", latencyMs: 1, message: "OK")
@@ -58,20 +94,13 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
         PlannerResponse(toolCalls: [], assistantText: nil, modelUsed: "slow-stream-p8", latencyMs: 1)
     }
 
-    func waitUntilTurn1Started() async {
-        if turn1Started { return }
-        await withCheckedContinuation { cont in
-            turn1Waiter = cont
-        }
-    }
-
     nonisolated func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
                 let idx = await self.nextTurnIndex()
                 if idx == 0 {
                     do {
-                        try await Task.sleep(for: .seconds(30))
+                        try await firstTurn.waitForSteering()
                         cont.yield(.action(.done(summary: "Unsteered slow stream")))
                         cont.yield(.completed(modelUsed: "slow-stream-p8", latencyMs: 30_000, ttftMs: 30_000, usage: nil, rawAssistantText: nil))
                         cont.finish()
@@ -94,39 +123,23 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
     private func nextTurnIndex() -> Int {
         let idx = callCount
         callCount += 1
-        if idx == 0 {
-            turn1Started = true
-            turn1Waiter?.resume()
-            turn1Waiter = nil
-        }
         return idx
     }
 }
 
 private actor SlowSteerableNonStreamPlannerP8: VisionPlannerClient {
+    nonisolated let firstTurn = FirstTurnP8()
     private(set) var callCount = 0
-    private var turn1Started = false
-    private var turn1Waiter: CheckedContinuation<Void, Never>?
 
     func ping() async throws -> PingResult {
         PingResult(ok: true, provider: .demo, model: "slow-nonstream-p8", latencyMs: 1, message: "OK")
-    }
-
-    func waitUntilTurn1Started() async {
-        if turn1Started { return }
-        await withCheckedContinuation { cont in
-            turn1Waiter = cont
-        }
     }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         let idx = callCount
         callCount += 1
         if idx == 0 {
-            turn1Started = true
-            turn1Waiter?.resume()
-            turn1Waiter = nil
-            try await Task.sleep(for: .seconds(30))
+            try await firstTurn.waitForSteering()
             return PlannerResponse(
                 toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Slow\"}")],
                 assistantText: nil,
@@ -158,7 +171,7 @@ private actor StaticCapturerP8: ScreenCapturing {
 
 @Suite("SkydivePhase8")
 struct SkydivePhase8Tests {
-    @Test("AgentSession cancels in-flight streaming and non-streaming planners immediately on steer()")
+    @Test("AgentSession cancels in-flight streaming and non-streaming planners immediately on steer()", .timeLimit(.minutes(1)))
     func inFlightSteeringCancellation() async throws {
         let geom = DisplayGeometry(
             displayID: 1, logicalOriginX: 0, logicalOriginY: 0,
@@ -197,17 +210,11 @@ struct SkydivePhase8Tests {
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
-        let streamTask = Task { await streamSession.run(autoDenyConfirmations: true) }
-        await streamPlanner.waitUntilTurn1Started()
-        let streamClock = ContinuousClock.now
-        await streamSession.steer("Click top-left instead")
-        let streamRes = await streamTask.value
-        let streamElapsed = streamClock.elapsedMilliseconds
+        let streamRes = try await streamPlanner.firstTurn.runAndSteer(streamSession)
 
         if case .failure(let err) = streamRes {
             Issue.record("Streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(streamElapsed < 5_000.0)
         #expect(await streamPlanner.callCount == 2)
         #expect(await streamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
 
@@ -232,17 +239,11 @@ struct SkydivePhase8Tests {
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
-        let nonStreamTask = Task { await nonStreamSession.run(autoDenyConfirmations: true) }
-        await nonStreamPlanner.waitUntilTurn1Started()
-        let nonStreamClock = ContinuousClock.now
-        await nonStreamSession.steer("Click top-left instead")
-        let nonStreamRes = await nonStreamTask.value
-        let nonStreamElapsed = nonStreamClock.elapsedMilliseconds
+        let nonStreamRes = try await nonStreamPlanner.firstTurn.runAndSteer(nonStreamSession)
 
         if case .failure(let err) = nonStreamRes {
             Issue.record("Non-streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(nonStreamElapsed < 5_000.0)
         #expect(await nonStreamPlanner.callCount == 2)
         #expect(await nonStreamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
     }

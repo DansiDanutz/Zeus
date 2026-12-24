@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import Foundation
 import Testing
@@ -631,7 +632,7 @@ struct AgentSessionParityFeatureTests {
 
 @Suite("AppControllerReviewLifecycle")
 struct AppControllerReviewLifecycleTests {
-    @Test @MainActor func reviewClearsOnTimeoutApprovalAndFailure() async throws {
+    @Test(.timeLimit(.minutes(1))) @MainActor func reviewClearsOnTimeoutApprovalAndFailure() async throws {
         let tempDir = try makeTempDirectory("controller-review")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let controller = AppController(
@@ -642,9 +643,9 @@ struct AppControllerReviewLifecycleTests {
         controller.handle(event: .confirmReview(step: 1, logicalX: 720, logicalY: 270, milliseconds: 80))
         #expect(controller.pendingReview?.step == 1)
         #expect(controller.statusLabel == "Review")
-        let timeoutDeadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < timeoutDeadline && controller.pendingReview != nil {
-            try await Task.sleep(for: .milliseconds(20))
+        // Observe the controller's actual timeout, including its grace period.
+        for await review in controller.$pendingReview.values {
+            if review == nil { break }
         }
         #expect(controller.pendingReview == nil)
 
