@@ -410,7 +410,8 @@ public actor AgentSession {
         eventContinuation.yield(.steered("Mode -> \(mode.displayName)"))
     }
 
-    private var activeInput: Task<Void, Error>?
+    private enum InputRoute: Sendable { case driver, backgroundAX }
+    private var activeInput: Task<InputRoute, Error>?
     private var isMouseHeldAcrossTurns = false
 
     private func releaseHeldInput() async {
@@ -1457,7 +1458,7 @@ public actor AgentSession {
         // Run-local: neither replanning nor a changed AX hash can replenish the budget.
         var didDeferMailClick = false
         var pendingMailClick: MailClickTarget?
-        var driftCaptureBarrier: UInt64?
+        var driftCaptureBarrier: (epoch: UInt64, detectedAt: ContinuousClock.Instant)?
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         await capturer.clearFrameBarrier()
 
@@ -1702,8 +1703,12 @@ public actor AgentSession {
                 captureMs = captureStart.elapsedMilliseconds
             }
             if let barrier = driftCaptureBarrier {
-                // Non-streaming capturers (epoch zero) just performed a new capture.
-                guard barrier == 0 || frame.epoch > barrier else {
+                // A stalled stream can fall back to a cold screenshot with no stream epoch.
+                // Require proof of freshness from the capture source in either case.
+                let fresh = frame.epoch == 0
+                    ? frame.coldCaptureStartedAt.map { $0 > barrier.detectedAt } == true
+                    : frame.epoch > barrier.epoch
+                guard fresh else {
                     let error = AgentSessionError.blocked("No fresh frame after click target changed.")
                     eventContinuation.yield(.failed(error: error.localizedDescription))
                     return .failure(error)
@@ -3346,12 +3351,8 @@ public actor AgentSession {
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
                         if actionSentInput {
-                            switch action {
-                            case .holdMouse: isMouseHeldAcrossTurns = true
-                            case .releaseMouse, .releaseAll: isMouseHeldAcrossTurns = false
-                            case .click: pendingMailClick = nil
-                            default: break
-                            }
+                            if !isMouseHeldAcrossTurns { isMouseHeldInTurn = false }
+                            if case .click = action { pendingMailClick = nil }
                         }
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
@@ -3399,6 +3400,7 @@ public actor AgentSession {
                 } catch let drift as ClickTargetDriftError where risk == .low && !awaitedConfirmationInAction
                     && !isMouseHeldInTurn && !isMouseHeldAcrossTurns && !didDeferMailClick {
                     // AX IDs are snapshot-local. Never replay this coordinate or any queued input.
+                    let detectedAt = ContinuousClock.now
                     didDeferMailClick = true
                     pendingMailClick = drift.target
                     planInvalidated = true
@@ -3407,7 +3409,7 @@ public actor AgentSession {
                     prefetchedNextFrame = nil
                     needsVisionImage = true
                     await capturer.invalidateCachedFrame()
-                    driftCaptureBarrier = max(turnBaselineEpoch, await capturer.currentFrameEpoch())
+                    driftCaptureBarrier = (max(turnBaselineEpoch, await capturer.currentFrameEpoch()), detectedAt)
                     let duration = elapsedMs(since: stepStart)
                     let note = "Mail click label changed (role=\(drift.target.role), element/window=matched, timeout=false)"
                     await auditLogger.append(
@@ -4196,7 +4198,10 @@ public actor AgentSession {
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         var sentInput = false
-        func runLockedInput(_ operation: @escaping @Sendable () async throws -> Void) async throws {
+        func runLockedInput(
+            backgroundAX: (@Sendable () -> Bool)? = nil,
+            _ operation: @escaping @Sendable () async throws -> Void
+        ) async throws {
             guard epoch == interruptionEpoch, !isPaused, stopReason == nil else { throw CancellationError() }
             let checkLock = screenLockChecker
             let hitTest = closeButtonInspector
@@ -4204,7 +4209,7 @@ public actor AgentSession {
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
             let readContext = contextProvider
             let point = resolution.primaryPoint
-            let dispatch: @Sendable () async throws -> Void = {
+            let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 guard !checkLock() else {
                     throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
@@ -4264,21 +4269,30 @@ public actor AgentSession {
                 default: break
                 }
                 try Task.checkCancellation()
+                if backgroundAX?() == true { return .backgroundAX }
                 try await operation()
+                return .driver
             }
             let task = Task { [taskArbiter, laneID] in
                 if let taskArbiter, let laneID {
-                    try await taskArbiter.withInputLock(laneID: laneID, operation: dispatch)
-                } else {
-                    try await dispatch()
+                    return try await taskArbiter.withInputLock(laneID: laneID, operation: dispatch)
                 }
+                return try await dispatch()
             }
             activeInput = task
             defer { activeInput = nil }
-            try await withTaskCancellationHandler {
+            let route = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: { task.cancel() }
             sentInput = true
+            // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
+            guard route == .driver else { return }
+            switch action {
+            case .holdMouse: isMouseHeldAcrossTurns = true
+            case .releaseMouse, .releaseAll, .click, .doubleClick, .tripleClick, .rightClick, .drag, .drawPath, .drawArc:
+                isMouseHeldAcrossTurns = false
+            default: break
+            }
         }
         let driver = inputDriver
         switch action {
@@ -4287,10 +4301,7 @@ public actor AgentSession {
             let tryBackgroundPress = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1
             let bgPress = backgroundPressProvider
             let resolvedLabel = resolution.resolvedLabel
-            try await runLockedInput {
-                if tryBackgroundPress && bgPress(pt, resolvedLabel) {
-                    return
-                }
+            try await runLockedInput(backgroundAX: { tryBackgroundPress && bgPress(pt, resolvedLabel) }) {
                 try await driver.click(at: pt, button: button, clicks: clicks)
             }
         case .doubleClick:
@@ -4330,10 +4341,7 @@ public actor AgentSession {
             }
             let tryBackgroundType = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit
             let bgType = backgroundTypeProvider
-            try await runLockedInput {
-                if tryBackgroundType && bgType(text, submit) {
-                    return
-                }
+            try await runLockedInput(backgroundAX: { tryBackgroundType && bgType(text, submit) }) {
                 try await driver.typeText(text, submit: submit)
             }
         case let .hotkey(keys):

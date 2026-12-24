@@ -10,15 +10,29 @@ private final class DriftCapture: ScreenCapturing {
     let settledAfter = Mutex<[UInt64]>([])
     let returnStale: Bool
 
-    init(returnStale: Bool) { self.returnStale = returnStale }
+    enum Fallback { case fresh, stale, unverified }
+    let fallback: Fallback?
+    let beforeDrift = ContinuousClock.now
+
+    init(returnStale: Bool, fallback: Fallback?) {
+        self.returnStale = returnStale
+        self.fallback = fallback
+    }
 
     func currentFrameEpoch() async -> UInt64 { invalidations.withLock { 10 + UInt64($0) * 2 } }
 
     func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
         let epoch = await currentFrameEpoch()
+        let cold = epoch > 10 ? fallback : nil
+        let startedAt: ContinuousClock.Instant? = switch cold {
+        case .fresh: .now
+        case .stale: beforeDrift
+        case .unverified, nil: nil
+        }
+        let streamEpoch = returnStale && epoch > 10 ? epoch : epoch + 1
         return CapturedFrame(geometry: SyntheticScreenCapture().geometry, imageData: Data(),
                              mimeType: "image/jpeg", cgImage: nil, thumbnail16x16: [UInt8(epoch)],
-                             epoch: returnStale && epoch > 10 ? epoch : epoch + 1)
+                             epoch: cold == nil ? streamEpoch : 0, coldCaptureStartedAt: startedAt)
     }
 
     func waitForSettledFrame(afterEpoch: UInt64, maxWaitMs: Int, maxDimension: Int,
@@ -83,12 +97,13 @@ struct ClickTargetDriftV2727Tests {
         identityLabels: [String?] = ["To", "Recipients", "To", "To"],
         turns: [[DesktopAction]]? = nil, privateLabel: String? = nil,
         focusedWindows: [Bool] = [true], stale: Bool = false, changeAfterRead: Int = 2, pressSucceeds: Bool = false,
-        runTwice: Bool = false, recoveredFocus: String? = nil, snapshotHashes: [Int?] = [91]
+        runTwice: Bool = false, recoveredFocus: String? = nil, snapshotHashes: [Int?] = [91],
+        fallback: DriftCapture.Fallback? = nil
     ) async -> Outcome {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let audit = directory.appendingPathComponent("audit.jsonl")
-        let capture = DriftCapture(returnStale: stale)
+        let capture = DriftCapture(returnStale: stale, fallback: fallback)
         let driver = DryRunInputDriver()
         let planner = DriftPlanner(turns: turns ?? (retry
             ? [[action, .typeText(text: "stale", submit: false)], [action]]
@@ -347,6 +362,58 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.presses == 0)
     }
 
+    @Test func driverClickReleasesHoldBeforeLaterDrift() async throws {
+        // A stable click takes one identity sample. Only the drifting click needs a second.
+        let hits = ["To", "To", "To", "Recipients"]
+        let hold = DesktopAction.holdMouse(button: .left)
+        for turns in [[[hold], [fieldClick], [fieldClick]], [[hold, fieldClick, fieldClick]]] {
+            let outcome = await run(labels: hits, identityLabels: ["To", "To", "Recipients"], turns: turns)
+            _ = try outcome.result.get()
+            let click = turns.count == 1 ? "click(140, 115, left, x1)" : "click(340, 115, left, x1)"
+            #expect(outcome.operations == ["holdMouse(left)", click])
+            #expect(outcome.skipped.count == 1)
+            #expect(outcome.steps.count == turns.count + 1)
+            #expect(outcome.presses == 1)
+        }
+    }
+
+    @Test func otherDriverGesturesReleaseEarlierHold() async throws {
+        let start = PointSpec(x: 150, y: 120)
+        let end = PointSpec(x: 250, y: 220)
+        let gestures: [DesktopAction] = [
+            .doubleClick(target: .elementID(1)), .tripleClick(target: .elementID(1)), .rightClick(target: .elementID(1)),
+            .drag(from: .point(start), to: .point(end)), .drawPath(points: [start, end]),
+            .drawArc(center: start, radius: 25, startDeg: 0, endDeg: 90)
+        ]
+        for gesture in gestures {
+            let hits: [String?] = switch gesture {
+            case .doubleClick, .tripleClick, .rightClick: ["To", "To", "To", "Recipients"]
+            default: ["To", "Recipients"]
+            }
+            let outcome = await run(labels: hits, turns: [[.holdMouse(button: .left)], [gesture], [fieldClick]])
+            _ = try outcome.result.get()
+            #expect(outcome.operations.count == 2, "\(gesture.toolName)")
+            #expect(outcome.skipped.count == 1)
+            #expect(outcome.steps == [1, 2, 3, 4])
+            #expect(outcome.presses == 0)
+        }
+    }
+
+    @Test func backgroundPressPreservesPhysicalHoldAcrossTurns() async {
+        let hits = ["To", "To", "To", "Recipients"]
+        let outcome = await run(labels: hits, identityLabels: ["To", "To", "Recipients"],
+                                turns: [[.holdMouse(button: .left)], [fieldClick], [fieldClick]],
+                                pressSucceeds: true)
+        guard case .failure(AgentSessionError.blocked) = outcome.result else {
+            Issue.record("An AX press cannot release the physical button")
+            return
+        }
+        #expect(outcome.operations == ["holdMouse(left)", "releaseMouse(left)"])
+        #expect(outcome.skipped.isEmpty)
+        #expect(outcome.steps == [1, 2, 3])
+        #expect(outcome.presses == 1)
+    }
+
     @Test func executedReleaseClearsEarlierHold() async throws {
         for release in [DesktopAction.releaseMouse(button: .left), .releaseAll] {
             let outcome = await run(turns: [[.holdMouse(button: .left)], [release, fieldClick]])
@@ -406,6 +473,28 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.epochs == [11, 15])
         #expect(outcome.operations.count == 1)
         #expect(outcome.presses == 0)
+    }
+
+    @Test func freshColdCaptureAfterStreamDriftCanReplan() async throws {
+        let outcome = await run(labels: ["To", "Recipients", "To", "To"], retry: true, fallback: .fresh)
+        _ = try outcome.result.get()
+        #expect(outcome.epochs.prefix(2) == [11, 0])
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.operations == ["click(340, 115, left, x1)"])
+    }
+
+    @Test func staleOrUnverifiedFallbackStopsBeforeReplanning() async {
+        for fallback in [DriftCapture.Fallback.stale, .unverified] {
+            let outcome = await run(retry: true, fallback: fallback)
+            guard case .failure(AgentSessionError.blocked) = outcome.result else {
+                Issue.record("Fallback must prove capture began after drift")
+                return
+            }
+            #expect(outcome.epochs == [11])
+            #expect(outcome.skipped.count == 1)
+            #expect(outcome.operations.isEmpty)
+            #expect(outcome.presses == 0)
+        }
     }
 
     @Test func staleFrameStopsBeforeReplanning() async {
