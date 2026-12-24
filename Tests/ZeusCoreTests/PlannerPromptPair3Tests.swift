@@ -84,6 +84,45 @@ struct PlannerPromptPair3Tests {
         #expect(AgentSession.goalOutputFilePaths(from: "Do not alter the original; write \(path).") == [path])
     }
 
+    @Test func priorProhibitionDoesNotCancelASeparateWrite() {
+        for goal in [
+            "Do not modify the original, write /tmp/report.txt.",
+            "Do not alter the source file and write /tmp/report.txt.",
+            "Do not change anything, instead save /tmp/report.txt.",
+            "Do not email the results, save /tmp/report.txt.",
+            "Never edit the original but create /tmp/report.txt.",
+            "Don't delete the original then write /tmp/report.txt.",
+            "Do not touch the original however save /tmp/report.txt.",
+            "Do not overwrite the source and make a new file at /tmp/report.txt.",
+            "Do not save /tmp/ignored.txt but instead write /tmp/report.txt.",
+        ] {
+            #expect(AgentSession.goalOutputFilePaths(from: goal) == ["/tmp/report.txt"])
+            #expect(AgentSession.goalRequestsOutputFile(goal))
+        }
+        let goal = "Use TextEdit. Do not touch the original and make a new file at /tmp/report.txt."
+        #expect(SelfLearningStore.textEditCreationPath(in: goal) == "/tmp/report.txt")
+        #expect(AgentSession.goalRequestsOutputFile("Do not change the original, save as report.txt."))
+    }
+
+    @Test func parentheticalsAndRenewedNegationsStillBlockWrites() {
+        for goal in [
+            "Do not, under any circumstances, make a new file at /tmp/x.txt.",
+            "Do not under any circumstances make a new file at /tmp/x.txt.",
+            "Do not, even if asked, write /tmp/x.txt.",
+            "Do not, however, create /tmp/x.txt.",
+            "Do not, no matter what, write /tmp/x.txt.",
+            "Never, without permission, save /tmp/x.txt.",
+            "Avoid making any changes that would save /tmp/x.txt.",
+            "Do not change the original, and do not write /tmp/x.txt.",
+            "Do not edit the source but never save /tmp/x.txt.",
+            "Never try and make a new file at /tmp/x.txt.",
+        ] {
+            #expect(AgentSession.goalOutputFilePaths(from: goal).isEmpty)
+            #expect(!AgentSession.goalRequestsOutputFile(goal))
+            #expect(SelfLearningStore.textEditCreationPath(in: "Use TextEdit. \(goal)") == nil)
+        }
+    }
+
     @Test func sourceDependentGoalsAvoidTheCreationWorkflow() async throws {
         let frame = try await SyntheticScreenCapture().capture()
         let create = "make a new file at \(path)"

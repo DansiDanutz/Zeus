@@ -1139,9 +1139,15 @@ extension SelfLearningStore {
     }
 
     package static func negatesWrite(before prefix: Substring) -> Bool {
-        // A ban on Terminal doesn't negate a GUI write. Other negations can be far from the verb.
-        let clause = removingTerminalRestrictions(String(writeClause(in: prefix)))
-        return clause.contains(/(?i)\b(?:no|not|never|avoid|skip|without|cannot|[a-z]+n['’]t)\b/)
+        let clause = removingTerminalRestrictions(String(writeClause(in: prefix))).lowercased()
+        // Treat "do not, no matter what," as one negation, including the parenthetical.
+        let negation = /\b(?:no|not|never|avoid|skip|without|cannot|[a-z]+n['’]t)\b(?:\s*,[^,]+,)?/
+        guard let last = clause.matches(of: negation).last else { return false }
+        let remainder = clause[last.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if remainder.contains(/^[^,]+,|\b(?:but|instead|however|then)\b/) { return false }
+
+        // "Do not touch the original and write" differs from "never try and write".
+        return !remainder.contains(/\b(?:modify|change|alter|edit|touch|delete|overwrite)\s+\S+.*\s+and\b/)
     }
 
     // Learning can run after the directory disappears. The live planner also validates the path on disk.
