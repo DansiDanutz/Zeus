@@ -1128,12 +1128,20 @@ extension SelfLearningStore {
         return true
     }
 
-    // Anchor at the verb. A prohibition on opening Terminal in a prior clause is unrelated.
+    package static func writeClause(in prefix: Substring) -> Substring {
+        let boundary = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
+        let start = prefix.matches(of: boundary).last?.range.upperBound ?? prefix.startIndex
+        return prefix[start...]
+    }
+
+    private static func removingTerminalRestrictions(_ text: String) -> String {
+        text.replacing(/(?i)\b(?:no|without|do\s+not|don['’]t|never|avoid|skip)\s+(?:(?:use|using|open|opening|launch|launching)\s+)?(?:the\s+)?(?:terminal|shell(?:\s+commands?)?)\b/, with: " ")
+    }
+
     package static func negatesWrite(before prefix: Substring) -> Bool {
-        // "Output" is also a verb token. In "write the output", check the governing verb.
-        let governingVerb = prefix.firstMatch(of: /(?i)\b(?:make|create|write|save)\s+(?:(?:the|a|an|new)\s+)*$/)
-        let end = governingVerb?.range.lowerBound ?? prefix.endIndex
-        return prefix[..<end].contains(/(?i)\b(?:not|don['’]t|never|avoid|skip|without)(?:\s+(?:the|try|trying|attempt|attempting|to|even|ever|just|please|[a-z]+ly))*\s*$/)
+        // A ban on Terminal doesn't negate a GUI write. Other negations can be far from the verb.
+        let clause = removingTerminalRestrictions(String(writeClause(in: prefix)))
+        return clause.contains(/(?i)\b(?:no|not|never|avoid|skip|without|cannot|[a-z]+n['’]t)\b/)
     }
 
     // Learning can run after the directory disappears. The live planner also validates the path on disk.
@@ -1141,16 +1149,17 @@ extension SelfLearningStore {
         guard goal.contains(/(?i)\btextedit\b/),
               let match = goal.firstMatch(of: #/(?i)\b(?:create|make)\s+a\s+new\s+(?:(?:plain[ -])?text\s+)?file\s+at\s+(?:"(/[^"\n]+\.txt)"|'(/[^'\n]+\.txt)'|(/[^\s]+\.txt)(?=[.,;!?\s]|$))/#),
               let path = match.1 ?? match.2 ?? match.3 else { return nil }
-        let intent = goal.replacingCharacters(in: match.range, with: " ")
-            .replacing(/(?i)\b(?:no|without|do\s+not|don['’]t|never|avoid|skip)\s+(?:(?:use|using|open|opening|launch|launching)\s+)?(?:the\s+)?terminal\b/, with: " ")
+        let intent = removingTerminalRestrictions(goal.replacingCharacters(in: match.range, with: " "))
         guard !negatesWrite(before: goal[..<match.range.lowerBound]),
               !intent.contains("/"),
               !intent.contains(/(?i)\b[\w-]+\.[a-z][a-z0-9]{0,9}\b/),
-              !intent.contains(/(?i)\b(?:from|based\s+on|using(?!\s+textedit\b))\b/),
+              !intent.contains(/(?i)\b(?:from|based\s+on|clipboard|copied|pasted|selected\s+text|web\s*pages?|browsers?|emails?|messages?)\b/),
+              // An app may be absent from knownAppNames. Require an unambiguous TextEdit target.
+              !intent.contains(/(?i)\b(?:use|using|open|launch|activate|start|run|switch\s+to|via|in)\b(?!\s+(?:textedit|plain[ -]text|utf-?8)\b)\s+[\w"'“]/),
+              !intent.contains(/(?i:\b(?:with|textedit\s+(?:and|or))\s+)(?!(?i:textedit)\b)[A-Z]/),
               !hasOtherKnownAppMention(excluding: "TextEdit", in: intent),
               intent.contains(/(?i)(?:^|\b(?:use|using|in|with|open|activate|launch|via)\s+)textedit\b/),
               !intent.contains(/(?i)\b(?:mail|email|draft|attach|read|input|source|existing|current|edit|modify|update|append|overwrite|replace|convert|inspect|review|summari[sz]e)\b/),
-              !intent.contains(/(?i)\bopen\s+(?:(?:the|a|an)\s+)?(?:file|document|folder)\b/),
               firstPositiveAppMentionOffset(appName: "TextEdit", in: intent) != nil else { return nil }
         return String(path)
     }
@@ -1172,10 +1181,7 @@ extension SelfLearningStore {
               let save = steps[new...].firstIndex(of: "hotkey cmd+s"),
               let body = steps[new..<save].firstIndex(where: { $0.contains(/^(?:type|paste) ".+"/) }),
               let go = steps[save...].lastIndex(of: "hotkey cmd+shift+g"),
-              let folder = steps[go...].firstIndex(where: {
-                  // Older playbooks labeled the output folder as a second output file.
-                  $0.contains(/^type "<output_(?:dir|file(?:_\d+)?)>" \+ Enter$/)
-              }),
+              let folder = steps[go...].firstIndex(of: #"type "<output_dir>" + Enter"#),
               let name = steps[folder...].firstIndex(where: { step in
                   guard let typed = step.wholeMatch(of: /type "([^"]+\.txt)"(?: \+ Enter)?/.ignoresCase()) else { return false }
                   return typed.1 == filename
@@ -1281,7 +1287,8 @@ extension SelfLearningStore {
             }
             let command = normalizeDiscoveryCommand(step)
             let readLoop = command.contains(/^for\b/) && command.contains(/\b(?:cat|head|tail|grep|sed|awk|tr|ls|file)\b/)
-            let discovery = (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
+            let discovery = activeApp != "textedit" && !inNewTextEditDocument
+                && (readLoop || command.contains(/^(?:cd|ls|cat|head|tail|find|pwd|wc|file|grep|sed|awk|tr)\b/))
                 && !hasOutputRedirect && !raw.contains(/\b(?:open|printf|cp|mv|mkdir)\b/)
             let exploratory = discovery && command.contains(/\*|;|&&|\b(?:for|ls|file)\s|\|\s*head\b/)
             if discovery, previousDiscovery, let prev = result.last,

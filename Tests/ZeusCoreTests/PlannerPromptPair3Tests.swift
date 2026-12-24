@@ -63,7 +63,10 @@ struct PlannerPromptPair3Tests {
     }
 
     @Test func negationIsScopedToTheWriteClause() {
-        for phrase in ["Do not try to make a new file at", "Don't attempt to create a new file at",
+        for phrase in ["Do not under any circumstances make a new file at",
+                       "Never under any circumstances create a new plain text file at",
+                       "Don't for any reason write", "Avoid making any changes that would save",
+                       "Do not try to make a new file at", "Don't attempt to create a new file at",
                        "Never actually write", "Avoid trying to save", "Skip the attempt to make a new file at",
                        "Without actually attempting to create a new plain-text file at", "Do not ever save as",
                        "Do not try to write the output to", "Never attempt to create a new output file at"] {
@@ -77,12 +80,22 @@ struct PlannerPromptPair3Tests {
         #expect(AgentSession.goalRequestsOutputFile(mixed))
         #expect(AgentSession.goalRequestsOutputFile("Don't open Terminal. Save as report.txt."))
         #expect(!AgentSession.goalRequestsOutputFile("Don't attempt to save as report.txt."))
+        #expect(!AgentSession.goalRequestsOutputFile("Please do not under any circumstances save as report.txt."))
+        #expect(AgentSession.goalOutputFilePaths(from: "Do not alter the original; write \(path).") == [path])
     }
 
     @Test func sourceDependentGoalsAvoidTheCreationWorkflow() async throws {
         let frame = try await SyntheticScreenCapture().capture()
         let create = "make a new file at \(path)"
-        for goal in ["Use TextEdit to \(create) from the selected text in Notes.",
+        let sources = ["the clipboard contents", "copied material", "pasted data", "selected text",
+                       "a webpage", "the browser contents", "the last email", "a message"]
+        let otherApps = ["from Firefox", "in Firefox", "and open Firefox", "using Firefox",
+                         "and launch Obsidian", "and switch to Nova", "in anotherApp",
+                         "with Firefox", "and run Waterfox"]
+        let dependencies = sources.map { "Use TextEdit to \(create) containing \($0)." }
+            + otherApps.map { "Use TextEdit to \(create) \($0)." }
+        for goal in dependencies + ["Use TextEdit and Firefox to \(create).",
+                     "Use TextEdit to \(create) from the selected text in Notes.",
                      "Use TextEdit to \(create) and launch Safari.",
                      "Open report.txt in TextEdit and \(create).",
                      "Use TextEdit to \(create) based on the clipboard.",
@@ -97,8 +110,11 @@ struct PlannerPromptPair3Tests {
                 recentHistory: [], steeringDirectives: [], correctionFeedback: nil)
             #expect(!message.contains("[TEXTEDIT NEW PLAIN-TEXT FILE]"))
         }
+        #expect(AgentSession.isOutputOnlyTextEditCreation("Use TextEdit to \(create) with the text 'hello'."))
+        #expect(AgentSession.isOutputOnlyTextEditCreation("Please \(create) with TextEdit."))
         for prefix in ["Use TextEdit only; do not use Terminal.", "Using TextEdit only (no Terminal or shell),",
-                       "Use TextEdit without opening Terminal and"] {
+                       "Use TextEdit without opening Terminal and", "Do not use Terminal, use TextEdit to",
+                       "Use TextEdit only and do not use Terminal;"] {
             #expect(AgentSession.isOutputOnlyTextEditCreation("\(prefix) \(create)."))
         }
     }
@@ -118,6 +134,19 @@ struct PlannerPromptPair3Tests {
         let many = (1...12).map { "type \"line \($0)\"" }
         let oversized = SelfLearningStore.distillPlaybookTemplate(goal: cold, steps: start + many + end).steps
         #expect(oversized.isEmpty)
+    }
+
+    @Test func shellWordsInsideTextEditAreLiteralBodySegments() {
+        let start = [#"open app "TextEdit""#, "hotkey cmd+n"]
+        let end = ["hotkey cmd+s", "hotkey cmd+shift+g", #"type "/tmp" + Enter"#, #"type "tip.txt" + Enter"#]
+        for words in [["cat", "find"], ["cat", "cat"], ["find", "find"], ["cat", "find cat"], ["ls *", "find *"]] {
+            let segments = words.map { "type \"\($0)\"" }
+            let steps = SelfLearningStore.distillPlaybookTemplate(goal: warm, steps: start + segments + end).steps
+            #expect(Array(steps.dropFirst(start.count).prefix(segments.count)) == segments)
+            #expect(steps.last == end.last)
+        }
+        let literal = start + [#"type "cat""#, #"type "cat file""#]
+        #expect(SelfLearningStore.distillPlaybookTemplate(goal: "Write in TextEdit", steps: literal).steps == literal)
     }
 
     @Test func saveMilestonesSurviveCap() {
@@ -172,6 +201,27 @@ struct PlannerPromptPair3Tests {
             record(warm, warmSteps.map { $0 == "click #12" ? submit : $0 }, submit)
             #expect(store.load().playbooks.first?.sourceSessionID == submit)
         }
+    }
+
+    @Test func goToFolderRequiresTheExactOutputDirectory() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+        func record(_ destination: String, _ id: String) {
+            let steps = ["hotkey cmd+n", body, "hotkey cmd+s", "hotkey cmd+shift+g",
+                         "type \"\(destination)\" + Enter", #"type "tip.txt" + Enter"#]
+            _ = store.recordSessionOutcome(goal: warm, appBundleID: "com.apple.TextEdit", appName: "TextEdit",
+                succeeded: true, steps: steps, avgLatencyMs: 20, sourceSessionID: id)
+        }
+        record(folder, "original")
+        for destination in ["/tmp/other.txt", path, "<output_file>", "<output_file_2>", "/tmp/other"] {
+            record(destination, "wrong-destination")
+            let saved = try #require(store.load().playbooks.first)
+            #expect(saved.sourceSessionID == "original")
+            #expect(saved.steps.contains(#"type "<output_dir>" + Enter"#))
+        }
+        record(folder, "valid-update")
+        #expect(store.load().playbooks.first?.sourceSessionID == "valid-update")
     }
 
     @Test func completeSaveProtectionRequiresBothGoalAndAppScope() throws {

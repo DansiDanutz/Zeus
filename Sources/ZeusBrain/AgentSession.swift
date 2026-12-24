@@ -635,7 +635,6 @@ public actor AgentSession {
 
     static func goalOutputFilePaths(from goal: String) -> [String] {
         let pathPattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
-        let sentenceBreak = #/(?:[.!?](?:\s+|$)|;|\r?\n\s*\r?\n)/#
         let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output|make(?=\s+a\s+new\s+(?:[\w-]+\s+){0,3}file\s+at\s*$))\b/#.ignoresCase()
         let nonOutputBridgeWords: Set<String> = [
             "from", "of", "using", "against", "with", "for", "about", "like", "than",
@@ -655,8 +654,7 @@ public actor AgentSession {
         return goal.matches(of: pathPattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
             let prefix = goal[..<match.range.lowerBound]
-            let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
-            let clause = String(goal[clauseStart..<match.range.lowerBound])
+            let clause = SelfLearningStore.writeClause(in: prefix)
             guard let lastWrite = clause.matches(of: writeVerbPattern).last else { return nil }
             guard !SelfLearningStore.negatesWrite(before: clause[..<lastWrite.range.lowerBound]) else { return nil }
             let between = String(clause[lastWrite.range.upperBound...])
