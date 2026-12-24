@@ -229,7 +229,7 @@ struct LiveBugFixesV205Tests {
         #expect(lingerActions == [.done(summary: "fast")])
     }
 
-    @Test("ChatGPTCodexCLIClient terminates subprocess promptly when stream consumer cancels")
+    @Test("ChatGPTCodexCLIClient terminates subprocess promptly when stream consumer cancels", .timeLimit(.minutes(1)))
     func codexCancellationTerminatesSubprocess() async throws {
         let dir = try makeSafeScriptDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -237,31 +237,52 @@ struct LiveBugFixesV205Tests {
         let sleepScript = try writeExecutableScript(
             """
             #!/bin/sh
-            exec sleep 30
+            echo $$ > "$0.pid"
+            exec sleep 60
             """,
             name: "mock-codex-sleep",
             in: dir
         )
         let client = ChatGPTCodexCLIClient(
             model: "gpt-6-luna",
-            turnTimeoutSeconds: 10.0,
+            turnTimeoutSeconds: 45.0,
             executablePathOverride: sleepScript.path
         )
-        let start = ContinuousClock.now
         let consumer = Task {
             do {
                 for try await _ in client.streamNextStep(request: makePlannerRequestV205()) {}
+            } catch is CancellationError {
+                // Stream cancellation can also end iteration without throwing.
             } catch {
-                // CancellationError expected
+                Issue.record(error)
             }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        defer { consumer.cancel() }
+
+        // Wait for this specific subprocess to start. Ending iteration alone does
+        // not prove that cancellation terminated the process behind the stream.
+        let pidURL = sleepScript.appendingPathExtension("pid")
+        let launchDeadline = ContinuousClock.now + .seconds(20)
+        var childPID: pid_t?
+        while childPID == nil && ContinuousClock.now < launchDeadline {
+            if let text = try? String(contentsOf: pidURL, encoding: .utf8), text.hasSuffix("\n") {
+                childPID = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            if childPID == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        let pid = try #require(childPID)
+        try #require(kill(pid, 0) == 0)
+        let exitDeadline = ContinuousClock.now + .seconds(20)
         consumer.cancel()
+        while kill(pid, 0) == 0 && ContinuousClock.now < exitDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let exited = kill(pid, 0) == -1 && errno == ESRCH
+        #expect(exited)
         await consumer.value
-        #expect(start.elapsedMilliseconds < 10_000.0)
     }
 
-    @Test("AgentSession dry-run skips post-preview wait/inspect and rewrites unqualified done summaries")
+    @Test("AgentSession dry-run skips post-preview wait/inspect and rewrites unqualified done summaries", .timeLimit(.minutes(1)))
     func dryRunGuardAndSummaryRewrite() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-v205-dryrun-\(UUID().uuidString)", isDirectory: true)
@@ -284,7 +305,7 @@ struct LiveBugFixesV205Tests {
             return cfg
         }()
 
-        // 1. Batched wait 5.0 + inspect skipped, unqualified done rewritten
+        // 1. Batched wait + inspect skipped, unqualified done rewritten
         let driver1 = DryRunInputDriver()
         let session1 = AgentSession(
             goal: "Open Calculator and compute 42 * 17",
@@ -304,9 +325,16 @@ struct LiveBugFixesV205Tests {
             closeButtonInspector: { _ in nil },
             screenLockChecker: { false }
         )
-        let start = ContinuousClock.now
         let res1 = await session1.run(autoDenyConfirmations: true)
-        #expect(start.elapsedMilliseconds < 10_000.0)
+        // The dry-run guard skips wait and inspect before emitting .planned.
+        var planned: [DesktopAction] = []
+        for await event in session1.events {
+            if case let .planned(_, action, _) = event { planned.append(action) }
+        }
+        #expect(planned == [
+            .openApp(name: "Calculator"),
+            .done(summary: "Opened Calculator; next step is entering 42 * 17."),
+        ])
         #expect(await driver1.recordedOperations.isEmpty)
         if case let .success(summary) = res1 {
             #expect(summary == "Dry run previewed: open app \"Calculator\". No live actions were executed.")

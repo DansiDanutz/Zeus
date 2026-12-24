@@ -7,6 +7,10 @@ import ZeusDesktop
 import ZeusMCP
 import ZeusUI
 
+// Live receivers run on the main actor alongside other parallel Swift tests.
+// Only positive deliveries get this budget. Missing receivers still time out quickly.
+let liveOverlayAckTimeoutMs = 20_000
+
 @Suite("OverlayIPCAndUpdater")
 struct OverlayIPCAndUpdaterTests {
     private final class MockUpdateURLProtocol: URLProtocol {
@@ -130,7 +134,7 @@ struct OverlayIPCAndUpdaterTests {
         controller.startOverlayIPC(directory: ipcDir, notificationName: notifName)
         defer { controller.stopOverlayIPC() }
 
-        let ipcClient = OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000)
+        let ipcClient = OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: liveOverlayAckTimeoutMs)
         let server = MCPServer(
             configStore: store,
             capturer: SyntheticScreenCapture(),
@@ -485,16 +489,19 @@ struct OverlayIPCAndUpdaterTests {
 
         let ipcDir = tempDir.appendingPathComponent("overlay-ipc", isDirectory: true)
         let notifName = Notification.Name("dev.danslab.zeus.test.hardening.\(UUID().uuidString)")
-        let client = OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000)
+        // Use distinct notification names so the first send must wake the
+        // directory watcher, even if it races dispatch source registration.
+        let client = OverlayIPCClient(
+            directory: ipcDir,
+            notificationName: Notification.Name(notifName.rawValue + ".sender"),
+            defaultWaitForAckMs: liveOverlayAckTimeoutMs
+        )
 
         var handledIDs: [String] = []
         let receiver = OverlayIPCReceiver(directory: ipcDir, notificationName: notifName) { cmd in
             handledIDs.append(cmd.id)
             return handledIDs.count
         }
-        receiver.start()
-        defer { receiver.stop() }
-
         // 1) Stale legacy ack file named after command.id must not satisfy a fresh send attempt
         let reusedID = "reused-command-id"
         try FileManager.default.createDirectory(at: ipcDir, withIntermediateDirectories: true)
@@ -503,8 +510,10 @@ struct OverlayIPCAndUpdaterTests {
         try encoder.encode(staleAck).write(to: ipcDir.appendingPathComponent("\(reusedID).ack.json"))
 
         let cmd = OverlayIPCCommand(id: reusedID, kind: .clearAnnotations)
-        let delivery = await client.send(cmd, waitForAckMs: 3000)
-        #expect(delivery.delivered == true)
+        receiver.start()
+        defer { receiver.stop() }
+        let delivery = await client.send(cmd)
+        #expect(delivery.delivered == true, "\(delivery.note ?? "Missing acknowledgement")")
         #expect(delivery.ack?.commandID == reusedID)
         #expect(delivery.ack?.attemptID != nil)
         #expect(delivery.ack?.attemptID != "stale-attempt")
@@ -569,7 +578,7 @@ struct OverlayIPCAndUpdaterTests {
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
             learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
-            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: 3000),
+            overlayIPC: OverlayIPCClient(directory: ipcDir, notificationName: notifName, defaultWaitForAckMs: liveOverlayAckTimeoutMs),
             dryRunByDefault: true
         )
 

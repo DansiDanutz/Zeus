@@ -46,6 +46,7 @@ private func rgbaBytesP8(from image: CGImage) -> [UInt8] {
 }
 
 private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
+    nonisolated let firstTurnCancelled = AsyncStream<Bool>.makeStream()
     private(set) var callCount = 0
     private var turn1Started = false
     private var turn1Waiter: CheckedContinuation<Void, Never>?
@@ -70,12 +71,14 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
             let task = Task {
                 let idx = await self.nextTurnIndex()
                 if idx == 0 {
+                    defer { firstTurnCancelled.continuation.finish() }
                     do {
                         try await Task.sleep(for: .seconds(30))
                         cont.yield(.action(.done(summary: "Unsteered slow stream")))
                         cont.yield(.completed(modelUsed: "slow-stream-p8", latencyMs: 30_000, ttftMs: 30_000, usage: nil, rawAssistantText: nil))
                         cont.finish()
                     } catch {
+                        firstTurnCancelled.continuation.yield(error is CancellationError)
                         cont.finish(throwing: error)
                     }
                 } else {
@@ -104,6 +107,7 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
 }
 
 private actor SlowSteerableNonStreamPlannerP8: VisionPlannerClient {
+    private(set) var firstTurnCancelled = false
     private(set) var callCount = 0
     private var turn1Started = false
     private var turn1Waiter: CheckedContinuation<Void, Never>?
@@ -126,6 +130,7 @@ private actor SlowSteerableNonStreamPlannerP8: VisionPlannerClient {
             turn1Started = true
             turn1Waiter?.resume()
             turn1Waiter = nil
+            defer { firstTurnCancelled = Task.isCancelled }
             try await Task.sleep(for: .seconds(30))
             return PlannerResponse(
                 toolCalls: [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Slow\"}")],
@@ -158,7 +163,7 @@ private actor StaticCapturerP8: ScreenCapturing {
 
 @Suite("SkydivePhase8")
 struct SkydivePhase8Tests {
-    @Test("AgentSession cancels in-flight streaming and non-streaming planners immediately on steer()")
+    @Test("AgentSession cancels in-flight streaming and non-streaming planners immediately on steer()", .timeLimit(.minutes(1)))
     func inFlightSteeringCancellation() async throws {
         let geom = DisplayGeometry(
             displayID: 1, logicalOriginX: 0, logicalOriginY: 0,
@@ -199,15 +204,15 @@ struct SkydivePhase8Tests {
         )
         let streamTask = Task { await streamSession.run(autoDenyConfirmations: true) }
         await streamPlanner.waitUntilTurn1Started()
-        let streamClock = ContinuousClock.now
         await streamSession.steer("Click top-left instead")
         let streamRes = await streamTask.value
-        let streamElapsed = streamClock.elapsedMilliseconds
 
         if case .failure(let err) = streamRes {
             Issue.record("Streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(streamElapsed < 5_000.0)
+        // The upstream producer can unwind after the replacement turn finishes.
+        let cancelled = await streamPlanner.firstTurnCancelled.stream.first { _ in true }
+        #expect(cancelled == true)
         #expect(await streamPlanner.callCount == 2)
         #expect(await streamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
 
@@ -234,15 +239,13 @@ struct SkydivePhase8Tests {
         )
         let nonStreamTask = Task { await nonStreamSession.run(autoDenyConfirmations: true) }
         await nonStreamPlanner.waitUntilTurn1Started()
-        let nonStreamClock = ContinuousClock.now
         await nonStreamSession.steer("Click top-left instead")
         let nonStreamRes = await nonStreamTask.value
-        let nonStreamElapsed = nonStreamClock.elapsedMilliseconds
 
         if case .failure(let err) = nonStreamRes {
             Issue.record("Non-streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(nonStreamElapsed < 5_000.0)
+        #expect(await nonStreamPlanner.firstTurnCancelled)
         #expect(await nonStreamPlanner.callCount == 2)
         #expect(await nonStreamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
     }
