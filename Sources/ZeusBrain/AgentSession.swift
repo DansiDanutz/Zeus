@@ -487,6 +487,7 @@ public actor AgentSession {
         frameEpochCounter = 0
         stepFrameData = [:]
 
+        recordedClickLabelsByTranscriptIndex.removeAll()
         var transcript = SessionTranscript(
             sessionID: sessionID,
             goal: goal,
@@ -554,8 +555,15 @@ public actor AgentSession {
             }
         } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
             let isSuccess = completedExplicitly
-            let executedSteps = transcript.steps.filter {
-                $0.verdict == "executed"
+            let executedEntries = transcript.steps.enumerated().filter {
+                $0.element.verdict == "executed"
+            }
+            let executedSteps = executedEntries.map(\.element)
+            let learnedSteps = executedEntries.map { entry -> String in
+                if let label = recordedClickLabelsByTranscriptIndex[entry.offset] {
+                    return "click \"\(label)\""
+                }
+                return entry.element.actionSummary
             }
             let avgLatency = executedSteps.isEmpty
                 ? 0
@@ -568,7 +576,7 @@ public actor AgentSession {
                 appBundleID: lastObservedBundleID,
                 appName: lastObservedAppName,
                 succeeded: isSuccess,
-                steps: executedSteps.map(\.actionSummary),
+                steps: learnedSteps,
                 avgLatencyMs: avgLatency,
                 steeringDirectives: (isSuccess && !endedByAskUser) ? allSteering : [],
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
@@ -587,6 +595,7 @@ public actor AgentSession {
     private var frameEpochCounter: UInt64 = 0
 
     private var observedApps: [(id: String, name: String)] = []
+    private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
     private var pendingOpenedApp: String?
     private var expectedLaunchedAppName: String?
     private var expectedLaunchThroughStep = 0
@@ -1851,7 +1860,10 @@ public actor AgentSession {
                     windowTitle: axSnapshot.windowContext.windowTitle
                 )
                 retrievedGuidance = guidance
-                guidanceSection = guidance.formattedPromptSection(includePlaybooks: activeSteeringDirectives.isEmpty)
+                guidanceSection = guidance.formattedPromptSection(
+                    includePlaybooks: activeSteeringDirectives.isEmpty,
+                    omitTrailingScreenshotHint: !config.preferAXFirstOnDemandVision
+                )
             } else {
                 retrievedGuidance = nil
                 guidanceSection = nil
@@ -2602,9 +2614,13 @@ public actor AgentSession {
             var previewedMutatingInTurn = false
             var needsPostDialogSettle = false
             var waitedAfterDialogSubmit = false
+            var peekedStreamAction: DesktopAction? = nil
             turnLoop: while true {
                 let action: DesktopAction
-                if actionIndex + 1 < queuedActions.count {
+                if let peeked = peekedStreamAction {
+                    action = peeked
+                    peekedStreamAction = nil
+                } else if actionIndex + 1 < queuedActions.count {
                     action = queuedActions[actionIndex + 1]
                 } else if commandStream != nil {
                     do {
@@ -2753,6 +2769,42 @@ public actor AgentSession {
                         continue
                     default:
                         break
+                    }
+                }
+                if sentInputInTurn && !config.preferAXFirstOnDemandVision && reviewMode != .dryRun,
+                   case .inspect = action {
+                    var isConfirmedTrailing = peekedStreamAction == nil && (actionIndex + 1 >= queuedActions.count)
+                    if isConfirmedTrailing && commandStream != nil {
+                        do {
+                            if let next = try await nextStreamedAction(&commandStream!, meta: &streamMeta) {
+                                peekedStreamAction = next
+                                isConfirmedTrailing = false
+                            }
+                        } catch {
+                            if let reason = stopReason {
+                                return .failure(AgentSessionError.stopped(reason))
+                            }
+                            if Task.isCancelled {
+                                return .failure(AgentSessionError.stopped("Stopped by user."))
+                            }
+                            if interruptionEpoch != planEpoch {
+                                await waitIfPaused()
+                                if let reason = stopReason {
+                                    return .failure(AgentSessionError.stopped(reason))
+                                }
+                                if Task.isCancelled {
+                                    return .failure(AgentSessionError.stopped("Stopped by user."))
+                                }
+                                history.append("Step \(step): User steered or paused before this action — discarded the remaining stale actions and will observe the screen again.")
+                                break turnLoop
+                            }
+                            // Could not confirm end of stream; preserve the inspection rather than suppressing it.
+                            isConfirmedTrailing = false
+                        }
+                    }
+                    if isConfirmedTrailing {
+                        needsVisionImage = true
+                        continue
                     }
                 }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
@@ -3180,6 +3232,7 @@ public actor AgentSession {
 
                 eventContinuation.yield(.executing(step: step, action: report))
                 var skippedRedundantExecution = false
+                var actionSentInput = false
                 var blockedZoomReason: String?
                 do {
                     if case let .openApp(requestedName) = action,
@@ -3240,11 +3293,13 @@ public actor AgentSession {
                             break
                         }
                         let execStart = ContinuousClock.now
-                        let emittedAnnotation = try await executeResolvedAction(
+                        let executionResult = try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
                             allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction
                         )
+                        let emittedAnnotation = executionResult.annotation
+                        actionSentInput = executionResult.sentInput
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
                             activeAnnotations.append(emittedAnnotation)
@@ -3325,7 +3380,7 @@ public actor AgentSession {
                     return .failure(error)
                 }
 
-                if action.isMutating && !skippedRedundantExecution {
+                if action.isMutating && !skippedRedundantExecution && actionSentInput {
                     let resolvedPt: (x: Double, y: Double)? = if let logicalX, let logicalY {
                         (logicalX, logicalY)
                     } else {
@@ -3414,7 +3469,7 @@ public actor AgentSession {
                     }
                 }
 
-                if action.isMutating && !skippedRedundantExecution {
+                if action.isMutating && !skippedRedundantExecution && actionSentInput {
                     // An open action targets the next window, not the one in the pre-action snapshot.
                     switch action {
                     case let .openApp(name):
@@ -3477,6 +3532,16 @@ public actor AgentSession {
                     }
                 }
 
+                if stepVerdict == "executed",
+                   case .click(target: .elementID, button: .left, clicks: 1) = action,
+                   axSnapshot.windowContext.frontmostBundleID.lowercased() == "com.apple.calculator",
+                   !(safetyContext.isSecureTextFieldFocused || safetyContext.focusedRole == "AXSecureTextField"),
+                   let rawLabel = resolution.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawLabel.isEmpty,
+                   rawLabel.count <= 40,
+                   !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
+                    recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
+                }
                 let changed = frameChangedSincePreviousCapture
                 transcript.append(TranscriptStep(
                     step: step,
@@ -3988,8 +4053,9 @@ public actor AgentSession {
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
         allowMidBatchSameAppReobserve: Bool = false
-    ) async throws -> ScreenAnnotation? {
+    ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
+        var sentInput = false
         func runLockedInput(_ operation: @escaping @Sendable () async throws -> Void) async throws {
             guard epoch == interruptionEpoch, !isPaused, stopReason == nil else { throw CancellationError() }
             let checkLock = screenLockChecker
@@ -4039,11 +4105,12 @@ public actor AgentSession {
             try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: { task.cancel() }
+            sentInput = true
         }
         let driver = inputDriver
         switch action {
         case let .click(_, button, clicks):
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, false) }
             let tryBackgroundPress = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1
             let bgPress = backgroundPressProvider
             let resolvedLabel = resolution.resolvedLabel
@@ -4054,32 +4121,32 @@ public actor AgentSession {
                 try await driver.click(at: pt, button: button, clicks: clicks)
             }
         case .doubleClick:
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, false) }
             try await runLockedInput {
                 try await driver.click(at: pt, button: .left, clicks: 2)
             }
         case .tripleClick:
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, false) }
             try await runLockedInput {
                 try await driver.click(at: pt, button: .left, clicks: 3)
             }
         case .rightClick:
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, false) }
             try await runLockedInput {
                 try await driver.click(at: pt, button: .right, clicks: 1)
             }
         case .move:
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, false) }
             try await runLockedInput {
                 try await driver.move(to: pt)
             }
         case .drag:
-            guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return nil }
+            guard let fromPt = resolution.primaryPoint, let toPt = resolution.secondaryPoint else { return (nil, false) }
             try await runLockedInput {
                 try await driver.drag(from: fromPt, to: toPt)
             }
         case .drawPath, .drawArc:
-            guard let pts = resolution.points, pts.count >= 2 else { return nil }
+            guard let pts = resolution.points, pts.count >= 2 else { return (nil, false) }
             let cgPoints = pts.map { CGPoint(x: $0[0], y: $0[1]) }
             try await runLockedInput {
                 try await driver.drawPath(cgPoints)
@@ -4160,6 +4227,7 @@ public actor AgentSession {
             if config.reviewMode != .dryRun {
                 if openNotificationCenterProvider() {
                     targetingNotificationCenter = true
+                    sentInput = true
                 }
             }
         case let .ink(command):
@@ -4184,7 +4252,7 @@ public actor AgentSession {
         case let .say(text):
             eventContinuation.yield(.spoke(text))
         case let .annotate(_, style, label, duration, _, colorHex, stepNumber, _, options):
-            guard let pt = resolution.primaryPoint else { return nil }
+            guard let pt = resolution.primaryPoint else { return (nil, sentInput) }
             let annotation = ScreenAnnotation(
                 style: style,
                 logicalX: pt.x,
@@ -4205,7 +4273,7 @@ public actor AgentSession {
                 straight: options?.straight ?? false
             )
             eventContinuation.yield(.annotated(annotation))
-            return annotation
+            return (annotation, sentInput)
         case let .eraseAnnotation(targetID):
             eventContinuation.yield(.annotationErased(id: targetID))
         case .clearAnnotations:
@@ -4213,7 +4281,7 @@ public actor AgentSession {
         case .done, .askUser:
             break
         }
-        return nil
+        return (nil, sentInput)
     }
 
     private func waitIfPaused() async {
