@@ -1033,6 +1033,201 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(sepStore.load().playbooks.count == 2)
     }
+
+    @Test func calculatorTypedArithmeticCompactsAndTextEditEphemeralClicksStrip() {
+        // Calculator type "<arith>" + single trailing click #22 compacts without stale numbers or escape.
+        let calcClickEquals = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open Calculator and calculate 13 × 7.",
+            steps: ["open app \"Calculator\"", "type \"13*7\"", "click #22"]
+        )
+        #expect(calcClickEquals.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+        ])
+
+        // Calculator type "<arith>" + Enter scrubs stale expression.
+        let calcTypedEnter = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open Calculator and compute 37 + 65.",
+            steps: ["open app \"Calculator\"", "type \"37+65\" + Enter"]
+        )
+        #expect(calcTypedEnter.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+        ])
+
+        // Named Clear button before typed expression + "=" click is preserved.
+        let calcNamedClear = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Compute 1 + 2 in Calculator",
+            steps: ["open app \"Calculator\"", "click \"Clear\"", "type \"1+2\"", "click \"=\""]
+        )
+        #expect(calcNamedClear.steps == [
+            #"open app "Calculator""#,
+            #"click "Clear""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+        ])
+
+        // Outside Calculator, type "13*7" + click #22 is untouched.
+        let textEditArith = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Write notes in TextEdit",
+            steps: ["open app \"TextEdit\"", "type \"13*7\"", "click #22"]
+        )
+        #expect(textEditArith.steps == [
+            #"open app "TextEdit""#,
+            #"type "13*7""#,
+            "click #22",
+        ])
+
+        // Leading ephemeral click #1 before open app "TextEdit" is stripped when goal names TextEdit
+        // so FastCommandRouter.matchVerifiedPlaybookLaunch matches it.
+        let leadingOpen = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Use TextEdit only to create tip.txt",
+            steps: ["click #1", "open app \"TextEdit\"", "hotkey cmd+n"]
+        )
+        #expect(leadingOpen.steps == [#"open app "TextEdit""#, "hotkey cmd+n"])
+        let pb = LearnedPlaybook(
+            appBundleID: "com.apple.TextEdit",
+            appName: "TextEdit",
+            goalPattern: leadingOpen.goalPattern,
+            keywords: ["textedit", "tip"],
+            steps: leadingOpen.steps,
+            successCount: 1,
+            failureCount: 0,
+            avgLatencyMs: 50
+        )
+        #expect(FastCommandRouter.matchVerifiedPlaybookLaunch(
+            goal: "Using TextEdit only, create tip.txt",
+            interactionMode: .act,
+            windowContext: WindowContextSnapshot(frontmostAppName: "Finder", frontmostBundleID: "com.apple.finder"),
+            playbooks: [pb],
+            appExists: { $0 == "TextEdit" }
+        ) == .openApp(name: "TextEdit"))
+
+        // Leading click #1 stays when goal does not name the opened app or when it is a named click.
+        let unnamedOpen = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Do the task",
+            steps: ["click #1", "open app \"TextEdit\"", "hotkey cmd+n"]
+        )
+        #expect(unnamedOpen.steps == ["click #1", #"open app "TextEdit""#, "hotkey cmd+n"])
+
+        let namedLeading = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Use TextEdit only to create tip.txt",
+            steps: ["click \"File\"", "open app \"TextEdit\"", "hotkey cmd+n"]
+        )
+        #expect(namedLeading.steps == [#"click "File""#, #"open app "TextEdit""#, "hotkey cmd+n"])
+
+        // Ephemeral click #5 before Cmd+N in TextEdit is stripped; Save-dialog click #1 before Cmd+A
+        // and non-TextEdit Finder click #5 before Cmd+N stay intact.
+        let textEditNewDoc = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Use TextEdit to write tip.txt",
+            steps: [
+                "open app \"TextEdit\"",
+                "click #5",
+                "hotkey cmd+n",
+                "hotkey cmd+s",
+                "click #1",
+                "hotkey cmd+a",
+            ]
+        )
+        #expect(textEditNewDoc.steps == [
+            #"open app "TextEdit""#,
+            "hotkey cmd+n",
+            "hotkey cmd+s",
+            "click #1",
+            "hotkey cmd+a",
+        ])
+
+        let finderNewWin = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open a new Finder window",
+            steps: ["open app \"Finder\"", "click #5", "hotkey cmd+n"]
+        )
+        #expect(finderNewWin.steps == [#"open app "Finder""#, "click #5", "hotkey cmd+n"])
+    }
+
+    @Test func trailingInspectSkippedAfterMutatingActionUnlessStandaloneOrOnDemandVision() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func runCase(
+            name: String,
+            preferOnDemandVision: Bool,
+            step1Actions: [DesktopAction],
+            withJudge: RecordingPreviousActionDecision2Judge? = nil
+        ) async throws -> SessionTranscript {
+            let sub = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            var config = ZeusConfig()
+            config.interactionMode = .act
+            config.reviewMode = .never
+            config.provider = .demo
+            config.fastCommandRoutingEnabled = false
+            config.selfLearningEnabled = false
+            config.useStreamingCommands = false
+            config.preferAXFirstOnDemandVision = preferOnDemandVision
+            config.enableVisualActionVerifier = false
+            config.enableLocalROIGrounder = false
+            config.autoCleanupOpenedWindows = false
+            config.maxSteps = 3
+            config.speedProfile = .fastest
+            let planner = ScriptedInspectPlanner(step1Actions: step1Actions)
+            let session = AgentSession(
+                goal: "Calculate 13 × 7 in Calculator",
+                config: config,
+                planner: planner,
+                capturer: SyntheticScreenCapture(),
+                inputDriver: DryRunInputDriver(),
+                auditLogger: AuditLogger(logURL: sub.appendingPathComponent("audit.jsonl")),
+                contextProvider: { _ in
+                    AccessibilitySnapshot(
+                        windowContext: WindowContextSnapshot(
+                            frontmostAppName: "Calculator",
+                            frontmostBundleID: "com.apple.calculator",
+                            windowTitle: "Calculator"
+                        ),
+                        elements: [
+                            UIElementSummary(
+                                elementID: 1, role: "AXButton", title: "Equals",
+                                frameX: 0, frameY: 0, frameWidth: 100, frameHeight: 40,
+                                normalizedCenterX: 50, normalizedCenterY: 20
+                            ),
+                        ]
+                    )
+                },
+                ocrProvider: { _, _ in [] },
+                sessionsDirectory: sub,
+                screenLockChecker: { false },
+                decision2Judge: withJudge
+            )
+            _ = try (await session.run(autoDenyConfirmations: true)).get()
+            return try #require(await session.lastTranscript)
+        }
+
+        // (a) Non-on-demand vision skips trailing .inspect after mutating action and keeps Decision 2 previousAction clean.
+        let judge = RecordingPreviousActionDecision2Judge()
+        let skipped = try await runCase(
+            name: "skip-trailing",
+            preferOnDemandVision: false,
+            step1Actions: [.typeText(text: "13*7", submit: true), .inspect(reason: "screenshot")],
+            withJudge: judge
+        )
+        #expect(!skipped.steps.contains(where: { $0.actionSummary.contains("inspect (screenshot)") }))
+        let seenPrev = judge.previousActions.withLock { $0 }
+        #expect(seenPrev.count >= 2)
+        #expect(seenPrev.allSatisfy { !($0?.contains("inspect (screenshot)") ?? false) })
+
+        // (b) Standalone .inspect (no preceding mutating action) IS recorded.
+        let standalone = try await runCase(
+            name: "standalone-inspect",
+            preferOnDemandVision: false,
+            step1Actions: [.inspect(reason: "screenshot")]
+        )
+        #expect(standalone.steps.contains(where: { $0.actionSummary == "inspect (screenshot)" }))
+
+        // (c) On-demand vision mode preserves trailing .inspect so vision activates on the next step.
+        let onDemand = try await runCase(
+            name: "ondemand-inspect",
+            preferOnDemandVision: true,
+            step1Actions: [.typeText(text: "13*7", submit: true), .inspect(reason: "screenshot")]
+        )
+        #expect(onDemand.steps.contains(where: { $0.actionSummary == "inspect (screenshot)" }))
+    }
 }
 
 private actor PlaybookWarmPlanner: VisionPlannerClient {
@@ -1289,6 +1484,68 @@ private struct RecoveryInjectionDecision2Judge: Decision2Judging {
             promptInjectionDetected: isRecovery ? 0.95 : 0.0,
             previousStepSucceeded: 1.0,
             clarityScore: isRecovery ? 0.99 : 0.1,
+            usage: Decision2Usage(inputTokens: 100, outputTokens: 10, costUSD: 0.0),
+            latencyMs: 1
+        )
+    }
+
+    func classifySpeech(
+        transcript: String, isRunning: Bool, hasPendingConfirmation: Bool
+    ) async throws -> Decision2SpeechVerdict {
+        throw Decision2Error.unavailable("unused")
+    }
+}
+
+private actor ScriptedInspectPlanner: VisionPlannerClient {
+    private let step1Actions: [DesktopAction]
+    private var calls = 0
+
+    init(step1Actions: [DesktopAction]) {
+        self.step1Actions = step1Actions
+    }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        calls += 1
+        if calls == 1 {
+            let payloads = step1Actions.map { action -> ToolCallPayload in
+                switch action {
+                case let .typeText(text, submit):
+                    let escaped = text.replacingOccurrences(of: "\"", with: "\\\"")
+                    return ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(escaped)\",\"submit\":\(submit)}")
+                case let .inspect(reason):
+                    return ToolCallPayload(name: "inspect", argumentsJSON: "{\"reason\":\"\(reason)\"}")
+                default:
+                    return ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Done."}"#)
+                }
+            }
+            return PlannerResponse(toolCalls: payloads, assistantText: nil, modelUsed: "mock-vlm", latencyMs: 1)
+        }
+        return PlannerResponse(
+            toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Done."}"#)],
+            assistantText: nil,
+            modelUsed: "mock-vlm",
+            latencyMs: 1
+        )
+    }
+}
+
+private struct RecordingPreviousActionDecision2Judge: Decision2Judging {
+    let previousActions = OSAllocatedUnfairLock<[String?]>(initialState: [])
+
+    func judgeStep(
+        goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot,
+        previousAction: String?, screenshotJPEG: Data?
+    ) async throws -> Decision2StepVerdict {
+        previousActions.withLock { $0.append(previousAction) }
+        return Decision2StepVerdict(
+            targetAction: "escalate_planner",
+            confidence: 0.9,
+            isDestructiveOrExternal: 0.0,
+            promptInjectionDetected: 0.0,
+            previousStepSucceeded: 1.0,
+            clarityScore: 0.2,
             usage: Decision2Usage(inputTokens: 100, outputTokens: 10, costUSD: 0.0),
             latencyMs: 1
         )

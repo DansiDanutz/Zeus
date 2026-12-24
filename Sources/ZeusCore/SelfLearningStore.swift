@@ -260,7 +260,7 @@ public struct MemoryGuidance: Sendable, Equatable {
 
         if includePlaybooks && !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
-            lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter instead of separate type + enter, prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
+            lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter on one line (never split type and hotkey enter), omit trailing screenshot after actions, prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
             lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
@@ -1062,6 +1062,12 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
+            // Drop ephemeral indexed click immediately before Cmd+N in TextEdit.
+            if activeApp == "textedit",
+               step.contains(/(?i)^hotkey\s+cmd\+n$/),
+               result.last?.contains(/(?i)^click\s+#\d+$/) == true {
+                result.removeLast()
+            }
             // Drop redundant Cmd+A only in known empty text fields (TextEdit/Notes Cmd+N, TextEdit Cmd+N->Cmd+Shift+T).
             if step.contains(/(?i)^hotkey\s+cmd\+a$/), let last = result.last {
                 let prev = result.count >= 2 ? result[result.count - 2] : ""
@@ -1103,7 +1109,17 @@ extension SelfLearningStore {
             previousExploratory = exploratory
         }
         if result.isEmpty, let fallback { result.append(fallback) }
-        // Collapse ephemeral Calculator arithmetic click runs only while Calculator is active.
+        // Drop a leading ephemeral indexed click right before opening the app named in the goal
+        // so FastCommandRouter.matchVerifiedPlaybookLaunch stays eligible.
+        if result.count >= 2,
+           result[0].contains(/(?i)^click\s+#\d+$/),
+           let openMatch = result[1].wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
+            let openedApp = openMatch.1.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !openedApp.isEmpty && goal.range(of: openedApp, options: .caseInsensitive) != nil {
+                result.removeFirst()
+            }
+        }
+        // Collapse ephemeral Calculator arithmetic click runs and typed arithmetic expressions only while Calculator is active.
         let expressionLabels: Set<String> = [
             "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
             ".", "+", "-", "−", "*", "×", "/", "÷", "=", "%", "(", ")",
@@ -1119,6 +1135,16 @@ extension SelfLearningStore {
                 return expressionLabels.contains(label)
             }
             return false
+        }
+        func isCalculatorArithmeticType(_ step: String) -> Bool {
+            guard let match = step.wholeMatch(of: #/(?i)^type\s+"([^"]+)"(?:\s*\+\s*(?:enter|return))?$/#) else {
+                return false
+            }
+            let inner = String(match.1)
+            if inner.contains(#/^\s*\d{4}-\d{2}-\d{2}\s*$/#) {
+                return false
+            }
+            return inner.contains(#/^\s*-?\d+(?:\.\d+)?(?:\s*[+\-−*×/÷%]\s*-?\d+(?:\.\d+)?)+\s*$/#)
         }
         let hasExplicitCalcOpen = result.contains { $0.contains(/(?i)^(?:open|launch)\s+app\s+"?calculator"?$/) }
         var inCalculatorApp = !hasExplicitCalcOpen && goal.contains(/(?i)\bcalculator\b/)
@@ -1145,6 +1171,20 @@ extension SelfLearningStore {
                 inCalculatorApp = false
                 compacted.append(step)
                 idx += 1
+                continue
+            }
+            if inCalculatorApp, isCalculatorArithmeticType(step) {
+                var end = idx + 1
+                while end < result.count,
+                      isCalculatorExpressionClick(result[end])
+                        || result[end].contains(/(?i)^hotkey\s+(?:enter|return)$/) {
+                    end += 1
+                }
+                let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
+                if compacted.last != keyboardStep {
+                    compacted.append(keyboardStep)
+                }
+                idx = end
                 continue
             }
             if inCalculatorApp, isCalculatorExpressionClick(step) {

@@ -2755,6 +2755,11 @@ public actor AgentSession {
                         break
                     }
                 }
+                if sentInputInTurn && !config.preferAXFirstOnDemandVision && reviewMode != .dryRun,
+                   case .inspect = action {
+                    needsVisionImage = true
+                    continue
+                }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
                 if Self.requiresLiveWindowContextOnFastPath(action) {
