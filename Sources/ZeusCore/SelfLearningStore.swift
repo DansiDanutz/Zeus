@@ -245,7 +245,10 @@ public struct MemoryGuidance: Sendable, Equatable {
         playbooks.isEmpty && anchors.isEmpty && lessons.isEmpty
     }
 
-    public func formattedPromptSection(includePlaybooks: Bool = true) -> String {
+    public func formattedPromptSection(
+        includePlaybooks: Bool = true,
+        omitTrailingScreenshotHint: Bool = true
+    ) -> String {
         guard !lessons.isEmpty || !anchors.isEmpty || (includePlaybooks && !playbooks.isEmpty) else { return "" }
         var lines: [String] = []
         lines.append("[LEARNED SELF-MEMORY & USER PREFERENCES]")
@@ -260,7 +263,8 @@ public struct MemoryGuidance: Sendable, Equatable {
 
         if includePlaybooks && !playbooks.isEmpty {
             lines.append("Successful past playbooks for similar goals:")
-            lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter on one line (never split type and hotkey enter), omit trailing screenshot after actions, prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
+            let screenshotHint = omitTrailingScreenshotHint ? ", omit trailing screenshot after actions" : ""
+            lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter on one line (never split type and hotkey enter)\(screenshotHint), prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
             lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
@@ -1028,6 +1032,99 @@ extension SelfLearningStore {
         return result.replacing(/(?i)(?:v\d+(?:\.\d+)+-\d+|run[-_]\d+|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})/, with: "<id>")
     }
 
+    private static let knownAppNames: [String] = [
+        "finder", "safari", "google chrome", "chrome", "mail", "messages", "notes", "terminal",
+        "iterm", "iterm2", "textedit", "calculator", "calendar", "preview", "numbers", "pages",
+        "keynote", "reminders", "system settings", "music", "photos", "slack", "discord",
+        "visual studio code",
+    ]
+
+    private static func firstPositiveAppMentionOffset(appName: String, in goal: String) -> Int? {
+        let trimmedApp = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedApp.isEmpty else { return nil }
+        let escaped = NSRegularExpression.escapedPattern(for: trimmedApp)
+        guard let appRegex = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: [.caseInsensitive]),
+              let verbNegationRegex = try? NSRegularExpression(
+                  pattern: #"\b(?:do\s+not|don['’]t|never|avoid|skip|without|instead\s+of|rather\s+than|no|not)\s+(?:open|opening|use|using|launch|launching|start|starting|switch(?:ing)?\s+to|run|running)\b"#,
+                  options: [.caseInsensitive]
+              ),
+              let directNegationRegex = try? NSRegularExpression(
+                  pattern: #"\b(?:no|without|not|instead\s+of|rather\s+than)\s+(?:the\s+)?(?:[A-Za-z0-9._-]+\s+(?:or|and)\s+)?$"#,
+                  options: [.caseInsensitive]
+              ) else {
+            return nil
+        }
+
+        let boundaryRegex = try? NSRegularExpression(pattern: #"[.!?\n;,()—–]|--"#, options: [])
+        let nsGoal = goal as NSString
+        let fullRange = NSRange(location: 0, length: nsGoal.length)
+        var clauseRanges: [NSRange] = []
+        var cursor = 0
+        for match in boundaryRegex?.matches(in: goal, options: [], range: fullRange) ?? [] {
+            if match.range.location > cursor {
+                clauseRanges.append(NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < nsGoal.length {
+            clauseRanges.append(NSRange(location: cursor, length: nsGoal.length - cursor))
+        }
+
+        var earliestPositive: Int?
+        for clauseRange in clauseRanges {
+            let matches = appRegex.matches(in: goal, options: [], range: clauseRange)
+            for match in matches {
+                let prefixRange = NSRange(location: clauseRange.location, length: match.range.location - clauseRange.location)
+                let prefixText = nsGoal.substring(with: prefixRange)
+                let prefixNSRange = NSRange(location: 0, length: (prefixText as NSString).length)
+                if verbNegationRegex.firstMatch(in: prefixText, options: [], range: prefixNSRange) != nil
+                    || directNegationRegex.firstMatch(in: prefixText, options: [], range: prefixNSRange) != nil {
+                    return nil
+                }
+                if earliestPositive == nil {
+                    earliestPositive = match.range.location
+                }
+            }
+        }
+        return earliestPositive
+    }
+
+    private static func hasOtherKnownAppMention(excluding appName: String, in text: String) -> Bool {
+        let lowerTarget = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        for other in knownAppNames where other != lowerTarget {
+            let escaped = NSRegularExpression.escapedPattern(for: other)
+            if let regex = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: [.caseInsensitive]),
+               regex.firstMatch(in: text, options: [], range: fullRange) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasInitialPositiveAppLaunchIntent(appName: String, in goal: String) -> Bool {
+        guard let offset = firstPositiveAppMentionOffset(appName: appName, in: goal) else {
+            return false
+        }
+        let prefix = (goal as NSString).substring(to: offset)
+        if prefix.contains(/(?:\.\s|[!?;,\n])/) {
+            return false
+        }
+        if prefix.contains(/(?i)\b(?:then|after|afterwards|once|before\s+opening|and\s+(?:open|launch|start|switch\s+to|use))\b/) {
+            return false
+        }
+        if hasOtherKnownAppMention(excluding: appName, in: prefix) {
+            return false
+        }
+        let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPrefix.contains(/(?i)^(?:select|click|double[- ]?click|right[- ]?click|drag|highlight|copy|cut)\b/),
+           trimmedPrefix.wholeMatch(of: #/(?i)^(?:click|select)$/#) == nil {
+            return false
+        }
+        return true
+    }
+
     public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
         var paths: [String: String] = [:]
         let pattern = sanitizeText(scrub(goal, paths: &paths))
@@ -1062,10 +1159,12 @@ extension SelfLearningStore {
             if literalRows || shellWrite || raw.contains(/\bcat\b.*<</) {
                 step = "write computed output to <output_file>"
             }
-            // Drop ephemeral indexed click immediately before Cmd+N in TextEdit.
+            // Drop ephemeral indexed click only right after opening TextEdit before its initial Cmd+N.
+            let priorBeforeClick = result.count >= 2 ? result[result.count - 2] : nil
             if activeApp == "textedit",
                step.contains(/(?i)^hotkey\s+cmd\+n$/),
-               result.last?.contains(/(?i)^click\s+#\d+$/) == true {
+               result.last?.contains(/(?i)^click\s+#\d+$/) == true,
+               priorBeforeClick?.contains(/(?i)^(?:open|launch)\s+app\s+"?textedit"?$/) == true {
                 result.removeLast()
             }
             // Drop redundant Cmd+A only in known empty text fields (TextEdit/Notes Cmd+N, TextEdit Cmd+N->Cmd+Shift+T).
@@ -1115,7 +1214,7 @@ extension SelfLearningStore {
            result[0].contains(/(?i)^click\s+#\d+$/),
            let openMatch = result[1].wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
             let openedApp = openMatch.1.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !openedApp.isEmpty && goal.range(of: openedApp, options: .caseInsensitive) != nil {
+            if !openedApp.isEmpty && hasInitialPositiveAppLaunchIntent(appName: openedApp, in: goal) {
                 result.removeFirst()
             }
         }
@@ -1140,27 +1239,44 @@ extension SelfLearningStore {
             guard let match = step.wholeMatch(of: #/(?i)^type\s+"([^"]+)"(?:\s*\+\s*(?:enter|return))?$/#) else {
                 return false
             }
-            let inner = String(match.1)
-            if inner.contains(#/^\s*\d{4}-\d{2}-\d{2}\s*$/#) {
+            let inner = String(match.1).trimmingCharacters(in: .whitespaces)
+            if inner.wholeMatch(of: #/^\d{4}-\d{2}-\d{2}$/#) != nil
+                || inner.wholeMatch(of: #/^\d{1,4}/\d{1,2}/\d{2,4}$/#) != nil
+                || inner.wholeMatch(of: #/^\d+(?:/\d+){2,}$/#) != nil
+                || inner.wholeMatch(of: #/^\d{3,4}(?:-\d{3,4}){1,2}$/#) != nil {
                 return false
             }
-            return inner.contains(#/^\s*-?\d+(?:\.\d+)?(?:\s*[+\-−*×/÷%]\s*-?\d+(?:\.\d+)?)+\s*$/#)
+            return inner.wholeMatch(of: #/^-?\d+(?:\.\d+)?(?:\s*[+\-−*×/÷%]\s*-?\d+(?:\.\d+)?)+$/#) != nil
         }
-        let hasExplicitCalcOpen = result.contains { $0.contains(/(?i)^(?:open|launch)\s+app\s+"?calculator"?$/) }
-        var inCalculatorApp = !hasExplicitCalcOpen && goal.contains(/(?i)\bcalculator\b/)
+        let hasExplicitCalcOpen = result.contains {
+            $0.contains(/(?i)^(?:open|launch)\s+app\s+"?calculator"?$/)
+                || $0.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)
+        }
+        let hasExplicitAppOpen = result.contains {
+            $0.contains(/(?i)^(?:open|launch)\s+app\b/) || $0.contains(/(?i)\bopen\s+-a\s+/)
+        }
+        var inCalculatorApp = !hasExplicitCalcOpen
+            && hasInitialPositiveAppLaunchIntent(appName: "Calculator", in: goal)
+        var hasConfirmedCalculatorApp = !hasExplicitAppOpen
+            && hasInitialPositiveAppLaunchIntent(appName: "Calculator", in: goal)
+            && !hasOtherKnownAppMention(excluding: "Calculator", in: goal)
         var compacted: [String] = []
         var idx = 0
         while idx < result.count {
             let step = result[idx]
             if let match = step.wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
-                inCalculatorApp = match.1.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isCalc = match.1.trimmingCharacters(in: .whitespacesAndNewlines)
                     .caseInsensitiveCompare("calculator") == .orderedSame
+                inCalculatorApp = isCalc
+                hasConfirmedCalculatorApp = isCalc
                 compacted.append(step)
                 idx += 1
                 continue
             }
             if step.contains(/(?i)\bopen\s+-a\s+/) {
-                inCalculatorApp = step.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)
+                let isCalc = step.contains(/(?i)\bopen\s+-a\s+"?calculator"?\b/)
+                inCalculatorApp = isCalc
+                hasConfirmedCalculatorApp = isCalc
                 compacted.append(step)
                 idx += 1
                 continue
@@ -1169,21 +1285,26 @@ extension SelfLearningStore {
                 || step.contains(/(?i)^(?:spotlight|space_left|space_right|open_notification_center)\b/)
                 || step.contains(/(?i)^hotkey\s+(?:cmd\+tab|cmd\+shift\+tab|cmd\+space|ctrl\+left|ctrl\+right|cmd\+h|cmd\+q|cmd\+w)$/) {
                 inCalculatorApp = false
+                hasConfirmedCalculatorApp = false
                 compacted.append(step)
                 idx += 1
                 continue
             }
-            if inCalculatorApp, isCalculatorArithmeticType(step) {
+            if inCalculatorApp && hasConfirmedCalculatorApp, isCalculatorArithmeticType(step) {
+                let alreadySubmitted = step.contains(/(?i)\+\s*(?:enter|return)$/)
                 var end = idx + 1
-                while end < result.count,
-                      isCalculatorExpressionClick(result[end])
-                        || result[end].contains(/(?i)^hotkey\s+(?:enter|return)$/) {
-                    end += 1
+                if !alreadySubmitted, end < result.count {
+                    let next = result[end]
+                    let isSingleTrailingIndexedClick = next.contains(/(?i)^click\s+#\d+$/)
+                        && (end + 1 >= result.count || !isCalculatorExpressionClick(result[end + 1]))
+                    let isExplicitSubmit = next.contains(/(?i)^hotkey\s+(?:enter|return)$/)
+                        || next.contains(/(?i)^click\s+@?"(?:=|equals?)"$/)
+                        || isSingleTrailingIndexedClick
+                    if isExplicitSubmit {
+                        end += 1
+                    }
                 }
-                let keyboardStep = #"type "<expression using digits and + - * />" + Enter"#
-                if compacted.last != keyboardStep {
-                    compacted.append(keyboardStep)
-                }
+                compacted.append(#"type "<expression using digits and + - * />" + Enter"#)
                 idx = end
                 continue
             }

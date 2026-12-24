@@ -1851,7 +1851,10 @@ public actor AgentSession {
                     windowTitle: axSnapshot.windowContext.windowTitle
                 )
                 retrievedGuidance = guidance
-                guidanceSection = guidance.formattedPromptSection(includePlaybooks: activeSteeringDirectives.isEmpty)
+                guidanceSection = guidance.formattedPromptSection(
+                    includePlaybooks: activeSteeringDirectives.isEmpty,
+                    omitTrailingScreenshotHint: !config.preferAXFirstOnDemandVision
+                )
             } else {
                 retrievedGuidance = nil
                 guidanceSection = nil
@@ -2602,9 +2605,13 @@ public actor AgentSession {
             var previewedMutatingInTurn = false
             var needsPostDialogSettle = false
             var waitedAfterDialogSubmit = false
+            var peekedStreamAction: DesktopAction? = nil
             turnLoop: while true {
                 let action: DesktopAction
-                if actionIndex + 1 < queuedActions.count {
+                if let peeked = peekedStreamAction {
+                    action = peeked
+                    peekedStreamAction = nil
+                } else if actionIndex + 1 < queuedActions.count {
                     action = queuedActions[actionIndex + 1]
                 } else if commandStream != nil {
                     do {
@@ -2757,8 +2764,39 @@ public actor AgentSession {
                 }
                 if sentInputInTurn && !config.preferAXFirstOnDemandVision && reviewMode != .dryRun,
                    case .inspect = action {
-                    needsVisionImage = true
-                    continue
+                    var isConfirmedTrailing = peekedStreamAction == nil && (actionIndex + 1 >= queuedActions.count)
+                    if isConfirmedTrailing && commandStream != nil {
+                        do {
+                            if let next = try await nextStreamedAction(&commandStream!, meta: &streamMeta) {
+                                peekedStreamAction = next
+                                isConfirmedTrailing = false
+                            }
+                        } catch {
+                            if let reason = stopReason {
+                                return .failure(AgentSessionError.stopped(reason))
+                            }
+                            if Task.isCancelled {
+                                return .failure(AgentSessionError.stopped("Stopped by user."))
+                            }
+                            if interruptionEpoch != planEpoch {
+                                await waitIfPaused()
+                                if let reason = stopReason {
+                                    return .failure(AgentSessionError.stopped(reason))
+                                }
+                                if Task.isCancelled {
+                                    return .failure(AgentSessionError.stopped("Stopped by user."))
+                                }
+                                history.append("Step \(step): User steered or paused before this action — discarded the remaining stale actions and will observe the screen again.")
+                                break turnLoop
+                            }
+                            // Could not confirm end of stream; preserve the inspection rather than suppressing it.
+                            isConfirmedTrailing = false
+                        }
+                    }
+                    if isConfirmedTrailing {
+                        needsVisionImage = true
+                        continue
+                    }
                 }
                 let actionSteering = actionIndex == 0 ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
