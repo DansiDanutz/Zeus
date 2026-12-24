@@ -13,6 +13,29 @@ public struct AccessibilitySnapshot: Sendable {
     }
 }
 
+/// Transient hit-test evidence. Labels and titles may be private and must not be logged.
+public struct AXClickTargetIdentity: Sendable {
+    public let label: String?
+    public let role: String?
+    public let subrole: String?
+    public let pid: pid_t?
+    public let windowTitle: String?
+    public let timedOut: Bool
+    public let elementIdentityHash: Int?
+
+    public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
+                pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
+                elementIdentityHash: Int? = nil) {
+        self.label = label
+        self.role = role
+        self.subrole = subrole
+        self.pid = pid
+        self.windowTitle = windowTitle
+        self.timedOut = timedOut
+        self.elementIdentityHash = elementIdentityHash
+    }
+}
+
 public enum AccessibilityInspector {
     /// The screenshot blacklist must also govern Accessibility context. Otherwise
     /// a blacked-out app's window title or control text can still travel to the
@@ -150,14 +173,47 @@ public enum AccessibilityInspector {
     /// Returns the nearest non-empty control label at the final logical click point.
     /// Secure-field values are never read.
     public static func actionLabelAt(logicalPoint: CGPoint) -> String? {
-        guard AXIsProcessTrusted() else { return nil }
+        let hit = actionHit(at: logicalPoint)
+        if hit.timedOut { return SafetyGate.unavailableControlLabel }
+        return hit.element.flatMap(actionLabel)
+    }
+
+    /// Enrich only a disputed hit. Read the label and identity from the same
+    /// element, without consulting AXValue or doing another point lookup.
+    public static func clickTargetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
+        let hit = actionHit(at: point)
+        guard let element = hit.element else { return AXClickTargetIdentity(timedOut: hit.timedOut) }
+        let label = actionLabel(element)
+        let role = copyStringResult(element, attribute: kAXRoleAttribute as String)
+        let subrole = copyStringResult(element, attribute: kAXSubroleAttribute as String)
+        var pid: pid_t = 0
+        let pidStatus = AXUIElementGetPid(element, &pid)
+        let window = copyElementResult(element, attribute: kAXWindowAttribute as String)
+        let title = window.value.map {
+            AXUIElementSetMessagingTimeout($0, 0.25)
+            return copyStringResult($0, attribute: kAXTitleAttribute as String)
+        }
+        let timedOut = label == SafetyGate.unavailableControlLabel || title?.status == .cannotComplete
+            || [role.status, subrole.status, pidStatus, window.status].contains(.cannotComplete)
+        let knownSubrole = [.success, .attributeUnsupported, .noValue].contains(subrole.status)
+        return AXClickTargetIdentity(
+            label: label, role: knownSubrole ? role.value : nil, subrole: subrole.value,
+            pid: pidStatus == .success ? pid : nil, windowTitle: title?.value, timedOut: timedOut,
+            elementIdentityHash: Int(bitPattern: CFHash(element))
+        )
+    }
+
+    private static func actionHit(at point: CGPoint) -> (element: AXUIElement?, timedOut: Bool) {
+        guard AXIsProcessTrusted() else { return (nil, false) }
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.25)
-        var hitRef: AXUIElement?
-        let hitStatus = AXUIElementCopyElementAtPosition(systemWide, Float(logicalPoint.x), Float(logicalPoint.y), &hitRef)
-        if hitStatus == .cannotComplete { return SafetyGate.unavailableControlLabel }
-        guard hitStatus == .success,
-              var current = hitRef else { return nil }
+        var element: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &element)
+        return (status == .success ? element : nil, status == .cannotComplete)
+    }
+
+    private static func actionLabel(_ element: AXUIElement) -> String? {
+        var current = element
         for _ in 0..<4 {
             AXUIElementSetMessagingTimeout(current, 0.25)
             for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {

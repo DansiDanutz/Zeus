@@ -102,6 +102,9 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
+    private var deferredClickHashes: Set<Int> = []
+    private var lastClickDriftStep: Int?
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
     private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
@@ -166,6 +169,7 @@ public actor AgentSession {
         backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
+        clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
         localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
@@ -236,6 +240,9 @@ public actor AgentSession {
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
                 ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
+        }
+        self.clickTargetIdentityInspector = clickTargetIdentityInspector ?? { point in
+            synthetic ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
@@ -3343,6 +3350,31 @@ public actor AgentSession {
                         break
                     }
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                } catch let drift as ClickTargetDriftError where risk == .low && !awaitedConfirmationInAction
+                    && lastClickDriftStep != step - 1 && !deferredClickHashes.contains(drift.hash)
+                    && drift.matchesOriginal(in: axSnapshot) {
+                    // AX IDs are snapshot-local. Never replay this coordinate or any queued input.
+                    deferredClickHashes.insert(drift.hash)
+                    lastClickDriftStep = step
+                    planInvalidated = true
+                    inFlightPlannerCancel?()
+                    pendingZoomCrop = nil
+                    prefetchedNextFrame = nil
+                    needsVisionImage = true
+                    await capturer.invalidateCachedFrame()
+                    let duration = elapsedMs(since: stepStart)
+                    let note = "Mail click label changed (role=\(drift.role), pid/window=matched, timeout=false)"
+                    await auditLogger.append(
+                        sessionID: sessionID, step: step, action: "Mail field click", risk: risk,
+                        verdict: "skipped", durationMs: duration, note: note
+                    )
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: note, risk: risk.rawValue, verdict: "skipped",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: []
+                    ))
+                    history.append("Step \(step): \(note). No click sent. Discarded remaining actions.")
+                    pendingOverrideHint = "Re-observe Mail and identify the intended field from the new observation before continuing. Do not reuse the previous coordinates."
+                    break turnLoop
                 } catch let shift as MidBatchFocusShiftError {
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
@@ -3362,6 +3394,8 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch {
+                    let error = error is ClickTargetDriftError
+                        ? AgentSessionError.blocked("Click target changed before input.") : error
                     if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                         return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                     }
@@ -4044,6 +4078,24 @@ public actor AgentSession {
         return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
     }
 
+    private struct ClickTargetDriftError: Error {
+        let elementID: Int
+        let role: String
+        let hash: Int
+
+        func matchesOriginal(in snapshot: AccessibilitySnapshot) -> Bool {
+            guard let original = AccessibilityInspector.resolveElementID(elementID, in: snapshot.elements) else {
+                return false
+            }
+            if role == "AXGroup" {
+                let recipient = original.bestLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return ["AXTextField", "AXComboBox", "AXGroup"].contains(original.role)
+                    && ["to", "to:", "cc", "cc:", "bcc", "bcc:"].contains(recipient)
+            }
+            return original.role == role
+        }
+    }
+
     private struct MidBatchFocusShiftError: Error {
         let appName: String
     }
@@ -4060,6 +4112,8 @@ public actor AgentSession {
             guard epoch == interruptionEpoch, !isPaused, stopReason == nil else { throw CancellationError() }
             let checkLock = screenLockChecker
             let hitTest = closeButtonInspector
+            let inspectIdentity = clickTargetIdentityInspector
+            let useLiveWindowInspector = lightweightWindowContextProvider != nil
             let readContext = contextProvider
             let point = resolution.primaryPoint
             let dispatch: @Sendable () async throws -> Void = {
@@ -4085,8 +4139,35 @@ public actor AgentSession {
                 }
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
-                    guard point.flatMap(hitTest) == observedHit else {
-                        throw AgentSessionError.blocked("Click target changed before input.")
+                    let finalHit = point.flatMap(hitTest)
+                    guard finalHit == observedHit else {
+                        let blocked = AgentSessionError.blocked("Click target changed before input.")
+                        guard case let .click(.elementID(id), .left, 1) = action, let point,
+                              expected.frontmostBundleID == "com.apple.mail",
+                              expected.frontmostPID > 0, expected.windowNumber > 0, !expected.windowTitle.isEmpty,
+                              !expected.isSecureTextFieldFocused, expected.focusedRole != "AXSecureTextField",
+                              [observedHit, finalHit].allSatisfy({ label in
+                                  label != SafetyGate.unavailableControlLabel && label != "AXCloseButton"
+                                      && SafetyGate.classifyRisk(action: action, context: expected,
+                                                                 resolvedTargetLabel: label) == .low
+                              }) else { throw blocked }
+
+                        let hit = inspectIdentity(point)
+                        guard !hit.timedOut, hit.label == finalHit, let hash = hit.elementIdentityHash,
+                              hit.pid == expected.frontmostPID, hit.windowTitle == expected.windowTitle,
+                              let role = hit.role, ["AXTextField", "AXTextArea", "AXComboBox", "AXGroup"].contains(role),
+                              hit.subrole == "AXTokenField" || (role != "AXGroup" && hit.subrole == nil)
+                        else { throw blocked }
+
+                        let live = useLiveWindowInspector
+                            ? AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
+                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                        guard SafetyGate.targetIsStable(action: action, expected: expected, current: live),
+                              live.frontmostPID == expected.frontmostPID, live.windowNumber == expected.windowNumber,
+                              live.windowTitle == expected.windowTitle, !live.isSecureTextFieldFocused,
+                              live.focusedRole == expected.focusedRole,
+                              live.focusedElementLabel == expected.focusedElementLabel else { throw blocked }
+                        throw ClickTargetDriftError(elementID: id, role: role, hash: hash)
                     }
                 default: break
                 }
