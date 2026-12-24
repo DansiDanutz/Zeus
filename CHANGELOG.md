@@ -4,6 +4,20 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.27] — Mail click-target drift recovery, same-turn type+Enter coalescing & TextEdit save guidance
+
+- **Fail-closed single re-observation on Mail editable-field AX drift (PR #105 — `AgentSession.swift`, `AccessibilityInspector.swift`, `InputExecutor.swift`, `ScreenCapture.swift`)**:
+  - Allows at most one run-local deferred re-observation on low-risk Mail compose editable-field label drift when native AX element and focused AX window (`CFEqual`) identity plus positive focus evidence match, discarding queued actions/prefetched frames and requiring a fresh observation and renewed safety decision before any click.
+  - Tracks physical mouse holds across turns by returning the executed `InputRoute` (`.driver` vs `.backgroundAX`) from `runLockedInput`, clearing holds on driver gestures while preserving them on background AX presses, and requires monotonic `coldCaptureStartedAt` proof for `epoch == 0` fallback screenshots after stream drift.
+  - Redacts typed/pasted payloads and omits recipient queries, screenshots, and raw Mail observations from Mail replay summaries while keeping compose shortcuts and safe targets intact.
+- **Same-turn `typeText` + bare `Enter`/`Return` coalescing (PR #106 — `AgentSession.swift`, `SafetyGate.swift`)**:
+  - Shares a single stream lookahead slot (`peekedStreamAction`) with trailing-inspect elision and replays lookahead failures via `pendingStreamError` without dropping the current action, folding adjacent `.typeText(text, submit: false)` + unmodified bare `.hotkey(["enter"|"return"])` into `.typeText(text, submit: true)` in live Act mode before `SafetyGate` evaluation while preserving Turn-1 first-action TTFA and steering attachment.
+  - Shares `SafetyGate.isDestructiveActivation` so folded `.typeText(submit: true)` retains the same destructive-dialog and destructive-label confirmation safeguards as standalone Return/Enter.
+- **Output-only TextEdit creation guidance, verified Save-sheet wait elision & save-playbook preservation (PR #103 — `AgentSession.swift`, `PlannerPrompt.swift`, `SelfLearningStore.swift`)**:
+  - Adds narrow `[TEXTEDIT NEW PLAIN-TEXT FILE]` guidance in `PlannerPrompt.frameUserMessage` (leaving `streamingSystemPrompt` unchanged and `< 1,500` chars) and supports constrained `"make a new ... file at"` output extraction with clause-scoped `SelfLearningStore.negatesWrite` that separates completed prohibitions and method restrictions from wrapped write negations.
+  - Elides short planner waits immediately after verified TextEdit `Cmd+S` / `Cmd+Shift+G` Save sheets only with affirmative fresh AX Save-sheet evidence and empty steering/custom instructions.
+  - Preserves intervening field-targeting actions (`click`/`tab`) in `textEditSaveSteps`, normalizes comparison filenames via `scrubbedFilename(_:)`, preserves literal shell-syntax TextEdit document bodies (including comma-bearing snippets) while keeping computed outputs abstract, and prevents incomplete runs from overwriting complete TextEdit save playbooks.
+
 ## [2.7.26] — Compact typed Calculator playbooks, trailing-inspect coalescing & OverlayIPC race fixes
 
 - **Typed Calculator playbook compaction & trailing-inspect coalescing (PR #101 — `SelfLearningStore.swift`, `AgentSession.swift`)**:
