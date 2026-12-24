@@ -38,6 +38,8 @@ public struct CapturedFrame: @unchecked Sendable {
     public let thumbnail16x16: [UInt8]
     public let excludedAppCount: Int
     public let epoch: UInt64
+    /// Monotonic start of an on-demand screenshot. Never stamp cached pixels at delivery.
+    public let coldCaptureStartedAt: ContinuousClock.Instant?
     public let encodeMs: Double
     public let diffMs: Double
 
@@ -49,6 +51,7 @@ public struct CapturedFrame: @unchecked Sendable {
         thumbnail16x16: [UInt8],
         excludedAppCount: Int = 0,
         epoch: UInt64 = 0,
+        coldCaptureStartedAt: ContinuousClock.Instant? = nil,
         encodeMs: Double = 0,
         diffMs: Double = 0
     ) {
@@ -59,6 +62,7 @@ public struct CapturedFrame: @unchecked Sendable {
         self.thumbnail16x16 = thumbnail16x16
         self.excludedAppCount = excludedAppCount
         self.epoch = epoch
+        self.coldCaptureStartedAt = coldCaptureStartedAt
         self.encodeMs = max(0, encodeMs)
         self.diffMs = max(0, diffMs)
     }
@@ -213,6 +217,7 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
         )
 
         let cgImage: CGImage
+        let startedAt = ContinuousClock.now
         do {
             cgImage = try await SCScreenshotManager.captureImage(
                 contentFilter: target.filter,
@@ -226,7 +231,8 @@ public final class ScreenCaptureKitDriver: ScreenCapturing, @unchecked Sendable 
             from: cgImage,
             baseGeometry: target.baseGeometry,
             excludedAppCount: target.excludedBlackoutAppCount,
-            compressionQuality: 0.72
+            compressionQuality: 0.72,
+            coldCaptureStartedAt: startedAt
         )
     }
 
@@ -1422,6 +1428,7 @@ private enum ScreenCaptureTargetBuilder {
         excludedAppCount: Int,
         compressionQuality: Double,
         epoch: UInt64 = 0,
+        coldCaptureStartedAt: ContinuousClock.Instant? = nil,
         diffMs: Double = 0
     ) throws -> CapturedFrame {
         let encStart = ContinuousClock.now
@@ -1438,6 +1445,7 @@ private enum ScreenCaptureTargetBuilder {
             thumbnail16x16: ScreenCaptureUtilities.computeThumbnail16x16(from: cgImage),
             excludedAppCount: excludedAppCount,
             epoch: epoch,
+            coldCaptureStartedAt: coldCaptureStartedAt,
             encodeMs: encodeMs,
             diffMs: diffMs
         )
@@ -1465,6 +1473,7 @@ public final class SyntheticScreenCapture: ScreenCapturing, @unchecked Sendable 
     }
 
     public func capture(maxDimension: Int = 1920, blackoutBundleIDs: [String] = []) async throws -> CapturedFrame {
+        let startedAt = ContinuousClock.now
         let width = max(64, min(maxDimension, geometry.imageWidth))
         let height = max(64, Int((Double(width) * Double(geometry.imageHeight) / Double(max(1, geometry.imageWidth))).rounded()))
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -1497,7 +1506,8 @@ public final class SyntheticScreenCapture: ScreenCapturing, @unchecked Sendable 
             mimeType: "image/jpeg",
             cgImage: cgImage,
             thumbnail16x16: ScreenCaptureUtilities.computeThumbnail16x16(from: cgImage),
-            excludedAppCount: blackoutBundleIDs.count
+            excludedAppCount: blackoutBundleIDs.count,
+            coldCaptureStartedAt: startedAt
         )
     }
 }

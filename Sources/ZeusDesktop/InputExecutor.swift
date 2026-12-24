@@ -1268,10 +1268,13 @@ public actor DryRunInputDriver: DesktopInputDriver {
     }
 
     public func drag(from start: CGPoint, to end: CGPoint) async throws {
+        heldButton = nil
         recordedOperations.append("drag(\(Int(start.x)), \(Int(start.y)) -> \(Int(end.x)), \(Int(end.y)))")
     }
 
     public func drawPath(_ points: [CGPoint]) async throws {
+        guard points.count >= 2 else { return }
+        heldButton = nil
         recordedOperations.append("drawPath(\(points.count) pts)")
     }
 

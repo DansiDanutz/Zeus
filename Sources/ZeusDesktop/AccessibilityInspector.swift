@@ -1,15 +1,83 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import Foundation
+import Synchronization
 import ZeusCore
 
 public struct AccessibilitySnapshot: Sendable {
     public let windowContext: WindowContextSnapshot
     public let elements: [UIElementSummary]
 
-    public init(windowContext: WindowContextSnapshot, elements: [UIElementSummary]) {
+    /// Local-only native evidence, keyed by the final Set-of-Marks ID. Never serialized.
+    public let elementIdentities: [Int: AXClickTargetIdentity]
+
+    public init(windowContext: WindowContextSnapshot, elements: [UIElementSummary],
+                elementIdentities: [Int: AXClickTargetIdentity] = [:]) {
         self.windowContext = windowContext
         self.elements = elements
+        self.elementIdentities = elementIdentities
+    }
+}
+
+/// Transient hit-test evidence. Labels and titles may be private and must not be logged.
+public struct AXClickTargetIdentity: Sendable {
+    public let label: String?
+    public let role: String?
+    public let subrole: String?
+    public let pid: pid_t?
+    public let windowTitle: String?
+    public let timedOut: Bool
+    public let elementIdentityHash: Int?
+    public let matchesFocusedWindow: Bool
+    fileprivate var native: NativeHit?
+
+    public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
+                pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
+                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false) {
+        self.label = label
+        self.role = role
+        self.subrole = subrole
+        self.pid = pid
+        self.windowTitle = windowTitle
+        self.timedOut = timedOut
+        self.elementIdentityHash = elementIdentityHash
+        self.matchesFocusedWindow = matchesFocusedWindow
+    }
+
+    /// The hash is a prefilter. Live hits also require equality of both AX objects.
+    public func isSameControl(as other: Self) -> Bool {
+        guard !timedOut, !other.timedOut, matchesFocusedWindow, other.matchesFocusedWindow,
+              let elementIdentityHash, elementIdentityHash == other.elementIdentityHash,
+              let pid, pid > 0, pid == other.pid, let windowTitle, !windowTitle.isEmpty,
+              windowTitle == other.windowTitle, let role, role == other.role,
+              subrole == other.subrole else { return false }
+        switch (native, other.native) {
+        case let (lhs?, rhs?): return lhs.matches(rhs)
+        case (nil, nil): return true // Explicitly injected identities.
+        default: return false
+        }
+    }
+
+    /// Keep non-Sendable AX references isolated and transient across the input lock.
+    fileprivate final class NativeHit: Sendable {
+        private let handles: Mutex<(element: AXUIElement, window: AXUIElement)>
+
+        init(_ pair: sending (AXUIElement, AXUIElement)) { handles = Mutex(pair) }
+
+        func matches(element: AXUIElement, window: AXUIElement) -> Bool {
+            handles.withLock { CFEqual($0.element, element) && CFEqual($0.window, window) }
+        }
+
+        func matches(_ other: NativeHit) -> Bool {
+            if self === other { return true }
+            // Always acquire the two locks in the same order.
+            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self) }
+            return handles.withLock { a in
+                other.handles.withLock { b in
+                    CFEqual(a.element, b.element) && CFEqual(a.window, b.window)
+                }
+            }
+        }
     }
 }
 
@@ -150,14 +218,56 @@ public enum AccessibilityInspector {
     /// Returns the nearest non-empty control label at the final logical click point.
     /// Secure-field values are never read.
     public static func actionLabelAt(logicalPoint: CGPoint) -> String? {
-        guard AXIsProcessTrusted() else { return nil }
+        let hit = actionHit(at: logicalPoint)
+        if hit.timedOut { return SafetyGate.unavailableControlLabel }
+        return hit.element.flatMap(actionLabel)
+    }
+
+    /// Read the label and identity for a candidate Mail field from the same
+    /// element, without consulting AXValue or doing another point lookup.
+    public static func clickTargetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
+        let hit = actionHit(at: point)
+        guard let element = hit.element else { return AXClickTargetIdentity(timedOut: hit.timedOut) }
+        let label = actionLabel(element)
+        let role = copyStringResult(element, attribute: kAXRoleAttribute as String)
+        let subrole = copyStringResult(element, attribute: kAXSubroleAttribute as String)
+        var pid: pid_t = 0
+        let pidStatus = AXUIElementGetPid(element, &pid)
+        let window = copyElementResult(element, attribute: kAXWindowAttribute as String)
+        let timedOut = label == SafetyGate.unavailableControlLabel
+            || [role.status, subrole.status, pidStatus, window.status].contains(.cannotComplete)
+        guard !timedOut, pidStatus == .success, pid > 0, let hitWindow = window.value,
+              [.success, .attributeUnsupported, .noValue].contains(subrole.status) else {
+            return AXClickTargetIdentity(label: label, timedOut: timedOut)
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let focused = copyElementResult(app, attribute: kAXFocusedWindowAttribute as String)
+        guard let focusedWindow = focused.value, CFEqual(hitWindow, focusedWindow) else {
+            return AXClickTargetIdentity(label: label, timedOut: focused.status == .cannotComplete)
+        }
+        AXUIElementSetMessagingTimeout(hitWindow, 0.25)
+        let title = copyStringResult(hitWindow, attribute: kAXTitleAttribute as String)
+        var identity = AXClickTargetIdentity(
+            label: label, role: role.value, subrole: subrole.value, pid: pid,
+            windowTitle: title.value, timedOut: title.status == .cannotComplete,
+            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true
+        )
+        identity.native = AXClickTargetIdentity.NativeHit((element, hitWindow))
+        return identity
+    }
+
+    private static func actionHit(at point: CGPoint) -> (element: AXUIElement?, timedOut: Bool) {
+        guard AXIsProcessTrusted() else { return (nil, false) }
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.25)
-        var hitRef: AXUIElement?
-        let hitStatus = AXUIElementCopyElementAtPosition(systemWide, Float(logicalPoint.x), Float(logicalPoint.y), &hitRef)
-        if hitStatus == .cannotComplete { return SafetyGate.unavailableControlLabel }
-        guard hitStatus == .success,
-              var current = hitRef else { return nil }
+        var element: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &element)
+        return (status == .success ? element : nil, status == .cannotComplete)
+    }
+
+    private static func actionLabel(_ element: AXUIElement) -> String? {
+        var current = element
         for _ in 0..<4 {
             AXUIElementSetMessagingTimeout(current, 0.25)
             for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
@@ -353,8 +463,8 @@ public enum AccessibilityInspector {
         AXUIElementSetMessagingTimeout(appElement, 0.25)
         // Prompt Chromium/Electron apps (T3 Code, VS Code, Chrome, Slack) to expose DOM accessibility nodes.
         _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        let focusedWindow = copyElement(appElement, attribute: "AXFocusedWindow")
-            ?? copyElement(appElement, attribute: "AXMainWindow")
+        let actualFocus = copyElement(appElement, attribute: "AXFocusedWindow")
+        let focusedWindow = actualFocus ?? copyElement(appElement, attribute: "AXMainWindow")
             ?? copyElementArray(appElement, attribute: "AXWindows")?.first
         let windowTitle = focusedWindow.flatMap { copyString($0, attribute: "AXTitle") } ?? ""
         let focusedResult = copyElementResult(appElement, attribute: "AXFocusedUIElement")
@@ -378,13 +488,13 @@ public enum AccessibilityInspector {
         )
 
         let root = focusedWindow ?? appElement
-        let elements = traverseInteractiveElements(
-            root: root,
-            geometry: geometry,
-            maxElements: maxElements
+        let collected = traverseInteractiveElements(
+            root: root, geometry: geometry, maxElements: maxElements,
+            mailWindow: bundleID == "com.apple.mail" ? actualFocus : nil
         )
 
-        return AccessibilitySnapshot(windowContext: context, elements: elements)
+        return AccessibilitySnapshot(windowContext: context, elements: collected.elements,
+                                     elementIdentities: collected.identities)
     }
 
     /// Lightweight window context (frontmost app, focused role, secure-field
@@ -491,8 +601,10 @@ public enum AccessibilityInspector {
         _ elements: [UIElementSummary],
         rowTolerance: Double = 8.0
     ) -> [UIElementSummary] {
-        guard !elements.isEmpty else { return [] }
+        indexElements(readingOrder(elements, rowTolerance: rowTolerance))
+    }
 
+    private static func readingOrder(_ elements: [UIElementSummary], rowTolerance: Double) -> [UIElementSummary] {
         let verticallyOrdered = elements.sorted { lhs, rhs in
             if lhs.logicalCenterY != rhs.logicalCenterY {
                 return lhs.logicalCenterY < rhs.logicalCenterY
@@ -530,7 +642,7 @@ public enum AccessibilityInspector {
             rows.append(currentRow)
         }
 
-        let readingOrdered = rows.flatMap { row in
+        return rows.flatMap { row in
             row.sorted { lhs, rhs in
                 if lhs.frameX != rhs.frameX {
                     return lhs.frameX < rhs.frameX
@@ -547,8 +659,10 @@ public enum AccessibilityInspector {
                 return tieBreakLessThan(lhs, rhs)
             }
         }
+    }
 
-        return readingOrdered.enumerated().map { index, el in
+    private static func indexElements(_ ordered: [UIElementSummary]) -> [UIElementSummary] {
+        ordered.enumerated().map { index, el in
             UIElementSummary(
                 elementID: index + 1,
                 role: el.role,
@@ -602,11 +716,13 @@ public enum AccessibilityInspector {
     private static func traverseInteractiveElements(
         root: AXUIElement,
         geometry: DisplayGeometry,
-        maxElements: Int
-    ) -> [UIElementSummary] {
-        guard maxElements > 0 else { return [] }
+        maxElements: Int,
+        mailWindow: AXUIElement? = nil
+    ) -> (elements: [UIElementSummary], identities: [Int: AXClickTargetIdentity]) {
+        guard maxElements > 0 else { return ([], [:]) }
 
         var collected: [UIElementSummary] = []
+        var mailFields: [Int: AXUIElement] = [:]
         var queue: [AXUIElement] = [root]
         var head = 0
         var visited = 0
@@ -623,8 +739,10 @@ public enum AccessibilityInspector {
             visited += 1
 
             let role = copyString(current, attribute: "AXRole") ?? ""
-            if interactiveRoles.contains(role) {
-                let subrole = copyString(current, attribute: "AXSubrole") ?? ""
+            let isTokenGroup = mailWindow != nil && role == "AXGroup"
+                && copyString(current, attribute: "AXSubrole") == "AXTokenField"
+            if interactiveRoles.contains(role) || isTokenGroup {
+                let subrole = isTokenGroup ? "AXTokenField" : (copyString(current, attribute: "AXSubrole") ?? "")
                 if !excludedChromeSubroles.contains(subrole),
                    let frame = copyFrame(current),
                    frame.width >= 4, frame.height >= 4 {
@@ -639,9 +757,14 @@ public enum AccessibilityInspector {
                         let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
                         let normY = (((cy - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
 
+                        // Preserve the tree node through sorting, even if labels and frames coincide.
+                        let sourceIndex = collected.count
+                        if mailWindow != nil, isTokenGroup || ["AXTextField", "AXTextArea", "AXComboBox"].contains(reportedRole) {
+                            mailFields[sourceIndex] = current
+                        }
                         collected.append(
                             UIElementSummary(
-                                elementID: 0,
+                                elementID: sourceIndex,
                                 role: reportedRole,
                                 title: String(title.prefix(80)),
                                 label: String(label.prefix(80)),
@@ -664,7 +787,22 @@ public enum AccessibilityInspector {
             }
         }
 
-        return Array(sortAndIndexReadingOrder(collected).prefix(maxElements))
+        let ordered = Array(readingOrder(collected, rowTolerance: 8).prefix(maxElements))
+        let indexed = indexElements(ordered)
+        var identities: [Int: AXClickTargetIdentity] = [:]
+        if let mailWindow {
+            for (original, field) in zip(ordered, indexed) {
+                guard let node = mailFields[original.elementID] else { continue }
+                // A center hit alone cannot establish identity: the control may already
+                // have been replaced or obscured since the tree traversal.
+                let point = CGPoint(x: field.logicalCenterX, y: field.logicalCenterY)
+                let hit = clickTargetIdentity(at: point)
+                guard !hit.timedOut, hit.role == field.role,
+                      hit.native?.matches(element: node, window: mailWindow) == true else { continue }
+                identities[field.elementID] = hit
+            }
+        }
+        return (indexed, identities)
     }
 
     private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
@@ -780,8 +918,8 @@ public enum AccessibilityInspector {
             geometry: geometry,
             maxElements: maxElements
         )
-        guard !collected.isEmpty else { return nil }
-        return AccessibilitySnapshot(windowContext: windowCtx, elements: collected)
+        guard !collected.elements.isEmpty else { return nil }
+        return AccessibilitySnapshot(windowContext: windowCtx, elements: collected.elements)
     }
 
     /// Opens macOS Notification Center via the menu bar Clock/Notification Center control (zero AppleScript).
