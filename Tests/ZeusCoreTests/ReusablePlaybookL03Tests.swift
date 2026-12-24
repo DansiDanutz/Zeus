@@ -1066,6 +1066,17 @@ struct ReusablePlaybookL03Tests {
             #"type "<expression using digits and + - * />" + Enter"#,
         ])
 
+        // Calculator type "<arith>" + Enter preserves a following unknown indexed click (e.g. Clear or Copy).
+        let submittedPlusClick = SelfLearningStore.distillPlaybookTemplate(
+            goal: "Open Calculator and calculate 13 × 7.",
+            steps: ["open app \"Calculator\"", "type \"13*7\" + Enter", "click #1"]
+        )
+        #expect(submittedPlusClick.steps == [
+            #"open app "Calculator""#,
+            #"type "<expression using digits and + - * />" + Enter"#,
+            "click #1",
+        ])
+
         // Negated Calculator goal and ambiguous multi-app initial state do NOT trigger compaction.
         let negatedCalc = SelfLearningStore.distillPlaybookTemplate(
             goal: "Write 12/24/2026 in the document without using Calculator",
@@ -1320,7 +1331,8 @@ struct ReusablePlaybookL03Tests {
             preferOnDemandVision: Bool,
             turns: [[DesktopAction]],
             withJudge: RecordingPreviousActionDecision2Judge? = nil,
-            expectFailure: Bool = false
+            expectFailure: Bool = false,
+            openNotificationCenterResult: Bool = true
         ) async throws -> (transcript: SessionTranscript, driverOps: [String], screenshotFlags: [Bool]) {
             let sub = directory.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
@@ -1370,7 +1382,8 @@ struct ReusablePlaybookL03Tests {
                 ocrProvider: { _, _ in [] },
                 sessionsDirectory: sub,
                 screenLockChecker: { false },
-                decision2Judge: withJudge
+                decision2Judge: withJudge,
+                openNotificationCenterProvider: { openNotificationCenterResult }
             )
             let result = await session.run(autoDenyConfirmations: true)
             if expectFailure {
@@ -1485,6 +1498,24 @@ struct ReusablePlaybookL03Tests {
         )
         #expect(refusedMutation.transcript.steps.contains(where: { $0.verdict == "denied" }))
         #expect(!refusedMutation.transcript.steps.contains(where: { $0.actionSummary.contains("inspect (screenshot)") && $0.verdict == "skipped" }))
+
+        // (h) Failed openNotificationCenter dispatches no live input so following .inspect is preserved;
+        // when it succeeds, the trailing .inspect IS skipped.
+        let failedNotifCenter = try await runCase(
+            name: "failed-notif-center",
+            preferOnDemandVision: false,
+            turns: [[.openNotificationCenter, .inspect(reason: "screenshot")]],
+            openNotificationCenterResult: false
+        )
+        #expect(failedNotifCenter.transcript.steps.contains(where: { $0.actionSummary == "inspect (screenshot)" }))
+
+        let okNotifCenter = try await runCase(
+            name: "ok-notif-center",
+            preferOnDemandVision: false,
+            turns: [[.openNotificationCenter, .inspect(reason: "screenshot")]],
+            openNotificationCenterResult: true
+        )
+        #expect(!okNotifCenter.transcript.steps.contains(where: { $0.actionSummary.contains("inspect (screenshot)") }))
     }
 }
 
@@ -1785,6 +1816,8 @@ private actor ScriptedInspectPlanner: VisionPlannerClient {
             case let .openApp(name):
                 let escaped = name.replacingOccurrences(of: "\"", with: "\\\"")
                 return ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(escaped)\"}")
+            case .openNotificationCenter:
+                return ToolCallPayload(name: "open_notification_center", argumentsJSON: "{}")
             case let .hotkey(keys):
                 let encoded = keys.map { "\"\($0)\"" }.joined(separator: ",")
                 return ToolCallPayload(name: "hotkey", argumentsJSON: "{\"keys\":[\(encoded)]}")
