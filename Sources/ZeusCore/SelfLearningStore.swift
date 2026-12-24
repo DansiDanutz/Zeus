@@ -501,7 +501,7 @@ public final class SelfLearningStore: @unchecked Sendable {
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
                     // Count the success, but keep the provenance and instructions of a complete save.
-                    if !Self.hasCompleteTextEditSave(existing) || Self.hasCompleteTextEditSave(template) {
+                    if !Self.shouldPreserveTextEditSave(existing, over: template) {
                         existing.steps = template.steps
                         existing.sampleGoal = template.sampleGoal
                         existing.sourceSessionID = sourceSessionID
@@ -1128,32 +1128,49 @@ extension SelfLearningStore {
         return true
     }
 
+    // Anchor at the verb. A prohibition on opening Terminal in a prior clause is unrelated.
+    package static func negatesWrite(before prefix: Substring) -> Bool {
+        // "Output" is also a verb token. In "write the output", check the governing verb.
+        let governingVerb = prefix.firstMatch(of: /(?i)\b(?:make|create|write|save)\s+(?:(?:the|a|an|new)\s+)*$/)
+        let end = governingVerb?.range.lowerBound ?? prefix.endIndex
+        return prefix[..<end].contains(/(?i)\b(?:not|don['’]t|never|avoid|skip|without)(?:\s+(?:the|try|trying|attempt|attempting|to|even|ever|just|please|[a-z]+ly))*\s*$/)
+    }
+
     // Learning can run after the directory disappears. The live planner also validates the path on disk.
     package static func textEditCreationPath(in goal: String) -> String? {
         guard goal.contains(/(?i)\btextedit\b/),
               let match = goal.firstMatch(of: #/(?i)\b(?:create|make)\s+a\s+new\s+(?:(?:plain[ -])?text\s+)?file\s+at\s+(?:"(/[^"\n]+\.txt)"|'(/[^'\n]+\.txt)'|(/[^\s]+\.txt)(?=[.,;!?\s]|$))/#),
               let path = match.1 ?? match.2 ?? match.3 else { return nil }
         let intent = goal.replacingCharacters(in: match.range, with: " ")
-        guard !intent.contains("/"),
+            .replacing(/(?i)\b(?:no|without|do\s+not|don['’]t|never|avoid|skip)\s+(?:(?:use|using|open|opening|launch|launching)\s+)?(?:the\s+)?terminal\b/, with: " ")
+        guard !negatesWrite(before: goal[..<match.range.lowerBound]),
+              !intent.contains("/"),
+              !intent.contains(/(?i)\b[\w-]+\.[a-z][a-z0-9]{0,9}\b/),
+              !intent.contains(/(?i)\b(?:from|based\s+on|using(?!\s+textedit\b))\b/),
+              !hasOtherKnownAppMention(excluding: "TextEdit", in: intent),
               intent.contains(/(?i)(?:^|\b(?:use|using|in|with|open|activate|launch|via)\s+)textedit\b/),
-              !goal[..<match.range.lowerBound].contains(/(?i)\b(?:not|never|avoid|don['’]t)\s*$/),
               !intent.contains(/(?i)\b(?:mail|email|draft|attach|read|input|source|existing|current|edit|modify|update|append|overwrite|replace|convert|inspect|review|summari[sz]e)\b/),
               !intent.contains(/(?i)\bopen\s+(?:(?:the|a|an)\s+)?(?:file|document|folder)\b/),
               firstPositiveAppMentionOffset(appName: "TextEdit", in: intent) != nil else { return nil }
         return String(path)
     }
 
-    private static func hasCompleteTextEditSave(_ book: LearnedPlaybook) -> Bool {
-        guard book.appBundleIDs.contains("com.apple.TextEdit") else { return false }
-        let path = book.sampleGoal.flatMap { textEditCreationPath(in: $0) }
-        return textEditSaveSteps(book.steps, filename: path.map { ($0 as NSString).lastPathComponent }) != nil
+    private static func shouldPreserveTextEditSave(_ existing: LearnedPlaybook, over incoming: LearnedPlaybook) -> Bool {
+        func filename(_ book: LearnedPlaybook) -> String? {
+            guard Set(book.appBundleIDs) == ["com.apple.TextEdit"], let goal = book.sampleGoal,
+                  let path = textEditCreationPath(in: goal) else { return nil }
+            return (path as NSString).lastPathComponent
+        }
+        guard let original = filename(existing), let replacement = filename(incoming) else { return false }
+        return textEditSaveSteps(existing.steps, filename: original)?.submitted == true
+            && textEditSaveSteps(incoming.steps, filename: replacement)?.submitted != true
     }
 
     // Select the actual ordered save sequence before applying the generic ten-step limit.
-    private static func textEditSaveSteps(_ steps: [String], filename: String?) -> [String]? {
+    private static func textEditSaveSteps(_ steps: [String], filename: String) -> (steps: [String], submitted: Bool)? {
         guard let new = steps.firstIndex(of: "hotkey cmd+n"),
               let save = steps[new...].firstIndex(of: "hotkey cmd+s"),
-              let body = steps[new..<save].lastIndex(where: { $0.contains(/^(?:type|paste) ".+"/) }),
+              let body = steps[new..<save].firstIndex(where: { $0.contains(/^(?:type|paste) ".+"/) }),
               let go = steps[save...].lastIndex(of: "hotkey cmd+shift+g"),
               let folder = steps[go...].firstIndex(where: {
                   // Older playbooks labeled the output folder as a second output file.
@@ -1161,7 +1178,7 @@ extension SelfLearningStore {
               }),
               let name = steps[folder...].firstIndex(where: { step in
                   guard let typed = step.wholeMatch(of: /type "([^"]+\.txt)"(?: \+ Enter)?/.ignoresCase()) else { return false }
-                  return filename == nil || String(typed.1) == filename
+                  return typed.1 == filename
               }) else { return nil }
         var keep: [Int] = []
         if let launch = steps[..<new].lastIndex(where: { $0.contains(/(?i)^(?:open|launch) app "?textedit"?$/) }) {
@@ -1169,15 +1186,18 @@ extension SelfLearningStore {
         }
         keep.append(new)
         if let plain = steps[new..<body].firstIndex(of: "hotkey cmd+shift+t") { keep.append(plain) }
-        keep += [body, save, go, folder]
+        keep += body...save
+        keep += [go, folder]
         if let select = steps[folder..<name].lastIndex(of: "hotkey cmd+a") { keep.append(select) }
         keep.append(name)
-        if !steps[name].hasSuffix(" + Enter") {
-            guard name + 1 < steps.count,
-                  steps[name + 1].contains(#/(?i)^(?:click (?:#\d+|@?"save")|hotkey (?:enter|return))$/#) else { return nil }
-            keep.append(name + 1)
+        var submitted = steps[name].hasSuffix(" + Enter")
+        if !submitted, name + 1 < steps.count {
+            let next = steps[name + 1]
+            submitted = next.contains(#/(?i)^(?:click @?"save"|hotkey (?:enter|return))$/#)
+            // Retain the observed indexed click in the trace, never as proof of submission.
+            if submitted || next.contains(/^click #\d+$/) { keep.append(name + 1) }
         }
-        return keep.map { steps[$0] }
+        return (keep.map { steps[$0] }, submitted)
     }
 
     public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
@@ -1198,6 +1218,7 @@ extension SelfLearningStore {
         var activeApp = goal.contains(/(?i)\btextedit\b/)
             && !steps.contains(where: { $0.contains(/(?i)^(?:open|launch)\s+app\b/) }) ? "textedit" : ""
         var fallback: String?
+        var inNewTextEditDocument = false
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
             guard !step.isEmpty else { continue }
@@ -1242,6 +1263,8 @@ extension SelfLearningStore {
                     continue
                 }
             }
+            if creationPath != nil, step == "hotkey cmd+n" { inNewTextEditDocument = true }
+            if step == "hotkey cmd+s" { inNewTextEditDocument = false }
             // Fold `type "..."` + `hotkey enter`/`return` into `type "..." + Enter` (except TextEdit document bodies).
             if step.contains(/(?i)^hotkey\s+(?:enter|return)$/),
                let last = result.last,
@@ -1251,7 +1274,7 @@ extension SelfLearningStore {
                last != "write computed output to <output_file>" {
                 let beforeType = result.count >= 2 ? result[result.count - 2] : ""
                 let isDocumentBody = beforeType.contains(/(?i)^hotkey\s+cmd\+(?:n|shift\+t)$/)
-                if !isDocumentBody {
+                if !inNewTextEditDocument && !isDocumentBody {
                     result[result.count - 1] = "\(last) + Enter"
                     continue
                 }
@@ -1266,7 +1289,7 @@ extension SelfLearningStore {
                || isRedundantDiscoveryRetry(previous: prev, current: step) {
                 result.removeLast()
             }
-            if result.last != step { result.append(step) }
+            if inNewTextEditDocument || result.last != step { result.append(step) }
             previousDiscovery = discovery
             previousExploratory = exploratory
         }
@@ -1289,7 +1312,8 @@ extension SelfLearningStore {
             }
             result.removeAll { $0 == "hotkey cmd+opt+w" }
             if let save = textEditSaveSteps(result, filename: (creationPath as NSString).lastPathComponent) {
-                return (pattern, save)
+                // Never learn a partial document just to fit the step budget.
+                return (pattern, save.steps.count <= 10 ? save.steps : [])
             }
         }
         // Collapse ephemeral Calculator arithmetic click runs and typed arithmetic expressions only while Calculator is active.

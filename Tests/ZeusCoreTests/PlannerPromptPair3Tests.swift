@@ -62,6 +62,64 @@ struct PlannerPromptPair3Tests {
         }
     }
 
+    @Test func negationIsScopedToTheWriteClause() {
+        for phrase in ["Do not try to make a new file at", "Don't attempt to create a new file at",
+                       "Never actually write", "Avoid trying to save", "Skip the attempt to make a new file at",
+                       "Without actually attempting to create a new plain-text file at", "Do not ever save as",
+                       "Do not try to write the output to", "Never attempt to create a new output file at"] {
+            let goal = "Use TextEdit. \(phrase) \(path)."
+            #expect(AgentSession.goalOutputFilePaths(from: goal).isEmpty)
+            #expect(!AgentSession.goalRequestsOutputFile(goal))
+            #expect(SelfLearningStore.textEditCreationPath(in: goal) == nil)
+        }
+        let mixed = "Do not try to create /tmp/ignored.txt. Use TextEdit and make a new file at \(path)."
+        #expect(AgentSession.goalOutputFilePaths(from: mixed) == [path])
+        #expect(AgentSession.goalRequestsOutputFile(mixed))
+        #expect(AgentSession.goalRequestsOutputFile("Don't open Terminal. Save as report.txt."))
+        #expect(!AgentSession.goalRequestsOutputFile("Don't attempt to save as report.txt."))
+    }
+
+    @Test func sourceDependentGoalsAvoidTheCreationWorkflow() async throws {
+        let frame = try await SyntheticScreenCapture().capture()
+        let create = "make a new file at \(path)"
+        for goal in ["Use TextEdit to \(create) from the selected text in Notes.",
+                     "Use TextEdit to \(create) and launch Safari.",
+                     "Open report.txt in TextEdit and \(create).",
+                     "Use TextEdit to \(create) based on the clipboard.",
+                     "Use TextEdit to \(create) from the selection.",
+                     "Use TextEdit to \(create) using yesterday's memo.",
+                     "Use TextEdit to \(create) and check budget.csv.",
+                     "Use TextEdit only (no Terminal), \(create). Then open Terminal."] {
+            #expect(SelfLearningStore.textEditCreationPath(in: goal) == nil)
+            #expect(!AgentSession.canOptimizeTextEditWaits(goal))
+            let message = PlannerPrompt.frameUserMessage(goal: goal, step: 1, maxSteps: 30,
+                geometry: frame.geometry, windowContext: .init(), elements: [], excludedBlackoutApps: 0,
+                recentHistory: [], steeringDirectives: [], correctionFeedback: nil)
+            #expect(!message.contains("[TEXTEDIT NEW PLAIN-TEXT FILE]"))
+        }
+        for prefix in ["Use TextEdit only; do not use Terminal.", "Using TextEdit only (no Terminal or shell),",
+                       "Use TextEdit without opening Terminal and"] {
+            #expect(AgentSession.isOutputOnlyTextEditCreation("\(prefix) \(create)."))
+        }
+    }
+
+    @Test func preserveBodySegmentsInOrderOrDeclineAnOversizedTemplate() {
+        let start = ["hotkey cmd+n", "hotkey cmd+shift+t"]
+        let end = ["hotkey cmd+s", "hotkey cmd+shift+g", #"type "/tmp" + Enter"#,
+                   "hotkey cmd+a", #"type "tip.txt" + Enter"#]
+        for segments in [[#"type "Alpha""#, #"type "Beta""#],
+                         [#"type "Alpha""#, "hotkey enter", #"paste "Beta""#],
+                         [#"type "Alpha""#, #"type "Alpha""#, "hotkey return"]] {
+            let steps = SelfLearningStore.distillPlaybookTemplate(goal: cold, steps: start + segments + end).steps
+            #expect(steps.count <= 10)
+            #expect(Array(steps.dropFirst(start.count).prefix(segments.count)) == segments)
+            #expect(steps.last == end.last)
+        }
+        let many = (1...12).map { "type \"line \($0)\"" }
+        let oversized = SelfLearningStore.distillPlaybookTemplate(goal: cold, steps: start + many + end).steps
+        #expect(oversized.isEmpty)
+    }
+
     @Test func saveMilestonesSurviveCap() {
         for (goal, raw) in [(cold, coldSteps), (warm, warmSteps)] {
             let recordedFolder = "/tmp/v2.7.25-013-l12-pair3/out"
@@ -106,8 +164,33 @@ struct PlannerPromptPair3Tests {
         #expect(books.first?.steps == original.steps)
         #expect(books.first?.sourceSessionID == "complete")
         #expect(books.first?.successCount == 4)
-        record(warm, warmSteps, "complete-warm")
-        #expect(store.load().playbooks.first?.sourceSessionID == "complete-warm")
+        for click in ["click #12", "click #42", #"click "Cancel""#] {
+            record(warm, warmSteps.map { $0 == "click #12" ? click : $0 }, "unresolved")
+            #expect(store.load().playbooks.first?.sourceSessionID == "complete")
+        }
+        for submit in [#"click "Save""#, #"click @"Save""#, "hotkey enter", "hotkey return"] {
+            record(warm, warmSteps.map { $0 == "click #12" ? submit : $0 }, submit)
+            #expect(store.load().playbooks.first?.sourceSessionID == submit)
+        }
+    }
+
+    @Test func completeSaveProtectionRequiresBothGoalAndAppScope() throws {
+        let editor = "com.apple.TextEdit"
+        let multi = [editor, "com.apple.Notes"]
+        for (oldIDs, newIDs, oldGoal) in [(multi, multi, cold), ([editor], multi, cold),
+                                         ([editor], [editor], cold + " Read the input first.")] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
+            let complete = SelfLearningStore.distillPlaybookTemplate(goal: cold, steps: coldSteps).steps
+            _ = store.recordSessionOutcome(goal: oldGoal, appBundleID: editor, appName: "TextEdit", succeeded: true,
+                steps: complete, avgLatencyMs: 20, appBundleIDs: oldIDs, sourceSessionID: "original")
+            _ = store.recordSessionOutcome(goal: oldGoal, appBundleID: editor, appName: "TextEdit", succeeded: true,
+                steps: ["hotkey cmd+n", body], avgLatencyMs: 10, appBundleIDs: newIDs, sourceSessionID: "updated")
+            let books = store.load().playbooks
+            #expect(books.count == 1)
+            #expect(books.first?.sourceSessionID == "updated")
+        }
     }
 
     @Test func creationScopeExcludesOtherWork() {
@@ -128,17 +211,23 @@ struct PlannerPromptPair3Tests {
         let go = DesktopAction.hotkey(keys: ["cmd", "shift", "g"])
         func skip(_ previous: DesktopAction?, _ label: String, seconds: Double = 0.8,
                   bundle: String = "com.apple.TextEdit", goal: String? = nil, settling: Bool = false,
-                  role: String = "AXTextField", button: String = "Save") -> Bool {
+                  role: String = "AXTextField", button: String = "Save", controlRole: String = "AXButton") -> Bool {
             let context = WindowContextSnapshot(frontmostBundleID: bundle, focusedRole: role, focusedElementLabel: label)
-            let element = UIElementSummary(elementID: 1, role: "AXButton", title: button, frameX: 0,
+            let element = UIElementSummary(elementID: 1, role: controlRole, title: button, frameX: 0,
                 frameY: 0, frameWidth: 10, frameHeight: 10, normalizedCenterX: 5, normalizedCenterY: 5)
             return AgentSession.shouldSkipTextEditWait(seconds: seconds, after: previous,
                 eligible: AgentSession.canOptimizeTextEditWaits(goal ?? warm), needsPostDialogSettle: settling) {
-                AccessibilitySnapshot(windowContext: context, elements: [element])
+                AccessibilitySnapshot(windowContext: context, elements: button.isEmpty ? [] : [element])
             }
         }
         #expect(skip(save, "Save As: text field", seconds: 1))
         #expect(skip(go, "Go to the folder:"))
+        #expect(skip(go, "Go to Folder:", button: "Save As"))
+        #expect(skip(go, "Go to Folder:", button: "Save As:", controlRole: "AXTextField"))
+        #expect(!skip(go, "Go to Folder:", button: "Save", controlRole: "AXStaticText"))
+        #expect(!skip(go, "Go to the folder:", button: ""))
+        #expect(!skip(go, "Go to the folder:", button: "Cancel"))
+        #expect(!skip(go, "Go to the folder:", button: "Go"))
         #expect(!skip(nil, "Save As"))
         #expect(!skip(save, ""))
         #expect(!skip(save, "Save As", role: "AXTextArea"))

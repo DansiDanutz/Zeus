@@ -658,10 +658,7 @@ public actor AgentSession {
             let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
             let clause = String(goal[clauseStart..<match.range.lowerBound])
             guard let lastWrite = clause.matches(of: writeVerbPattern).last else { return nil }
-            if lastWrite.1.lowercased() == "make",
-               clause[..<lastWrite.range.lowerBound].contains(/(?i)\b(?:not|never|avoid|don['’]t)\s*$/) {
-                return nil
-            }
+            guard !SelfLearningStore.negatesWrite(before: clause[..<lastWrite.range.lowerBound]) else { return nil }
             let between = String(clause[lastWrite.range.upperBound...])
             guard !between.contains("/"), !between.contains(",") else { return nil }
             if let newlineIndex = between.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
@@ -1300,9 +1297,11 @@ public actor AgentSession {
     }
 
     static func goalRequestsOutputFile(_ goal: String) -> Bool {
-        goal.lowercased().contains(
-            /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
-        ) || (goal.contains(/(?i)\b(?:make|create)\s+a\s+new\b/) && !goalOutputFilePaths(from: goal).isEmpty)
+        let text = goal.lowercased()
+        let request = /\b(?:write|create|save|export|generate|produce|output)\s+(?:(?:the\s+)?(?:results?|output|file|report|csv|json|text|note)\s+)?(?:to\s+|into\s+|as\s+)?["'`]?[^\s"'`<>|;]+\.[a-z0-9]{1,8}\b/
+        return text.matches(of: request).contains { match in
+            !SelfLearningStore.negatesWrite(before: text[..<match.range.lowerBound])
+        } || (text.contains(/\b(?:make|create)\s+a\s+new\b/) && !goalOutputFilePaths(from: goal).isEmpty)
     }
 
     static func isOutputOnlyTextEditCreation(_ goal: String) -> Bool {
@@ -1340,7 +1339,16 @@ public actor AgentSession {
         if save {
             return buttons.contains("save") && label.contains(/^save as\b/)
         }
-        return label.contains(/^go to (?:the )?folder\b/)
+        // Go to Folder also appears in Open panels. AX traversal can omit their buttons.
+        guard label.contains(/^go to (?:the )?folder\b/) else { return false }
+        return snapshot.elements.contains { element in
+            guard ["AXButton", "AXTextField", "AXComboBox"].contains(element.role) else { return false }
+            return [element.title, element.label].contains { name in
+                let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return (element.role == "AXButton" && normalized == "save")
+                    || normalized == "save as" || normalized == "save as:"
+            }
+        }
     }
 
     static func effectiveStepLimit(
