@@ -116,6 +116,12 @@ public enum SafetyGate {
         "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField",
     ]
 
+    // A submitted type action presses Return and must retain its dialog safeguards.
+    private static func isDestructiveActivation(_ context: WindowContextSnapshot, targetLabel: String?) -> Bool {
+        containsDestructiveUILabel(targetLabel ?? "")
+            || (!textInputRoles.contains(context.focusedRole) && isDestructiveDialogTitle(context.windowTitle))
+    }
+
     private static func isDestructiveDialogTitle(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
@@ -201,7 +207,9 @@ public enum SafetyGate {
             return .elevated
 
         case let .typeText(text, submit):
-            if submit && canSubmitToShell(context) { return .destructive }
+            if submit && (canSubmitToShell(context) || isDestructiveActivation(context, targetLabel: resolvedTargetLabel)) {
+                return .destructive
+            }
             return textRisk(text, context: context)
 
         case let .paste(text):
@@ -211,12 +219,9 @@ public enum SafetyGate {
 
         case let .hotkey(keys):
             let (modifiers, nonModifiers) = normalizedChordParts(keys)
-            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }) {
-                let targetHit = containsDestructiveUILabel(resolvedTargetLabel ?? "")
-                let dialogHit = !textInputRoles.contains(context.focusedRole) && isDestructiveDialogTitle(context.windowTitle)
-                if targetHit || dialogHit {
-                    return .destructive
-                }
+            if nonModifiers.contains(where: { ["return", "enter", "space", "keypadenter"].contains($0) }),
+               isDestructiveActivation(context, targetLabel: resolvedTargetLabel) {
+                return .destructive
             }
             if canSubmitToShell(context) && isTerminalSubmission(keys) {
                 return .destructive

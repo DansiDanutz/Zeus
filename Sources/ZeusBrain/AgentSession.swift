@@ -2644,8 +2644,9 @@ public actor AgentSession {
             var needsPostDialogSettle = false
             var waitedAfterDialogSubmit = false
             var peekedStreamAction: DesktopAction? = nil
+            var pendingStreamError: Error?
             turnLoop: while true {
-                let action: DesktopAction
+                var action: DesktopAction
                 if let peeked = peekedStreamAction {
                     action = peeked
                     peekedStreamAction = nil
@@ -2653,6 +2654,7 @@ public actor AgentSession {
                     action = queuedActions[actionIndex + 1]
                 } else if commandStream != nil {
                     do {
+                        if let pendingStreamError { throw pendingStreamError }
                         guard let streamed = try await nextStreamedAction(&commandStream!, meta: &streamMeta) else { break }
                         action = streamed
                     } catch let sessionError as AgentSessionError {
@@ -2800,43 +2802,58 @@ public actor AgentSession {
                         break
                     }
                 }
-                if sentInputInTurn && !config.preferAXFirstOnDemandVision && reviewMode != .dryRun,
-                   case .inspect = action {
-                    var isConfirmedTrailing = peekedStreamAction == nil && (actionIndex + 1 >= queuedActions.count)
-                    if isConfirmedTrailing && commandStream != nil {
-                        do {
-                            if let next = try await nextStreamedAction(&commandStream!, meta: &streamMeta) {
-                                peekedStreamAction = next
-                                isConfirmedTrailing = false
-                            }
-                        } catch {
-                            if let reason = stopReason {
-                                return .failure(AgentSessionError.stopped(reason))
-                            }
-                            if Task.isCancelled {
-                                return .failure(AgentSessionError.stopped("Stopped by user."))
-                            }
-                            if interruptionEpoch != planEpoch {
-                                await waitIfPaused()
-                                if let reason = stopReason {
-                                    return .failure(AgentSessionError.stopped(reason))
-                                }
-                                if Task.isCancelled {
-                                    return .failure(AgentSessionError.stopped("Stopped by user."))
-                                }
-                                history.append("Step \(step): User steered or paused before this action — discarded the remaining stale actions and will observe the screen again.")
-                                break turnLoop
-                            }
-                            // Could not confirm end of stream; preserve the inspection rather than suppressing it.
-                            isConfirmedTrailing = false
-                        }
+                let isFirstActionInTurn = actionIndex == 0
+                var checkTrailingInspect = false
+                var textToSubmit: String?
+                switch action {
+                case .inspect:
+                    checkTrailingInspect = sentInputInTurn && !config.preferAXFirstOnDemandVision && reviewMode != .dryRun
+                case let .typeText(text, false) where interactionMode == .act && reviewMode != .dryRun && !text.isEmpty:
+                    textToSubmit = text
+                default:
+                    break
+                }
+
+                // Share one lookahead slot. Never wait for a second action before the first dispatch.
+                let hasQueuedNext = actionIndex + 1 < queuedActions.count
+                if peekedStreamAction == nil, !hasQueuedNext, commandStream != nil,
+                   checkTrailingInspect || (textToSubmit != nil && (step > 1 || !isFirstActionInTurn)) {
+                    do {
+                        peekedStreamAction = try await nextStreamedAction(&commandStream!, meta: &streamMeta)
+                    } catch {
+                        // Preserve the current action and let the normal stream reader handle the failure next.
+                        pendingStreamError = error
                     }
-                    if isConfirmedTrailing {
-                        needsVisionImage = true
-                        continue
+                    await waitIfPaused()
+                    if let reason = stopReason {
+                        return .failure(AgentSessionError.stopped(reason))
+                    }
+                    if Task.isCancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
+                    }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused before this action — discarded the remaining stale actions and will observe the screen again.")
+                        break turnLoop
+                    }
+                    if pendingStreamError is CancellationError || (pendingStreamError as? URLError)?.code == .cancelled {
+                        return .failure(AgentSessionError.stopped("Stopped by user."))
                     }
                 }
-                let actionSteering = actionIndex == 0 ? steeringNow : []
+                if checkTrailingInspect, !hasQueuedNext, peekedStreamAction == nil, pendingStreamError == nil {
+                    needsVisionImage = true
+                    continue
+                }
+                if let textToSubmit,
+                   case let .hotkey(keys)? = peekedStreamAction ?? (hasQueuedNext ? queuedActions[actionIndex + 1] : nil),
+                   keys.count == 1, ["enter", "return"].contains(keys[0].lowercased()) {
+                    if peekedStreamAction != nil {
+                        peekedStreamAction = nil
+                    } else {
+                        actionIndex += 1
+                    }
+                    action = .typeText(text: textToSubmit, submit: true)
+                }
+                let actionSteering = isFirstActionInTurn ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
                 if Self.requiresLiveWindowContextOnFastPath(action) {
                     let live = contextProvider(frame.geometry).windowContext
