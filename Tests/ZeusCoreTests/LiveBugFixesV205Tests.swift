@@ -81,6 +81,34 @@ private func writeExecutableScript(_ body: String, name: String, in dir: URL) th
     return url
 }
 
+// A PID alone can be reused while the test waits for cancellation.
+private func mockChildStartTime(_ pid: pid_t) -> UInt64? {
+    guard pid > 1 else { return nil }
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+          info.pbi_pid == pid, info.pbi_ppid == getpid() else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+private func waitForMockExit(_ pid: pid_t, timeout: Duration) async throws -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while kill(pid, 0) == 0 && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return kill(pid, 0) == -1 && errno == ESRCH
+}
+
+private func cleanUpMockChild(_ pid: pid_t, startedAt: UInt64) async throws -> Bool {
+    for signal in [SIGTERM, SIGKILL] {
+        // Recheck ownership and start time immediately before each signal.
+        guard mockChildStartTime(pid) == startedAt else { return kill(pid, 0) == -1 && errno == ESRCH }
+        if kill(pid, signal) == -1 { return errno == ESRCH }
+        if try await waitForMockExit(pid, timeout: .seconds(2)) { return true }
+    }
+    return false
+}
+
 private actor StaticCapturerV205: ScreenCapturing {
     let frame: CapturedFrame
     init(frame: CapturedFrame) { self.frame = frame }
@@ -271,14 +299,14 @@ struct LiveBugFixesV205Tests {
             if childPID == nil { try await Task.sleep(for: .milliseconds(20)) }
         }
         let pid = try #require(childPID)
-        try #require(kill(pid, 0) == 0)
-        let exitDeadline = ContinuousClock.now + .seconds(20)
+        let startedAt = try #require(mockChildStartTime(pid))
         consumer.cancel()
-        while kill(pid, 0) == 0 && ContinuousClock.now < exitDeadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let exited = try await waitForMockExit(pid, timeout: .seconds(20))
+        #expect(exited, "Cancelling the stream left the mock subprocess running")
+        if !exited {
+            let cleanedUp = try await cleanUpMockChild(pid, startedAt: startedAt)
+            #expect(cleanedUp, "Could not confirm mock subprocess exit after cleanup")
         }
-        let exited = kill(pid, 0) == -1 && errno == ESRCH
-        #expect(exited)
         await consumer.value
     }
 
