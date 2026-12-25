@@ -57,7 +57,7 @@ struct AgentSessionAppLaunchGraceTests {
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: name, frontmostBundleID: "com.apple.\(name)"), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            backgroundPressProvider: { _, _ in false }, backgroundTypeProvider: { _, _ in false },
+            backgroundPressProvider: { _, _ in false }, backgroundTypeProvider: { _, _, _ in false },
             confirmationHandler: { _ in true }, screenLockChecker: { false }
         )
         async let result = session.run()

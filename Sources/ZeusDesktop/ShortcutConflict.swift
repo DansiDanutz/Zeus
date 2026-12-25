@@ -131,6 +131,18 @@ public enum SpotlightShortcutResolver {
             voiceHotkey: config.voiceHotkey,
             commandHotkey: config.commandHotkey,
             systemShortcuts: systemShortcuts
-        )
+        ) ?? (systemShortcuts == nil ? untouchedDefault(
+            config: config,
+            stored: UserDefaults(suiteName: ShortcutConflictChecker.symbolichotkeysSuite)?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
+        ) : nil)
+    }
+
+    /// macOS stores a shortcut only once it has been changed, so a missing entry means Cmd+Space still works.
+    static func untouchedDefault(config: ZeusConfig, stored: [String: Any]) -> [String]? {
+        let shortcut = "cmd+space"
+        guard stored["64"] == nil,
+              ![config.voiceHotkey, config.commandHotkey].contains(where: { ShortcutConflictChecker.normalizeShortcut($0) == shortcut })
+        else { return nil }
+        return shortcut.split(separator: "+").map(String.init)
     }
 }

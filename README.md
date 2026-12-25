@@ -174,7 +174,7 @@ For local approval of `zeus_run_task` actions, change the arguments to `["mcp", 
 - `⌥Space`: Toggle floating Zeus Command Bar (invisible in all screenshots)
 - `⌃Space`: Hold/toggle Voice Command via local `whisper-cli` (falls back to Apple Speech)
 - `Esc` twice (`< 600ms`): Instant emergency stop
-- Move the mouse or press another key: Pause autonomous control and hand back to you. `⌃Space` and `⌥Space` are reserved for voice/command bar and steer the run.
+- Click or press another key: Zeus steps aside, then continues once you have stopped for 5 seconds. Moving the mouse does not stop it; Zeus waits for a gap before using the pointer. With **Continue After I Pause** off, moving the mouse also pauses Zeus, until you resume it. `⌃Space` and `⌥Space` are reserved for voice/command bar and steer the run.
 - **Global hotkeys run in the embedded `ZeusHelper` XPC agent** (`com.danslab.zeus.agent`), so they keep working while the main app is closed and can borrow conflicting Spotlight / input-source shortcuts via `com.apple.symbolichotkeys` (persisted and restorable). Check or manage it with `zeus helper status`, `zeus helper sync`, and `zeus helper restore` (add `--json` for scripts).
 
 ---

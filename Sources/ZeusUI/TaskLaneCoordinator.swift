@@ -103,6 +103,13 @@ final class TaskLaneCoordinator {
         pausedLaneIDs.contains(id)
     }
 
+    /// Marks the given sessions running again, leaving out any that ended or were already resumed.
+    func resumePausedLanes(of sessions: [AgentSession]) -> [AgentSession] {
+        let ids = pausedLaneIDs.filter { id in sessions.contains { $0 === lanes[id]?.session } }
+        pausedLaneIDs.subtract(ids)
+        return ids.compactMap { lanes[$0]?.session }
+    }
+
     /// Returns the sessions to pause or resume; empty when there are no lanes.
     func setAllLanesPaused(_ paused: Bool) -> [AgentSession] {
         let sessions = lanes.values.map(\.session)

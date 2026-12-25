@@ -327,6 +327,7 @@ public final class OverlayWindowController {
             panel.contentView = NSHostingView(rootView: ReticleOverlayView(controller: controller))
             panel.orderFrontRegardless()
             canvasPanel = panel
+            OwnWindowAccessibility.setClickThroughWindow(panel.windowNumber)
 
             controller.onDrawingVisibilityChanged = { [weak panel] visible in
                 panel?.sharingType = visible ? .readOnly : .none

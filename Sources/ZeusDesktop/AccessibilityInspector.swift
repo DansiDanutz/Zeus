@@ -138,6 +138,10 @@ public enum AccessibilityInspector {
         atLogicalPoint point: CGPoint,
         preferredLabel: String? = nil
     ) -> Bool {
+        OwnWindowAccessibility.serve(at: point) { press(at: point, preferredLabel: preferredLabel) }
+    }
+
+    private static func press(at point: CGPoint, preferredLabel: String?) -> Bool {
         guard AXIsProcessTrusted() else { return false }
         let systemWide = AXUIElementCreateSystemWide()
         var hit: AXUIElement?
@@ -193,6 +197,10 @@ public enum AccessibilityInspector {
     /// Performs an O(1) accessibility hit-test at `logicalPoint` (walking up to 2 parents) to
     /// detect native macOS window Close chrome (`AXCloseButton`) before clicking.
     public static func closeButtonSubroleAt(logicalPoint: CGPoint) -> String? {
+        OwnWindowAccessibility.serve(at: logicalPoint) { closeButtonSubrole(at: logicalPoint) }
+    }
+
+    private static func closeButtonSubrole(at logicalPoint: CGPoint) -> String? {
         guard AXIsProcessTrusted() else { return nil }
         let systemWide = AXUIElementCreateSystemWide()
         var hitRef: AXUIElement?
@@ -218,14 +226,20 @@ public enum AccessibilityInspector {
     /// Returns the nearest non-empty control label at the final logical click point.
     /// Secure-field values are never read.
     public static func actionLabelAt(logicalPoint: CGPoint) -> String? {
-        let hit = actionHit(at: logicalPoint)
-        if hit.timedOut { return SafetyGate.unavailableControlLabel }
-        return hit.element.flatMap(actionLabel)
+        OwnWindowAccessibility.serve(at: logicalPoint) {
+            let hit = actionHit(at: logicalPoint)
+            if hit.timedOut { return SafetyGate.unavailableControlLabel }
+            return hit.element.flatMap(actionLabel)
+        }
     }
 
     /// Read the label and identity for a candidate Mail field from the same
     /// element, without consulting AXValue or doing another point lookup.
     public static func clickTargetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
+        OwnWindowAccessibility.serve(at: point) { targetIdentity(at: point) }
+    }
+
+    private static func targetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
         let hit = actionHit(at: point)
         guard let element = hit.element else { return AXClickTargetIdentity(timedOut: hit.timedOut) }
         let label = actionLabel(element)
@@ -289,12 +303,16 @@ public enum AccessibilityInspector {
 
     /// Sets text into the currently focused non-secure Accessibility text field without synthesizing
     /// global keyboard events (`kAXSelectedTextAttribute` / `kAXValueAttribute`). Returns `true` only
-    /// when `submit == false` and the focused AX element accepted the write cleanly.
-    public static func performBackgroundType(_ text: String, submit: Bool) -> Bool {
-        guard !submit, !text.isEmpty, AXIsProcessTrusted() else { return false }
-        let systemWide = AXUIElementCreateSystemWide()
+    /// when `submit == false` and the focused AX element accepted the write cleanly. `expectedPID` is the
+    /// app the caller checked; another one in front by now must not receive the text.
+    public static func performBackgroundType(_ text: String, submit: Bool, expectedPID: Int32) -> Bool {
+        guard !submit, !text.isEmpty, expectedPID > 0,
+              KeyDestination.frontPID() == expectedPID, canInspect(pid: expectedPID) else { return false }
+        let pid = expectedPID
+        // Asking that app directly, not the whole system, so Zeus coming forward now is never the target.
+        let target = AXUIElementCreateApplication(pid)
         var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+        guard AXUIElementCopyAttributeValue(target, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
               let focusedRaw = focusedRef,
               CFGetTypeID(focusedRaw) == AXUIElementGetTypeID() else {
             return false
@@ -306,6 +324,8 @@ public enum AccessibilityInspector {
               role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField" || role == "AXComboBox" else {
             return false
         }
+        // Asking the app can take a while; the person may have moved on meanwhile.
+        guard KeyDestination.frontPID() == expectedPID else { return false }
         // Fail closed if the existing control or a secure field must not receive unprompted AX writes.
         var settableSelected = DarwinBoolean(false)
         if AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settableSelected) == .success,
@@ -448,7 +468,7 @@ public enum AccessibilityInspector {
         let appName = targetApp.localizedName ?? ""
         let bundleID = targetApp.bundleIdentifier ?? ""
 
-        guard AXIsProcessTrusted() else {
+        guard canInspect(pid: targetApp.processIdentifier) else {
             return AccessibilitySnapshot(
                 windowContext: WindowContextSnapshot(
                     frontmostAppName: appName,
@@ -516,7 +536,7 @@ public enum AccessibilityInspector {
                 frontmostPID: targetApp.processIdentifier
             )
         }
-        guard AXIsProcessTrusted() else {
+        guard canInspect(pid: targetApp.processIdentifier) else {
             return WindowContextSnapshot(
                 frontmostAppName: appName,
                 frontmostBundleID: bundleID,
@@ -546,6 +566,12 @@ public enum AccessibilityInspector {
             windowNumber: liveWindowNumber(ownerPID: targetApp.processIdentifier, window: focusedWindow, title: windowTitle),
             focusedValue: { includeFocusedValue ? focusedUI.flatMap { copyString($0, attribute: "AXValue") } : nil }
         )
+    }
+
+    /// With no other window open the target falls back to Zeus itself, which must not be inspected
+    /// from a background thread and has nothing for a task to act on.
+    static func canInspect(pid: Int32, isTrusted: Bool = AXIsProcessTrusted()) -> Bool {
+        isTrusted && pid > 0 && pid != ProcessInfo.processInfo.processIdentifier
     }
 
     private static func resolveTargetApplication() -> NSRunningApplication? {
@@ -709,6 +735,28 @@ public enum AccessibilityInspector {
             return contains
         }
         return nil
+    }
+
+    /// The plain text inside one part of an app's front window, in reading order. Meant for small windows such as Calculator's.
+    public static func staticTexts(pid: Int32, underIdentifier prefix: String) -> [String] {
+        guard canInspect(pid: pid) else { return [] }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(150))
+        func children(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return [] }
+            return value as? [AXUIElement] ?? []
+        }
+        func texts(_ element: AXUIElement, depth: Int, inside: Bool) -> [String] {
+            guard depth < 14, ContinuousClock.now < deadline else { return [] }
+            let isInside = inside || copyString(element, attribute: "AXIdentifier")?.hasPrefix(prefix) == true
+            let own = isInside && copyString(element, attribute: "AXRole") == "AXStaticText"
+                ? [copyString(element, attribute: "AXValue")].compactMap { $0 } : []
+            return own + children(element, "AXChildren").flatMap { texts($0, depth: depth + 1, inside: isInside) }
+        }
+        guard let window = copyElement(app, attribute: "AXFocusedWindow") else { return [] }
+        return texts(window, depth: 0, inside: false)
     }
 
     // MARK: - Private AX Helpers

@@ -74,7 +74,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             step_count INTEGER NOT NULL DEFAULT 0,
             modified_at REAL NOT NULL,
             matched_workflow_id TEXT,
-            matched_workflow_name TEXT
+            matched_workflow_name TEXT,
+            pauses TEXT
         );
         """)
         try ensureSessionColumns()
@@ -136,8 +137,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             do {
                 let sessionSQL = """
                 INSERT OR REPLACE INTO sessions
-                (id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, step_count, modified_at, matched_workflow_id, matched_workflow_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, step_count, modified_at, matched_workflow_id, matched_workflow_name, pauses)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 let statement = try prepare(sessionSQL)
                 defer { sqlite3_finalize(statement) }
@@ -155,6 +156,9 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                 sqlite3_bind_double(statement, 12, modifiedAt.timeIntervalSince1970)
                 if let wfID = transcript.matchedWorkflowID { bindText(statement, 13, wfID) } else { sqlite3_bind_null(statement, 13) }
                 if let wfName = transcript.matchedWorkflowName { bindText(statement, 14, wfName) } else { sqlite3_bind_null(statement, 14) }
+                if !transcript.pauses.isEmpty {
+                    bindText(statement, 15, String(decoding: try JSONEncoder().encode(transcript.pauses), as: UTF8.self))
+                } else { sqlite3_bind_null(statement, 15) }
                 try step(statement, db: db)
 
                 let deleteStatement = try prepare("DELETE FROM entries WHERE session_id = ?;")
@@ -287,7 +291,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         try lock.withLock {
             guard let db else { throw SQLiteHistoryError.openFailed("database closed") }
             let sql = """
-            SELECT id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, matched_workflow_id, matched_workflow_name
+            SELECT id, goal, provider, model, interaction_mode, review_mode, started_at, ended_at, outcome, final_summary, matched_workflow_id, matched_workflow_name, pauses
             FROM sessions WHERE id = ? LIMIT 1;
             """
             let statement = try prepare(sql)
@@ -308,6 +312,9 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             let finalSummary = text(statement, 9)
             let matchedWorkflowID = text(statement, 10)
             let matchedWorkflowName = text(statement, 11)
+            let pauses = try text(statement, 12).map {
+                try JSONDecoder().decode([SessionPause].self, from: Data($0.utf8))
+            } ?? []
 
             let entrySQL = """
             SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering
@@ -334,7 +341,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                 ))
             }
             _ = db
-            return SessionTranscript(
+            var transcript = SessionTranscript(
                 sessionID: id,
                 goal: goal,
                 provider: provider,
@@ -349,6 +356,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                 finalSummary: finalSummary,
                 steps: steps
             )
+            transcript.pauses = pauses
+            return transcript
         }
     }
 
@@ -366,6 +375,9 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         }
         if !existing.contains("matched_workflow_name") {
             try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_name TEXT;")
+        }
+        if !existing.contains("pauses") {
+            try execute("ALTER TABLE sessions ADD COLUMN pauses TEXT;")
         }
     }
 

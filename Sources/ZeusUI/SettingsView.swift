@@ -522,6 +522,17 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.allowConcurrentLanes) { _, _ in controller.saveConfig() }
 
+                Toggle(isOn: $controller.config.resumeAfterTakeover) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Continue After I Pause")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Zeus steps aside when you click or type, and continues once you have stopped for 5 seconds. Moving the mouse does not stop it. When off, moving the mouse also pauses Zeus until you resume it.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.resumeAfterTakeover) { _, _ in controller.saveConfig() }
+
                 Toggle(isOn: Binding(
                     get: { controller.config.gazeTrackingEnabled },
                     set: { controller.setGazeTrackingEnabled($0) }

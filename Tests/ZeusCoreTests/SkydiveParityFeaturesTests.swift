@@ -500,6 +500,8 @@ struct AgentSessionParityFeatureTests {
             capturer: SyntheticScreenCapture(),
             inputDriver: driver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit.jsonl")),
+            // Not the real desktop: apps opened by the dry-run driver never appear there.
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
             sessionsDirectory: tempDir.appendingPathComponent("sessions"),
             learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json")),
             notesStore: notesStore,
@@ -632,6 +634,22 @@ struct AgentSessionParityFeatureTests {
 
 @Suite("AppControllerReviewLifecycle")
 struct AppControllerReviewLifecycleTests {
+    @Test @MainActor func pauseBeforeTheFirstEventStaysVisible() throws {
+        let tempDir = try makeTempDirectory("controller-early-pause")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let controller = AppController(
+            configStore: ConfigStore(configURL: tempDir.appendingPathComponent("config.json")),
+            learningStore: SelfLearningStore(memoryURL: tempDir.appendingPathComponent("memory.json"))
+        )
+        controller.handle(event: .paused(reason: "Paused — manual mouse/keyboard takeover"))
+        controller.handle(event: .started(sessionID: "s", goal: "g", mode: .act))
+        #expect(controller.liveActionVerb == "Paused")
+        #expect(controller.statusLabel == "Paused")
+
+        controller.handle(event: .resumed)
+        #expect(controller.liveActionVerb == "Resuming…")
+    }
+
     @Test(.timeLimit(.minutes(1))) @MainActor func reviewClearsOnTimeoutApprovalAndFailure() async throws {
         let tempDir = try makeTempDirectory("controller-review")
         defer { try? FileManager.default.removeItem(at: tempDir) }

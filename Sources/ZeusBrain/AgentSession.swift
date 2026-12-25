@@ -99,13 +99,17 @@ public actor AgentSession {
     private let notesStore: NotesStore
     private let taskQueueStore: TaskQueueStore
     private let backgroundPressProvider: @Sendable (CGPoint, String?) -> Bool
-    private let backgroundTypeProvider: @Sendable (String, Bool) -> Bool
+    private let backgroundTypeProvider: @Sendable (String, Bool, Int32) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
+    private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
     private let confirmationHandler: (@Sendable (String) async -> Bool)?
     private let screenLockChecker: @Sendable () -> Bool
+    /// Returns whether keys sent now will reach the app with this PID rather than Zeus itself.
+    private let keyboardFocusEnsurer: (@Sendable (Int32) async -> Bool)?
+    private let appBundleResolver: @Sendable (String) -> String?
     private let targetResolver: ActionTargetResolver
     private let postActionSettler: PostActionSettler
     private let decision2Judge: (any Decision2Judging)?
@@ -134,6 +138,7 @@ public actor AgentSession {
     private var interactionMode: InteractionMode
     private var reviewMode: ReviewMode
     private var isPaused: Bool = false
+    private var pauseLog: [SessionPause] = []
     private var stopReason: String?
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
@@ -164,12 +169,17 @@ public actor AgentSession {
         notesStore: NotesStore? = nil,
         taskQueueStore: TaskQueueStore? = nil,
         backgroundPressProvider: @escaping @Sendable (CGPoint, String?) -> Bool = { AccessibilityInspector.performBackgroundPress(atLogicalPoint: $0, preferredLabel: $1) },
-        backgroundTypeProvider: @escaping @Sendable (String, Bool) -> Bool = { AccessibilityInspector.performBackgroundType($0, submit: $1) },
+        backgroundTypeProvider: @escaping @Sendable (String, Bool, Int32) -> Bool = {
+            AccessibilityInspector.performBackgroundType($0, submit: $1, expectedPID: $2)
+        },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
+        calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
+        keyboardFocusEnsurer: (@Sendable (Int32) async -> Bool)? = nil,
+        appBundleResolver: @escaping @Sendable (String) -> String? = CoreGraphicsInputDriver.bundleID(ofApp:),
         localGrounderProvider: (@Sendable (String, CGImage, DisplayGeometry) async -> CGPoint?)? = nil,
         visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
         decision2Judge: (any Decision2Judging)? = nil,
@@ -232,6 +242,7 @@ public actor AgentSession {
         self.backgroundPressProvider = backgroundPressProvider
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
+        self.calculatorDisplayReader = calculatorDisplayReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -244,6 +255,20 @@ public actor AgentSession {
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
+        self.appBundleResolver = appBundleResolver
+        if let keyboardFocusEnsurer {
+            self.keyboardFocusEnsurer = keyboardFocusEnsurer
+        } else if contextProvider == nil && config.reviewMode != .dryRun && !(inputDriver is DryRunInputDriver) {
+            let blackout = config.privacyBlackoutBundleIDs
+            let incognitoShield = config.incognitoShieldEnabled
+            self.keyboardFocusEnsurer = {
+                await KeyboardFocus.ensureKeysReach(
+                    pid: $0, blackoutBundleIDs: blackout, incognitoShieldEnabled: incognitoShield
+                )
+            }
+        } else {
+            self.keyboardFocusEnsurer = nil
+        }
         self.targetResolver = ActionTargetResolver(
             localGrounderProvider: localGrounderProvider,
             ocrProvider: ocrProvider,
@@ -318,6 +343,38 @@ public actor AgentSession {
     /// Forwards to `StuckLoopDetector`.
     static func areSimilarMutatingActions(_ lhs: ExecutedMutatingRecord, _ rhs: ExecutedMutatingRecord) -> Bool {
         StuckLoopDetector.areSimilarMutatingActions(lhs, rhs)
+    }
+
+    /// Whether the action's keys go to the active app, so Zeus must not be that app.
+    /// Actions that take the one mouse pointer the person is also using.
+    static func movesPointer(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .drag, .drawPath, .drawArc,
+             .scroll, .glideScroll: true
+        default: false
+        }
+    }
+
+    static func sendsKeysToActiveApp(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .typeText, .paste: return true
+        case let .hotkey(keys):
+            // macOS handles these itself, whichever app is active.
+            let lowered = Set(keys.map { $0.lowercased() })
+            let isSpaceSwitch = lowered.count == 2 && !lowered.isDisjoint(with: ["ctrl", "control"])
+                && !lowered.isDisjoint(with: ["left", "right", "up", "down"])
+            let isAppSwitch = lowered.count == 2 && !lowered.isDisjoint(with: ["cmd", "command"])
+                && !lowered.isDisjoint(with: ["space", "tab"])
+            return !isSpaceSwitch && !isAppSwitch
+        default: return false
+        }
+    }
+
+    /// The driver never reports a cut-short action once its final Return was pressed. A Return between
+    /// lines may already have sent a message, unless the app is one where it only starts a new line.
+    static func canRetryAfterInterruption(_ action: DesktopAction, in context: WindowContextSnapshot) -> Bool {
+        guard case let .typeText(text, _) = action, text.contains(where: \.isNewline) else { return true }
+        return ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages"].contains(context.frontmostBundleID)
     }
 
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
@@ -424,6 +481,7 @@ public actor AgentSession {
         interruptionEpoch &+= 1
         inFlightPlannerCancel?()
         isPaused = true
+        pauseLog = pauseLog + [SessionPause(reason: reason)]
         let epoch = interruptionEpoch
         let pending = activeInput
         pending?.cancel()
@@ -437,12 +495,18 @@ public actor AgentSession {
         guard isPaused else { return }
         interruptionEpoch &+= 1
         isPaused = false
+        closeOpenPause()
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
             waiter.resume()
         }
         eventContinuation.yield(.resumed)
+    }
+
+    private func closeOpenPause() {
+        guard let open = pauseLog.last, open.resumedAt == nil else { return }
+        pauseLog = pauseLog.dropLast() + [open.closed()]
     }
 
     public func emergencyStop(reason: String = "Stopped by user") {
@@ -487,6 +551,9 @@ public actor AgentSession {
         pendingOpenedApp = nil
         expectedLaunchedAppName = nil
         expectedLaunchThroughStep = 0
+        keyboardHome = nil
+        spotlightQuery = nil
+        lastSentAction = nil
         hadStuckLoopRecovery = false
         usedFastPathOnly = false
         activePlanner = planner
@@ -546,6 +613,7 @@ public actor AgentSession {
             }
         }
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
+        transcript.pauses = pauseLog
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
             _ = try? transcript.attachFrames(stepFrameData, in: sessionsDirectory)
@@ -610,6 +678,57 @@ public actor AgentSession {
     private var pendingOpenedApp: String?
     private var expectedLaunchedAppName: String?
     private var expectedLaunchThroughStep = 0
+    private var keyboardHome: KeyboardHome?
+    /// What Zeus typed into the Spotlight it opened; nil when Zeus is not using Spotlight.
+    private var spotlightQuery: String?
+
+    private func home(named name: String) -> KeyboardHome? {
+        appBundleResolver(name).map { KeyboardHome(bundleID: $0, name: name) }
+    }
+
+    /// Noted before sending: an interrupted action was still using this app.
+    private func noteAppInUse(by action: DesktopAction, in context: WindowContextSnapshot) {
+        // While Spotlight is open, the app beneath it is not the one being used.
+        guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
+        keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
+    }
+
+    private var lastSentAction: DesktopAction?
+
+    private func noteAppEffect(of action: DesktopAction) {
+        lastSentAction = action
+        let effect = KeyboardHome.effect(of: action, spotlightQuery: spotlightQuery)
+        switch effect {
+        case .stays:
+            switch action {
+            case let .typeText(text, _), let .paste(text): spotlightQuery?.append(text)
+            case .hotkey: if spotlightQuery != nil { spotlightQuery = "" }
+            default: break
+            }
+            return
+        case .summonsSpotlight, .closesSpotlight: break
+        case .changes: keyboardHome = nil
+        case let .opens(name): keyboardHome = home(named: name)
+        case .mayChange:
+            if keyboardHome?.isLauncher == true { keyboardHome = nil }
+            keyboardHome?.mayHaveChanged = true
+        }
+        spotlightQuery = effect == .summonsSpotlight ? "" : nil
+    }
+
+    private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
+        guard let home = keyboardHome, Self.sendsKeysToActiveApp(action), !targetingNotificationCenter, spotlightQuery == nil else { return }
+        func isProtected() -> Bool {
+            config.includeAccessibilityContext && !contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext.frontmostBundleID.isEmpty
+        }
+        switch home.check(context, isProtected: isProtected()) {
+        case .inFront, .accepted: return
+        case .refused: throw InputNotSentError.anotherAppInFront(expected: home.name)
+        case .questioned:
+            keyboardHome?.questionedBundleID = context.frontmostBundleID
+            throw InputNotSentError.appMayHaveChanged(from: home.name, to: context.frontmostAppName)
+        }
+    }
 
     private func observeApp(_ context: WindowContextSnapshot) {
         let id = context.frontmostBundleID
@@ -1385,16 +1504,27 @@ public actor AgentSession {
             && !Self.isOpenOnlyGoal(goal)
     }
 
+    /// "Leave the result showing", "keep it open", "don't close Calculator": tidying up would undo the task.
+    static func asksToLeaveWindowOpen(_ goal: String) -> Bool {
+        let text = goal.lowercased().replacingOccurrences(of: "’", with: "'")
+        let keep = #/\b(?:leave|leaving|keep|keeping)\b(?! (?:nothing|no )\b)[^.;!?\n]{0,80}?\b(?:showing|shown|visible|displayed|open|up|on (?:the |my |your )?(?:screen|display))\b/#
+        let refusal = #/\b(?:don't|do not|never|without)\s*$/#
+        if text.contains(#/\b(?:(?:don't|do not|never) close|without closing)\b/#) { return true }
+        return text.matches(of: keep).contains { !text[..<$0.range.lowerBound].contains(refusal) }
+    }
+
     private func cleanupDesktop(transcript: inout SessionTranscript, needsDraft: Bool) async {
         guard cleanupEligible, !endedByAskUser, !usedFastPathOnly, !didRunDesktopCleanup,
               let workspaceBefore else { return }
         didRunDesktopCleanup = true
         let start = Date()
         let manager = desktopCleanupManager
-        let observedIDs = Set(observedApps.map(\.id))
-        let observedNames = Set(observedApps.map(\.name))
-        let launchedNames = launchedAppNames
-        let openedURL = openedURLInSession
+        // Only what is listed here can be closed, so an explicit "leave it showing" lists nothing.
+        let leavesOpen = Self.asksToLeaveWindowOpen(goal)
+        let observedIDs = leavesOpen ? [] : Set(observedApps.map(\.id))
+        let observedNames = leavesOpen ? [] : Set(observedApps.map(\.name))
+        let launchedNames = leavesOpen ? [] : launchedAppNames
+        let openedURL = openedURLInSession && !leavesOpen
         let preserved: Set<String> = needsDraft ? ["com.apple.mail"] : []
         let currentLaneID = laneID ?? sessionID
         let report: DesktopCleanupReport
@@ -1509,6 +1639,10 @@ public actor AgentSession {
         var pendingMailClick: MailClickTarget?
         var driftCaptureBarrier: (epoch: UInt64, detectedAt: ContinuousClock.Instant)?
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
+        var lateVerifications: [(check: LateVerification, epoch: UInt64)] = []
+        var loopEpoch = interruptionEpoch
+        /// `interruptionEpoch` when the prefetched frame was taken.
+        var prefetchedEpoch: UInt64 = 0
         await capturer.clearFrameBarrier()
 
         var validatedStep1Preplan: SpeculativePreplan?
@@ -1640,6 +1774,11 @@ public actor AgentSession {
                     eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
                     eventContinuation.yield(.completed(summary: summary))
                     return .success(summary)
+                } catch let notSent as InputNotSentError where notSent.isDueToThePerson && stopReason == nil && !Task.isCancelled {
+                    // Continue into the planning loop below, which honours the pause or new instruction.
+                    // Anything prepared before the interruption answers the old one.
+                    validatedStep1Preplan = nil
+                    prefetchedNextFrame = nil
                 } catch is CancellationError {
                     return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                 } catch {
@@ -1665,6 +1804,20 @@ public actor AgentSession {
             }
             if Task.isCancelled {
                 return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+            }
+            if loopEpoch != interruptionEpoch {
+                loopEpoch = interruptionEpoch
+                // The person may have switched apps meanwhile; that is not where Zeus was working.
+                keyboardHome?.mayHaveChanged = false
+                spotlightQuery = nil
+            }
+            lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
+            let finishedChecks = LateVerification.takeFinished(from: &lateVerifications)
+            history.append(contentsOf: finishedChecks)
+            // The person may have changed the screen since this frame was taken.
+            if prefetchedNextFrame != nil, prefetchedEpoch != interruptionEpoch {
+                prefetchedNextFrame = nil
+                validatedStep1Preplan = nil
             }
             if config.reviewMode != .dryRun && screenLockChecker() {
                 let err = AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
@@ -2245,7 +2398,11 @@ public actor AgentSession {
                         } else if verdict.targetAction == "press_enter" {
                             mappedAction = .hotkey(keys: ["return"])
                         } else if verdict.targetAction == "step_complete",
-                                  !Self.goalRequiresSubstantiveAnswer(goal) {
+                                  !Self.goalRequiresSubstantiveAnswer(goal),
+                                  // This judge is shown buttons and fields, not the display, so it cannot tell a wrong sum.
+                                  CalculatorCheck.resultIsShown(
+                                      after: lastSentAction, context: axSnapshot.windowContext, display: calculatorDisplayReader
+                                  ) {
                             mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
                         } else {
                             mappedAction = nil
@@ -2679,6 +2836,7 @@ public actor AgentSession {
             var actionIndex = -1
             var openedAppInTurn = false
             var lastMutatingOpenedApp = false
+            var openedAppName: String?
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
             var containsSecureInput = false
@@ -2932,6 +3090,14 @@ public actor AgentSession {
                 eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
                 if case let .done(summary) = action {
+                    // A check that finished while this answer was being written may contradict it.
+                    lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
+                    let lateNotes = LateVerification.takeFinished(from: &lateVerifications)
+                    if !lateNotes.isEmpty, step < totalSteps {
+                        history.append(contentsOf: lateNotes)
+                        planInvalidated = true
+                        break turnLoop
+                    }
                     let rawEffectiveSummary: String
                     if reviewMode == .dryRun && !dryRunPreviewedSummaries.isEmpty {
                         let lower = summary.lowercased()
@@ -3346,8 +3512,13 @@ public actor AgentSession {
                             break
                         }
                         expectedLaunchedAppName = nil
-                        let reason = "Active app switched from \(fromApp) to \(toApp) before acting; paused for safety."
-                        await pause(reason: reason)
+                        // Pause reasons are saved, so a protected app must not be named.
+                        let isProtected = AccessibilityInspector.privacyFilteredSnapshot(
+                            AccessibilitySnapshot(windowContext: liveWindowContext, elements: []),
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        ).windowContext.frontmostBundleID.isEmpty
+                        await pause(reason: "Active app switched from \(fromApp) to \(isProtected ? "a protected app" : toApp) before acting; paused for safety.")
                         await waitIfPaused()
                         if let stopped = stopReason {
                             return .failure(AgentSessionError.stopped(stopped))
@@ -3365,8 +3536,13 @@ public actor AgentSession {
                 var blockedZoomReason: String?
                 do {
                     if case let .openApp(requestedName) = action,
-                       Self.isAppAlreadyFrontmost(requested: requestedName, context: axSnapshot.windowContext) {
+                       isAppInFront(requestedName, context: axSnapshot.windowContext) {
                         skippedRedundantExecution = true
+                        if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
+                            keyboardHome = KeyboardHome(
+                                bundleID: axSnapshot.windowContext.frontmostBundleID, name: axSnapshot.windowContext.frontmostAppName
+                            )
+                        }
                         nonZoomActionExecuted = true
                         let frontName = axSnapshot.windowContext.frontmostAppName.isEmpty
                             ? requestedName
@@ -3469,6 +3645,19 @@ public actor AgentSession {
                         }
                         switch action {
                         case .click, .doubleClick, .tripleClick, .rightClick, .typeText, .paste:
+                            // Repeating a send, delete or purchase could do it twice, so only harmless input goes on.
+                            if risk == .low, Self.canRetryAfterInterruption(action, in: axSnapshot.windowContext) {
+                                transcript.append(TranscriptStep(
+                                    step: step, actionSummary: "interrupted: \(safeSummary)", risk: risk.rawValue,
+                                    verdict: "skipped", logicalX: logicalX, logicalY: logicalY, frameChanged: false,
+                                    latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                                ))
+                                history.append("Step \(step): [\(safeSummary)] was interrupted and may have partly happened. Look at the target first; never repeat what is already there.")
+                                pendingOverrideHint = "INTERRUPTED INPUT: [\(safeSummary)] was cut short and may have partly happened. Check what is on screen now and only do what is still missing."
+                                planInvalidated = true
+                                await capturer.invalidateCachedFrame()
+                                break turnLoop
+                            }
                             let reason = "Input was interrupted and may have partially completed. Check the target before retrying."
                             eventContinuation.yield(.failed(error: reason))
                             return .failure(AgentSessionError.stopped(reason))
@@ -3503,6 +3692,29 @@ public actor AgentSession {
                     ))
                     history.append("Step \(step): \(note). No click sent. Discarded remaining actions.")
                     pendingOverrideHint = "Re-observe Mail and identify the intended field from the new observation before continuing. Do not reuse the previous coordinates."
+                    break turnLoop
+                } catch InputExecutionError.targetLostFocus
+                    where risk == .low && Self.canRetryAfterInterruption(action, in: axSnapshot.windowContext) {
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "interrupted: \(safeSummary)", risk: risk.rawValue,
+                        verdict: "skipped", logicalX: logicalX, logicalY: logicalY, frameChanged: false,
+                        latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): [\(safeSummary)] stopped because another app came to the front; it may have partly happened. Bring the right app forward with open_app, look at the target, and do only what is missing.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
+                } catch let notSent as InputNotSentError {
+                    if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
+                        await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
+                    }
+                    if !Task.isCancelled { await waitIfPaused() }
+                    if stopReason != nil || Task.isCancelled {
+                        return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
+                    }
+                    history.append("Step \(step): [\(safeSummary)] was not sent: \(notSent.localizedDescription) Re-observing before planning again.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let shift as MidBatchFocusShiftError {
                     let duration = elapsedMs(since: stepStart)
@@ -3658,6 +3870,7 @@ public actor AgentSession {
                             expectedLaunchThroughStep = step + 2
                             openedAppInTurn = true
                             lastMutatingOpenedApp = true
+                            openedAppName = name
                         } else {
                             lastMutatingOpenedApp = false
                         }
@@ -3665,6 +3878,7 @@ public actor AgentSession {
                     case .openApp, .openURL:
                         openedAppInTurn = true
                         lastMutatingOpenedApp = true
+                        if case let .openApp(name) = action { openedAppName = name } else { openedAppName = nil }
                         nonMoveMutatingInStep = true
                     case .move:
                         lastMutatingOpenedApp = false
@@ -3811,6 +4025,7 @@ public actor AgentSession {
             inFlightPlannerCancel = nil
             if step < totalSteps, driftCaptureBarrier == nil {
                 let settleStart = ContinuousClock.now
+                prefetchedEpoch = interruptionEpoch
                 prefetchedNextFrame = await postActionSettler.settle(PostActionSettleRequest(
                     beforeFrame: frame,
                     beforeWindow: axSnapshot.windowContext,
@@ -3820,6 +4035,7 @@ public actor AgentSession {
                     preOpenAppBaseline: preOpenAppBaseline,
                     openedApp: openedAppInTurn,
                     lastMutatingOpenedApp: lastMutatingOpenedApp,
+                    openedAppName: openedAppName,
                     typedText: typedTextInStep,
                     movedOnly: !nonMoveMutatingInStep,
                     captureMaxDimension: captureDim
@@ -3833,15 +4049,16 @@ public actor AgentSession {
                !planInvalidated,
                interruptionEpoch == planEpoch,
                let settled = prefetchedNextFrame {
-                let verdict = await postActionSettler.verify(
-                    actionSummary: stuckLoop.lastExecutedAction?.action.summary ?? "mutating action",
-                    beforeFrame: frame,
-                    beforeWindow: axSnapshot.windowContext,
-                    settledFrame: settled
-                )
-                if case let .contradicted(reason) = verdict {
-                    history.append("Step \(step) [Verifier]: \(reason)")
+                let summary = stuckLoop.lastExecutedAction?.action.summary ?? "mutating action"
+                let settler = postActionSettler
+                let beforeWindow = axSnapshot.windowContext
+                let verification = LateVerification(step: step) {
+                    await settler.verify(
+                        actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
+                    )
                 }
+                await verification.waitBriefly()
+                lateVerifications.append((verification, planEpoch))
             }
             if !containsSecureInput,
                !axSnapshot.windowContext.isSecureTextFieldFocused,
@@ -4136,11 +4353,18 @@ public actor AgentSession {
         return String(name)
     }
 
-    private static func matchesLaunch(_ name: String, context: WindowContextSnapshot) -> Bool {
+    static func matchesLaunch(_ name: String, context: WindowContextSnapshot) -> Bool {
         // The fuzzy open-app shortcut alone would also accept MailMate for Mail.
         isAppAlreadyFrontmost(requested: name, context: context)
             && (context.frontmostAppName.caseInsensitiveCompare(name) == .orderedSame
                 || context.frontmostBundleID.caseInsensitiveCompare(name) == .orderedSame)
+    }
+
+    /// The name match alone would take MailMate for Mail, so the installed app decides when it is known.
+    private func isAppInFront(_ requested: String, context: WindowContextSnapshot) -> Bool {
+        guard Self.isAppAlreadyFrontmost(requested: requested, context: context) else { return false }
+        guard let bundleID = appBundleResolver(requested), !context.frontmostBundleID.isEmpty else { return true }
+        return bundleID.caseInsensitiveCompare(context.frontmostBundleID) == .orderedSame
     }
 
     static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {
@@ -4267,6 +4491,45 @@ public actor AgentSession {
         let target: MailClickTarget
     }
 
+    /// Nothing was sent, so planning again from the current screen is always safe.
+    private enum InputNotSentError: LocalizedError {
+        /// The user steered, paused or stopped while keyboard focus was being checked.
+        case superseded
+        case keyboardFocusLost(appName: String)
+        case spotlightUnavailable
+        case targetChanged
+        case anotherAppInFront(expected: String)
+        case appMayHaveChanged(from: String, to: String)
+        case unfilledPlaceholder
+
+        /// The person acted meanwhile; nothing about the action itself is wrong.
+        var isDueToThePerson: Bool {
+            switch self {
+            case .superseded, .targetChanged: true
+            default: false
+            }
+        }
+
+        var errorDescription: String? {
+            switch self {
+            case .superseded: "The instruction changed before anything was sent."
+            case let .keyboardFocusLost(appName):
+                "\(appName.isEmpty ? "The target app" : appName) lost keyboard focus before typing; nothing was sent."
+            case .spotlightUnavailable: "Spotlight was not open, so not everything was typed; use open_app instead."
+            case .targetChanged: "The front window changed while waiting for the person to stop moving the mouse."
+            case let .anotherAppInFront(expected):
+                "Another app is in front of \(expected.isEmpty ? "the app in use" : expected). Bring the right app forward with open_app before using the keyboard."
+            case let .appMayHaveChanged(from, to):
+                "\(to.isEmpty ? "Another app" : to) is now in front instead of \(from). If your last action opened it, send the same keys again; otherwise use open_app for the right app first."
+            case .unfilledPlaceholder: "It contains a placeholder from a remembered example. Use the real text for this task."
+            }
+        }
+    }
+
+    private func isInputCurrent(epoch: UInt64) -> Bool {
+        epoch == interruptionEpoch && !isPaused && stopReason == nil
+    }
+
     private struct MidBatchFocusShiftError: Error {
         let appName: String
     }
@@ -4279,12 +4542,17 @@ public actor AgentSession {
         allowMidBatchSameAppReobserve: Bool = false
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
+        if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
+        try checkKeyboardHome(for: action, in: expected)
+        // Notification Center and Spotlight take keys without becoming the active app.
+        let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
+            && !inputDriver.spotlightHasKeys ? keyboardFocusEnsurer : nil
         var sentInput = false
         func runLockedInput(
             backgroundAX: (@Sendable () -> Bool)? = nil,
             _ operation: @escaping @Sendable () async throws -> Void
         ) async throws {
-            guard epoch == interruptionEpoch, !isPaused, stopReason == nil else { throw CancellationError() }
+            guard isInputCurrent(epoch: epoch) else { throw CancellationError() }
             let checkLock = screenLockChecker
             let hitTest = closeButtonInspector
             let inspectIdentity = clickTargetIdentityInspector
@@ -4293,8 +4561,24 @@ public actor AgentSession {
             let point = resolution.primaryPoint
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
+                // Waits first, so every check below describes the screen as it is when input is sent.
+                if Self.movesPointer(action), try await PersonPointer.waitForGap() {
+                    guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    // A direct shortcut starts without having looked at the screen, so there is nothing to compare.
+                    guard expected.frontmostBundleID.isEmpty
+                        || SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
+                        throw InputNotSentError.targetChanged
+                    }
+                }
                 guard !checkLock() else {
                     throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
+                }
+                if let focusEnsurer {
+                    let reached = await focusEnsurer(expected.frontmostPID)
+                    guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
+                    try Task.checkCancellation()
+                    guard reached else { throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName) }
                 }
                 if Self.requiresLiveWindowContextOnFastPath(action) {
                     let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
@@ -4352,7 +4636,10 @@ public actor AgentSession {
                 }
                 try Task.checkCancellation()
                 if backgroundAX?() == true { return .backgroundAX }
-                try await operation()
+                let destination = focusEnsurer != nil && expected.frontmostPID > 0 ? expected.frontmostPID : nil
+                do { try await KeyDestination.$pid.withValue(destination, operation: operation) } catch InputExecutionError.spotlightUnavailable {
+                    throw InputNotSentError.spotlightUnavailable
+                }
                 return .driver
             }
             let task = Task { [taskArbiter, laneID] in
@@ -4361,12 +4648,14 @@ public actor AgentSession {
                 }
                 return try await dispatch()
             }
+            noteAppInUse(by: action, in: expected)
             activeInput = task
             defer { activeInput = nil }
             let route = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: { task.cancel() }
             sentInput = true
+            noteAppEffect(of: action)
             // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
             guard route == .driver else { return }
             switch action {
@@ -4417,13 +4706,14 @@ public actor AgentSession {
             try await runLockedInput {
                 try await driver.drawPath(cgPoints)
             }
-        case let .typeText(text, submit):
+        case let .typeText(text, wantsSubmit):
+            let submit = CalculatorCheck.submits(text, submit: wantsSubmit, bundleID: expected.frontmostBundleID)
             if targetingNotificationCenter {
                 throw AgentSessionError.stopped("Close Notification Center first with Escape before typing.")
             }
             let tryBackgroundType = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit
             let bgType = backgroundTypeProvider
-            try await runLockedInput(backgroundAX: { tryBackgroundType && bgType(text, submit) }) {
+            try await runLockedInput(backgroundAX: { tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
                 try await driver.typeText(text, submit: submit)
             }
         case let .hotkey(keys):
@@ -4463,6 +4753,9 @@ public actor AgentSession {
                 try await driver.spotlight(query)
             }
         case let .paste(text):
+            if targetingNotificationCenter {
+                throw AgentSessionError.stopped("Close Notification Center first with Escape before pasting.")
+            }
             try await runLockedInput {
                 try await driver.pasteText(text)
             }

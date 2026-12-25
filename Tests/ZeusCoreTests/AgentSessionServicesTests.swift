@@ -278,6 +278,7 @@ struct AgentSessionServicesTests {
         epoch: UInt64 = 5,
         openedApp: Bool = false,
         lastMutatingOpenedApp: Bool? = nil,
+        openedAppName: String? = nil,
         typedText: Bool = false,
         movedOnly: Bool = false
     ) -> PostActionSettleRequest {
@@ -285,7 +286,7 @@ struct AgentSessionServicesTests {
             beforeFrame: frame, beforeWindow: beforeWindow, sentInput: sentInput,
             postMutatingEpoch: epoch, turnBaselineEpoch: 4, preOpenAppBaseline: nil,
             openedApp: openedApp, lastMutatingOpenedApp: lastMutatingOpenedApp,
-            typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
+            openedAppName: openedAppName, typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
         )
     }
 
@@ -324,6 +325,90 @@ struct AgentSessionServicesTests {
             blackoutBundleIDs: ["com.example.secret"], incognitoShieldEnabled: true,
             hadBaselineLuma: false
         )])
+    }
+
+    /// Returns how many window polls had happened when the settled frame was requested. Time only
+    /// advances through the settler's own sleeps, so the count does not depend on the machine.
+    private func pollsAfterLaunch(
+        of name: String?, windows: [WindowContextSnapshot], openedApp: Bool = true,
+        from before: WindowContextSnapshot = editor, epoch: UInt64 = 5
+    ) async throws -> Int {
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let clock = OSAllocatedUnfairLock(initialState: 0)
+        let frame = try makeFrame()
+        let settler = PostActionSettler(
+            capturer: ServicesCapturer(settledFrame: frame, lumaDelta: 0.4),
+            contextProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: []) },
+            windowContextProvider: { _ in
+                windows[min(polls.withLock { $0 += 1; return $0 }, windows.count) - 1]
+            },
+            visualVerifierEscalator: nil, enableVisualActionVerifier: true, enableLocalROIGrounder: false,
+            localGrounderModel: "unused", privacyBlackoutBundleIDs: [], incognitoShieldEnabled: true,
+            stepSettleMilliseconds: 1,
+            makePollTimer: {
+                PollTimer(elapsedMs: { Double(clock.withLock { $0 }) }, sleep: { ms in clock.withLock { $0 += ms } })
+            }
+        )
+        let request = makeRequest(
+            frame: frame, beforeWindow: before, epoch: epoch, openedApp: openedApp, openedAppName: name
+        )
+        #expect((await settler.settle(request) != nil) == (epoch > 0))
+        return polls.withLock { $0 }
+    }
+
+    private static let editor = WindowContextSnapshot(
+        frontmostAppName: "Editor", frontmostBundleID: "com.example.editor", windowNumber: 7
+    )
+    private static let calculatorWithoutWindow = WindowContextSnapshot(
+        frontmostAppName: "Calculator", frontmostBundleID: "com.apple.calculator"
+    )
+    private static let calculator = WindowContextSnapshot(
+        frontmostAppName: "Calculator", frontmostBundleID: "com.apple.calculator", windowNumber: 42
+    )
+    private static let pollLimit = PostActionSettler.coldLaunchMaxWaitMs / PostActionSettler.windowPollMs
+    private static let gracePolls = PostActionSettler.activationGraceMs / PostActionSettler.windowPollMs + 1
+
+    @Test("A launch waits for the app's own window even when the screen behind it is changing")
+    func launchWaitsForWindow() async throws {
+        let launching = Self.calculatorWithoutWindow
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: [Self.editor, launching, launching, Self.calculator]) == 4)
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: [Self.calculator]) == 1)
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: [launching], openedApp: false) == 0)
+    }
+
+    @Test("A slow launch is not mistaken for the previous app or an unrelated one")
+    func launchIgnoresOtherWindows() async throws {
+        let chat = WindowContextSnapshot(frontmostAppName: "Chat", frontmostBundleID: "com.example.chat", windowNumber: 9)
+        let slow = Array(repeating: Self.editor, count: Self.gracePolls + 5) + [chat, Self.calculator]
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: slow) == slow.count)
+    }
+
+    @Test("A similarly named app in front is not mistaken for the one being opened")
+    func launchIgnoresSimilarName() async throws {
+        let canary = WindowContextSnapshot(
+            frontmostAppName: "Google Chrome Canary", frontmostBundleID: "com.google.Chrome.canary", windowNumber: 3
+        )
+        let chrome = WindowContextSnapshot(
+            frontmostAppName: "Google Chrome", frontmostBundleID: "com.google.Chrome", windowNumber: 4
+        )
+        let slow = Array(repeating: canary, count: Self.gracePolls + 5) + [chrome]
+        #expect(try await pollsAfterLaunch(of: "Google Chrome", windows: slow, from: canary) == slow.count)
+    }
+
+    @Test("A launch waits for its window even without a screen stream")
+    func launchWaitsWithoutStream() async throws {
+        let windows = [Self.editor, Self.calculatorWithoutWindow, Self.calculator]
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: windows, epoch: 0) == 3)
+    }
+
+    @Test("A launch that never shows a window stops waiting at the cold-launch limit")
+    func launchWindowWaitIsBounded() async throws {
+        #expect(try await pollsAfterLaunch(of: "Calculator", windows: [Self.calculatorWithoutWindow]) == Self.pollLimit)
+    }
+
+    @Test("Reopening the front app, or a URL in it, waits only the short grace period", arguments: ["Editor", nil])
+    func reopeningFrontAppIsQuick(name: String?) async throws {
+        #expect(try await pollsAfterLaunch(of: name, windows: [Self.editor]) == Self.gracePolls)
     }
 
     @Test("openApp settle avoids contextProvider when luma diff exists and passes baseline only when openApp was last")

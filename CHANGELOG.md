@@ -4,6 +4,24 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Up to 6 s faster steps**: checking an action with the local vision model no longer holds up the next step.
+- **Moving the mouse no longer pauses Zeus**: it waits for a short gap before using the pointer. Clicking or typing still makes it step aside.
+- An ordinary click or typing cut short by you no longer ends the task: Zeus looks again and does only what is missing. Sends, deletes and other risky actions still stop.
+- Spotlight queries are typed only while Spotlight is open, never into the window behind it, also when it is opened by its shortcut or closed halfway.
+- **Keys stay with the app in use**: if another app comes to the front after Zeus opened one, or while you had the Mac, Zeus brings the right app forward instead of typing into the other one. Typing stops partway if another app takes over.
+- Fixed a wrong Calculator result: "37+65=" followed by Return calculated twice (167) and was then reported as done. The displayed result is now checked.
+- A stand-in from a remembered example is never typed literally.
+- Text typed into apps is no longer kept in learned playbooks, nor the same text where the request spells it out. Both are removed from existing memory.
+- Session records hide more kinds of keys, tokens and passwords, and the history database now keeps pauses.
+- Zeus no longer closes a window you asked it to leave showing, keep open or not close when it tidies up after a task.
+- Fixed a permanent freeze when a task started with no other window open: Zeus inspected its own window from a background thread.
+- **Session records list pauses**: each pause is saved with its start, resume time and reason, so a paused run no longer looks like an unexplained stall.
+- **Waits for an opened app's window**: after opening an app, Zeus waits (up to 1.2 s) for its window before planning. Movement elsewhere on screen, or another app's window, no longer counts as the app being ready, which led to clicks at guessed coordinates.
+- **No typing into Zeus's own window**: if Zeus takes focus back before typing, it returns focus to the target app first, or sends nothing if it can't. This covers direct shortcuts such as "paste", and steering or pausing meanwhile drops the old keys. Protected apps are never typed into this way or named in pause records.
+- **Works alongside you**: when you use the mouse or keyboard Zeus steps aside ("Waiting for you…"), then looks at the screen again and continues once you have stopped for 5 seconds. It keeps waiting while the screen is locked or you are writing to it, and an explicit pause stays paused. Settings → "Continue After I Pause" turns this off.
+- **Early pauses are visible**: a session paused before its first step now shows "Paused" instead of "Starting…".
+- **Cleaner learned playbooks**: text Zeus shows or speaks is no longer stored (and is removed from existing memory), guessed coordinates are dropped, and a run that got stuck no longer overwrites steps that worked.
+
 ## [2.7.27] — Mail click-target drift recovery, same-turn type+Enter coalescing & TextEdit save guidance
 
 - **Fail-closed single re-observation on Mail editable-field AX drift (PR #105 — `AgentSession.swift`, `AccessibilityInspector.swift`, `InputExecutor.swift`, `ScreenCapture.swift`)**:

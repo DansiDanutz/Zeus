@@ -14,6 +14,8 @@ struct PostActionSettleRequest: Sendable {
     let preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
     let openedApp: Bool
     let lastMutatingOpenedApp: Bool
+    /// The app the last launch asked for; `nil` when a URL opened whichever app handles it.
+    let openedAppName: String?
     let typedText: Bool
     let movedOnly: Bool
     let captureMaxDimension: Int
@@ -27,6 +29,7 @@ struct PostActionSettleRequest: Sendable {
         preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?,
         openedApp: Bool,
         lastMutatingOpenedApp: Bool? = nil,
+        openedAppName: String? = nil,
         typedText: Bool,
         movedOnly: Bool,
         captureMaxDimension: Int
@@ -39,9 +42,24 @@ struct PostActionSettleRequest: Sendable {
         self.preOpenAppBaseline = preOpenAppBaseline
         self.openedApp = openedApp
         self.lastMutatingOpenedApp = lastMutatingOpenedApp ?? openedApp
+        self.openedAppName = openedAppName
         self.typedText = typedText
         self.movedOnly = movedOnly
         self.captureMaxDimension = captureMaxDimension
+    }
+}
+
+/// Time source for polling, replaceable so tests do not depend on how fast the machine is.
+struct PollTimer: Sendable {
+    let elapsedMs: @Sendable () -> Double
+    let sleep: @Sendable (Int) async throws -> Void
+
+    static func continuous() -> PollTimer {
+        let start = ContinuousClock.now
+        return PollTimer(
+            elapsedMs: { start.elapsedMilliseconds },
+            sleep: { try await Task.sleep(for: .milliseconds($0)) }
+        )
     }
 }
 
@@ -50,6 +68,9 @@ struct PostActionSettler: Sendable {
     static let visibleChangeDelta = 0.008
     static let paintedAppMaxWaitMs = 120
     static let coldLaunchMaxWaitMs = 1200
+    static let windowPollMs = 40
+    /// How long an unchanged frontmost app is given to be replaced by the one being opened.
+    static let activationGraceMs = 200
     static let typedTextMaxWaitMs = 180
     static let moveOnlyMaxWaitMs = 80
     static let defaultMaxWaitMs = 250
@@ -66,6 +87,7 @@ struct PostActionSettler: Sendable {
     let privacyBlackoutBundleIDs: [String]
     let incognitoShieldEnabled: Bool
     let stepSettleMilliseconds: Int
+    let makePollTimer: @Sendable () -> PollTimer
 
     init(
         capturer: any ScreenCapturing,
@@ -77,7 +99,8 @@ struct PostActionSettler: Sendable {
         localGrounderModel: String,
         privacyBlackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool,
-        stepSettleMilliseconds: Int
+        stepSettleMilliseconds: Int,
+        makePollTimer: @escaping @Sendable () -> PollTimer = { PollTimer.continuous() }
     ) {
         self.capturer = capturer
         self.contextProvider = contextProvider
@@ -89,11 +112,13 @@ struct PostActionSettler: Sendable {
         self.privacyBlackoutBundleIDs = privacyBlackoutBundleIDs
         self.incognitoShieldEnabled = incognitoShieldEnabled
         self.stepSettleMilliseconds = stepSettleMilliseconds
+        self.makePollTimer = makePollTimer
     }
 
     /// Returns the settled frame to reuse for the next step, or `nil` when the capturer does not
     /// stream (a fixed delay is used instead) or the capture failed.
     func settle(_ request: PostActionSettleRequest) async -> CapturedFrame? {
+        if request.sentInput, request.lastMutatingOpenedApp { await waitForOpenedAppWindow(request) }
         guard request.sentInput, request.postMutatingEpoch > 0 else {
             let settleMs = request.typedText
                 ? max(stepSettleMilliseconds, Self.typedTextMinSettleMs)
@@ -113,6 +138,30 @@ struct PostActionSettler: Sendable {
             incognitoShieldEnabled: incognitoShieldEnabled,
             baselineLuma: settleBaselineLuma
         )
+    }
+
+    /// Pixels alone cannot tell that a launch finished: anything else moving on screen looks like a
+    /// painted window, and planning before the real one exists makes the model guess coordinates.
+    private func waitForOpenedAppWindow(_ request: PostActionSettleRequest) async {
+        guard let windowContextProvider else { return }
+        let timer = makePollTimer()
+        while timer.elapsedMs() < Double(Self.coldLaunchMaxWaitMs), !Task.isCancelled {
+            // `nil` asks for the full context; passing the previous app omits the window number.
+            let current = windowContextProvider(nil)
+            let switched = current.frontmostBundleID != request.beforeWindow.frontmostBundleID
+            let graceElapsed = timer.elapsedMs() >= Double(Self.activationGraceMs)
+            let isReady = if let name = request.openedAppName {
+                // A partial name match ("Chrome") only counts once another app has come forward;
+                // the app that was already there must match exactly.
+                switched
+                    ? AgentSession.isAppAlreadyFrontmost(requested: name, context: current)
+                    : graceElapsed && AgentSession.matchesLaunch(name, context: current)
+            } else {
+                switched || graceElapsed
+            }
+            if isReady && current.windowNumber > 0 { return }
+            do { try await timer.sleep(Self.windowPollMs) } catch { return }
+        }
     }
 
     func maxWaitMs(for request: PostActionSettleRequest) async -> Int {
