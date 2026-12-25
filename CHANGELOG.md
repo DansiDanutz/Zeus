@@ -4,6 +4,8 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.29] — Finishes sooner in Calculator & releases shortcut keys
+
 - **Finishes up to 3 s sooner**: Zeus no longer waits for the local vision model before reporting a Calculator task done once Calculator's display shows that the last action worked.
 - Fixed Cmd and other modifier keys staying held for macOS after Zeus used a shortcut, so that a later click or key sent by software counted as Cmd+click or Cmd+Return.
 - An app that is slow to say what a button is gets asked again, up to three times, before Zeus stops the task.
