@@ -17,21 +17,6 @@ public final class KeyableHUDPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    /// Sends the text in the command bar; false when there is nothing to send.
-    var onUnhandledReturn: (() -> Bool)?
-
-    /// Only reached by keys that no control took. The text field can lose the keyboard while still showing
-    /// the text; Return then only beeped and the request was never sent.
-    public override func keyDown(with event: NSEvent) {
-        if Self.isPlainReturn(event), onUnhandledReturn?() == true { return }
-        super.keyDown(with: event)
-    }
-
-    static func isPlainReturn(_ event: NSEvent) -> Bool {
-        event.type == .keyDown && !event.isARepeat && [36, 76].contains(event.keyCode)
-            && event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift])
-    }
-
     /// Drops synthetic mouse and keyboard events tagged with `zeusEventMagic` so Zeus
     /// can never accidentally click its own Stop, Confirm, or Mode controls.
     public static func isZeusInjectedEvent(_ event: NSEvent) -> Bool {
@@ -384,7 +369,6 @@ public final class OverlayWindowController {
                 panel?.makeFirstResponder(panel?.contentView)
                 panel?.resignKey()
             }
-            panel.onUnhandledReturn = { [weak controller] in controller?.submitTypedText() ?? false }
             controller.onSpatialTargetUpdated = { [weak self] point in
                 self?.updateHUDGhosting(forTargetLogicalPoint: point)
             }

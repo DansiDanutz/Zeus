@@ -1,13 +1,13 @@
-import AppKit
+import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 import ZeusCore
 @testable import ZeusDesktop
-@testable import ZeusUI
 
-@Suite("Return in the command bar, the wait before finishing, and stalled text reading")
-struct ReturnAndFinishWaitTests {
+@Suite("The wait before finishing, stalled text reading, and released shortcuts")
+struct FinishWaitAndKeyReleaseTests {
     private func calculator(_ display: String, app: String = "com.apple.calculator", x: Double = 0) -> AccessibilitySnapshot {
         AccessibilitySnapshot(
             windowContext: WindowContextSnapshot(frontmostAppName: "Calculator", frontmostBundleID: app),
@@ -47,39 +47,33 @@ struct ReturnAndFinishWaitTests {
         }
     }
 
-    @MainActor
-    @Test("Return that no control took sends the typed text")
-    func unhandledReturnIsSent() throws {
-        let panel = KeyableHUDPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        var sent = 0
-        panel.onUnhandledReturn = { sent += 1; return true }
-        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeats: Bool = false) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeats, keyCode: code))
-        }
-        panel.sendEvent(try key(36))
-        panel.sendEvent(try key(76))
-        #expect(sent == 2)
-        #expect(!KeyableHUDPanel.isPlainReturn(try key(36, .command)))
-        #expect(!KeyableHUDPanel.isPlainReturn(try key(36, repeats: true)))
-        #expect(!KeyableHUDPanel.isPlainReturn(try key(0)))
+    @Test("A shortcut releases its modifiers, also when it is cut short", arguments: [false, true])
+    func shortcutReleasesModifiers(cancelled: Bool) async {
+        struct Posted: Equatable { let type: CGEventType; let command: Bool }
+        let posted = Mutex([Posted]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false }, accessibilityTrustChecker: { true }, eventPoster: { event in
+                let entry = Posted(type: event.type, command: event.flags.contains(.maskCommand))
+                posted.withLock { $0.append(entry) }
+                if cancelled, entry.type == .keyDown { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        )
+        let result = await Task { try await driver.hotkey(["cmd", "0"]) }.result
+        #expect((try? result.get()) == nil ? cancelled : !cancelled)
+        #expect(posted.withLock { $0 } == [
+            Posted(type: .keyDown, command: true), Posted(type: .keyUp, command: true),
+            Posted(type: .flagsChanged, command: false),
+        ])
     }
 
-    @MainActor
-    @Test("Return never sends an empty command or answers a confirmation")
-    func nothingToSend() {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let controller = AppController(
-            configStore: ConfigStore(configURL: folder.appendingPathComponent("config.json")),
-            learningStore: SelfLearningStore(memoryURL: folder.appendingPathComponent("memory.json"))
+    @Test("A plain key posts nothing more than the key")
+    func plainKey() async throws {
+        let types = Mutex([CGEventType]())
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false }, accessibilityTrustChecker: { true },
+            eventPoster: { event in let type = event.type; types.withLock { $0.append(type) } }
         )
-        controller.inputText = "  "
-        #expect(!controller.submitTypedText())
-        controller.inputText = "Open Notes"
-        controller.pendingConfirmation = (step: 1, action: .wait(seconds: 1), reason: "test")
-        #expect(!controller.submitTypedText())
-        #expect(controller.inputText == "Open Notes")
+        try await driver.hotkey(["return"])
+        #expect(types.withLock { $0 } == [.keyDown, .keyUp])
     }
 }
