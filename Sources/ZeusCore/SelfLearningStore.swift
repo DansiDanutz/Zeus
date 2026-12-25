@@ -262,6 +262,7 @@ public struct MemoryGuidance: Sendable, Equatable {
                 let scope = lesson.appBundleID ?? "global"
                 lines.append("- [\(scope)] \(lesson.rule)")
             }
+            lines.append("You cannot change these saved rules: never say a saved rule was forgotten or removed. If asked, tell the user to say \"Forget the rule about …\" or remove it in Settings.")
         }
 
         if includePlaybooks && !playbooks.isEmpty {
@@ -721,15 +722,26 @@ public final class SelfLearningStore: @unchecked Sendable {
         return (String(match.1), match.2.map(String.init) ?? "")
     }
 
+    /// "that rule" or "the last rule": the newest one, as nothing says which rule is meant.
+    private static func meansNewestRule(_ query: String) -> Bool {
+        query.wholeMatch(of: /(?:that |this |the |my )(?:last |latest |newest |most recent )?(?:learned |stored |saved )?(?:rule|lesson|preference)(?: you (?:just )?(?:learned|saved))?/) != nil
+    }
+
     public static func parseMemoryCommand(_ goal: String) -> MemoryCommand? {
-        let text = goal.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacing(/\s+/, with: " ").replacing(/^please\s/, with: "")
-            .replacing(/[.?!]+$/, with: "")
+        let spoken = goal.lowercased().replacing("’", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacing(/\s+/, with: " ").replacing(/[.?!]+$/, with: "")
+            .replacing(/^(?:(?:hey |ok |okay )?zeus,? )?(?:please )?/, with: "")
+        let request = spoken.replacing(/^(?:(?:can|could|would|will) you |i (?:want|need) you to |i'd like you to )(?:please )?/, with: "")
+        let isPolite = request != spoken
+        let text = request.replacing(/(?:,? (?:please|thanks|thank you|for me))+$/, with: "")
         if text.wholeMatch(of: /what did you learn|what have you learned|what rules do you remember|show (?:me )?what you learned|list (?:my )?learned (?:rules|playbooks|workflows)/) != nil {
             return .inspect
         }
         guard let match = text.prefixMatch(of: /(forget|remove|delete|clear) (.+)/) else { return nil }
         let query = String(match.2)
+        if meansNewestRule(query) { return .forget(query: query) }
+        // "Can you delete the rule line in my document?" is work on a document, not on memory.
+        if isPolite, match.1 != "forget", !query.contains(/\b(?:learned|saved|stored)\b|\b(?:rules?|lessons?|preferences?) about\b/) { return nil }
         let shorthand = match.1 == "forget" && query.contains(/^(?:that |my |all(?: |$)|everything(?: you learned)?$)/)
         return memoryTarget(query) != nil || shorthand ? .forget(query: query) : nil
     }
@@ -767,10 +779,14 @@ public final class SelfLearningStore: @unchecked Sendable {
                 if phrase != target { return !phrase.isEmpty && value.lowercased().contains(phrase) }
                 return !tokens.isEmpty && tokens.isSubset(of: memoryTokens(value))
             }
-            let lessons = memory.lessons.filter {
+            // Lessons are appended, so the later of two equal timestamps is the newer one.
+            let newest = Self.meansNewestRule(text)
+                ? memory.lessons.enumerated().max { ($0.element.createdAtISO8601, $0.offset) < ($1.element.createdAtISO8601, $1.offset) }?.element
+                : nil
+            let lessons = Self.meansNewestRule(text) ? [newest].compactMap { $0 } : memory.lessons.filter {
                 (!books || both) && matches($0.rule + " " + ($0.appBundleID ?? ""))
             }
-            let playbooks = memory.playbooks.filter {
+            let playbooks = Self.meansNewestRule(text) ? [] : memory.playbooks.filter {
                 (books || both || (!all && category.isEmpty && lessons.isEmpty)) &&
                     matches([$0.goalPattern, $0.sampleGoal ?? "", $0.appName, $0.appBundleID].joined(separator: " "))
             }
