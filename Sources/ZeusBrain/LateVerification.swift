@@ -34,12 +34,14 @@ final class LateVerification: Sendable {
     /// not be waited for: the text of its controls changed, such as Calculator now displaying the result.
     /// An unfinished check only; what a finished one says is always passed on.
     func isSettled(by after: AccessibilitySnapshot) -> Bool {
-        guard !isDone, let before,
+        guard let before,
               !before.windowContext.frontmostBundleID.isEmpty,
               before.windowContext.frontmostBundleID == after.windowContext.frontmostBundleID,
               before.windowContext.windowTitle == after.windowContext.windowTitle,
               !before.elements.isEmpty, !after.elements.isEmpty else { return false }
-        return Self.texts(before.elements) != Self.texts(after.elements)
+        let changed = Self.texts(before.elements) != Self.texts(after.elements)
+        // Asked last, so an objection that arrives during the comparison is not dropped unread.
+        return changed && !isDone
     }
 
     /// What the controls say, without where they are: a window that only moved shows no effect.
