@@ -164,6 +164,7 @@ struct ZeroGapV24Tests {
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
+        // Not what is tested; starting the mock takes over 10 s on a busy 3-core CI runner.
         let pool = WarmCodexAppServerPool()
         let first = await pool.runTurn(
             binaryPath: scriptURL.path,
@@ -171,7 +172,7 @@ struct ZeroGapV24Tests {
             systemPrompt: "sys",
             userText: "hello",
             imageDataURL: nil,
-            timeoutSeconds: 10,
+            timeoutSeconds: 60,
             onDelta: { _ in }
         )
         #expect(first?.text == "ok-1")
@@ -183,7 +184,7 @@ struct ZeroGapV24Tests {
             systemPrompt: "sys",
             userText: "again",
             imageDataURL: nil,
-            timeoutSeconds: 10,
+            timeoutSeconds: 60,
             onDelta: { _ in }
         )
         #expect(second?.text == "ok-2")
