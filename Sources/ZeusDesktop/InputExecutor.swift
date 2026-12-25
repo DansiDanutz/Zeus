@@ -448,7 +448,6 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     public func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {
         try ensureTrusted()
-        expectSpotlight(false)
         await releaseRecordedHold()
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("source")
@@ -484,6 +483,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
         }
         try await Task.sleep(for: .milliseconds(16))
+        // A click in Spotlight's own field leaves it open; anywhere else closes it.
+        if spotlightHasKeys, try await SpotlightPanel.waitUntilClosed() { expectSpotlight(false) }
     }
 
     public func holdMouse(button: MouseButton) async throws {

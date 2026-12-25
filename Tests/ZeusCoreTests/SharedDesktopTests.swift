@@ -186,6 +186,8 @@ struct SharedDesktopTests {
             screenLockChecker: { false }, accessibilityTrustChecker: { true },
             eventPoster: { event in
                 posted.withLock { $0 += 1 }
+                // The test panel covers the top left corner.
+                if event.type == .leftMouseDown, event.location.x > 100 { open.withLock { $0 = false } }
                 guard event.type == .keyDown else { return }
                 switch event.getIntegerValueField(.keyboardEventKeycode) {
                 case 49 where event.flags.contains(.maskCommand): open.withLock { $0 = opensOnShortcut && !$0 }
@@ -235,6 +237,18 @@ struct SharedDesktopTests {
             try await driver.hotkey(["cmd", "space"])
             #expect(driver.spotlightHasKeys && open.withLock { $0 })
             try await driver.typeText("Calculator", submit: true)
+        }
+    }
+
+    @Test("A click in Spotlight's field keeps the keys there; a click elsewhere gives them back")
+    func clickWhileSpotlightIsOpen() async throws {
+        try await withSpotlight { driver, _, _ in
+            try await driver.hotkey(["cmd", "space"])
+            try await driver.click(at: CGPoint(x: 10, y: 10), button: .left, clicks: 2)
+            #expect(driver.spotlightHasKeys)
+            try await driver.typeText("Notes", submit: false)
+            try await driver.click(at: CGPoint(x: 500, y: 500), button: .left, clicks: 1)
+            #expect(!driver.spotlightHasKeys)
         }
     }
 

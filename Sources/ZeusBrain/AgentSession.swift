@@ -713,7 +713,7 @@ public actor AgentSession {
             if keyboardHome?.isLauncher == true { keyboardHome = nil }
             keyboardHome?.mayHaveChanged = true
         }
-        spotlightQuery = effect == .summonsSpotlight ? "" : nil
+        spotlightQuery = effect == .summonsSpotlight || (effect == .mayChange && inputDriver.spotlightHasKeys) ? "" : nil
     }
 
     private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
