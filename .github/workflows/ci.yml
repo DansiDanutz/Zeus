@@ -56,6 +56,9 @@ jobs:
         run: swift build
 
       - name: Run Swift Testing suite
+        env:
+          # Starting all ~1000 tests at once on 3 cores stalls each for 15 s and fails the ones that measure time.
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "8"
         run: swift test --enable-swift-testing --disable-xctest --enable-code-coverage
 
       - name: Check coverage floors
