@@ -72,7 +72,22 @@ struct LateContradictionTests {
         #expect { try result.get() } throws: { "\($0)".contains("the page did not move") }
     }
 
-    private func run(maxSteps: Int) async throws -> (histories: [[String]], result: Result<String, Error>) {
+    @Test("In Calculator the task ends at once when its display changed, and still waits when it did not")
+    func changedCalculatorDisplayNeedsNoWait() async throws {
+        let shown = Mutex(0)
+        let changed = try await run(maxSteps: 6, app: CalculatorCheck.bundleID) { _ in
+            [String(shown.withLock { $0 += 1; return $0 })]
+        }
+        #expect(changed.histories.count == 2)
+        #expect(throws: Never.self) { try changed.result.get() }
+
+        let same = try await run(maxSteps: 6, app: CalculatorCheck.bundleID) { _ in ["0"] }
+        #expect(same.histories.count == 3)
+    }
+
+    private func run(
+        maxSteps: Int, app: String = "com.apple.TextEdit", display: @escaping @Sendable (Int32) -> [String] = { _ in [] }
+    ) async throws -> (histories: [[String]], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -88,9 +103,9 @@ struct LateContradictionTests {
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "TextEdit", frontmostBundleID: "com.apple.TextEdit", frontmostPID: 7), elements: [])
+                    frontmostAppName: "App", frontmostBundleID: app, frontmostPID: 7), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            calculatorDisplayReader: display, confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             visualVerifierEscalator: { _, _, _ in
                 // Slower than the short wait after an action, faster than the wait before finishing.
                 try? await Task.sleep(for: .milliseconds(400))

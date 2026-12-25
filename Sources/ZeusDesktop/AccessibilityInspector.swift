@@ -227,16 +227,34 @@ public enum AccessibilityInspector {
     /// Secure-field values are never read.
     public static func actionLabelAt(logicalPoint: CGPoint) -> String? {
         OwnWindowAccessibility.serve(at: logicalPoint) {
-            let hit = actionHit(at: logicalPoint)
-            if hit.timedOut { return SafetyGate.unavailableControlLabel }
-            return hit.element.flatMap(actionLabel)
+            askAgain(while: { $0 == SafetyGate.unavailableControlLabel }) {
+                let hit = actionHit(at: logicalPoint)
+                if hit.timedOut { return SafetyGate.unavailableControlLabel }
+                return hit.element.flatMap(actionLabel)
+            }
         }
+    }
+
+    /// An app that is busy for a moment misses the 250 ms limit once; that alone must not end a task.
+    /// For questions only, never for actions. The last answer stands, so a silent app still blocks the click.
+    static func askAgain<Answer>(attempts: Int = 3, while isMissing: (Answer) -> Bool, _ ask: () -> Answer) -> Answer {
+        for _ in 1..<max(attempts, 1) {
+            let answer = ask()
+            if !isMissing(answer) { return answer }
+        }
+        return ask()
     }
 
     /// Read the label and identity for a candidate Mail field from the same
     /// element, without consulting AXValue or doing another point lookup.
     public static func clickTargetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
-        OwnWindowAccessibility.serve(at: point) { targetIdentity(at: point) }
+        clickTargetIdentity(at: point, attempts: 3)
+    }
+
+    private static func clickTargetIdentity(at point: CGPoint, attempts: Int) -> AXClickTargetIdentity {
+        OwnWindowAccessibility.serve(at: point) {
+            askAgain(attempts: attempts, while: \.timedOut) { targetIdentity(at: point) }
+        }
     }
 
     private static func targetIdentity(at point: CGPoint) -> AXClickTargetIdentity {
@@ -846,7 +864,7 @@ public enum AccessibilityInspector {
                 // A center hit alone cannot establish identity: the control may already
                 // have been replaced or obscured since the tree traversal.
                 let point = CGPoint(x: field.logicalCenterX, y: field.logicalCenterY)
-                let hit = clickTargetIdentity(at: point)
+                let hit = clickTargetIdentity(at: point, attempts: 1)
                 guard !hit.timedOut, hit.role == field.role,
                       hit.native?.matches(element: node, window: mailWindow) == true else { continue }
                 identities[field.elementID] = hit

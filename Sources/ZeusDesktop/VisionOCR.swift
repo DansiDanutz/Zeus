@@ -1,16 +1,60 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Vision
 import ZeusCore
 
+/// Hands the continuation to whoever comes first, the answer or the time limit.
+private final class Waiter<Value: Sendable>: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Value, any Error>?>
+
+    init(_ continuation: CheckedContinuation<Value, any Error>) { self.continuation = Mutex(continuation) }
+
+    func take() -> CheckedContinuation<Value, any Error>? {
+        continuation.withLock { current in
+            defer { current = nil }
+            return current
+        }
+    }
+}
+
+/// `cancel()` may be called from any thread while the request runs.
+private struct CancellableRequest: @unchecked Sendable { let request: VNRecognizeTextRequest }
+
 public enum VisionOCREngine {
+    struct TimedOut: LocalizedError {
+        var errorDescription: String? { "Reading the text on screen took too long." }
+    }
+
+    /// Far longer than any normal read. macOS has been seen never to answer.
+    static let limitSeconds = 10.0
+
+    /// Runs blocking work on its own thread and stops waiting for it after the limit. The work cannot be
+    /// killed, only asked to stop, so a late answer is ignored.
+    static func limited<Value: Sendable>(
+        seconds: Double, onTimeout: @escaping @Sendable () -> Void = {}, _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let shared = Waiter(continuation)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try work() }
+                shared.take()?.resume(with: result)
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
+                guard let late = shared.take() else { return }
+                late.resume(throwing: TimedOut())
+                onTimeout()
+            }
+        }
+    }
     public static func recognizeText(
         in image: CGImage,
         geometry: DisplayGeometry,
         accurate: Bool = false
     ) async throws -> [OCRTextItem] {
-        try await Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
+        let running = CancellableRequest(request: VNRecognizeTextRequest())
+        return try await limited(seconds: limitSeconds, onTimeout: { running.request.cancel() }) {
+            let request = running.request
             request.recognitionLevel = accurate ? .accurate : .fast
             request.usesLanguageCorrection = false
 
@@ -44,7 +88,7 @@ public enum VisionOCREngine {
                     normalizedCenterY: normCenterY
                 )
             }
-        }.value
+        }
     }
 
     public static func findBestMatch(query: String, in items: [OCRTextItem]) -> OCRTextItem? {

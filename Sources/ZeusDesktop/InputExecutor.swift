@@ -1251,18 +1251,31 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         down.flags = flags
         up.flags = flags
+        let release = try flags.isEmpty ? nil : Self.modifierRelease(source: source)
         tagAndPost(down)
         do {
+            // Cancelled mid-press: the keys are still released, or they stay down system-wide.
+            defer {
+                tagAndPost(up)
+                if let release { tagAndPost(release) }
+            }
             try await Task.sleep(for: .milliseconds(16))
-        } catch {
-            // Cancelled mid-press: release the key first, or it stays down system-wide.
-            tagAndPost(up)
-            throw error
         }
-        tagAndPost(up)
         if !flags.isEmpty {
             try await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    /// macOS keeps the modifiers of the last key event as held. Without this, a click or key sent after
+    /// Cmd+0 arrived as Cmd+click or Cmd+Return.
+    private static func modifierRelease(source: CGEventSource) throws -> CGEvent {
+        let leftCommand: CGKeyCode = 55
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: leftCommand, keyDown: false) else {
+            throw InputExecutionError.eventCreationFailed("modifier release")
+        }
+        event.type = .flagsChanged
+        event.flags = []
+        return event
     }
 
     /// The app's bundle ID, or nil when it is not installed under that name.

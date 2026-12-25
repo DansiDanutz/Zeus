@@ -12,11 +12,13 @@ final class LateVerification: Sendable {
     static let closingMs = 3_000
 
     let step: Int
+    private let shown: AppText?
     private let result = Mutex<(isDone: Bool, verdict: ActionVerificationVerdict?)>((false, nil))
     private let work = Mutex<Task<Void, Never>?>(nil)
 
-    init(step: Int, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
+    init(step: Int, shown: AppText? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
         self.step = step
+        self.shown = shown
         let task = Task { [weak self] in
             let verdict = await check()
             self?.result.withLock { $0 = (true, verdict) }
@@ -25,6 +27,21 @@ final class LateVerification: Sendable {
     }
 
     deinit { work.withLock { $0 }?.cancel() }
+
+    /// What an app was displaying, read in full. Partial readings must not be compared: they differ although
+    /// nothing changed.
+    struct AppText: Equatable {
+        let pid: Int32
+        let lines: [String]
+    }
+
+    /// Whether the app now displays something else than before the action, so that the model need not be
+    /// waited for. An unfinished check only; what a finished one says is always passed on.
+    func isSettled(by now: AppText?) -> Bool {
+        guard let shown, let now, shown.pid == now.pid, !shown.lines.isEmpty, !now.lines.isEmpty else { return false }
+        // Asked last, so an objection that arrives meanwhile is not dropped unread.
+        return shown.lines != now.lines && !isDone
+    }
 
     var isDone: Bool { result.withLock { $0.isDone } }
 
