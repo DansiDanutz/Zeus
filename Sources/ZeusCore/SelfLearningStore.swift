@@ -199,6 +199,9 @@ public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct SelfLearningMemory: Codable, Sendable, Equatable {
+    /// Since version 2, keywords never come from text typed into apps.
+    public static let currentVersion = 2
+
     public var version: Int
     public var totalSessionsLearned: Int
     public var playbooks: [LearnedPlaybook]
@@ -207,7 +210,7 @@ public struct SelfLearningMemory: Codable, Sendable, Equatable {
     public var updatedAtISO8601: String
 
     public init(
-        version: Int = 1,
+        version: Int = currentVersion,
         totalSessionsLearned: Int = 0,
         playbooks: [LearnedPlaybook] = [],
         uiAnchors: [LearnedUIAnchor] = [],
@@ -435,7 +438,9 @@ public final class SelfLearningStore: @unchecked Sendable {
         appNames: [String]? = nil,
         sourceSessionID: String? = nil
     ) -> String? {
-        let (cleanGoal, cleanSteps) = Self.distillPlaybookTemplate(goal: goal, steps: steps)
+        let publicGoal = Self.redactPrivateText(Self.redactSecrets(goal), typedIn: steps, app: appName)
+        let (cleanGoal, distilledSteps) = Self.distillPlaybookTemplate(goal: publicGoal, steps: steps)
+        let cleanSteps = Self.redactTypedText(distilledSteps, app: appName)
         guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
             return nil
         }
@@ -445,13 +450,13 @@ public final class SelfLearningStore: @unchecked Sendable {
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
-            let goalTokens = Self.canonicalTokens(goal)
+            let goalTokens = Self.canonicalTokens(publicGoal.replacing(Self.typedTextPlaceholder, with: " "))
             let template = LearnedPlaybook(
                 appBundleID: bundle, appName: displayApp,
                 appBundleIDs: appBundleIDs ?? [], appNames: (appNames ?? []).map(Self.sanitizeText),
                 goalPattern: cleanGoal, keywords: goalTokens.sorted(), steps: cleanSteps,
                 avgLatencyMs: avgLatencyMs, lastUsedISO8601: nowISO,
-                sampleGoal: String(Self.redactSecrets(goal).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200)),
+                sampleGoal: String(Self.redactSecrets(publicGoal).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200)),
                 sourceSessionID: sourceSessionID
             )
             let scope = Set(template.appBundleIDs.map { $0.lowercased() })
@@ -500,8 +505,9 @@ public final class SelfLearningStore: @unchecked Sendable {
                 var existing = memory.playbooks[idx]
                 if succeeded && healthyPlaybook {
                     existing.successCount += 1
-                    // Count the success, but keep the provenance and instructions of a complete save.
-                    if !Self.shouldPreserveTextEditSave(existing, over: template) {
+                    // Count the success, but keep the provenance and instructions of a complete save,
+                    // and never replace working steps with the detours of a run that got stuck.
+                    if !recoveredFromStuckLoop && !Self.shouldPreserveTextEditSave(existing, over: template) {
                         existing.steps = template.steps
                         existing.sampleGoal = template.sampleGoal
                         existing.sourceSessionID = sourceSessionID
@@ -956,6 +962,12 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
     }
 
+    /// Text Zeus drew or spoke can hold facts from one document; a later run must read its own.
+    static func redactShownText(_ step: String) -> String {
+        guard let shown = step.prefixMatch(of: /(?i)(?:annotate\[\w+\](?: \(\d+, ?\d+\))?|say\b)/) else { return step }
+        return "\(shown.output): \"<answer from the current screen>\""
+    }
+
     private func loadUnlocked() -> SelfLearningMemory {
         guard FileManager.default.fileExists(atPath: memoryURL.path),
               let data = try? Data(contentsOf: memoryURL),
@@ -968,12 +980,27 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
         for index in decoded.playbooks.indices {
             var book = decoded.playbooks[index]
-            book.goalPattern = Self.redactSecrets(book.goalPattern)
-            book.steps = book.steps.map(Self.redactSecrets)
+            let publicGoal = Self.redactPrivateText(book.goalPattern, typedIn: book.steps, app: book.appName)
+            // Words of a message must not live on as keywords either. Older stores also kept words of
+            // earlier runs, whose text is no longer known.
+            let publicSample = book.sampleGoal.map { Self.redactPrivateText($0, typedIn: book.steps, app: book.appName) }
+            if decoded.version < SelfLearningMemory.currentVersion || publicGoal != book.goalPattern || publicSample != book.sampleGoal { book.keywords = [] }
+            book.goalPattern = Self.redactSecrets(publicGoal)
+            book.sampleGoal = publicSample
+            book.steps = book.steps.map { Self.redactShownText(Self.redactSecrets($0)) }
             book.sampleGoal = book.sampleGoal.map(Self.redactSecrets)
+            book.steps = Self.redactTypedText(book.steps, app: book.appName)
             let normalizedKeywords = Self.canonicalTokens(book.keywords.joined(separator: " "))
-            book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern) : normalizedKeywords).sorted()
+            book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern.replacing(Self.typedTextPlaceholder, with: " ")) : normalizedKeywords).sorted()
             decoded.playbooks[index] = book
+        }
+        if decoded.version < SelfLearningMemory.currentVersion {
+            decoded.version = SelfLearningMemory.currentVersion
+            // The old words must leave the disk too, even if nothing is ever learned again.
+            // If another process changed the file meanwhile, its version stays and the next load cleans it.
+            do { if try Data(contentsOf: memoryURL) == data { try saveUnlocked(decoded) } } catch {
+                NSLog("Zeus could not save its cleaned learning memory: %@", error.localizedDescription)
+            }
         }
         return decoded
     }
@@ -1231,6 +1258,72 @@ extension SelfLearningStore {
         return (keep.map { steps[$0] }, submitted)
     }
 
+    /// Text typed into an app is the person's content (a message, a note), not part of how the task is
+    /// done. Kept: what goes into a terminal or Calculator, placeholders and file names.
+    static func redactTypedText(_ steps: [String], app: String) -> [String] { separateTypedText(steps, app: app).steps }
+
+    /// The same text is often spelled out in the goal, so it is taken out there as well. Single words stay:
+    /// they name things ("Settings") rather than say them.
+    static func redactPrivateText(_ goal: String, typedIn steps: [String], app: String) -> String {
+        separateTypedText(steps, app: app).removed.filter { $0.contains(where: { $0.isWhitespace || $0.isNumber || $0 == "@" }) }
+            .sorted { $0.count > $1.count }
+            .reduce(goal) { goal, text in
+                // Steps show long text cut off with "…"; where it ends in the goal is unknown, so the rest goes too.
+                let isCut = text.hasSuffix("…")
+                let words = (isCut ? String(text.dropLast()) : text).split(whereSeparator: \.isWhitespace)
+                    .map { NSRegularExpression.escapedPattern(for: String($0)) }
+                guard !words.isEmpty else { return goal }
+                return goal.replacingOccurrences(
+                    of: "(?i)" + words.joined(separator: "\\s+") + (isCut ? "[\\s\\S]*" : ""),
+                    with: typedTextPlaceholder, options: .regularExpression
+                )
+            }
+    }
+
+    /// True when text to be typed still holds a stand-in from a remembered example.
+    public static func hasUnfilledPlaceholder(_ action: DesktopAction) -> Bool {
+        let text: String
+        switch action {
+        case let .typeText(typed, _): text = typed
+        case let .paste(pasted): text = pasted
+        default: return false
+        }
+        // Real XML can use the same names, but closes each of them.
+        return wholeTextPlaceholders.contains(where: text.contains)
+            || text.matches(of: /<((?:(?:input|output)_(?:dir|file)|path)(?:_[0-9]+)?|id)>/).contains {
+                text.ranges(of: "<\($0.1)>").count > text.ranges(of: "</\($0.1)>").count
+            }
+    }
+
+    private static let wholeTextPlaceholders = [
+        typedTextPlaceholder, "<answer from the current screen>", "<expression using digits and + - * />",
+    ]
+
+    private static func separateTypedText(_ steps: [String], app startApp: String) -> (steps: [String], removed: [String]) {
+        var app = startApp.lowercased()
+        var removed: [String] = []
+        let kept = steps.map { step in
+            if let opened = step.wholeMatch(of: #/(?i)(?:open|launch)\s+app\s+"?([^"]+)"?/#) {
+                app = opened.1.lowercased()
+                return step
+            }
+            if step.contains(/(?i)^(?:open\s+url\b|spotlight\b|hotkey\s+cmd\+(?:shift\+)?tab$)/) { app = "" }
+            guard !["terminal", "iterm", "iterm2", "calculator"].contains(app),
+                  let typed = step.wholeMatch(of: #/(?is)(type|paste)\s+"(.*)"(\s*\+\s*(?:Enter|Return))?/#) else { return step }
+            let text = typed.2.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isPath = text.wholeMatch(of: /(?:~|\.)?\/\S*/) != nil
+            let isPlaceholder = wholeTextPlaceholders.contains(text)
+                || text.wholeMatch(of: /[^\s<>]*<(?:input|output)_(?:dir|file)(?:_[0-9]+)?>[^\s<>]*/) != nil
+            let isFileName = text.wholeMatch(of: /[^\s@]+(?: [^\s@]+){0,3}\.[A-Za-z][A-Za-z0-9]{1,4}/) != nil && !text.contains("://")
+            if text.isEmpty || isPath || isPlaceholder || isFileName { return step }
+            removed.append(text)
+            return "\(typed.1) \"\(typedTextPlaceholder)\"\(typed.3 ?? "")"
+        }
+        return (kept, removed)
+    }
+
+    static let typedTextPlaceholder = "<text for this task>"
+
     public static func distillPlaybookTemplate(goal: String, steps: [String]) -> (goalPattern: String, steps: [String]) {
         var paths: [String: String] = [:]
         let creationPath = textEditCreationPath(in: goal, requireExplicitCreation: true)
@@ -1254,11 +1347,12 @@ extension SelfLearningStore {
         for raw in steps {
             var step = sanitizeText(scrub(raw, paths: &paths))
             guard !step.isEmpty else { continue }
+            step = redactShownText(step)
             if step.contains(/(?i)^(?:wait|inspect|zoom inspect|scroll|glide scroll)\b/) {
                 fallback = step
                 continue
             }
-            if semantic && !targetingSaveFields && step.contains(/(?i)^(?:(?:double|triple|right)[ -]?)?click\s*\(\d+,\s*\d+\)/) { continue }
+            if semantic && !targetingSaveFields && step.contains(/(?i)^(?:\d+x\s+)?(?:(?:double|triple|left|right)[ -]?)?click\s*(?:\(|box\[)\d/) { continue }
             if let match = step.wholeMatch(of: #/(?i)^(?:open|launch)\s+app\s+"?([^"]+)"?$/#) {
                 activeApp = match.1.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             } else if step.contains(/(?i)^open\s+url\b/)
@@ -1385,7 +1479,7 @@ extension SelfLearningStore {
             guard let match = step.wholeMatch(of: #/(?i)^type\s+"([^"]+)"(?:\s*\+\s*(?:enter|return))?$/#) else {
                 return false
             }
-            let inner = String(match.1).trimmingCharacters(in: .whitespaces)
+            let inner = String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: "= "))
             if inner.wholeMatch(of: #/^\d{4}-\d{2}-\d{2}$/#) != nil
                 || inner.wholeMatch(of: #/^\d{1,4}/\d{1,2}/\d{2,4}$/#) != nil
                 || inner.wholeMatch(of: #/^\d+(?:/\d+){2,}$/#) != nil
@@ -1437,7 +1531,7 @@ extension SelfLearningStore {
                 continue
             }
             if inCalculatorApp && hasConfirmedCalculatorApp, isCalculatorArithmeticType(step) {
-                let alreadySubmitted = step.contains(/(?i)\+\s*(?:enter|return)$/)
+                let alreadySubmitted = step.contains(/(?i)(?:\+\s*(?:enter|return)|=\s*")$/)
                 var end = idx + 1
                 if !alreadySubmitted, end < result.count {
                     let next = result[end]

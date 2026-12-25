@@ -16,7 +16,7 @@ public enum SafetyGate {
         "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby",
     ]
 
-    private static func isTerminalApp(_ bundleID: String) -> Bool {
+    public static func isTerminalApp(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()
         // Warp ships one bundle ID per release channel.
         return terminalBundleIDs.contains(id) || id.hasPrefix("dev.warp.")

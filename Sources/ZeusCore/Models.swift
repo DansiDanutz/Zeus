@@ -1954,6 +1954,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var gazeTrackingEnabled: Bool
     public var autoCleanupOpenedWindows: Bool = true
     public var allowConcurrentLanes: Bool
+    /// Continue by itself after the person who took over stops using the mouse and keyboard.
+    public var resumeAfterTakeover: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2030,7 +2032,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         escalateModelOnStuck: Bool = true,
         gazeTrackingEnabled: Bool = false,
         autoCleanupOpenedWindows: Bool = true,
-        allowConcurrentLanes: Bool = true
+        allowConcurrentLanes: Bool = true,
+        resumeAfterTakeover: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -2105,6 +2108,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.gazeTrackingEnabled = gazeTrackingEnabled
         self.autoCleanupOpenedWindows = autoCleanupOpenedWindows
         self.allowConcurrentLanes = allowConcurrentLanes
+        self.resumeAfterTakeover = resumeAfterTakeover
     }
 
     public init(from decoder: Decoder) throws {
@@ -2182,6 +2186,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         gazeTrackingEnabled = try container.decodeIfPresent(Bool.self, forKey: .gazeTrackingEnabled) ?? false
         autoCleanupOpenedWindows = try container.decodeIfPresent(Bool.self, forKey: .autoCleanupOpenedWindows) ?? true
         allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
+        resumeAfterTakeover = try container.decodeIfPresent(Bool.self, forKey: .resumeAfterTakeover) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

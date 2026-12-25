@@ -3,8 +3,8 @@ import CoreGraphics
 import Foundation
 import ZeusCore
 
-/// Monitors global user input so physical mouse movement or double-Escape immediately pauses
-/// or stops Zeus, while strictly ignoring Zeus's own `zeusEventMagic`-tagged events (Opensky #291 fix).
+/// Monitors global user input so a click, a key press or double-Escape immediately pauses or stops
+/// Zeus (mouse movement alone only when `pausesOnMouseMove`), while strictly ignoring Zeus's own `zeusEventMagic`-tagged events (Opensky #291 fix).
 /// The two Zeus shortcuts (⌃Space voice, ⌥Space command bar) are control input, not a takeover.
 @MainActor
 public final class TakeoverGuard {
@@ -42,6 +42,11 @@ public final class TakeoverGuard {
     public var onHumanTakeover: (() -> Void)?
     public var onPermissionDegraded: ((String) -> Void)?
     public var onUserClick: ((CGPoint) -> Void)?
+
+    /// Whether moving the mouse alone counts as taking over. When it does not, Zeus works in the gaps.
+    public var pausesOnMouseMove: () -> Bool = { true }
+    /// Replaced in tests, which share one process and would otherwise make each other wait.
+    var noteMouseMove: () -> Void = PersonPointer.noteMove
 
     public private(set) var isAgentActive: Bool = false
     public private(set) var monitoringMode: MonitoringMode = .stopped
@@ -316,6 +321,8 @@ public final class TakeoverGuard {
         case .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown:
             onHumanTakeover?()
         case .mouseMoved:
+            noteMouseMove()
+            guard pausesOnMouseMove() else { return }
             if let origin = lastPhysicalMoveOrigin {
                 let dx = location.x - origin.x
                 let dy = location.y - origin.y

@@ -1,7 +1,17 @@
 import Foundation
 
 public enum ZeusPaths {
+    /// Test runs get their own folder, so they never touch the person's sessions, memory or settings.
+    private static let testDirectory: URL? = {
+        let process = ProcessInfo.processInfo
+        guard ["swiftpm-testing-helper", "xctest"].contains(process.processName) else { return nil }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeus-tests-\(process.processIdentifier)", isDirectory: true)
+            .appendingPathComponent("Zeus", isDirectory: true)
+    }()
+
     public static var appSupportDirectory: URL {
+        if let testDirectory { return testDirectory }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Zeus", isDirectory: true)

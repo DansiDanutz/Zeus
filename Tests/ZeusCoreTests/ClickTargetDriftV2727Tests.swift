@@ -158,7 +158,7 @@ struct ClickTargetDriftV2727Tests {
                 presses.withLock { $0 += 1 }
                 return pressSucceeds
             },
-            backgroundTypeProvider: { _, _ in false },
+            backgroundTypeProvider: { _, _, _ in false },
             closeButtonInspector: { _ in
                 reads.withLock { index in
                     defer { index += 1 }

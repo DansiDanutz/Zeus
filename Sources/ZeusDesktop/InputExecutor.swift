@@ -9,9 +9,14 @@ public enum InputExecutionError: Error, LocalizedError, Sendable {
     case eventCreationFailed(String)
     case invalidHotkey(String)
     case appNotFound(String)
+    case spotlightUnavailable
+    /// Another app came to the front, so the rest was not sent.
+    case targetLostFocus
 
     public var errorDescription: String? {
         switch self {
+        case .targetLostFocus:
+            "Another app came to the front, so the rest was not sent."
         case .accessibilityDenied:
             "Accessibility control permission is required to send clicks and keystrokes."
         case .screenLocked:
@@ -22,6 +27,8 @@ public enum InputExecutionError: Error, LocalizedError, Sendable {
             "Unknown hotkey token: \(key)"
         case let .appNotFound(name):
             "Could not find application named \"\(name)\"."
+        case .spotlightUnavailable:
+            "Spotlight did not open, so nothing was typed."
         }
     }
 }
@@ -101,9 +108,13 @@ public protocol DesktopInputDriver: Sendable {
     func openURL(_ urlString: String) async throws
     func spotlight(_ query: String) async throws
     func pasteText(_ text: String) async throws
+    /// Zeus opened Spotlight, so keys belong to its panel and never to the app in front.
+    var spotlightHasKeys: Bool { get }
 }
 
 public extension DesktopInputDriver {
+    var spotlightHasKeys: Bool { false }
+
     func releaseAllHeld() async {}
 
     func drawPath(_ points: [CGPoint]) async throws {
@@ -160,6 +171,19 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private var heldButton: MouseButton?
     private var failedReleaseButtons: Set<MouseButton> = []
     private var typingGeneration = 0
+    /// Stays set when the panel turns out to be closed: until Zeus opens or clicks an app, keys meant
+    /// for Spotlight would land in whatever is in front.
+    private var isSpotlightExpected = false
+
+    public var spotlightHasKeys: Bool { stateLock.withLock { isSpotlightExpected } }
+
+    private func expectSpotlight(_ expected: Bool) { stateLock.withLock { isSpotlightExpected = expected } }
+
+    /// Clicks, Return and Escape can all leave the panel open, so only seeing it closed gives the keys back.
+    /// Being interrupted here is not an error: the click or key was already sent.
+    private func releaseKeysOnceSpotlightCloses() async {
+        if spotlightHasKeys, (try? await SpotlightPanel.waitUntilClosed()) == true { expectSpotlight(false) }
+    }
     private var lastPointerLocation: CGPoint?
     /// Every click, drag or drawn path that is between its button-down and button-up, by id.
     /// One driver can serve several callers at once (all Remote Desktop clients share one), so
@@ -465,6 +489,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
         }
         try await Task.sleep(for: .milliseconds(16))
+        // A click in Spotlight's own field leaves it open; anywhere else closes it.
+        await releaseKeysOnceSpotlightCloses()
     }
 
     public func holdMouse(button: MouseButton) async throws {
@@ -721,6 +747,28 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     public func typeText(_ text: String, submit: Bool) async throws {
+        guard spotlightHasKeys else {
+            let destination = KeyDestination.current()
+            return try await typeText(text, submit: submit, check: { try Self.requireFront(destination) })
+        }
+        // Spotlight takes one line, and its first Return opens the result. Further lines would have nowhere
+        // to go, so such a text is refused before any of it is sent.
+        let query = text.prefix { !$0.isNewline }
+        let rest = text[query.endIndex...]
+        guard rest.allSatisfy(\.isNewline) else { throw InputExecutionError.spotlightUnavailable }
+        let submitsQuery = submit || !rest.isEmpty
+        try await SpotlightPanel.waitUntilOpen()
+        try await typeText(String(query), submit: submitsQuery, check: SpotlightPanel.requireOpen)
+        if submitsQuery { await releaseKeysOnceSpotlightCloses() }
+    }
+
+    private static func requireFront(_ pid: Int32?) throws {
+        guard pid == KeyDestination.frontPID() else { throw InputExecutionError.targetLostFocus }
+    }
+
+    /// `check` runs before every keystroke: the person can close Spotlight, or an app can come forward,
+    /// at any moment, and the rest would land in the wrong window.
+    private func typeText(_ text: String, submit: Bool, check: @Sendable () throws -> Void) async throws {
         try ensureTrusted()
         let generation = stateLock.withLock { typingGeneration }
         guard let source = CGEventSource(stateID: .hidSystemState) else {
@@ -748,6 +796,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 up.flags = mappedKey != nil ? [.maskNumericPad] : []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                try check()
                 try typingPostLock.withLock {
                     guard stateLock.withLock({ typingGeneration == generation }) else {
                         throw CancellationError()
@@ -758,6 +807,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 try await Task.sleep(for: .milliseconds(delayMs))
             }
             if lineIdx < lines.count - 1 {
+                try check()
                 guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
                 try await pressVirtualKey(36, flags: [], source: source)
             }
@@ -767,11 +817,17 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
             try await Task.sleep(for: .milliseconds(25))
             guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
-            try await pressVirtualKey(36, flags: [], source: source)
+            try check()
+            do { try await pressVirtualKey(36, flags: [], source: source) } catch is CancellationError {
+                // Return was already down, so the text is submitted; reporting it as cut short would invite a repeat.
+            }
         }
     }
 
-    public func hotkey(_ keys: [String]) async throws {
+    public func hotkey(_ keys: [String]) async throws { try await hotkey(keys, summonsSpotlight: false) }
+
+    /// `summonsSpotlight`: the person may have given Spotlight another shortcut than Cmd+Space.
+    private func hotkey(_ keys: [String], summonsSpotlight: Bool) async throws {
         try ensureTrusted()
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("hotkey source")
@@ -807,7 +863,26 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         guard let keyCode = primaryKey else {
             throw InputExecutionError.invalidHotkey(keys.joined(separator: "+"))
         }
-        try await pressVirtualKey(keyCode, flags: flags, source: source)
+        let isReturn = keyCode == 36 || keyCode == 76
+        let opensSpotlight = summonsSpotlight || (keyCode == 49 && flags == .maskCommand)
+        if opensSpotlight {
+            // Set first: if this is cut short, the shortcut may already have been sent.
+            expectSpotlight(true)
+            if SpotlightPanel.isOpen() {
+                // The person may have opened it. The shortcut would close it and send the query to the app
+                // beneath, so what is typed there is replaced instead; Escape closes it.
+                try await pressVirtualKey(0, flags: .maskCommand, source: source)
+            } else {
+                try await pressVirtualKey(keyCode, flags: flags, source: source)
+            }
+        } else if spotlightHasKeys {
+            try await SpotlightPanel.waitUntilOpen()
+            try await pressVirtualKey(keyCode, flags: flags, source: source)
+            if isReturn || keyCode == 53 { await releaseKeysOnceSpotlightCloses() }
+        } else {
+            if let destination = KeyDestination.pid { try Self.requireFront(destination) }
+            try await pressVirtualKey(keyCode, flags: flags, source: source)
+        }
         let extraMs = Self.postHotkeySettleMilliseconds(for: keys) - (flags.isEmpty ? 0 : 25)
         if extraMs > 0 {
             try await Task.sleep(for: .milliseconds(extraMs))
@@ -818,9 +893,13 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     /// Zeus's own global hotkeys, then type and submit the query.
     public func spotlight(_ query: String) async throws {
         try ensureTrusted()
-        if let tokens = SpotlightShortcutResolver.preferredTokens() {
-            try await hotkey(tokens)
-            try await Task.sleep(for: .milliseconds(240))
+        let wasOpen = SpotlightPanel.isOpen()
+        expectSpotlight(true)
+        if wasOpen {
+            // Its shortcut would close it; replace whatever was typed there instead.
+            try await hotkey(["cmd", "a"])
+        } else if let tokens = SpotlightShortcutResolver.panelTokens() {
+            try await hotkey(tokens, summonsSpotlight: true)
         } else {
             let spotlightApp = URL(fileURLWithPath: "/System/Library/CoreServices/Spotlight.app")
             if FileManager.default.fileExists(atPath: spotlightApp.path) {
@@ -830,13 +909,16 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                     at: spotlightApp,
                     configuration: configuration
                 )
-                try await Task.sleep(for: .milliseconds(300))
             } else {
                 try await hotkey(["cmd", "space"])
-                try await Task.sleep(for: .milliseconds(240))
             }
         }
-        try await typeText(query, submit: true)
+        try await SpotlightPanel.waitUntilOpen()
+        // The panel is drawn slightly before its field accepts keys.
+        try await Task.sleep(for: .milliseconds(120))
+        guard SpotlightPanel.isOpen() else { throw InputExecutionError.spotlightUnavailable }
+        try await typeText(query, submit: true, check: SpotlightPanel.requireOpen)
+        await releaseKeysOnceSpotlightCloses()
     }
 
     /// Skydive `paste "text"`: put text on the pasteboard, press Cmd+V, then
@@ -867,6 +949,11 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     public func openApp(_ name: String) async throws {
+        try await launchApp(name)
+        expectSpotlight(false)
+    }
+
+    private func launchApp(_ name: String) async throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let runningMatch = await MainActor.run {
             NSWorkspace.shared.runningApplications.first {
@@ -880,7 +967,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 config.activates = true
                 _ = try await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
             } else {
-                _ = await MainActor.run { app.activate() }
+                guard await MainActor.run(body: { app.activate() }) else {
+                    throw InputExecutionError.eventCreationFailed("Could not bring \(trimmed) forward")
+                }
             }
             return
         }
@@ -925,6 +1014,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if !opened {
             throw InputExecutionError.eventCreationFailed("Could not open URL \(trimmed)")
         }
+        expectSpotlight(false)
     }
 
     // MARK: - Helpers
@@ -1173,6 +1263,18 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if !flags.isEmpty {
             try await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    /// The app's bundle ID, or nil when it is not installed under that name.
+    public static func bundleID(ofApp name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let running = NSWorkspace.shared.runningApplications.first {
+            ($0.localizedName ?? "").caseInsensitiveCompare(trimmed) == .orderedSame
+                || ($0.bundleIdentifier ?? "").caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        if let id = running?.bundleIdentifier { return id }
+        if let url = locateApplicationURL(named: trimmed) { return Bundle(url: url)?.bundleIdentifier }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed) == nil ? nil : trimmed
     }
 
     public static func locateApplicationURL(

@@ -48,6 +48,7 @@ jobs:
           bash -n scripts/smoke-package.sh
           if ./scripts/build-app.sh --notariz; then exit 1; fi
           bash -n scripts/check-version.sh
+          bash -n scripts/test-in-groups.sh
           python3 -m py_compile scripts/zeus_tts_worker.py scripts/zeus_parakeet_worker.py
           grep -q 'Refusing silent ad-hoc signing' scripts/build-app.sh
           ! ./scripts/build-app.sh --notarize --allow-adhoc 2>/dev/null
@@ -56,7 +57,7 @@ jobs:
         run: swift build
 
       - name: Run Swift Testing suite
-        run: swift test --enable-swift-testing --disable-xctest --enable-code-coverage
+        run: ./scripts/test-in-groups.sh
 
       - name: Check coverage floors
         run: python3 scripts/check-coverage.py "$(swift test --show-codecov-path)"

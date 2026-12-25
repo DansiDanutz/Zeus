@@ -143,6 +143,21 @@ struct DesktopSessionCleanupV2712Tests {
         }
     }
 
+    @Test("Tidying up is skipped when the person wants the window left", arguments: [
+        ("Open Calculator and compute 37 + 65. Leave the result 102 showing, then stop.", true),
+        ("Please add 37 and 65 in Calculator, leaving the total on the screen when you finish.", true),
+        ("Open Calculator and calculate 17 × 6. Leave the answer 102 on the display, then stop.", true),
+        ("Keep the document open when you are done", true),
+        ("Find the invoice and don’t close Preview", true),
+        ("Read the invoice and tell me the total", false),
+        ("Add 37 and 65 in Calculator and don't leave it open", false),
+        ("Read the note and leave the file unchanged. Open Safari afterwards", false),
+        ("Close everything, leave nothing open", false),
+    ])
+    func leavesWindowOpen(goal: String, expected: Bool) {
+        #expect(AgentSession.asksToLeaveWindowOpen(goal) == expected)
+    }
+
     @Test func persistence() throws {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
@@ -160,7 +175,7 @@ struct DesktopSessionCleanupV2712Tests {
         #expect(decoded == transcript)
     }
 
-    @Test(arguments: ["completed", "stopped", "blocked", "failed", "ask", "guide", "dry", "disabled", "open", "url"])
+    @Test(arguments: ["completed", "stopped", "blocked", "failed", "ask", "guide", "dry", "disabled", "open", "url", "leave"])
     func lifecycle(_ scenario: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -177,6 +192,7 @@ struct DesktopSessionCleanupV2712Tests {
         config.speedProfile = .fastest
         let manager = CleanupSpy()
         let goal = scenario == "open" ? "Open Notes" :
+            scenario == "leave" ? "Inspect this document and leave it open" :
             scenario == "completed" ? "Create a Mail draft" : "Inspect this document"
         let elements = scenario == "blocked" ? [UIElementSummary(elementID: 1, role: "AXButton", title: "Filter",
             frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 30,
@@ -203,10 +219,13 @@ struct DesktopSessionCleanupV2712Tests {
         if scenario == "url" {
             #expect(manager.urls.withLock { $0 } == [true])
             #expect(transcript.cleanupSummary == "Desktop cleanup closed 0 windows, 1 tabs and terminated 0 apps.")
+        } else if scenario == "leave" {
+            #expect(manager.closable.withLock { $0 } == [[]])
         } else if ["completed", "stopped", "blocked", "failed"].contains(scenario) {
             #expect(transcript.outcome == scenario)
             #expect(completed == (scenario == "completed"))
             #expect(manager.calls.count == 1)
+            #expect(manager.closable.withLock { $0 } == (["blocked", "failed"].contains(scenario) ? [[]] : [["com.apple.mail", "Mail"]]))
             #expect(transcript.cleanupSummary == manager.report.summary)
             #expect(transcript.steps.filter { $0.verdict == "cleanup" }.count == 1)
             #expect(transcript.steps.filter { $0.verdict == "executed" }.count == (["blocked", "failed"].contains(scenario) ? 0 : 1))
@@ -494,6 +513,8 @@ private struct CleanupSpy: DesktopCleanupManaging {
     private let recorded = OSAllocatedUnfairLock(initialState: [Set<String>]())
     var calls: [Set<String>] { recorded.withLock { $0 } }
     let urls = OSAllocatedUnfairLock(initialState: [Bool]())
+    /// Every app the cleanup was allowed to touch, per call.
+    let closable = OSAllocatedUnfairLock(initialState: [Set<String>]())
     let report = DesktopCleanupReport(closedWindows: ["Terminal #1"])
     func captureSnapshot() -> DesktopWorkspaceSnapshot {
         .init(captureAvailable: true, runningApps: [], windows: [])
@@ -502,6 +523,7 @@ private struct CleanupSpy: DesktopCleanupManaging {
                         observedAppNames: Set<String>, launchedAppNames: Set<String>,
                         preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport {
         urls.withLock { $0.append(openedURL) }
+        closable.withLock { $0.append(observedBundleIDs.union(observedAppNames).union(launchedAppNames)) }
         recorded.withLock { $0.append(preserveBundleIDs) }
         return openedURL ? .init(closedTabs: ["Search"]) : report
     }
@@ -528,7 +550,7 @@ private struct CleanupPlanner: VisionPlannerClient {
             call = .init(name: "open_url", argumentsJSON: #"{"url":"https://example.com"}"#)
         } else if scenario == "ask" {
             call = .init(name: "ask_user", argumentsJSON: #"{"question":"Which folder?"}"#)
-        } else if request.step == 1 && ["completed", "stopped"].contains(scenario) {
+        } else if request.step == 1 && ["completed", "stopped", "leave"].contains(scenario) {
             call = .init(name: "hotkey", argumentsJSON: #"{"keys":["cmd","n"]}"#)
         } else {
             call = .init(name: "done", argumentsJSON: #"{"summary":"Finished."}"#)

@@ -43,6 +43,25 @@ public struct TranscriptStep: Codable, Sendable, Equatable {
     }
 }
 
+/// One stretch of a session during which execution was paused. `resumedAt` is
+/// nil when the session ended without being resumed.
+public struct SessionPause: Codable, Sendable, Equatable {
+    public let pausedAt: String
+    public let resumedAt: String?
+    public let reason: String
+
+    public init(pausedAt: String = SessionTranscript.iso8601String(from: Date()),
+                resumedAt: String? = nil, reason: String) {
+        self.pausedAt = pausedAt
+        self.resumedAt = resumedAt
+        self.reason = SessionTranscript.sanitize(reason)
+    }
+
+    func closed(at date: Date = Date()) -> SessionPause {
+        SessionPause(pausedAt: pausedAt, resumedAt: SessionTranscript.iso8601String(from: date), reason: reason)
+    }
+}
+
 public struct SessionTranscript: Codable, Sendable, Equatable {
     public static let maxRetainedFiles: Int = 30
 
@@ -65,6 +84,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
     public var cleanupSummary: String?
     public var steps: [TranscriptStep]
     public var latencyTraces: [LatencyTrace]
+    public var pauses: [SessionPause] = []
     public var totalInputTokens: Int
     public var totalCachedTokens: Int
     public var totalOutputTokens: Int
@@ -129,6 +149,7 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         totalInputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalInputTokens) ?? 0)
         totalCachedTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCachedTokens) ?? 0)
         totalOutputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalOutputTokens) ?? 0)
+        pauses = try c.decodeIfPresent([SessionPause].self, forKey: .pauses) ?? []
     }
 
     public mutating func append(_ step: TranscriptStep) {
@@ -341,8 +362,15 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
             (#"\bAIza[0-9A-Za-z\-_]{20,}"#, "[REDACTED_KEY]"),
             // Common token prefixes
             (#"\b(?:ghp|gho|ghu|ghs|ghr|hf)_[A-Za-z0-9]{16,}"#, "[REDACTED_KEY]"),
+            (#"\b(?:github_pat_|glpat-|xox[abeoprs]-|gsk_|xai[-_]|npm_|sk_live_|rk_live_)[A-Za-z0-9_-]{10,}"#, "[REDACTED_KEY]"),
+            (#"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#, "[REDACTED_KEY]"),
+            // JSON web tokens, private key blocks and passwords inside URLs
+            (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"#, "[REDACTED_KEY]"),
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"#, "[REDACTED_KEY]"),
+            (#"(://[^\s/:@]+:)[^\s/@]+@"#, "$1[REDACTED_KEY]@"),
             // Explicit header / key-value credential pairs
             (#"(?i)(x-api-key|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password)"?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)"#, "$1=[REDACTED_KEY]"),
+            (#"(?i)\b([A-Za-z0-9_-]*(?:secret|token|passphrase|passwd|private[_-]?key|secret[_-]?access[_-]?key))"?\s*[:=]\s*(?!\[REDACTED)(?:"[^"]{6,}"|'[^']{6,}'|[^\s,;}"']{6,})"#, "$1=[REDACTED_KEY]"),
         ]
 
         for item in replacements {

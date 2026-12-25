@@ -239,6 +239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         takeoverGuard.onEmergencyStop = { [weak self] in
             self?.controller.emergencyStop()
         }
+        takeoverGuard.pausesOnMouseMove = { [weak self] in
+            self?.controller.config.resumeAfterTakeover == false
+        }
         takeoverGuard.onHumanTakeover = { [weak self] in
             self?.controller.handleHumanTakeover()
         }

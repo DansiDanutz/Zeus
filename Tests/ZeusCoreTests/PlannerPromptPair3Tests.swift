@@ -302,7 +302,10 @@ struct PlannerPromptPair3Tests {
         }
         record(cold, coldSteps, "complete")
         let original = try #require(store.load().playbooks.first)
-        #expect(original.steps.contains(body))
+        // The step stays in its place; the document's text is not learned, in the steps or anywhere else.
+        let typed = try #require(original.steps.firstIndex(of: #"type "<text for this task>""#))
+        #expect(typed < (original.steps.firstIndex(of: "hotkey cmd+s") ?? 0))
+        #expect(!(try String(contentsOf: dir.appendingPathComponent("memory.json"), encoding: .utf8)).contains("ledger"))
         record(warm, warmSteps.filter { $0 != body }, "no-body")
         record(warm, Array(warmSteps.prefix(20)), "no-save-sheet")
         record(warm, Array(warmSteps.prefix(32)), "no-submit")

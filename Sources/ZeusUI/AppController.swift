@@ -388,6 +388,27 @@ public final class AppController: ObservableObject {
         syncAggregatePausedState()
     }
 
+    let humanYield = HumanYield()
+
+    /// Continues `sessions` by itself once the person has stopped using the computer.
+    private func continueWhenPersonPauses(_ sessions: [AgentSession]) {
+        guard config.resumeAfterTakeover else { return }
+        humanYield.wait(
+            for: sessions,
+            holdWhile: { [weak self] in
+                guard let self else { return false }
+                return !self.inputText.isEmpty || (self.showingParallelPrompt && !self.parallelPrompt.isEmpty)
+            },
+            onQuiet: { [weak self] ready in
+                guard let self else { return }
+                let resumed = self.laneCoordinator.resumePausedLanes(of: ready)
+                self.syncAggregatePausedState()
+                self.appendLog("Continuing — mouse and keyboard are free")
+                for session in resumed { Task { await session.resume() } }
+            }
+        )
+    }
+
     private func syncAggregatePausedState() {
         isPaused = laneCoordinator.aggregateIsPaused
     }
@@ -1290,6 +1311,11 @@ public final class AppController: ObservableObject {
             appendLog(configSaveError ?? "Settings could not be saved")
         }
         onDrawingVisibilityChanged?(config.letModelSeeDrawings)
+        if !config.resumeAfterTakeover, humanYield.isWaiting {
+            humanYield.stopWaiting()
+            liveActionVerb = "Paused"
+            statusLabel = "Paused"
+        }
         if !config.showCompanionPointer {
             companionClearTask?.cancel()
             companionPoint = nil
@@ -2892,7 +2918,9 @@ public final class AppController: ObservableObject {
 
         case .pause:
             resetTurnAssembly()
-            if isRunning && !isPaused { setLanesPaused(true, reason: "Paused by voice") }
+            if isRunning && (!isPaused || humanYield.isWaiting) { setLanesPaused(true, reason: "Paused by voice") }
+            // A session that was already waiting sends no new event, so its label changes here.
+            if isPaused { statusLabel = "Paused"; liveActionVerb = "Paused" }
             speakUpdate("Paused.")
 
         case .resume:
@@ -3224,7 +3252,14 @@ public final class AppController: ObservableObject {
         setLanesPaused(!isPaused)
     }
 
-    private func setLanesPaused(_ paused: Bool, reason: String = "Paused by user") {
+    private func setLanesPaused(_ paused: Bool, reason: String = "Paused by user", byPerson: Bool = true) {
+        if paused && byPerson {
+            humanYield.hold(activeLanes.values.map(\.session))
+        } else if paused {
+            humanYield.stopWaiting()
+        } else {
+            humanYield.cancel()
+        }
         let sessions = laneCoordinator.setAllLanesPaused(paused)
         guard !sessions.isEmpty else { return }
         if paused {
@@ -3247,6 +3282,7 @@ public final class AppController: ObservableObject {
     ///   "stop"). `false` when the caller only clears the current run before starting another
     ///   and an open duplex live session should stay connected.
     public func emergencyStop(endLiveSession: Bool = true) {
+        humanYield.cancel()
         pendingQuestion = nil
         // A duplex live session clicks and types from its own queue, outside the task lanes
         // cancelled below, and the model can start the next action by itself. A kill switch
@@ -3337,6 +3373,7 @@ public final class AppController: ObservableObject {
         }
         let sessions = laneCoordinator.pauseUnrelatedLanes(exemption)
         guard !sessions.isEmpty else { return }
+        continueWhenPersonPauses(sessions)
         cancelSpeculativePreplan()
         Task {
             await withTaskGroup(of: Void.self) { group in
@@ -3375,7 +3412,8 @@ public final class AppController: ObservableObject {
             }
         }
         guard isRunning, !isPaused else { return }
-        setLanesPaused(true, reason: "Paused — manual mouse/keyboard takeover")
+        setLanesPaused(true, reason: "Paused — manual mouse/keyboard takeover", byPerson: false)
+        continueWhenPersonPauses(activeLanes.values.map(\.session))
     }
 
     static func shouldActivateTakeoverGuard(
@@ -3754,6 +3792,7 @@ public final class AppController: ObservableObject {
             "escalateModelOnStuck": config.escalateModelOnStuck,
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
+            "resumeAfterTakeover": config.resumeAfterTakeover,
             "activeLaneCount": activeLaneCount,
             "liveMultimodalBackendReady": voiceSessionManager.liveMultimodalBackendReady,
             "liveMultimodalBackendName": voiceSessionManager.liveMultimodalBackendName,
@@ -3952,6 +3991,8 @@ public final class AppController: ObservableObject {
             donePillResetTask?.cancel()
             donePillResetTask = nil
             isShowingDonePill = false
+            // A takeover can pause the session before this first event arrives; keep saying so.
+            guard !isPaused else { return }
             let verb = mode == .guide ? "Guiding…" : "Starting…"
             liveActionVerb = verb
             statusLabel = mode == .guide ? "Guiding" : "Running"
@@ -4133,6 +4174,8 @@ public final class AppController: ObservableObject {
             onSpatialTargetUpdated?(nil)
             if let session {
                 laneCoordinator.markPaused(session: session)
+                // The session stepped aside because another app came forward, usually the person's.
+                if reason.localizedCaseInsensitiveContains("paused for safety") { continueWhenPersonPauses([session]) }
             }
             if activeLanes.isEmpty {
                 isPaused = true
@@ -4140,14 +4183,15 @@ public final class AppController: ObservableObject {
                 syncAggregatePausedState()
             }
             if pendingConfirmation == nil && pendingReview == nil {
-                liveActionVerb = "Paused"
-                statusLabel = "Paused"
+                let label = humanYield.isWaiting ? "Waiting for you…" : "Paused"
+                liveActionVerb = label
+                statusLabel = label
                 if config.showCompanionPointer {
-                    buddy.setWaiting(verb: "Paused")
+                    buddy.setWaiting(verb: label)
                 }
             }
             appendLog("Paused: \(reason)")
-            if !reason.localizedCaseInsensitiveContains("manual mouse") {
+            if !humanYield.isWaiting && !reason.localizedCaseInsensitiveContains("manual mouse") {
                 speakUpdate(reason)
             }
 
