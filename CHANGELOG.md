@@ -4,7 +4,9 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
-- **Up to 6 s faster steps**: checking an action with the local vision model no longer holds up the next step.
+## [2.7.28] — Works alongside you, keys stay in the right app & private learning memory
+
+- **Up to 6 s faster steps**: checking an action with the local vision model no longer holds up the next step. Before a task is reported done, Zeus waits up to 3 s for such checks, and one that disagrees reopens the task.
 - **Moving the mouse no longer pauses Zeus**: it waits for a short gap before using the pointer. Clicking or typing still makes it step aside.
 - An ordinary click or typing cut short by you no longer ends the task: Zeus looks again and does only what is missing. Sends, deletes and other risky actions still stop.
 - Spotlight queries are typed only while Spotlight is open, never into the window behind it, also when it is opened by its shortcut or closed halfway.
