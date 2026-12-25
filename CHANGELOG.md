@@ -4,6 +4,7 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Notices a silent AI service in 15 s instead of 60 s** in DeepSeek fast mode, so Zeus moves to a fallback, retries or stops with a clear message much sooner.
 - **"Forget that rule" now works**: without a description it removes the newest saved rule and says which one it was. Polite wording such as "Can you forget the rule about invoices?" removes the rule too; before, Zeus could answer that it was forgotten while it stayed saved.
 
 ## [2.7.29] — Finishes sooner in Calculator & releases shortcut keys
