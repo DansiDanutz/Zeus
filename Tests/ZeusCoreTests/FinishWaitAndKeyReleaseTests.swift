@@ -58,6 +58,24 @@ struct FinishWaitAndKeyReleaseTests {
         ])
     }
 
+    @Test("A slow app is asked again, but its silence is not overruled")
+    func slowAppIsAskedAgain() {
+        var asked = 0
+        let late = AccessibilityInspector.askAgain(while: { $0 == nil }) { () -> String? in
+            asked += 1
+            return asked == 2 ? "Equals" : nil
+        }
+        #expect(late == "Equals" && asked == 2)
+
+        asked = 0
+        let silent = AccessibilityInspector.askAgain(while: { $0 == nil }) { () -> String? in asked += 1; return nil }
+        #expect(silent == nil && asked == 3)
+
+        asked = 0
+        _ = AccessibilityInspector.askAgain(attempts: 1, while: { $0 == nil }) { () -> String? in asked += 1; return nil }
+        #expect(asked == 1)
+    }
+
     @Test("A plain key posts nothing more than the key")
     func plainKey() async throws {
         let types = Mutex([CGEventType]())
