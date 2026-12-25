@@ -178,6 +178,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     public var spotlightHasKeys: Bool { stateLock.withLock { isSpotlightExpected } }
 
     private func expectSpotlight(_ expected: Bool) { stateLock.withLock { isSpotlightExpected = expected } }
+
+    /// Clicks, Return and Escape can all leave the panel open, so only seeing it closed gives the keys back.
+    /// Being interrupted here is not an error: the click or key was already sent.
+    private func releaseKeysOnceSpotlightCloses() async {
+        if spotlightHasKeys, (try? await SpotlightPanel.waitUntilClosed()) == true { expectSpotlight(false) }
+    }
     private var lastPointerLocation: CGPoint?
     /// Every click, drag or drawn path that is between its button-down and button-up, by id.
     /// One driver can serve several callers at once (all Remote Desktop clients share one), so
@@ -484,7 +490,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         try await Task.sleep(for: .milliseconds(16))
         // A click in Spotlight's own field leaves it open; anywhere else closes it.
-        if spotlightHasKeys, try await SpotlightPanel.waitUntilClosed() { expectSpotlight(false) }
+        await releaseKeysOnceSpotlightCloses()
     }
 
     public func holdMouse(button: MouseButton) async throws {
@@ -747,7 +753,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         try await SpotlightPanel.waitUntilOpen()
         try await typeText(text, submit: submit, check: SpotlightPanel.requireOpen)
-        if submit { expectSpotlight(false) }
+        if submit { await releaseKeysOnceSpotlightCloses() }
     }
 
     private static func requireFront(_ pid: Int32?) throws {
@@ -866,8 +872,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         } else if spotlightHasKeys {
             try await SpotlightPanel.waitUntilOpen()
             try await pressVirtualKey(keyCode, flags: flags, source: source)
-            if isReturn { expectSpotlight(false) }
-            if keyCode == 53, try await SpotlightPanel.waitUntilClosed() { expectSpotlight(false) }
+            if isReturn || keyCode == 53 { await releaseKeysOnceSpotlightCloses() }
         } else {
             if let destination = KeyDestination.pid { try Self.requireFront(destination) }
             try await pressVirtualKey(keyCode, flags: flags, source: source)
@@ -907,7 +912,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         try await Task.sleep(for: .milliseconds(120))
         guard SpotlightPanel.isOpen() else { throw InputExecutionError.spotlightUnavailable }
         try await typeText(query, submit: true, check: SpotlightPanel.requireOpen)
-        expectSpotlight(false)
+        await releaseKeysOnceSpotlightCloses()
     }
 
     /// Skydive `paste "text"`: put text on the pasteboard, press Cmd+V, then
@@ -956,7 +961,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 config.activates = true
                 _ = try await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
             } else {
-                _ = await MainActor.run { app.activate() }
+                guard await MainActor.run(body: { app.activate() }) else {
+                    throw InputExecutionError.eventCreationFailed("Could not bring \(trimmed) forward")
+                }
             }
             return
         }

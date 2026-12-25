@@ -4362,7 +4362,8 @@ public actor AgentSession {
 
     /// The name match alone would take MailMate for Mail, so the installed app decides when it is known.
     private func isAppInFront(_ requested: String, context: WindowContextSnapshot) -> Bool {
-        guard Self.isAppAlreadyFrontmost(requested: requested, context: context) else { return false }
+        // While keys belong to Spotlight, only really opening the app gives them back to it.
+        guard !inputDriver.spotlightHasKeys, Self.isAppAlreadyFrontmost(requested: requested, context: context) else { return false }
         guard let bundleID = appBundleResolver(requested), !context.frontmostBundleID.isEmpty else { return true }
         return bundleID.caseInsensitiveCompare(context.frontmostBundleID) == .orderedSame
     }

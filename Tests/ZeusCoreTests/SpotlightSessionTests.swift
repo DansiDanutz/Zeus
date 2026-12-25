@@ -20,20 +20,20 @@ private final class SpotlightDriver: DesktopInputDriver {
     func releaseMouse(button: MouseButton) async throws {}
     func drag(from start: CGPoint, to end: CGPoint) async throws {}
     func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws {}
-    func openApp(_ name: String) async throws {}
+    func openApp(_ name: String) async throws { isOpen.withLock { $0 = false } }
     func openURL(_ urlString: String) async throws {}
 }
 
+private let summonCall = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","space"]}"#)
+private let typeCall = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"quarterly report","submit":false}"#)
+
 private struct SpotlightPlanner: VisionPlannerClient {
-    static let calls: [ToolCallPayload] = [
-        .init(name: "hotkey", argumentsJSON: #"{"keys":["cmd","space"]}"#),
-        .init(name: "double_click", argumentsJSON: #"{"target":{"x":500,"y":300}}"#),
-        .init(name: "type_text", argumentsJSON: #"{"text":"quarterly report","submit":false}"#),
-        .init(name: "done", argumentsJSON: #"{"summary":"Finished"}"#),
-    ]
+    /// The calls to make, one per step, before finishing.
+    let calls: [ToolCallPayload]
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        let call = Self.calls[min(request.step, Self.calls.count) - 1]
+        let call = request.step <= calls.count
+            ? calls[request.step - 1] : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#)
         return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "mock", latencyMs: 1)
     }
 
@@ -46,6 +46,22 @@ private struct SpotlightPlanner: VisionPlannerClient {
 struct SpotlightSessionTests {
     @Test("After a click in Spotlight's field, a query is still never written into the app beneath it")
     func backgroundTypingStaysOutOfTheAppBeneath() async throws {
+        let click = ToolCallPayload(name: "double_click", argumentsJSON: #"{"target":{"x":500,"y":300}}"#)
+        let (driver, written) = try await run([summonCall, click, typeCall])
+        #expect(driver.typed.withLock { $0 } == ["quarterly report"])
+        #expect(written.isEmpty)
+    }
+
+    @Test("Opening the app that is already in front takes the keys back from Spotlight")
+    func openingTheFrontAppLeavesSpotlight() async throws {
+        let open = ToolCallPayload(name: "open_app", argumentsJSON: #"{"name":"TextEdit"}"#)
+        let (driver, written) = try await run([summonCall, open, typeCall])
+        #expect(!driver.spotlightHasKeys)
+        #expect(written == ["quarterly report"])
+    }
+
+    /// Returns the driver, and what was written straight into the app in front.
+    private func run(_ calls: [ToolCallPayload]) async throws -> (driver: SpotlightDriver, written: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -56,7 +72,7 @@ struct SpotlightSessionTests {
         let driver = SpotlightDriver()
         let writtenBeneath = Mutex([String]())
         let session = AgentSession(
-            goal: "Search for the quarterly report", config: config, planner: SpotlightPlanner(),
+            goal: "Search for the quarterly report", config: config, planner: SpotlightPlanner(calls: calls),
             capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
@@ -72,7 +88,6 @@ struct SpotlightSessionTests {
             if case .paused = event { await session.resume() }
         }
         _ = try await result.get()
-        #expect(driver.typed.withLock { $0 } == ["quarterly report"])
-        #expect(writtenBeneath.withLock { $0 }.isEmpty)
+        return (driver, writtenBeneath.withLock { $0 })
     }
 }

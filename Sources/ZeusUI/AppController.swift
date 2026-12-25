@@ -1311,6 +1311,11 @@ public final class AppController: ObservableObject {
             appendLog(configSaveError ?? "Settings could not be saved")
         }
         onDrawingVisibilityChanged?(config.letModelSeeDrawings)
+        if !config.resumeAfterTakeover, humanYield.isWaiting {
+            humanYield.cancel()
+            liveActionVerb = "Paused"
+            statusLabel = "Paused"
+        }
         if !config.showCompanionPointer {
             companionClearTask?.cancel()
             companionPoint = nil

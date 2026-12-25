@@ -12,15 +12,22 @@ enum SpotlightPanel {
     /// Since macOS 27 the panel belongs to the Siri AI app; before, to Spotlight itself.
     private static let ownerBundleIDs = ["com.apple.Spotlight", "com.apple.campo"]
 
-    /// Replaced in tests, which must not open the real panel.
-    @TaskLocal static var isOpen: @Sendable () -> Bool = { isOnScreen() }
+    /// Whether the panel is on screen, nil when that cannot be read. Replaced in tests, which must not
+    /// open the real panel.
+    @TaskLocal static var observe: @Sendable () -> Bool? = { readScreen() }
 
-    private static func isOnScreen() -> Bool {
+    static func isOpen() -> Bool { observe() == true }
+
+    /// An unreadable screen does not count as closed: that would hand Spotlight's keys to an app.
+    static func isClosed() -> Bool { observe() == false }
+
+    private static func readScreen() -> Bool? {
         let pids = ownerBundleIDs.flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:))
             .map(\.processIdentifier)
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        return isOpen(rows: rows, spotlightPIDs: Set(pids))
+        // The menu bar and Dock are always listed, so an empty list is a failed read.
+        return rows.isEmpty ? nil : isOpen(rows: rows, spotlightPIDs: Set(pids))
     }
 
     static func isOpen(rows: [[String: Any]], spotlightPIDs: Set<Int32>) -> Bool {
@@ -43,10 +50,10 @@ enum SpotlightPanel {
     /// does when Escape only cleared the query.
     static func waitUntilClosed() async throws -> Bool {
         for _ in 0..<(closeTimeoutMs / pollMs) {
-            if !isOpen() { return true }
+            if isClosed() { return true }
             try await Task.sleep(for: .milliseconds(pollMs))
         }
-        return !isOpen()
+        return isClosed()
     }
 
     static func waitUntilOpen() async throws {

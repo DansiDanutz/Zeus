@@ -153,6 +153,18 @@ struct HumanYieldTests {
             controller.handleHumanTakeover()
             #expect(isPaused(controller) && !controller.humanYield.isWaiting)
         }
+        // Also while Zeus is already waiting for the person to stop.
+        try await withController { controller, person, _ in
+            person.isActive = false
+            controller.handleHumanTakeover()
+            #expect(controller.humanYield.isWaiting)
+            controller.config.resumeAfterTakeover = false
+            controller.saveConfig()
+            #expect(!controller.humanYield.isWaiting)
+            // Far longer than the waiting loop would need; each of its polls takes a millisecond here.
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(isPaused(controller))
+        }
         let old = try JSONDecoder().decode(ZeusConfig.self, from: Data("{}".utf8))
         #expect(old.resumeAfterTakeover)
     }

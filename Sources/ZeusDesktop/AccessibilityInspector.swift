@@ -306,8 +306,10 @@ public enum AccessibilityInspector {
     /// when `submit == false` and the focused AX element accepted the write cleanly. `expectedPID` is the
     /// app the caller checked; another one in front by now must not receive the text.
     public static func performBackgroundType(_ text: String, submit: Bool, expectedPID: Int32) -> Bool {
+        // With Spotlight open, whoever opened it, the app beneath is still in front but has no focus.
+        func isFree() -> Bool { KeyDestination.frontPID() == expectedPID && SpotlightPanel.isClosed() }
         guard !submit, !text.isEmpty, expectedPID > 0,
-              KeyDestination.frontPID() == expectedPID, canInspect(pid: expectedPID) else { return false }
+              isFree(), canInspect(pid: expectedPID) else { return false }
         let pid = expectedPID
         // Asking that app directly, not the whole system, so Zeus coming forward now is never the target.
         let target = AXUIElementCreateApplication(pid)
@@ -325,7 +327,7 @@ public enum AccessibilityInspector {
             return false
         }
         // Asking the app can take a while; the person may have moved on meanwhile.
-        guard KeyDestination.frontPID() == expectedPID else { return false }
+        guard isFree() else { return false }
         // Fail closed if the existing control or a secure field must not receive unprompted AX writes.
         var settableSelected = DarwinBoolean(false)
         if AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settableSelected) == .success,

@@ -196,7 +196,7 @@ struct SharedDesktopTests {
                 }
             }
         )
-        try await SpotlightPanel.$isOpen.withValue({ open.withLock { $0 } }) { try await body(driver, open, posted) }
+        try await SpotlightPanel.$observe.withValue({ open.withLock { $0 } }) { try await body(driver, open, posted) }
     }
 
     @Test("Keys meant for Spotlight never reach the app beneath it, however often they are retried")
@@ -252,6 +252,31 @@ struct SharedDesktopTests {
         }
     }
 
+    @Test("Keys stay with Spotlight unless it is seen closed", arguments: [true, nil] as [Bool?])
+    func spotlightNotSeenClosed(afterwards: Bool?) async throws {
+        let isSubmitted = Mutex(false)
+        let driver = CoreGraphicsInputDriver(
+            screenLockChecker: { false }, accessibilityTrustChecker: { true },
+            eventPoster: { event in
+                if [36, 53].contains(event.getIntegerValueField(.keyboardEventKeycode)) { isSubmitted.withLock { $0 = true } }
+            }
+        )
+        // Still open when nothing matched the query; nil when the screen could not be read.
+        try await SpotlightPanel.$observe.withValue({ isSubmitted.withLock { $0 } ? afterwards : true }) {
+            for act in [
+                { try await driver.typeText("nothing like this", submit: true) },
+                { try await driver.hotkey(["return"]) },
+                { try await driver.hotkey(["escape"]) },
+                { try await driver.click(at: CGPoint(x: 10, y: 10), button: .left, clicks: 1) },
+            ] as [@Sendable () async throws -> Void] {
+                isSubmitted.withLock { $0 = false }
+                try await driver.hotkey(["cmd", "space"])
+                try await act()
+                #expect(driver.spotlightHasKeys)
+            }
+        }
+    }
+
     @Test("Nothing is typed when Spotlight does not open")
     func spotlightDoesNotOpen() async throws {
         try await withSpotlight(opensOnShortcut: false) { driver, _, posted in
@@ -275,6 +300,13 @@ struct SharedDesktopTests {
 
     @Test("Text is never written into an app other than the one that was checked")
     func backgroundTypingChecksTheApp() {
+        for panel in [true, nil] as [Bool?] {
+            KeyDestination.$frontPID.withValue({ 1 }) {
+                SpotlightPanel.$observe.withValue({ panel }) {
+                    #expect(!AccessibilityInspector.performBackgroundType("a", submit: false, expectedPID: 1))
+                }
+            }
+        }
         KeyDestination.$frontPID.withValue({ 2 }) {
             #expect(!AccessibilityInspector.performBackgroundType("a", submit: false, expectedPID: 1))
             #expect(!AccessibilityInspector.performBackgroundType("a", submit: false, expectedPID: 0))
