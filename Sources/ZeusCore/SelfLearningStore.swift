@@ -733,7 +733,12 @@ public final class SelfLearningStore: @unchecked Sendable {
             .replacing(/^(?:(?:hey |ok |okay )?zeus,? )?(?:please )?/, with: "")
         let request = spoken.replacing(/^(?:(?:can|could|would|will) you |i (?:want|need) you to |i['’]d like you to )(?:please )?/, with: "")
         let isPolite = request != spoken
-        let text = request.replacing(/(?:,? (?:please|thanks|thank you|for me))+$/, with: "")
+        // Without a comma the last word may belong to the rule: "the rule about saying thanks".
+        let politeEnding = /(?:,? (?:please|thanks|thank you|for me))+$/
+        let undescribed = request.replacing(politeEnding, with: "").replacing(/^(?:forget|remove|delete|clear)\s/, with: "")
+        let text = meansNewestRule(undescribed)
+            ? request.replacing(politeEnding, with: "")
+            : request.replacing(/(?:, (?:please|thanks|thank you))+$/, with: "")
         if text.wholeMatch(of: /what did you learn|what have you learned|what rules do you remember|show (?:me )?what you learned|list (?:my )?learned (?:rules|playbooks|workflows)/) != nil {
             return .inspect
         }

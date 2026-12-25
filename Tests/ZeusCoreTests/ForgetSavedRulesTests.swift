@@ -20,7 +20,7 @@ struct ForgetSavedRulesTests {
         return try store.forgetMatchingMemory(query: query).removedLessons.map(\.rule)
     }
 
-    @Test(arguments: ["Forget that rule", "Please forget that rule.", "Forget the last rule", "Can you forget this preference?",
+    @Test(arguments: ["Forget that rule", "Please forget that rule.", "Forget the last rule", "Can you forget this preference?", "Forget that rule please",
                       "Forget that saved rule, please", "Forget the rule you just learned"])
     func aRuleWithoutADescriptionIsTheNewestOne(command: String) throws {
         try withStore(["Always save invoices as PDF", "Prefer metric units"]) { store in
@@ -37,7 +37,7 @@ struct ForgetSavedRulesTests {
 
     @Test(arguments: ["Can you forget the rule about invoices?", "Could you please forget the rule about invoices",
                       "Zeus, forget the rule about invoices", "Hey Zeus, can you forget my rule about invoices, please?",
-                      "I want you to forget the rule about invoices", "I’d like you to forget the rule about invoices, thanks",
+                      "I want you to forget the rule about invoices", "Forget the rule about invoices please", "I’d like you to forget the rule about invoices, thanks",
                       "Would you delete the saved rule about invoices for me?"])
     func politeRequestsRemoveTheRule(command: String) throws {
         try withStore(["Always save invoices as PDF", "Prefer metric units"]) { store in
@@ -50,6 +50,20 @@ struct ForgetSavedRulesTests {
         let rule = "Don’t overwrite existing files"
         try withStore([rule, "Prefer metric units"]) { store in
             try #expect(forget("Can you forget the rule “\(rule)”?", in: store) == [rule])
+        }
+    }
+
+    @Test(arguments: ["Forget the rule about saying thanks",
+                      "Can you forget the rule about saying thank you?"])
+    func aDescriptionEndingInAPoliteWordNeverWidensTheMatch(command: String) throws {
+        try withStore(["Avoid saying goodbye", "Prefer metric units"]) { store in
+            try #expect(forget(command, in: store).isEmpty)
+        }
+    }
+
+    @Test func aRuleAboutAPoliteWordCanBeForgotten() throws {
+        try withStore(["Avoid saying thanks", "Avoid saying goodbye"]) { store in
+            try #expect(forget("Forget the rule about saying thanks", in: store) == ["Avoid saying thanks"])
         }
     }
 
