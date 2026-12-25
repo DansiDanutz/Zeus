@@ -39,14 +39,26 @@ final class LateVerification: Sendable {
               before.windowContext.frontmostBundleID == after.windowContext.frontmostBundleID,
               before.windowContext.windowTitle == after.windowContext.windowTitle,
               !before.elements.isEmpty, !after.elements.isEmpty else { return false }
-        let changed = Self.texts(before.elements) != Self.texts(after.elements)
+        let old = Set(before.elements.map(Self.text)), new = Set(after.elements.map(Self.text))
+        let changed = after.elements.contains { control in
+            !old.contains(Self.text(control)) && before.elements.contains {
+                !new.contains(Self.text($0)) && Self.isSameControl($0, control)
+            }
+        }
         // Asked last, so an objection that arrives during the comparison is not dropped unread.
         return changed && !isDone
     }
 
-    /// What the controls say, without where they are: a window that only moved shows no effect.
-    private static func texts(_ elements: [UIElementSummary]) -> [[String]: Int] {
-        Dictionary(elements.map { ([$0.role, $0.title, $0.label, $0.value], 1) }, uniquingKeysWith: +)
+    private static func text(_ control: UIElementSummary) -> [String] {
+        [control.role, control.title, control.label, control.value]
+    }
+
+    /// Reading a window's controls stops after a few milliseconds, so two readings may list different ones.
+    /// Only a control in the same place counts; its text may grow to either side.
+    private static func isSameControl(_ one: UIElementSummary, _ other: UIElementSummary) -> Bool {
+        func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) <= 2 }
+        return one.role == other.role && close(one.frameY, other.frameY) && close(one.frameHeight, other.frameHeight)
+            && (close(one.frameX, other.frameX) || close(one.frameX + one.frameWidth, other.frameX + other.frameWidth))
     }
 
     var isDone: Bool { result.withLock { $0.isDone } }

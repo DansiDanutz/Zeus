@@ -28,6 +28,14 @@ struct FinishWaitAndKeyReleaseTests {
         #expect(!slow.isSettled(by: AccessibilitySnapshot(windowContext: calculator("0").windowContext, elements: [])))
         #expect(!LateVerification(step: 1) { nil }.isSettled(by: calculator("102")))
 
+        // An incomplete reading of the same window lists other controls without anything having changed.
+        #expect(!slow.isSettled(by: calculator("Clear", x: 50)))
+        let both = AccessibilitySnapshot(
+            windowContext: calculator("0").windowContext, elements: calculator("0").elements + calculator("Clear", x: 50).elements)
+        #expect(!slow.isSettled(by: both))
+        #expect(!LateVerification(step: 1, before: both) { try? await Task.sleep(for: .seconds(30)); return nil }
+            .isSettled(by: calculator("0")))
+
         // An objection that is already in is always passed on.
         let quick = LateVerification(step: 1, before: calculator("0")) { .contradicted(reason: "wrong field") }
         while !quick.isDone { try await Task.sleep(for: .milliseconds(1)) }
