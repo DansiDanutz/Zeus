@@ -4,6 +4,8 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **"Forget that rule" now works**: without a description it removes the newest saved rule and says which one it was. Polite wording such as "Can you forget the rule about invoices?" removes the rule too; before, Zeus could answer that it was forgotten while it stayed saved.
+
 ## [2.7.29] — Finishes sooner in Calculator & releases shortcut keys
 
 - **Finishes up to 3 s sooner**: Zeus no longer waits for the local vision model before reporting a Calculator task done once Calculator's display shows that the last action worked.

@@ -581,7 +581,7 @@ public actor AgentSession {
         let result: Result<String, Error>
         if let command {
             do {
-                let summary: String
+                var summary: String
                 switch command {
                 case .inspect:
                     summary = learningStore.describeLearnedMemory()
@@ -597,6 +597,10 @@ public actor AgentSession {
                         if books > 0 { parts.append("\(books) playbook\(books == 1 ? "" : "s")") }
                         summary = parts.isEmpty ? "No matching learned rule or playbook found."
                             : "Forgot " + parts.joined(separator: " and ") + "."
+                        // Name a single rule, so that a wrong guess about "that rule" is noticed.
+                        if rules == 1, let rule = removed.removedLessons.first?.rule {
+                            summary += " It was: “\(rule)”"
+                        }
                     }
                 }
                 transcript.append(TranscriptStep(step: 1, actionSummary: summary, risk: RiskLevel.low.rawValue,
