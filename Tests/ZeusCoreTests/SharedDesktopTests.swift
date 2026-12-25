@@ -81,6 +81,8 @@ struct SharedDesktopTests {
         for text in ["cat <path>", "<path_2>/a", "<id>"] {
             #expect(SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: text, submit: true)))
         }
+        let mixed = "<input_file>report.txt</input_file> <input_file>/report.txt"
+        #expect(SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: mixed, submit: true)))
         for text in ["<id>7</id>", "<input_file>report.txt</input_file>", "<path>a</path>"] {
             #expect(!SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: text, submit: false)))
         }
@@ -265,6 +267,15 @@ struct SharedDesktopTests {
             try await driver.hotkey(["cmd", "space"])
             try await driver.typeText("Calculator\n", submit: false)
             #expect(!driver.spotlightHasKeys)
+            // One Return is enough: a second would reach the app that opened.
+            try await driver.hotkey(["cmd", "space"])
+            try await driver.typeText("Calculator\n", submit: true)
+            #expect(!driver.spotlightHasKeys)
+            // Lines after the first have nowhere to go, so none of it is sent.
+            try await driver.hotkey(["cmd", "space"])
+            let beforeLines = posted.withLock { $0 }
+            await #expect(throws: InputExecutionError.self) { try await driver.typeText("Notes\nHello", submit: true) }
+            #expect(posted.withLock { $0 } == beforeLines && driver.spotlightHasKeys)
         }
     }
 

@@ -997,7 +997,8 @@ public final class SelfLearningStore: @unchecked Sendable {
         if decoded.version < SelfLearningMemory.currentVersion {
             decoded.version = SelfLearningMemory.currentVersion
             // The old words must leave the disk too, even if nothing is ever learned again.
-            do { try saveUnlocked(decoded) } catch {
+            // If another process changed the file meanwhile, its version stays and the next load cleans it.
+            do { if try Data(contentsOf: memoryURL) == data { try saveUnlocked(decoded) } } catch {
                 NSLog("Zeus could not save its cleaned learning memory: %@", error.localizedDescription)
             }
         }
@@ -1287,9 +1288,11 @@ extension SelfLearningStore {
         case let .paste(pasted): text = pasted
         default: return false
         }
-        // Real XML can use the same names, but closes them.
+        // Real XML can use the same names, but closes each of them.
         return wholeTextPlaceholders.contains(where: text.contains)
-            || text.matches(of: /<((?:(?:input|output)_(?:dir|file)|path)(?:_[0-9]+)?|id)>/).contains { !text.contains("</\($0.1)>") }
+            || text.matches(of: /<((?:(?:input|output)_(?:dir|file)|path)(?:_[0-9]+)?|id)>/).contains {
+                text.ranges(of: "<\($0.1)>").count > text.ranges(of: "</\($0.1)>").count
+            }
     }
 
     private static let wholeTextPlaceholders = [

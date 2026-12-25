@@ -751,9 +751,15 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             let destination = KeyDestination.current()
             return try await typeText(text, submit: submit, check: { try Self.requireFront(destination) })
         }
+        // Spotlight takes one line, and its first Return opens the result. Further lines would have nowhere
+        // to go, so such a text is refused before any of it is sent.
+        let query = text.prefix { !$0.isNewline }
+        let rest = text[query.endIndex...]
+        guard rest.allSatisfy(\.isNewline) else { throw InputExecutionError.spotlightUnavailable }
+        let submitsQuery = submit || !rest.isEmpty
         try await SpotlightPanel.waitUntilOpen()
-        try await typeText(text, submit: submit, check: SpotlightPanel.requireOpen)
-        if submit || text.contains(where: \.isNewline) { await releaseKeysOnceSpotlightCloses() }
+        try await typeText(String(query), submit: submitsQuery, check: SpotlightPanel.requireOpen)
+        if submitsQuery { await releaseKeysOnceSpotlightCloses() }
     }
 
     private static func requireFront(_ pid: Int32?) throws {
