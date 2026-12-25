@@ -51,6 +51,8 @@ struct SharedDesktopTests {
             try JSONEncoder().encode(SelfLearningMemory(version: version, playbooks: [book])).write(to: url)
             let keywords = try #require(SelfLearningStore(memoryURL: url).load().playbooks.first).keywords
             #expect(keywords.contains("alice") == (version == 2) && keywords.contains("routine"))
+            // Loading alone also cleans the file.
+            #expect(try String(contentsOf: url, encoding: .utf8).contains("alice") == (version == 2))
         }
     }
 
@@ -115,6 +117,9 @@ struct SharedDesktopTests {
         #expect(effect(.typeText(text: "a", submit: false)) == .stays)
         #expect(effect(.typeText(text: "a", submit: true)) == .mayChange)
         #expect(effect(.typeText(text: "Notes", submit: true), spotlight: "") == .opens("Notes"))
+        // A Return inside the text opens it just the same.
+        #expect(effect(.typeText(text: "es\n", submit: false), spotlight: "Not") == .opens("Notes"))
+        #expect(effect(.typeText(text: "Notes\nHello", submit: true), spotlight: "") == .opens("Notes"))
         // Typing the name and pressing Return separately opens the same app.
         #expect(effect(.hotkey(keys: ["return"]), spotlight: "Notes") == .opens("Notes"))
         #expect(effect(.hotkey(keys: ["return"])) == .mayChange)

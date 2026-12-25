@@ -397,6 +397,14 @@ struct AgentSessionServicesTests {
         #expect(try await pollsAfterLaunch(of: "Google Chrome", windows: slow, from: canary) == slow.count)
         // Coming forward while Chrome is still launching.
         #expect(try await pollsAfterLaunch(of: "Google Chrome", windows: [Self.editor, canary, canary, chrome], bundleID: "com.google.Chrome") == 4)
+        // Another app with the very same name was already in front.
+        let namesake = WindowContextSnapshot(
+            frontmostAppName: "Google Chrome", frontmostBundleID: "com.example.chrome", windowNumber: 5
+        )
+        let behindNamesake = Array(repeating: namesake, count: Self.gracePolls + 5) + [chrome]
+        #expect(try await pollsAfterLaunch(
+            of: "Google Chrome", windows: behindNamesake, from: namesake, bundleID: "com.google.Chrome"
+        ) == behindNamesake.count)
     }
 
     @Test("A launch waits for its window even without a screen stream")

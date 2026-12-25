@@ -994,7 +994,13 @@ public final class SelfLearningStore: @unchecked Sendable {
             book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern.replacing(Self.typedTextPlaceholder, with: " ")) : normalizedKeywords).sorted()
             decoded.playbooks[index] = book
         }
-        decoded.version = max(decoded.version, SelfLearningMemory.currentVersion)
+        if decoded.version < SelfLearningMemory.currentVersion {
+            decoded.version = SelfLearningMemory.currentVersion
+            // The old words must leave the disk too, even if nothing is ever learned again.
+            do { try saveUnlocked(decoded) } catch {
+                NSLog("Zeus could not save its cleaned learning memory: %@", error.localizedDescription)
+            }
+        }
         return decoded
     }
 

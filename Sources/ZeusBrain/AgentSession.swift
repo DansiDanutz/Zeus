@@ -3873,13 +3873,13 @@ public actor AgentSession {
                     sentInputInTurn = true
                     switch action {
                     case let .typeText(text, submit) where submit:
-                        let terminal = axSnapshot.windowContext.frontmostBundleID == "com.apple.Terminal"
+                        let terminal = SafetyGate.isTerminalApp(axSnapshot.windowContext.frontmostBundleID)
                             || axSnapshot.windowContext.frontmostAppName == "Terminal"
                         if terminal, text.contains(#/(?:^|[;&|\n])\s*open\s+(?:-[a-zA-Z]+\s+)*["']?https?:///#) {
                             openedURLInSession = true
                         }
-                        if let name = Self.launchedAppName(fromTypedCommand: text) {
-                            if terminal { launchedAppNames.insert(name) }
+                        if terminal, let name = Self.launchedAppName(fromTypedCommand: text) {
+                            launchedAppNames.insert(name)
                             expectedLaunchedAppName = name
                             expectedLaunchThroughStep = step + 2
                             openedAppInTurn = true

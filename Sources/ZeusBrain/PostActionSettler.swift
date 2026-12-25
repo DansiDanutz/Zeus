@@ -157,9 +157,8 @@ struct PostActionSettler: Sendable {
             let isReady = if let name = request.openedAppName {
                 // A partial name match ("Chrome") only counts once another app has come forward;
                 // the app that was already there must match exactly.
-                switched
-                    ? AgentSession.isAppInFront(name, resolvedBundleID: request.openedAppBundleID, context: current)
-                    : graceElapsed && AgentSession.matchesLaunch(name, context: current)
+                AgentSession.isAppInFront(name, resolvedBundleID: request.openedAppBundleID, context: current)
+                    && (switched || graceElapsed && AgentSession.matchesLaunch(name, context: current))
             } else {
                 switched || graceElapsed
             }

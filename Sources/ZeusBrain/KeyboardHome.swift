@@ -32,7 +32,10 @@ struct KeyboardHome: Equatable, Sendable {
         case .openURL: return .changes
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: return .mayChange
         case let .typeText(text, submit):
-            if submit, let spotlightQuery { return .opens(spotlightQuery + text) }
+            // A Return anywhere in the text opens what was typed up to it.
+            if let spotlightQuery, submit || text.contains(where: \.isNewline) {
+                return .opens(spotlightQuery + text.prefix { !$0.isNewline })
+            }
             if submit, inTerminal, let app = AgentSession.launchedAppName(fromTypedCommand: text) { return .opens(app) }
             return submit || text.contains(where: \.isNewline) ? .mayChange : .stays
         case let .hotkey(keys):

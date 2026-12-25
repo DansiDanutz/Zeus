@@ -38,8 +38,8 @@ struct AgentSessionAppLaunchGraceTests {
         }
     }
 
-    @Test(arguments: ["Mail", "Finder", "MailMate"])
-    func launchReobservesWithoutExecutingStaleClick(destination: String) async throws {
+    @Test(arguments: [("Terminal", "Mail"), ("Terminal", "Finder"), ("Terminal", "MailMate"), ("Chat", "Mail")])
+    func launchReobservesWithoutExecutingStaleClick(source: String, destination: String) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let planner = Planner()
@@ -53,7 +53,7 @@ struct AgentSessionAppLaunchGraceTests {
             config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
-                let name = planner.switched.withLock { $0 ? destination : "Terminal" }
+                let name = planner.switched.withLock { $0 ? destination : source }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: name, frontmostBundleID: "com.apple.\(name)"), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
@@ -74,7 +74,7 @@ struct AgentSessionAppLaunchGraceTests {
         }
         _ = try await result.get()
         #expect(executed == [1])
-        #expect(pauses.count == (destination == "Mail" ? 0 : 1))
+        #expect(pauses.count == (source == "Terminal" && destination == "Mail" ? 0 : 1))
         if let reason = pauses.first { #expect(reason.contains("before acting")) }
         let database = root.appendingPathComponent("history.sqlite3")
         try #require(FileManager.default.fileExists(atPath: database.path))
