@@ -728,10 +728,10 @@ public final class SelfLearningStore: @unchecked Sendable {
     }
 
     public static func parseMemoryCommand(_ goal: String) -> MemoryCommand? {
-        let spoken = goal.lowercased().replacing("’", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = goal.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             .replacing(/\s+/, with: " ").replacing(/[.?!]+$/, with: "")
             .replacing(/^(?:(?:hey |ok |okay )?zeus,? )?(?:please )?/, with: "")
-        let request = spoken.replacing(/^(?:(?:can|could|would|will) you |i (?:want|need) you to |i'd like you to )(?:please )?/, with: "")
+        let request = spoken.replacing(/^(?:(?:can|could|would|will) you |i (?:want|need) you to |i['’]d like you to )(?:please )?/, with: "")
         let isPolite = request != spoken
         let text = request.replacing(/(?:,? (?:please|thanks|thank you|for me))+$/, with: "")
         if text.wholeMatch(of: /what did you learn|what have you learned|what rules do you remember|show (?:me )?what you learned|list (?:my )?learned (?:rules|playbooks|workflows)/) != nil {

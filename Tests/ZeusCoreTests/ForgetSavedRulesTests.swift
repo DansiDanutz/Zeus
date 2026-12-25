@@ -46,6 +46,13 @@ struct ForgetSavedRulesTests {
         }
     }
 
+    @Test func aQuotedRuleKeepsItsCurlyApostrophe() throws {
+        let rule = "Don’t overwrite existing files"
+        try withStore([rule, "Prefer metric units"]) { store in
+            try #expect(forget("Can you forget the rule “\(rule)”?", in: store) == [rule])
+        }
+    }
+
     @Test(arguments: ["Can you delete old.txt from Desktop?", "Could you remove the rule line in my document?",
                       "Can you clear the memory card?", "Delete the last rule in the table", "Don't forget the rule about invoices"])
     func ordinaryTasksAreNotMemoryCommands(task: String) {
