@@ -146,6 +146,23 @@ struct HumanYieldTests {
         }
     }
 
+    @Test("A session the person paused stays paused when Zeus steps aside for another one", .timeLimit(.minutes(1)))
+    func explicitPauseSurvivesTakeover() async throws {
+        try await withController { controller, person, _ in
+            person.isActive = false
+            controller.pauseOrResume()
+            let other = AgentSession(
+                goal: "other", config: ZeusConfig(), planner: DemoScriptedClient(),
+                capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver()
+            )
+            controller.installActiveLaneForTesting(id: "other", session: other)
+            controller.handleHumanTakeover()
+            #expect(controller.isLanePausedForTesting(id: "other"))
+            while controller.isLanePausedForTesting(id: "other") { try await Task.sleep(for: .milliseconds(1)) }
+            #expect(isPaused(controller))
+        }
+    }
+
     @Test("Continuing by itself can be turned off", .timeLimit(.minutes(1)))
     func canBeTurnedOff() async throws {
         try await withController { controller, _, _ in

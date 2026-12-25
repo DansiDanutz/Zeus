@@ -199,6 +199,9 @@ public struct WorkflowSuggestion: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct SelfLearningMemory: Codable, Sendable, Equatable {
+    /// Since version 2, keywords never come from text typed into apps.
+    public static let currentVersion = 2
+
     public var version: Int
     public var totalSessionsLearned: Int
     public var playbooks: [LearnedPlaybook]
@@ -207,7 +210,7 @@ public struct SelfLearningMemory: Codable, Sendable, Equatable {
     public var updatedAtISO8601: String
 
     public init(
-        version: Int = 1,
+        version: Int = currentVersion,
         totalSessionsLearned: Int = 0,
         playbooks: [LearnedPlaybook] = [],
         uiAnchors: [LearnedUIAnchor] = [],
@@ -978,9 +981,10 @@ public final class SelfLearningStore: @unchecked Sendable {
         for index in decoded.playbooks.indices {
             var book = decoded.playbooks[index]
             let publicGoal = Self.redactPrivateText(book.goalPattern, typedIn: book.steps, app: book.appName)
-            // Words of a message must not live on as keywords either.
+            // Words of a message must not live on as keywords either. Older stores also kept words of
+            // earlier runs, whose text is no longer known.
             let publicSample = book.sampleGoal.map { Self.redactPrivateText($0, typedIn: book.steps, app: book.appName) }
-            if publicGoal != book.goalPattern || publicSample != book.sampleGoal { book.keywords = [] }
+            if decoded.version < SelfLearningMemory.currentVersion || publicGoal != book.goalPattern || publicSample != book.sampleGoal { book.keywords = [] }
             book.goalPattern = Self.redactSecrets(publicGoal)
             book.sampleGoal = publicSample
             book.steps = book.steps.map { Self.redactShownText(Self.redactSecrets($0)) }
@@ -990,6 +994,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             book.keywords = (normalizedKeywords.isEmpty ? Self.canonicalTokens(book.goalPattern.replacing(Self.typedTextPlaceholder, with: " ")) : normalizedKeywords).sorted()
             decoded.playbooks[index] = book
         }
+        decoded.version = max(decoded.version, SelfLearningMemory.currentVersion)
         return decoded
     }
 
@@ -1276,11 +1281,9 @@ extension SelfLearningStore {
         case let .paste(pasted): text = pasted
         default: return false
         }
-        // XML has its own <path> and <id>, with a closing tag.
+        // Real XML can use the same names, but closes them.
         return wholeTextPlaceholders.contains(where: text.contains)
-            || text.contains(/<(?:input|output)_(?:dir|file)(?:_[0-9]+)?>|<path_[0-9]+>/)
-            || text.contains("<path>") && !text.contains("</path>")
-            || text.contains("<id>") && !text.contains("</id>")
+            || text.matches(of: /<((?:(?:input|output)_(?:dir|file)|path)(?:_[0-9]+)?|id)>/).contains { !text.contains("</\($0.1)>") }
     }
 
     private static let wholeTextPlaceholders = [

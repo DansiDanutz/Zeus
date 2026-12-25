@@ -1312,7 +1312,7 @@ public final class AppController: ObservableObject {
         }
         onDrawingVisibilityChanged?(config.letModelSeeDrawings)
         if !config.resumeAfterTakeover, humanYield.isWaiting {
-            humanYield.cancel()
+            humanYield.stopWaiting()
             liveActionVerb = "Paused"
             statusLabel = "Paused"
         }
@@ -3255,6 +3255,8 @@ public final class AppController: ObservableObject {
     private func setLanesPaused(_ paused: Bool, reason: String = "Paused by user", byPerson: Bool = true) {
         if paused && byPerson {
             humanYield.hold(activeLanes.values.map(\.session))
+        } else if paused {
+            humanYield.stopWaiting()
         } else {
             humanYield.cancel()
         }

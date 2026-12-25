@@ -753,7 +753,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         try await SpotlightPanel.waitUntilOpen()
         try await typeText(text, submit: submit, check: SpotlightPanel.requireOpen)
-        if submit { await releaseKeysOnceSpotlightCloses() }
+        if submit || text.contains(where: \.isNewline) { await releaseKeysOnceSpotlightCloses() }
     }
 
     private static func requireFront(_ pid: Int32?) throws {
@@ -892,7 +892,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if wasOpen {
             // Its shortcut would close it; replace whatever was typed there instead.
             try await hotkey(["cmd", "a"])
-        } else if let tokens = SpotlightShortcutResolver.preferredTokens() {
+        } else if let tokens = SpotlightShortcutResolver.panelTokens() {
             try await hotkey(tokens, summonsSpotlight: true)
         } else {
             let spotlightApp = URL(fileURLWithPath: "/System/Library/CoreServices/Spotlight.app")

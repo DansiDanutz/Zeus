@@ -25,7 +25,7 @@ struct KeyboardHome: Equatable, Sendable {
     enum Effect: Equatable { case stays, mayChange, changes, opens(String), summonsSpotlight, closesSpotlight }
 
     /// `spotlightQuery` is what Zeus typed into Spotlight so far, nil when it is not open.
-    static func effect(of action: DesktopAction, spotlightQuery: String?) -> Effect {
+    static func effect(of action: DesktopAction, spotlightQuery: String?, inTerminal: Bool) -> Effect {
         switch action {
         case let .openApp(name): return .opens(name)
         case let .spotlight(query): return .opens(query)
@@ -33,7 +33,7 @@ struct KeyboardHome: Equatable, Sendable {
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: return .mayChange
         case let .typeText(text, submit):
             if submit, let spotlightQuery { return .opens(spotlightQuery + text) }
-            if submit, let app = AgentSession.launchedAppName(fromTypedCommand: text) { return .opens(app) }
+            if submit, inTerminal, let app = AgentSession.launchedAppName(fromTypedCommand: text) { return .opens(app) }
             return submit || text.contains(where: \.isNewline) ? .mayChange : .stays
         case let .hotkey(keys):
             let names = Set(keys.map { $0.lowercased() })

@@ -279,6 +279,7 @@ struct AgentSessionServicesTests {
         openedApp: Bool = false,
         lastMutatingOpenedApp: Bool? = nil,
         openedAppName: String? = nil,
+        openedAppBundleID: String? = nil,
         typedText: Bool = false,
         movedOnly: Bool = false
     ) -> PostActionSettleRequest {
@@ -286,7 +287,7 @@ struct AgentSessionServicesTests {
             beforeFrame: frame, beforeWindow: beforeWindow, sentInput: sentInput,
             postMutatingEpoch: epoch, turnBaselineEpoch: 4, preOpenAppBaseline: nil,
             openedApp: openedApp, lastMutatingOpenedApp: lastMutatingOpenedApp,
-            openedAppName: openedAppName, typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
+            openedAppName: openedAppName, openedAppBundleID: openedAppBundleID, typedText: typedText, movedOnly: movedOnly, captureMaxDimension: 960
         )
     }
 
@@ -331,7 +332,7 @@ struct AgentSessionServicesTests {
     /// advances through the settler's own sleeps, so the count does not depend on the machine.
     private func pollsAfterLaunch(
         of name: String?, windows: [WindowContextSnapshot], openedApp: Bool = true,
-        from before: WindowContextSnapshot = editor, epoch: UInt64 = 5
+        from before: WindowContextSnapshot = editor, epoch: UInt64 = 5, bundleID: String? = nil
     ) async throws -> Int {
         let polls = OSAllocatedUnfairLock(initialState: 0)
         let clock = OSAllocatedUnfairLock(initialState: 0)
@@ -350,7 +351,8 @@ struct AgentSessionServicesTests {
             }
         )
         let request = makeRequest(
-            frame: frame, beforeWindow: before, epoch: epoch, openedApp: openedApp, openedAppName: name
+            frame: frame, beforeWindow: before, epoch: epoch, openedApp: openedApp, openedAppName: name,
+            openedAppBundleID: bundleID
         )
         #expect((await settler.settle(request) != nil) == (epoch > 0))
         return polls.withLock { $0 }
@@ -393,6 +395,8 @@ struct AgentSessionServicesTests {
         )
         let slow = Array(repeating: canary, count: Self.gracePolls + 5) + [chrome]
         #expect(try await pollsAfterLaunch(of: "Google Chrome", windows: slow, from: canary) == slow.count)
+        // Coming forward while Chrome is still launching.
+        #expect(try await pollsAfterLaunch(of: "Google Chrome", windows: [Self.editor, canary, canary, chrome], bundleID: "com.google.Chrome") == 4)
     }
 
     @Test("A launch waits for its window even without a screen stream")

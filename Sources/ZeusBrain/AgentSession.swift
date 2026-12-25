@@ -697,7 +697,9 @@ public actor AgentSession {
 
     private func noteAppEffect(of action: DesktopAction) {
         lastSentAction = action
-        let effect = KeyboardHome.effect(of: action, spotlightQuery: spotlightQuery)
+        let effect = KeyboardHome.effect(
+            of: action, spotlightQuery: spotlightQuery, inTerminal: SafetyGate.isTerminalApp(keyboardHome?.bundleID ?? "")
+        )
         switch effect {
         case .stays:
             switch action {
@@ -3092,9 +3094,20 @@ public actor AgentSession {
                 if case let .done(summary) = action {
                     // A check that finished while this answer was being written may contradict it.
                     lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
+                    if !lateVerifications.isEmpty {
+                        await LateVerification.waitForAll(lateVerifications.map(\.check))
+                        await waitIfPaused()
+                        if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
+                        if Task.isCancelled { return .failure(AgentSessionError.stopped("Stopped by user.")) }
+                        if interruptionEpoch != planEpoch {
+                            history.append("Step \(step): User steered or paused before the task was finished — observing the screen again.")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                    }
                     let lateNotes = LateVerification.takeFinished(from: &lateVerifications)
+                    history.append(contentsOf: lateNotes)
                     if !lateNotes.isEmpty, step < totalSteps {
-                        history.append(contentsOf: lateNotes)
                         planInvalidated = true
                         break turnLoop
                     }
@@ -3138,7 +3151,8 @@ public actor AgentSession {
                     } else {
                         verificationFailureReason = nil
                     }
-                    if let reason = verificationFailureReason {
+                    // Without a step left to look into it, a contradicted answer is not a success.
+                    if let reason = verificationFailureReason ?? (endedIncomplete ? nil : lateNotes.first) {
                         evidence.unverifiedDoneRejections += 1
                         if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"
@@ -4036,6 +4050,7 @@ public actor AgentSession {
                     openedApp: openedAppInTurn,
                     lastMutatingOpenedApp: lastMutatingOpenedApp,
                     openedAppName: openedAppName,
+                    openedAppBundleID: openedAppName.flatMap(appBundleResolver),
                     typedText: typedTextInStep,
                     movedOnly: !nonMoveMutatingInStep,
                     captureMaxDimension: captureDim
@@ -4052,13 +4067,14 @@ public actor AgentSession {
                 let summary = stuckLoop.lastExecutedAction?.action.summary ?? "mutating action"
                 let settler = postActionSettler
                 let beforeWindow = axSnapshot.windowContext
-                let verification = LateVerification(step: step) {
-                    await settler.verify(
-                        actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
-                    )
+                let effect = settler.observeEffect(
+                    actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
+                )
+                if case let .unclear(context) = effect {
+                    let verification = LateVerification(step: step) { await settler.judge(context) }
+                    await verification.waitBriefly()
+                    lateVerifications.append((verification, planEpoch))
                 }
-                await verification.waitBriefly()
-                lateVerifications.append((verification, planEpoch))
             }
             if !containsSecureInput,
                !axSnapshot.windowContext.isSecureTextFieldFocused,
@@ -4363,9 +4379,14 @@ public actor AgentSession {
     /// The name match alone would take MailMate for Mail, so the installed app decides when it is known.
     private func isAppInFront(_ requested: String, context: WindowContextSnapshot) -> Bool {
         // While keys belong to Spotlight, only really opening the app gives them back to it.
-        guard !inputDriver.spotlightHasKeys, Self.isAppAlreadyFrontmost(requested: requested, context: context) else { return false }
-        guard let bundleID = appBundleResolver(requested), !context.frontmostBundleID.isEmpty else { return true }
-        return bundleID.caseInsensitiveCompare(context.frontmostBundleID) == .orderedSame
+        !inputDriver.spotlightHasKeys && Self.isAppAlreadyFrontmost(requested: requested, context: context)
+            && Self.isAppInFront(requested, resolvedBundleID: appBundleResolver(requested), context: context)
+    }
+
+    static func isAppInFront(_ requested: String, resolvedBundleID: String?, context: WindowContextSnapshot) -> Bool {
+        guard isAppAlreadyFrontmost(requested: requested, context: context) else { return false }
+        guard let resolvedBundleID, !context.frontmostBundleID.isEmpty else { return true }
+        return resolvedBundleID.caseInsensitiveCompare(context.frontmostBundleID) == .orderedSame
     }
 
     static func isAppAlreadyFrontmost(requested: String, context: WindowContextSnapshot) -> Bool {

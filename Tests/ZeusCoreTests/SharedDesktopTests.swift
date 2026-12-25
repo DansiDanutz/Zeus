@@ -24,6 +24,42 @@ struct SharedDesktopTests {
         #expect(quick.note == "Step 5 [Verifier]: no change")
     }
 
+    @Test("Finishing waits for a check that may contradict it, but not forever", .timeLimit(.minutes(1)))
+    func closingWait() async {
+        let useful = LateVerification(step: 1) {
+            try? await Task.sleep(for: .milliseconds(100))
+            return .contradicted(reason: "no change")
+        }
+        await LateVerification.waitForAll([useful], atMostMs: 30_000)
+        #expect(useful.note != nil)
+
+        let stuck = LateVerification(step: 2) { try? await Task.sleep(for: .seconds(50)); return nil }
+        await LateVerification.waitForAll([stuck, stuck], atMostMs: 50)
+        #expect(!stuck.isDone)
+    }
+
+    @Test("Loading an older store drops keywords left by the text of earlier runs")
+    func olderKeywordsAreRebuilt() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let book = LearnedPlaybook(
+            appBundleID: "com.apple.mail", appName: "Mail", appBundleIDs: ["com.apple.mail"], appNames: ["Mail"],
+            goalPattern: "Draft a routine status update in Mail", keywords: ["alice", "example", "routine"],
+            steps: [#"open app "Mail""#], avgLatencyMs: 1, lastUsedISO8601: "", sampleGoal: nil, sourceSessionID: nil
+        )
+        for version in [1, 2] {
+            try JSONEncoder().encode(SelfLearningMemory(version: version, playbooks: [book])).write(to: url)
+            let keywords = try #require(SelfLearningStore(memoryURL: url).load().playbooks.first).keywords
+            #expect(keywords.contains("alice") == (version == 2) && keywords.contains("routine"))
+        }
+    }
+
+    @Test("Finder's own search shortcut is not used to open the Spotlight panel")
+    func finderSearchIsNotThePanel() {
+        let finder = SystemSymbolicHotkey(symbolID: 65, name: "Finder search", shortcut: "cmd+opt+space", enabled: true)
+        #expect(SpotlightShortcutResolver.panelTokens(config: ZeusConfig(), systemShortcuts: [finder]) == nil)
+    }
+
     @Test("Only text that cannot already have been sent is tried again")
     func retryAfterInterruption() {
         let chat = WindowContextSnapshot(frontmostAppName: "Chat", frontmostBundleID: "com.example.chat")
@@ -43,7 +79,9 @@ struct SharedDesktopTests {
         for text in ["cat <path>", "<path_2>/a", "<id>"] {
             #expect(SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: text, submit: true)))
         }
-        #expect(!SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: "<id>7</id>", submit: false)))
+        for text in ["<id>7</id>", "<input_file>report.txt</input_file>", "<path>a</path>"] {
+            #expect(!SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: text, submit: false)))
+        }
         #expect(!SelfLearningStore.hasUnfilledPlaceholder(.typeText(text: "<b>hello</b>", submit: false)))
         #expect(!SelfLearningStore.hasUnfilledPlaceholder(.hotkey(keys: ["cmd", "a"])))
     }
@@ -71,8 +109,8 @@ struct SharedDesktopTests {
         home.questionedBundleID = "com.apple.Notes"
         #expect(home.check(notes, isProtected: true) == .accepted)
 
-        func effect(_ action: DesktopAction, spotlight: String? = nil) -> KeyboardHome.Effect {
-            KeyboardHome.effect(of: action, spotlightQuery: spotlight)
+        func effect(_ action: DesktopAction, spotlight: String? = nil, terminal: Bool = false) -> KeyboardHome.Effect {
+            KeyboardHome.effect(of: action, spotlightQuery: spotlight, inTerminal: terminal)
         }
         #expect(effect(.typeText(text: "a", submit: false)) == .stays)
         #expect(effect(.typeText(text: "a", submit: true)) == .mayChange)
@@ -82,7 +120,8 @@ struct SharedDesktopTests {
         #expect(effect(.hotkey(keys: ["return"])) == .mayChange)
         #expect(effect(.hotkey(keys: ["escape"]), spotlight: "Notes") == .closesSpotlight && effect(.hotkey(keys: ["escape"])) == .stays)
         #expect(effect(.hotkey(keys: ["cmd", "space"]), spotlight: "") == .summonsSpotlight)
-        #expect(effect(.typeText(text: "open -a Notes", submit: true)) == .opens("Notes"))
+        #expect(effect(.typeText(text: "open -a Notes", submit: true), terminal: true) == .opens("Notes"))
+        #expect(effect(.typeText(text: "open -a Notes", submit: true)) == .mayChange)
         #expect(effect(.hotkey(keys: ["cmd", "space"])) == .summonsSpotlight)
         #expect(effect(.hotkey(keys: ["cmd", "shift", "g"])) == .stays)
         #expect(effect(.hotkey(keys: ["cmd", "tab"])) == .changes)
@@ -217,6 +256,10 @@ struct SharedDesktopTests {
             try await driver.hotkey(["cmd", "space"])
             try await driver.typeText("Calculator", submit: true)
             #expect(!driver.spotlightHasKeys && posted.withLock { $0 } > before)
+            // Return sent as a line break closes it as well.
+            try await driver.hotkey(["cmd", "space"])
+            try await driver.typeText("Calculator\n", submit: false)
+            #expect(!driver.spotlightHasKeys)
         }
     }
 

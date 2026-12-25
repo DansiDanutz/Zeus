@@ -57,16 +57,21 @@ final class HumanYield {
             }
             guard !Task.isCancelled, let self else { return }
             let ready = self.sessions
-            self.cancel()
+            self.stopWaiting()
             onQuiet(ready)
         }
     }
 
-    /// The person took charge explicitly (paused, resumed or stopped), so nothing continues by itself.
-    func cancel() {
+    /// Nothing continues by itself for now. Sessions the person paused on purpose stay held.
+    func stopWaiting() {
         waiting?.cancel()
         waiting = nil
         sessions = []
+    }
+
+    /// The person resumed or stopped everything, so earlier pauses no longer count either.
+    func cancel() {
+        stopWaiting()
         held = []
     }
 

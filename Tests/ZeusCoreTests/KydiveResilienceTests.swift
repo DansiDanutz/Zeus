@@ -234,6 +234,8 @@ private func makeHarness(
     config.selfLearningEnabled = false
     config.speedProfile = .fastest
     config.maxSteps = 5
+    // Some drivers here are not dry runs, so cleanup would look at this Mac's real windows.
+    config.autoCleanupOpenedWindows = false
     configure(&config)
     let driver = DryRunInputDriver()
     let session = AgentSession(

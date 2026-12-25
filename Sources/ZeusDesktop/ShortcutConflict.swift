@@ -103,11 +103,14 @@ public enum ShortcutConflictChecker {
 /// Spotlight.app directly.
 public enum SpotlightShortcutResolver {
     public static let spotlightSymbolIDs = [64, 65, 163]
+    /// Without 65, which searches in a Finder window instead of opening the panel.
+    static let panelSymbolIDs = [64, 163]
 
     public static func preferredTokens(
         voiceHotkey: String,
         commandHotkey: String,
-        systemShortcuts: [SystemSymbolicHotkey]? = nil
+        systemShortcuts: [SystemSymbolicHotkey]? = nil,
+        symbolIDs: [Int] = spotlightSymbolIDs
     ) -> [String]? {
         let system = systemShortcuts ?? ShortcutConflictChecker.enabledSystemShortcuts()
         let zeusChords: Set<String> = [
@@ -115,7 +118,7 @@ public enum SpotlightShortcutResolver {
             ShortcutConflictChecker.normalizeShortcut(commandHotkey),
         ].filter { !$0.isEmpty }.reduce(into: Set<String>()) { $0.insert($1) }
 
-        for id in spotlightSymbolIDs {
+        for id in symbolIDs {
             guard let item = system.first(where: { $0.symbolID == id && $0.enabled }) else { continue }
             if zeusChords.contains(item.shortcut) { continue }
             return item.shortcut.split(separator: "+").map(String.init)
@@ -123,14 +126,16 @@ public enum SpotlightShortcutResolver {
         return nil
     }
 
-    public static func preferredTokens(
+    /// The shortcut that opens the Spotlight panel.
+    public static func panelTokens(
         config: ZeusConfig = ConfigStore().load(),
         systemShortcuts: [SystemSymbolicHotkey]? = nil
     ) -> [String]? {
         preferredTokens(
             voiceHotkey: config.voiceHotkey,
             commandHotkey: config.commandHotkey,
-            systemShortcuts: systemShortcuts
+            systemShortcuts: systemShortcuts,
+            symbolIDs: panelSymbolIDs
         ) ?? (systemShortcuts == nil ? untouchedDefault(
             config: config,
             stored: UserDefaults(suiteName: ShortcutConflictChecker.symbolichotkeysSuite)?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]

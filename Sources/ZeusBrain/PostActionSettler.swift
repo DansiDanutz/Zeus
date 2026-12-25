@@ -16,6 +16,8 @@ struct PostActionSettleRequest: Sendable {
     let lastMutatingOpenedApp: Bool
     /// The app the last launch asked for; `nil` when a URL opened whichever app handles it.
     let openedAppName: String?
+    /// The installed app that name stands for, when it is known.
+    let openedAppBundleID: String?
     let typedText: Bool
     let movedOnly: Bool
     let captureMaxDimension: Int
@@ -30,6 +32,7 @@ struct PostActionSettleRequest: Sendable {
         openedApp: Bool,
         lastMutatingOpenedApp: Bool? = nil,
         openedAppName: String? = nil,
+        openedAppBundleID: String? = nil,
         typedText: Bool,
         movedOnly: Bool,
         captureMaxDimension: Int
@@ -43,6 +46,7 @@ struct PostActionSettleRequest: Sendable {
         self.openedApp = openedApp
         self.lastMutatingOpenedApp = lastMutatingOpenedApp ?? openedApp
         self.openedAppName = openedAppName
+        self.openedAppBundleID = openedAppBundleID
         self.typedText = typedText
         self.movedOnly = movedOnly
         self.captureMaxDimension = captureMaxDimension
@@ -154,7 +158,7 @@ struct PostActionSettler: Sendable {
                 // A partial name match ("Chrome") only counts once another app has come forward;
                 // the app that was already there must match exactly.
                 switched
-                    ? AgentSession.isAppAlreadyFrontmost(requested: name, context: current)
+                    ? AgentSession.isAppInFront(name, resolvedBundleID: request.openedAppBundleID, context: current)
                     : graceElapsed && AgentSession.matchesLaunch(name, context: current)
             } else {
                 switched || graceElapsed
@@ -198,6 +202,31 @@ struct PostActionSettler: Sendable {
         beforeWindow: WindowContextSnapshot,
         settledFrame: CapturedFrame
     ) async -> ActionVerificationVerdict? {
+        switch observeEffect(
+            actionSummary: actionSummary, beforeFrame: beforeFrame, beforeWindow: beforeWindow, settledFrame: settledFrame
+        ) {
+        case nil: nil
+        case let .decided(verdict): verdict
+        case let .unclear(context): await judge(context)
+        }
+    }
+
+    enum Effect: Sendable {
+        case decided(ActionVerificationVerdict)
+        case unclear(ActionVerificationContext)
+    }
+
+    func judge(_ context: ActionVerificationContext) async -> ActionVerificationVerdict {
+        await VisualActionVerifier.verify(context, visualEscalate: resolvedEscalator())
+    }
+
+    /// Everything that has to be read before the next action changes the screen. Nil when not checked.
+    func observeEffect(
+        actionSummary: String,
+        beforeFrame: CapturedFrame,
+        beforeWindow: WindowContextSnapshot,
+        settledFrame: CapturedFrame
+    ) -> Effect? {
         guard enableVisualActionVerifier,
               let beforeCG = beforeFrame.cgImage,
               let afterCG = settledFrame.cgImage else {
@@ -209,7 +238,7 @@ struct PostActionSettler: Sendable {
         let lumaDelta = caretOnly ? 0.0 : FrameLumaFingerprint.normalizedMeanAbsoluteDifference(beforeLuma, afterLuma)
         let changedTileFraction = caretOnly ? 0.0 : FrameLumaFingerprint.tileChangeFraction(beforeLuma, afterLuma)
         if !caretOnly && (changedTileFraction >= 0.125 || lumaDelta >= 0.03) {
-            return .confirmed(reason: "Visible screen transition confirmed")
+            return .decided(.confirmed(reason: "Visible screen transition confirmed"))
         }
         let afterWindow: WindowContextSnapshot
         if let windowContextProvider {
@@ -231,7 +260,7 @@ struct PostActionSettler: Sendable {
             beforeFrame: beforeFrame,
             afterFrame: settledFrame
         )
-        return await VisualActionVerifier.verify(context, visualEscalate: resolvedEscalator())
+        return .unclear(context)
     }
 
     private func resolvedEscalator() -> (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? {

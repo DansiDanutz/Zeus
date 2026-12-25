@@ -7,6 +7,9 @@ final class LateVerification: Sendable {
     /// Checks that need no model finish well within this.
     static let graceMs = 60
     static let pollMs = 2
+    /// How long finishing a task waits for checks that could still contradict it. The local model only
+    /// advises, so a task is not failed because the model is slow.
+    static let closingMs = 3_000
 
     let step: Int
     private let result = Mutex<(isDone: Bool, verdict: ActionVerificationVerdict?)>((false, nil))
@@ -43,9 +46,16 @@ final class LateVerification: Sendable {
         return results.compactMap { $0.finished?.note }
     }
 
-    func waitBriefly() async {
+    static func waitForAll(_ pending: [LateVerification], atMostMs: Int = closingMs) async {
         let start = ContinuousClock.now
-        while !isDone, start.elapsedMilliseconds < Double(Self.graceMs) {
+        for check in pending { await check.wait(atMostMs: atMostMs - Int(start.elapsedMilliseconds)) }
+    }
+
+    func waitBriefly() async { await wait(atMostMs: Self.graceMs) }
+
+    private func wait(atMostMs limit: Int) async {
+        let start = ContinuousClock.now
+        while !isDone, start.elapsedMilliseconds < Double(limit) {
             do { try await Task.sleep(for: .milliseconds(Self.pollMs)) } catch { return }
         }
     }

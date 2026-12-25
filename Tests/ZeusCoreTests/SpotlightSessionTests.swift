@@ -69,6 +69,8 @@ struct SpotlightSessionTests {
         config.reviewMode = .never
         config.selfLearningEnabled = false
         config.preferBackgroundAXClicks = true
+        // The driver is not a dry run, so cleanup would look at this Mac's real windows.
+        config.autoCleanupOpenedWindows = false
         let driver = SpotlightDriver()
         let writtenBeneath = Mutex([String]())
         let session = AgentSession(
