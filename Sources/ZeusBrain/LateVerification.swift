@@ -1,7 +1,5 @@
 import Foundation
 import Synchronization
-import ZeusCore
-import ZeusDesktop
 
 /// Checks an action's effect without holding up the next step. The local vision model can take
 /// seconds; its answer is used by whichever step comes after it arrives.
@@ -14,13 +12,13 @@ final class LateVerification: Sendable {
     static let closingMs = 3_000
 
     let step: Int
-    private let before: AccessibilitySnapshot?
+    private let shown: AppText?
     private let result = Mutex<(isDone: Bool, verdict: ActionVerificationVerdict?)>((false, nil))
     private let work = Mutex<Task<Void, Never>?>(nil)
 
-    init(step: Int, before: AccessibilitySnapshot? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
+    init(step: Int, shown: AppText? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
         self.step = step
-        self.before = before
+        self.shown = shown
         let task = Task { [weak self] in
             let verdict = await check()
             self?.result.withLock { $0 = (true, verdict) }
@@ -30,35 +28,19 @@ final class LateVerification: Sendable {
 
     deinit { work.withLock { $0 }?.cancel() }
 
-    /// Whether the next look at the app already shows that the action did something, so that the model need
-    /// not be waited for: the text of its controls changed, such as Calculator now displaying the result.
-    /// An unfinished check only; what a finished one says is always passed on.
-    func isSettled(by after: AccessibilitySnapshot) -> Bool {
-        guard let before,
-              !before.windowContext.frontmostBundleID.isEmpty,
-              before.windowContext.frontmostBundleID == after.windowContext.frontmostBundleID,
-              before.windowContext.windowTitle == after.windowContext.windowTitle,
-              !before.elements.isEmpty, !after.elements.isEmpty else { return false }
-        let old = Set(before.elements.map(Self.text)), new = Set(after.elements.map(Self.text))
-        let changed = after.elements.contains { control in
-            !old.contains(Self.text(control)) && before.elements.contains {
-                !new.contains(Self.text($0)) && Self.isSameControl($0, control)
-            }
-        }
-        // Asked last, so an objection that arrives during the comparison is not dropped unread.
-        return changed && !isDone
+    /// What an app was displaying, read in full. Partial readings must not be compared: they differ although
+    /// nothing changed.
+    struct AppText: Equatable {
+        let pid: Int32
+        let lines: [String]
     }
 
-    private static func text(_ control: UIElementSummary) -> [String] {
-        [control.role, control.title, control.label, control.value]
-    }
-
-    /// Reading a window's controls stops after a few milliseconds, so two readings may list different ones.
-    /// Only a control in the same place counts; its text may grow to either side.
-    private static func isSameControl(_ one: UIElementSummary, _ other: UIElementSummary) -> Bool {
-        func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) <= 2 }
-        return one.role == other.role && close(one.frameY, other.frameY) && close(one.frameHeight, other.frameHeight)
-            && (close(one.frameX, other.frameX) || close(one.frameX + one.frameWidth, other.frameX + other.frameWidth))
+    /// Whether the app now displays something else than before the action, so that the model need not be
+    /// waited for. An unfinished check only; what a finished one says is always passed on.
+    func isSettled(by now: AppText?) -> Bool {
+        guard let shown, let now, shown.pid == now.pid, !shown.lines.isEmpty, !now.lines.isEmpty else { return false }
+        // Asked last, so an objection that arrives meanwhile is not dropped unread.
+        return shown.lines != now.lines && !isDone
     }
 
     var isDone: Bool { result.withLock { $0.isDone } }

@@ -8,38 +8,22 @@ import ZeusCore
 
 @Suite("The wait before finishing, stalled text reading, and released shortcuts")
 struct FinishWaitAndKeyReleaseTests {
-    private func calculator(_ display: String, app: String = "com.apple.calculator", x: Double = 0) -> AccessibilitySnapshot {
-        AccessibilitySnapshot(
-            windowContext: WindowContextSnapshot(frontmostAppName: "Calculator", frontmostBundleID: app),
-            elements: [UIElementSummary(
-                elementID: Int(x), role: "AXStaticText", title: "", value: display, frameX: x, frameY: 0,
-                frameWidth: 10, frameHeight: 10, normalizedCenterX: 0, normalizedCenterY: 0)]
-        )
-    }
-
-    @Test("A check is not waited for once the app's own text shows the effect", .timeLimit(.minutes(1)))
-    func visibleEffectSettlesTheCheck() async throws {
-        let slow = LateVerification(step: 1, before: calculator("0")) { try? await Task.sleep(for: .seconds(30)); return nil }
-        #expect(slow.isSettled(by: calculator("102")))
-        #expect(!slow.isSettled(by: calculator("0")))
-        // Moved or renumbered controls, or another app, prove nothing about the action.
-        #expect(!slow.isSettled(by: calculator("0", x: 50)))
-        #expect(!slow.isSettled(by: calculator("102", app: "com.apple.Notes")))
-        #expect(!slow.isSettled(by: AccessibilitySnapshot(windowContext: calculator("0").windowContext, elements: [])))
-        #expect(!LateVerification(step: 1) { nil }.isSettled(by: calculator("102")))
-
-        // An incomplete reading of the same window lists other controls without anything having changed.
-        #expect(!slow.isSettled(by: calculator("Clear", x: 50)))
-        let both = AccessibilitySnapshot(
-            windowContext: calculator("0").windowContext, elements: calculator("0").elements + calculator("Clear", x: 50).elements)
-        #expect(!slow.isSettled(by: both))
-        #expect(!LateVerification(step: 1, before: both) { try? await Task.sleep(for: .seconds(30)); return nil }
-            .isSettled(by: calculator("0")))
+    @Test("A check is not waited for once the display shows the effect", .timeLimit(.minutes(1)))
+    func changedDisplaySettlesTheCheck() async throws {
+        func display(_ lines: String..., pid: Int32 = 7) -> LateVerification.AppText { .init(pid: pid, lines: lines) }
+        let slow = LateVerification(step: 1, shown: display("0")) { try? await Task.sleep(for: .seconds(30)); return nil }
+        #expect(slow.isSettled(by: display("102")))
+        #expect(!slow.isSettled(by: display("0")))
+        // Another app or an unreadable display proves nothing about the action.
+        #expect(!slow.isSettled(by: display("102", pid: 8)))
+        #expect(!slow.isSettled(by: display()))
+        #expect(!slow.isSettled(by: nil))
+        #expect(!LateVerification(step: 1) { nil }.isSettled(by: display("102")))
 
         // An objection that is already in is always passed on.
-        let quick = LateVerification(step: 1, before: calculator("0")) { .contradicted(reason: "wrong field") }
+        let quick = LateVerification(step: 1, shown: display("0")) { .contradicted(reason: "wrong key") }
         while !quick.isDone { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(!quick.isSettled(by: calculator("102")))
+        #expect(!quick.isSettled(by: display("102")))
     }
 
     @Test("Reading text on screen gives up when macOS never answers", .timeLimit(.minutes(1)))

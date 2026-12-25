@@ -1945,7 +1945,12 @@ public actor AgentSession {
                     incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
             }
-            lateVerifications.removeAll { $0.check.step == step - 1 && $0.check.isSettled(by: axSnapshot) }
+            let displayed = axSnapshot.windowContext.frontmostBundleID == CalculatorCheck.bundleID
+                ? LateVerification.AppText(
+                    pid: axSnapshot.windowContext.frontmostPID,
+                    lines: calculatorDisplayReader(axSnapshot.windowContext.frontmostPID))
+                : nil
+            lateVerifications.removeAll { $0.check.step == step - 1 && $0.check.isSettled(by: displayed) }
             let windowGeometryText: String? = WindowGeometryContext.shouldInjectWindowList(forGoal: goal)
                 ? WindowGeometryContext.formatPromptLines(
                     WindowGeometryContext.enumerateVisibleWindows(
@@ -4072,7 +4077,7 @@ public actor AgentSession {
                     actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
                 )
                 if case let .unclear(context) = effect {
-                    let verification = LateVerification(step: step, before: axSnapshot) { await settler.judge(context) }
+                    let verification = LateVerification(step: step, shown: displayed) { await settler.judge(context) }
                     await verification.waitBriefly()
                     lateVerifications.append((verification, planEpoch))
                 }
