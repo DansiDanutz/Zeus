@@ -1658,6 +1658,14 @@ public final class AppController: ObservableObject {
         startSession(goal: goal)
     }
 
+    /// Return pressed outside any control. It must not answer for a confirmation that is on screen.
+    func submitTypedText() -> Bool {
+        guard pendingConfirmation == nil, pendingReview == nil,
+              !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        submitOrSteer()
+        return true
+    }
+
     public func submitOrSteer(text overrideText: String? = nil) {
         let prompt = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }

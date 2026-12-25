@@ -4,6 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Finishes up to 3 s sooner**: Zeus no longer waits for the local vision model before reporting a task done when the app itself already shows that the last action worked.
+- Fixed Return in the command bar sometimes only beeping, leaving the request unsent.
+- Reading text on screen gives up after 10 s instead of holding up a task forever if macOS stops answering.
+
 ## [2.7.28] — Works alongside you, keys stay in the right app & private learning memory
 
 - **Up to 6 s faster steps**: checking an action with the local vision model no longer holds up the next step. Before a task is reported done, Zeus waits up to 3 s for such checks, and one that disagrees reopens the task.
