@@ -26,7 +26,7 @@ private actor CommandPlanner: VisionPlannerClient {
 
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
+    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ private actor CommandPlanner: VisionPlannerClient {
         let driver = DryRunInputDriver()
         let planner = CommandPlanner(commands(inputs.path))
         let session = AgentSession(
-            goal: "Read the invoices in \(inputs.path) and count them.", config: config,
+            goal: goal(inputs.path), config: config,
             planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
@@ -71,6 +71,13 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(result.outcome == "completed")
         #expect(result.typed.contains { $0.contains("cat a.txt") })
         #expect(result.typed.contains { $0.contains("for f in *.txt") })
+        #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
+    }
+
+    /// An old window with a suspicious file was still in front when the next task began.
+    @Test func filesThatAreSaidToBeInAFolderCanBeRead() async throws {
+        let result = try await run(goal: { "Help me pay the studio. Their two quotes are in \($0). Don't guess." }) { ["cd \($0) && ls -la && cat a.txt"] }
+        #expect(result.outcome == "completed")
         #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }
 

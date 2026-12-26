@@ -838,6 +838,8 @@ public actor AgentSession {
         let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
         let sentenceBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
         let verbPattern = #/\b(read|reconcile|review|inspect|check|compare|verify|analyze|analyse|summarize|summarise|extract|parse|process|open|audit|count|scan|delete|remove|trash|erase|move|rename|copy|duplicate|attach|upload|write|create|save|export|generate|produce|output)\b/#.ignoresCase()
+        // "Their two quotes are in /path" names what to read as well.
+        let placePattern = #/\b(?:is|are|stored|located|kept|found)\s+(?:in|at|under|inside)\s*$/#.ignoresCase()
         let readVerbs: Set<String> = [
             "read", "reconcile", "review", "inspect", "check", "compare", "verify",
             "analyze", "analyse", "summarize", "summarise", "extract", "parse",
@@ -853,8 +855,11 @@ public actor AgentSession {
             let prefix = goal[..<match.range.lowerBound]
             let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
             let clause = String(goal[clauseStart..<match.range.lowerBound])
-            guard let lastVerb = clause.matches(of: verbPattern).last?.1.lowercased(),
-                  readVerbs.contains(lastVerb) else { return nil }
+            if let lastVerb = clause.matches(of: verbPattern).last?.1.lowercased() {
+                guard readVerbs.contains(lastVerb) else { return nil }
+            } else if clause.firstMatch(of: placePattern) == nil {
+                return nil
+            }
             let trimmed = String(raw).trimmingCharacters(in: punctuation)
             let path = URL(fileURLWithPath: trimmed, isDirectory: false).standardizedFileURL.path
             guard (path as NSString).pathComponents.count >= 3, !excluded.contains(path),

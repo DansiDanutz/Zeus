@@ -70,6 +70,9 @@ struct NoTerminalInputReadV2711Tests {
         """
         #expect(AgentSession.goalInputPaths(from: goal, excluding: [output.path]) == [inputs.path, file.path])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Delete \(file.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "Help me pay. Their two quotes are in \(inputs.path). Use the right one.", excluding: []) == [inputs.path])
+        #expect(AgentSession.goalInputPaths(from: "Delete the files that are in \(inputs.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "Put the amount in \(inputs.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Move \(file.path) to \(out.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Read \(inputs.path) and delete \(file.path)", excluding: []) == [inputs.path])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Reconcile v2.7.11 invoices in \(inputs.path)", excluding: []) == [inputs.path])
