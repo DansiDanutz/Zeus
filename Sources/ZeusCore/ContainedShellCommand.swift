@@ -26,6 +26,23 @@ public struct ContainedShellCommand: Sendable {
         self.writable = writable
     }
 
+    /// What is left after the person corrected the task. A correction that takes files away, or names
+    /// others, ends the permission that came from the original goal.
+    public func after(correction: String) -> ContainedShellCommand {
+        let text = correction.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let namesFiles = text.contains(#/\/|\b[\w-]+\.[a-z][a-z0-9]{1,4}\b/#)
+        let takesReadingAway = text.contains(
+            #/\b(?:don't|do not|never|stop|without|skip|ignore|leave|instead|not)\b[^.;,]*\b(?:read(?:ing)?|open(?:ing)?|us(?:e|ing)|look(?:ing)?|touch(?:ing)?|files?|folders?|inputs?)\b/#
+        )
+        let takesWritingAway = text.contains(
+            #/\b(?:don't|do not|never|stop|without|skip|cancel|forget|leave|instead|only|just|no|not)\b/#
+        )
+        return ContainedShellCommand(
+            readable: namesFiles || takesReadingAway ? [] : readable,
+            writable: namesFiles || takesReadingAway || takesWritingAway ? [] : writable, folderExists: folderExists
+        )
+    }
+
     /// The goal named nothing this check could allow.
     public var isEmpty: Bool { readable.isEmpty && writable.isEmpty }
 
@@ -114,8 +131,7 @@ public struct ContainedShellCommand: Sendable {
             case .write:
                 index += 1
                 guard index < tokens.count, case let .word(path, true, false) = tokens[index],
-                      let target = resolve(path, in: state.folder), writable.contains(target),
-                      !Self.isSymbolicLink(target) else { return false }
+                      let target = resolve(path, in: state.folder), isOutput(target) else { return false }
             case .dataBlock:
                 guard name == "cat" else { return false }
             case .end:
@@ -193,12 +209,19 @@ public struct ContainedShellCommand: Sendable {
     }
 
     private func isReadablePath(_ path: String) -> Bool {
-        if writable.contains(path), !Self.isSymbolicLink(path) { return true }
+        if isOutput(path) { return true }
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         return readable.contains { root in
             let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
             return (path == root || path.hasPrefix(root + "/")) && (real == realRoot || real.hasPrefix(realRoot + "/"))
         }
+    }
+
+    /// A requested file, reached without a link in its place or in the folders above it.
+    private func isOutput(_ path: String) -> Bool {
+        let folder = (path as NSString).deletingLastPathComponent
+        return writable.contains(path) && !Self.isSymbolicLink(path)
+            && URL(fileURLWithPath: folder).resolvingSymlinksInPath().path == folder
     }
 
     private func isOutputFolder(_ path: String) -> Bool {

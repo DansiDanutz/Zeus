@@ -68,6 +68,8 @@ private actor CommandPlanner: VisionPlannerClient {
         let result = try await run { ["cd \($0) && for f in *.txt; do cat \"$f\"; done", "cat a.txt"] }
         #expect(result.outcome == "completed")
         #expect(result.typed.contains { $0.contains("cat a.txt") })
+        #expect(result.typed.contains { $0.contains("for f in *.txt") })
+        #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }
 
     @Test func textLeftOnTheLineIsNotRunWithTheCommand() async throws {

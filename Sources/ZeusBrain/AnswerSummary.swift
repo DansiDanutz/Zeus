@@ -7,15 +7,17 @@ enum AnswerSummary {
         guard let card = card?.trimmingCharacters(in: .whitespacesAndNewlines), !card.isEmpty else { return summary }
         let withCard = "\(summary) \(card)"
         // Numbers tell answers apart best, so every new one has to be there.
-        let numbers = numbers(in: card).subtracting(self.numbers(in: goal))
-        if !numbers.isEmpty { return numbers.isSubset(of: self.numbers(in: summary)) ? summary : withCard }
+        let asked = self.numbers(in: goal), said = self.numbers(in: summary)
+        let numbers = self.numbers(in: card).subtracting(asked)
+        // A summary with another result of its own is newer than the card.
+        if numbers.isDisjoint(with: said), !said.subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
+        if !numbers.isEmpty { return numbers.isSubset(of: said) ? summary : withCard }
         // Words such as "file" also occur in a summary without the answer, so only a complete miss counts.
         let longWords = words(in: card, atLeast: 4).subtracting(words(in: goal, atLeast: 4))
         if !longWords.isEmpty { return longWords.isDisjoint(with: words(in: summary, atLeast: 4)) ? withCard : summary }
         // "Yes", "IBM", or a value that the goal mentions too.
         let all = self.numbers(in: card).union(words(in: card, atLeast: 1))
-        let said = self.numbers(in: summary).union(words(in: summary, atLeast: 1))
-        return all.isEmpty || all.isSubset(of: said) ? summary : withCard
+        return all.isEmpty || all.isSubset(of: said.union(words(in: summary, atLeast: 1))) ? summary : withCard
     }
 
     /// `2,180.00` and `2180` are the same amount.

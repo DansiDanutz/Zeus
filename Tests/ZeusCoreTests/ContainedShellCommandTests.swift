@@ -61,6 +61,29 @@ import Testing
         #expect(check.check("cat a.txt && python3 x.py", in: inputs) == .init(refused: "python3 x.py", folder: nil))
     }
 
+    @Test(arguments: [
+        ("Use Q4 and exclude duplicates", true, true), ("Stop, show me only the exceptions.", true, false),
+        ("Don't create the file", false, false), ("Don't read the invoices folder", false, false),
+        ("Use ledger-2.csv", false, false), ("Write it to /Users/me/other/x", false, false),
+        ("Do not touch those inputs", false, false),
+    ])
+    func aCorrectionCanTakePermissionAway(_ correction: String, reads: Bool, writes: Bool) {
+        let left = check.after(correction: correction)
+        #expect(left.contains("cat /Users/me/Work/october/inputs/ledger.csv") == reads)
+        #expect(left.contains("echo x > /Users/me/Work/october/out/result.csv") == writes)
+    }
+
+    @Test func anOutputBehindALinkedFolderIsNotWritten() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("real"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("out"), withDestinationURL: root.appendingPathComponent("real"))
+        for (folder, allowed) in [("real", true), ("out", false)] {
+            let path = "\(root.path)/\(folder)/x.csv"
+            #expect(ContainedShellCommand(readable: [], writable: [path]).contains("echo x > \(path)") == allowed)
+        }
+    }
+
     @Test func aFolderThatDoesNotExistIsNotEntered() {
         let check = ContainedShellCommand(readable: ["/Users/me/Work/missing"], writable: [])
         #expect(!check.contains("cd /Users/me/Work/missing; cat notes.txt"))

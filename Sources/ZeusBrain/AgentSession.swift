@@ -1679,7 +1679,7 @@ public actor AgentSession {
         var consecutiveAllRefusedTurns = 0
         var emptyPlanRelookCount = 0
         var evidence = CompletionEvidence(goal: goal)
-        let containedShell = ContainedShellCommand(
+        var containedShell = ContainedShellCommand(
             readable: Self.goalInputPaths(from: goal, excluding: evidence.outputs.map(\.path)),
             writable: evidence.outputs.map(\.path)
         )
@@ -2182,6 +2182,7 @@ public actor AgentSession {
                     directive == "Switched interaction mode to \($0.displayName)."
                 }) else { continue }
                 activeSteeringDirectives.append(directive)
+                containedShell = containedShell.after(correction: directive)
                 answerCard = nil
             }
             if activeSteeringDirectives.count > 8 {

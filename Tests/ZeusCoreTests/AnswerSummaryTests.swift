@@ -26,7 +26,7 @@ struct AnswerSummaryTests {
     @Test(arguments: [
         ("The ledger says 2,180 EUR.", "2180.00 EUR"),
         ("Vendor Northwind, total due 318.50 EUR.", "Vendor: Northwind; Total due: 318.50 EUR"),
-        ("It is 102.", "37 + 65 = 102"), ("The capital is Paris.", "Paris"), ("Done.", nil), ("Done.", " "),
+        ("It is 102.", "37 + 65 = 102"), ("It is 102.", "167"), ("The capital is Paris.", "Paris"), ("Done.", nil), ("Done.", " "),
     ])
     func aSummaryWithTheAnswerStaysAsItIs(summary: String, card: String?) {
         #expect(AnswerSummary.including(card: card, in: summary, goal: "Work out 37+65") == summary)
