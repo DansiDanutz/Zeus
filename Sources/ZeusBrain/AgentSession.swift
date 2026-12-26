@@ -236,7 +236,7 @@ public actor AgentSession {
             self.contextProvider = contextProvider
             self.lightweightWindowContextProvider = nil
         } else {
-            self.contextProvider = { AccessibilityInspector.captureSnapshot(geometry: $0) }
+            self.contextProvider = { AccessibilityInspector.captureSnapshot(geometry: $0, sharesWebPages: true) }
             self.lightweightWindowContextProvider = { prev in
                 AccessibilityInspector.captureWindowContext(
                     includeFocusedValue: true,
@@ -627,6 +627,7 @@ public actor AgentSession {
         } else {
             result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
             await releaseHeldInput()
+            WebPageControls.letBrowsersRest()
             if case let .failure(error) = result, error is AgentSessionError {
                 await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
             }
@@ -1878,6 +1879,7 @@ public actor AgentSession {
         )
         var containedShellHints = 0
         var targetChanges = 0
+        var lastUnsentReason: (step: Int, reason: String)?
         let optimizeTextEditWaits = Self.canOptimizeTextEditWaits(goal)
         var pendingOverrideHint: String?
         var consecutiveTargetResolutionFailures = 0
@@ -4208,6 +4210,17 @@ public actor AgentSession {
                     if stopReason != nil || Task.isCancelled {
                         return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user."))
                     }
+                    let duration = elapsedMs(since: stepStart)
+                    lastUnsentReason = (step, notSent.localizedDescription)
+                    await auditLogger.append(
+                        sessionID: sessionID, step: step, action: safeSummary, risk: risk,
+                        verdict: "skipped", durationMs: duration, note: "Not sent: \(notSent.localizedDescription)"
+                    )
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "not sent: \(safeSummary) — \(notSent.localizedDescription)", risk: risk.rawValue,
+                        verdict: "skipped", logicalX: logicalX, logicalY: logicalY, frameChanged: false,
+                        latencyMs: duration, steeringDirectives: actionSteering
+                    ))
                     history.append("Step \(step): [\(safeSummary)] was not sent: \(notSent.localizedDescription) Re-observing before planning again.")
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
@@ -4601,7 +4614,9 @@ public actor AgentSession {
             recordStepTrace(settledChangeMs: settledChangeMs, totalStepMs: stepStart.elapsedMilliseconds)
         }
 
-        let msg = "Reached max steps (\(totalSteps))."
+        // Without this the person cannot see that Zeus was held back, and by what.
+        let heldBack = lastUnsentReason.flatMap { $0.step == totalSteps ? " The last action was not sent: \($0.reason)" : nil } ?? ""
+        let msg = "Reached max steps (\(totalSteps)).\(heldBack)"
         eventContinuation.yield(.failed(error: msg))
         return .failure(AgentSessionError.stopped(msg))
     }
@@ -4712,7 +4727,7 @@ public actor AgentSession {
         config: ZeusConfig,
         planner: VisionPlannerClient,
         capturer: ScreenCapturing,
-        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
+        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0, sharesWebPages: true) },
         interruptionEpoch: UInt64 = 0,
         conversationContext: [ConversationTurn] = []
     ) async -> SpeculativePreplan? {
