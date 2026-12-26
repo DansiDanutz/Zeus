@@ -29,6 +29,9 @@ public enum CalculatorCheck {
     /// An answer worked out in the head is not proof that the right keys were pressed.
     static func contradiction(of answer: String, goal: String, display: [String]) -> String? {
         guard let line = display.last, let shown = shownNumber(in: line) else { return nil }
+        // Results such as 1.2e15 are rounded and written in many ways, so they are not compared.
+        let scientific = /[0-9]\s*(?:e[+\-−]?[0-9]|[×x*]\s*10\s*[\^⁰¹²³⁴-⁹⁻])/.ignoresCase()
+        guard line.firstMatch(of: scientific) == nil, answer.firstMatch(of: scientific) == nil else { return nil }
         let claimed = claimedResults(in: answer)
         if claimed.isEmpty {
             guard let asked = askedResult(in: goal), !shown.contains(asked) else { return nil }
