@@ -56,7 +56,7 @@ enum AnswerSummary {
     }
 
     /// `2,180.00` and `2180` are the same amount.
-    private static func numbers(in text: String) -> Set<String> {
+    static func numbers(in text: String) -> Set<String> {
         Set(text.matches(of: /[0-9]+(?:[.,][0-9]+)*/).map { match in
             String(match.output).replacing(/,(?=[0-9]{3}(?:\D|$))/, with: "").replacing(/[.,]0+$/, with: "")
         })

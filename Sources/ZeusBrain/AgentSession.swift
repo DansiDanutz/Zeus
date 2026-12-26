@@ -957,6 +957,28 @@ public actor AgentSession {
         var performedTextEditSave = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
+        /// Files and folders the goal says to read.
+        let namedInputs: [String]
+        /// The first step that did more than bring an app forward, and so could have shown a file.
+        var firstOpeningStep: Int?
+
+        /// A reason to refuse figures for files that this run has not opened, as they can only be made up.
+        func unreadInputs(claimed answer: String, asked: String, step: Int, windowTitle: String) -> String? {
+            guard !namedInputs.isEmpty, firstOpeningStep.map({ $0 >= step }) ?? true,
+                  !namedInputs.contains(where: { !($0 as NSString).pathExtension.isEmpty && windowTitle.contains(($0 as NSString).lastPathComponent) })
+            else { return nil }
+            let digits = { (number: String) in number.count(where: \.isNumber) }
+            guard AnswerSummary.numbers(in: answer).subtracting(AnswerSummary.numbers(in: asked)).contains(where: { digits($0) >= 3 }) else { return nil }
+            return "You have not opened \(namedInputs.joined(separator: ", ")) yet, so these figures are not from the files. "
+                + "Read the files first and report only what they say."
+        }
+
+        mutating func recordOpening(_ action: DesktopAction, step: Int) {
+            switch action {
+            case .openApp, .move, .releaseAll, .releaseMouse: break
+            default: firstOpeningStep = firstOpeningStep ?? step
+            }
+        }
         /// What is already on the shell line, where the next text would be added to it.
         enum ShellLine { case unknown, empty, pending }
         var shellLine = ShellLine.unknown
@@ -1052,7 +1074,8 @@ public actor AgentSession {
             let paths = AgentSession.goalOutputFilePaths(from: goal)
             forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
             prefersTextEdit = forbidsTerminal || PlannerPrompt.goalUsesTextEdit(goal)
-            inputPaths = forbidsTerminal ? AgentSession.goalInputPaths(from: goal, excluding: paths) : []
+            namedInputs = AgentSession.goalInputPaths(from: goal, excluding: paths)
+            inputPaths = forbidsTerminal ? namedInputs : []
             outputs = paths.map { ($0, OutputState(path: $0)) }
             var baselines: [String: OutputState] = [:]
             for path in paths {
@@ -1683,7 +1706,7 @@ public actor AgentSession {
         var emptyPlanRelookCount = 0
         var evidence = CompletionEvidence(goal: goal)
         var containedShell = ContainedShellCommand(
-            readable: Self.goalInputPaths(from: goal, excluding: evidence.outputs.map(\.path)),
+            readable: evidence.namedInputs,
             writable: evidence.outputs.map(\.path)
         )
         var containedShellHints = 0
@@ -3200,9 +3223,17 @@ public actor AgentSession {
                 if report != action { containsSecureInput = true }
                 eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
-                if case let .annotate(_, .card, label, _, _, _, _, _, _) = action,
-                   label.contains(where: \.isNumber),
-                   let reason = await calculatorContradiction(of: label, context: axSnapshot.windowContext) {
+                func unreadInputs(_ answer: String) -> String? {
+                    guard interactionMode == .act, reviewMode != .dryRun else { return nil }
+                    return evidence.unreadInputs(claimed: answer, asked: ([goal] + activeSteeringDirectives).joined(separator: " "),
+                                                 step: step, windowTitle: axSnapshot.windowContext.windowTitle)
+                }
+                var wrongCard: String?
+                if case let .annotate(_, .card, label, _, _, _, _, _, _) = action, label.contains(where: \.isNumber) {
+                    wrongCard = unreadInputs(label)
+                    if wrongCard == nil { wrongCard = await calculatorContradiction(of: label, context: axSnapshot.windowContext) }
+                }
+                if case let .annotate(_, _, label, _, _, _, _, _, _) = action, let reason = wrongCard {
                     pendingOverrideHint = "VERIFICATION FAILED: \(reason)"
                     history.append("Step \(step): Did not show the card \"\(label)\" — \(reason)")
                     planInvalidated = true
@@ -3270,6 +3301,7 @@ public actor AgentSession {
                     } else {
                         verificationFailureReason = nil
                     }
+                    let madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
                     // A card from before a correction may show what Calculator no longer does.
@@ -3287,7 +3319,7 @@ public actor AgentSession {
                         break turnLoop
                     }
                     // Without a step left to look into it, a contradicted answer is not a success.
-                    if let reason = verificationFailureReason ?? wrongAnswer ?? (endedIncomplete ? nil : lateNotes.first) {
+                    if let reason = madeUp ?? verificationFailureReason ?? wrongAnswer ?? (endedIncomplete ? nil : lateNotes.first) {
                         evidence.unverifiedDoneRejections += 1
                         if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"
@@ -3956,6 +3988,7 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
+                    evidence.recordOpening(action, step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
                     evidence.record(
                         action,

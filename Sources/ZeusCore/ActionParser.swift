@@ -555,11 +555,14 @@ public enum ActionParser {
     private static func decodeDictionary(from json: String) throws -> [String: Any] {
         let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return [:] }
-        guard let data = trimmed.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        func decode(_ text: String) -> [String: Any]? {
+            try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        }
+        // DeepSeek sometimes writes `"point" string="false">{…}`, its own call format, inside the JSON.
+        guard let object = decode(trimmed) ?? decode(trimmed.replacing(#/"\s+string="false">/#, with: "\":")) else {
             throw ActionParseError.invalidJSON(trimmed)
         }
-        return obj
+        return object
     }
 
     private static func extractJSONSnippet(from text: String) -> String? {

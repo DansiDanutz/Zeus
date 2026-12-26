@@ -10,6 +10,8 @@ All notable changes to Zeus are documented in this file.
 - **Fewer interruptions next to a suspicious document**: when a file on screen tries to give Zeus instructions, Zeus still asks before it does anything risky, but no longer for Terminal commands that only read the files you named or write the file you asked for. It first tries to rewrite other commands that way, and is told which files it may use.
 - **"Stop, show me only the exceptions" is respected**: after such a correction Zeus no longer insists on the Mail draft and attachment from the original request.
 - **A button that moves no longer ends the task**: when Zeus's own previous action shifted the window just before a click, it drops the click and looks again.
+- **No figures from files it has not opened**: asked to "show only the exceptions" right after the start, Zeus could answer with invoice numbers it made up. When your request names files, it now has to open them before it shows or reports any figures.
+- **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
 - **Approvals are recorded** in the audit log.
 
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner

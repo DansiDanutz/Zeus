@@ -3,6 +3,16 @@ import ZeusCore
 
 @Suite("ActionParser")
 struct ActionParserTests {
+    @Test("Reads arguments that DeepSeek mixed with its own call format")
+    func readsMixedCallFormat() throws {
+        let mixed = ToolCallPayload(name: "click", argumentsJSON: #"{"target": {"point" string="false">{"x": 600, "y": 400}}}"#)
+        let parsed = try ActionParser.parse(toolCalls: [mixed], assistantText: nil)
+        #expect(parsed.actions == [.click(target: .point(PointSpec(x: 600, y: 400)), button: .left, clicks: 1)])
+        #expect(throws: ActionParseError.self) {
+            try ActionParser.parse(toolCalls: [ToolCallPayload(name: "click", argumentsJSON: #"{"target": {"point" "x": 600}"#)], assistantText: nil)
+        }
+    }
+
     @Test("Accepts flattened {x, y} targets from DeepSeek chat models (DeskDive PR #103 fix)")
     func acceptsFlattenedTargetPoints() throws {
         let flat = ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"x\":0.5,\"y\":0.5}}")
