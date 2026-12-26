@@ -62,6 +62,9 @@ struct UnsavedEditCheckTests {
 
     @Test func anAdmittedMistakeIsNoticed() {
         #expect(AnswerSummary.admitsUnaskedChange("Saved. Note: the third line was also changed by the replace-all; it needs reverting."))
+        #expect(AnswerSummary.admitsUnaskedChange("The second file was accidentally deleted."))
+        #expect(!AnswerSummary.admitsUnaskedChange("The second folder was also renamed as requested."))
+        #expect(!AnswerSummary.admitsUnaskedChange("Nothing was accidentally changed."))
         #expect(!AnswerSummary.admitsUnaskedChange("Changed Monday to Tuesday in both places and saved. The third line is as it was."))
     }
 

@@ -64,6 +64,8 @@ struct MailDraftCheckTests {
         #expect(problem(["finance@example.test"], corrections: ["No, send it to boss@example.test"])?.isCertain == true)
         #expect(problem(["finance@example.test", "Boss"], corrections: ["Send it to boss@example.test too"]) == nil)
         #expect(problem(["finance@example.test"], subject: "New", corrections: ["Make the subject New"]) == nil)
+        #expect(problem(["other@example.test"], corrections: ["Put reply@example.test in the body."])?.isCertain == true)
+        #expect(problem(["finance@example.test"], corrections: ["Put reply@example.test in the body."]) == nil)
         #expect(problem(["finance@example.test"], subject: "New", corrections: [#"Make the subject "New""#]) == nil)
         #expect(problem(["finance@example.test"], corrections: [#"Make the subject "New""#])?.message.contains("\"New\"") == true)
     }

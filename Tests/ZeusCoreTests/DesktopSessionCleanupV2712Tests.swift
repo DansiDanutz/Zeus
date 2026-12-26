@@ -14,9 +14,24 @@ struct DesktopSessionCleanupV2712Tests {
         })
     }
 
+    private func worked(titles: [String], numbers: [UInt32] = []) -> WorkedWindows {
+        var windows = WorkedWindows()
+        for title in titles { windows.note(WindowContextSnapshot(windowTitle: title)) }
+        for number in numbers { windows.note(number: number) }
+        return windows
+    }
+
+    @Test func onlyPagesZeusWorkedInAreClosed() {
+        let old = ["Inbox", "Docs"]
+        let both = old + ["Repair request", "Signed in"]
+        #expect(browserPlan(old, both, workedIn: ["Repair request - Google Chrome - Dan"]).tabsToClose.map(\.title) == ["Repair request"])
+        #expect(browserPlan(old, both, workedIn: []).tabsToClose.isEmpty)
+        #expect(browserPlan(old, ["New window of the person"], newWindow: true, workedIn: []).windowsToClose.isEmpty)
+    }
+
     private func browserPlan(_ old: [String], _ new: [String], captured: Bool = true,
                              newWindow: Bool = false, observed: Bool = true, openedURL: Bool = false,
-                             protected: Bool = false) -> DesktopCleanupPlan {
+                             protected: Bool = false, workedIn: [String]? = nil) -> DesktopCleanupPlan {
         let app = RunningAppSnapshot(pid: 8, bundleID: "com.apple.Safari", appName: "Safari")
         func workspace(_ titles: [String], number: UInt32, read: Bool) -> DesktopWorkspaceSnapshot {
             .init(captureAvailable: true, runningApps: [app],
@@ -28,7 +43,8 @@ struct DesktopSessionCleanupV2712Tests {
         return .build(before: workspace(old, number: 1, read: captured),
                       after: workspace(new, number: newWindow ? 2 : 1, read: true),
                       observedBundleIDs: observed ? [app.bundleID] : [], observedAppNames: [],
-                      launchedAppNames: [], preserveBundleIDs: protected ? [app.bundleID] : [], openedURL: openedURL)
+                      launchedAppNames: [], preserveBundleIDs: protected ? [app.bundleID] : [], openedURL: openedURL,
+                      worked: worked(titles: workedIn ?? new, numbers: workedIn == nil ? [2] : []))
     }
 
     @Test func browserTabs() {
@@ -103,7 +119,7 @@ struct DesktopSessionCleanupV2712Tests {
         let plan = DesktopCleanupPlan.build(before: snapshot(Array(apps.prefix(3)), [1]),
             after: snapshot(apps, [1, 2]), observedBundleIDs: Set(apps.dropFirst(5).map(\.bundleID)),
             observedAppNames: ["terminal", "TEXTEDIT", "Safari", "Music"], launchedAppNames: ["preview"],
-            preserveBundleIDs: ["com.apple.mail"])
+            preserveBundleIDs: ["com.apple.mail"], worked: worked(titles: ["Same title"]))
         #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 52, 61, 62])
         // Music was started after baseline and observed, but NOT launched by Zeus -> never terminated.
         #expect(plan.appsToTerminate == [apps[3]])
@@ -117,7 +133,7 @@ struct DesktopSessionCleanupV2712Tests {
         let after = DesktopWorkspaceSnapshot(captureAvailable: true, runningApps: current,
             windows: current.map { .init(windowNumber: 71, ownerPID: $0.pid, title: "", bundleID: $0.bundleID) })
         let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: ["original", "other"],
-                                            observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [])
+                                            observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [], worked: WorkedWindows())
         #expect(plan.windowsToClose.isEmpty)
         #expect(plan.appsToTerminate.isEmpty)
     }
@@ -127,7 +143,7 @@ struct DesktopSessionCleanupV2712Tests {
         let live = snapshot([.init(pid: 1, bundleID: "test", appName: "Test")], [1])
         for (before, after) in [(empty, live), (live, empty)] {
             let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: ["test"],
-                observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [])
+                observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [], worked: WorkedWindows())
             #expect(plan == DesktopCleanupPlan(windowsToClose: [], appsToTerminate: [],
                                                skippedReasons: ["window snapshot unavailable"]))
         }
@@ -521,7 +537,7 @@ private struct CleanupSpy: DesktopCleanupManaging {
     }
     func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                         observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                        preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport {
+                        preserveBundleIDs: Set<String>, openedURL: Bool, worked: WorkedWindows) -> DesktopCleanupReport {
         urls.withLock { $0.append(openedURL) }
         closable.withLock { $0.append(observedBundleIDs.union(observedAppNames).union(launchedAppNames)) }
         recorded.withLock { $0.append(preserveBundleIDs) }

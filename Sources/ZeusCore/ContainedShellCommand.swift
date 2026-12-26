@@ -148,7 +148,7 @@ public struct ContainedShellCommand: Sendable {
     /// A program that is refused whatever its options are.
     private static func otherProgram(in text: String) -> String? {
         // What follows `<<` is data and what is quoted is text, not commands.
-        String(text.prefix(upTo: text.firstRange(of: "<<")?.lowerBound ?? text.endIndex)).replacing(#/'[^']*'|"[^"]*"/#, with: "''").firstMatch(of: #/(?:^|[;&|\n(])\s*(awk|sed|perl|ruby|node|python3?|xargs|find|tee|column)\s/#)
+        String(text.prefix(upTo: text.firstRange(of: "<<")?.lowerBound ?? text.endIndex)).replacing(#/\\.|'[^']*'|"(?:\\.|[^"\\])*"/#, with: "''").firstMatch(of: #/(?:^|[;&|\n(])\s*(awk|sed|perl|ruby|node|python3?|xargs|find|tee|column)\s/#)
             .map { "\($0.output.1), a program that is not allowed here" }
     }
 

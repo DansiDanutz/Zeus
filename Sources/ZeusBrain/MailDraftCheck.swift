@@ -75,13 +75,19 @@ enum MailDraftCheck {
 
     private static func wanted(goal: String, corrections: [String]) -> Wanted? {
         // The latest text that names a recipient counts. "Also send it to" adds one, and then nothing can be ruled out.
-        guard let source = ([goal] + corrections).last(where: { !addresses(in: $0).isEmpty }), let list = recipientList(in: source) else { return nil }
+        guard let source = ([goal] + corrections.filter { !concernsOnlyTheBody($0) }).last(where: { !addresses(in: $0).isEmpty }), let list = recipientList(in: source) else { return nil }
         if source != goal, source.firstMatch(of: /\b(?:also|too|add|as well)\b/.ignoresCase()) != nil { return nil }
         let to = addresses(in: list)
         return Wanted(
             to: to, names: to.reduce(list.lowercased()) { $0.replacingOccurrences(of: $1, with: " ") },
             cc: copies(goal: goal, corrections: corrections), subject: subject(goal: goal, corrections: corrections)
         )
+    }
+
+    /// "Put reply@example.test in the body" leaves the recipients as they were.
+    private static func concernsOnlyTheBody(_ correction: String) -> Bool {
+        correction.contains(/\b(?:in|into|to)\s+the\s+(?:body|text|signature|message\s+text)\b/.ignoresCase())
+            && !correction.contains(/\b(?:b?cc|copy|recipients?|send|address(?:ed)?\s+it|instead|to\s+[\w.+\-]+@)/.ignoresCase())
     }
 
     /// The part "a@b.c and Bob <d@e.f>" of "draft an email to a@b.c and Bob <d@e.f> with ...". An address elsewhere,

@@ -104,6 +104,12 @@ public actor AgentSession {
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
     private let unsavedEditReader: @Sendable (String, Int32) -> Bool
+    private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
+    private var ownPages: OwnPages
+    private var workedWindows = WorkedWindows()
+    /// A page can take a few looks to load.
+    private static let stepsToShowResult = 3
+    private var lastSentInputStep = -10
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
@@ -185,6 +191,8 @@ public actor AgentSession {
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
         unsavedEditReader: @escaping @Sendable (String, Int32) -> Bool = { AccessibilityInspector.hasUnsavedEdit(bundleID: $0, pid: $1) },
+        runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
+        windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -258,6 +266,8 @@ public actor AgentSession {
         self.unsavedEditReader = unsavedEditReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
+        self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
+        self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
@@ -561,6 +571,7 @@ public actor AgentSession {
         observedApps = []
         launchedAppNames = []
         openedURLInSession = false
+        workedWindows = WorkedWindows()
         workspaceBefore = nil
         didRunDesktopCleanup = false
         pendingOpenedApp = nil
@@ -825,9 +836,29 @@ public actor AgentSession {
     }
 
     private func observeApp(_ context: WindowContextSnapshot) {
-        let id = context.frontmostBundleID
+        workedWindows.note(context)
+        observeApp(id: context.frontmostBundleID, name: context.frontmostAppName)
+    }
+
+    private func observeApp(id: String, name: String) {
         guard !id.isEmpty, !observedApps.contains(where: { $0.id == id }) else { return }
-        observedApps.append((id, context.frontmostAppName.isEmpty ? id : context.frontmostAppName))
+        observedApps.append((id, name.isEmpty ? id : name))
+    }
+
+    /// A click belongs to the app it landed on. The person may have brought another app to the front meanwhile,
+    /// and what they open there must not be tidied away.
+    private func observeInput(_ context: WindowContextSnapshot, clicked: WindowOwner?) {
+        guard let clicked else { return observeApp(context) }
+        workedWindows.note(number: clicked.windowNumber)
+        if clicked.bundleID == context.frontmostBundleID { workedWindows.note(context) }
+        observeApp(id: clicked.bundleID, name: clicked.name)
+    }
+
+    /// The window that shows what Zeus just did there, such as the page it opened.
+    private func noteResultWindow(_ context: WindowContextSnapshot) {
+        let id = context.frontmostBundleID
+        guard observedApps.contains(where: { $0.id == id }) || (openedURLInSession && WebPageControls.isBrowser(id)) else { return }
+        workedWindows.note(context)
     }
 
     private var lastObservedBundleID: String = ""
@@ -1789,6 +1820,19 @@ public actor AgentSession {
             && !target.contains(/\b(and|then|to|with|for|reconcile|write|search|summarize|create|read|type|draft|save|find|check|run)\b/)
     }
 
+    /// A new tab puts the cursor in its empty address field, where the address goes next.
+    private static func openTab(with driver: any DesktopInputDriver) async throws {
+        try await driver.hotkey(["cmd", "t"])
+        try await Task.sleep(for: OwnPages.newTabDelay)
+    }
+
+    private static func isPointerPress(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
+        default: false
+        }
+    }
+
     private var cleanupEligible: Bool {
         config.autoCleanupOpenedWindows && interactionMode == .act && reviewMode != .dryRun
             && !Self.isOpenOnlyGoal(goal)
@@ -1816,6 +1860,7 @@ public actor AgentSession {
         let launchedNames = leavesOpen ? [] : launchedAppNames
         let openedURL = openedURLInSession && !leavesOpen
         let preserved: Set<String> = needsDraft ? ["com.apple.mail"] : []
+        let worked = workedWindows
         let currentLaneID = laneID ?? sessionID
         let report: DesktopCleanupReport
         if let arbiter = taskArbiter {
@@ -1830,7 +1875,7 @@ public actor AgentSession {
                         return manager.performCleanup(
                             before: workspaceBefore, observedBundleIDs: observedIDs,
                             observedAppNames: observedNames, launchedAppNames: launchedNames,
-                            preserveBundleIDs: preserved, openedURL: openedURL)
+                            preserveBundleIDs: preserved, openedURL: openedURL, worked: worked)
                     }
                 } catch {
                     report = DesktopCleanupReport(skippedReasons: ["cleanup skipped while cancelling"])
@@ -1840,7 +1885,7 @@ public actor AgentSession {
             report = manager.performCleanup(
                 before: workspaceBefore, observedBundleIDs: observedIDs,
                 observedAppNames: observedNames, launchedAppNames: launchedNames,
-                preserveBundleIDs: preserved, openedURL: openedURL)
+                preserveBundleIDs: preserved, openedURL: openedURL, worked: worked)
         }
         let summary = SessionTranscript.sanitize(report.summary)
         transcript.cleanupSummary = summary
@@ -2363,6 +2408,7 @@ public actor AgentSession {
                     observeApp(axSnapshot.windowContext)
                     pendingOpenedApp = nil
                 }
+                if step - lastSentInputStep <= Self.stepsToShowResult { noteResultWindow(axSnapshot.windowContext) }
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
                 lastObservedAppName = axSnapshot.windowContext.frontmostAppName
             }
@@ -4030,6 +4076,7 @@ public actor AgentSession {
                 eventContinuation.yield(.executing(step: step, action: report))
                 var skippedRedundantExecution = false
                 var actionSentInput = false
+                var clickedOwner: WindowOwner?
                 var blockedZoomReason: String?
                 do {
                     if case let .openApp(requestedName) = action,
@@ -4094,6 +4141,7 @@ public actor AgentSession {
                         default:
                             break
                         }
+                        if Self.isPointerPress(action) { clickedOwner = resolution.primaryPoint.flatMap { windowOwnerReader($0) } }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
                         let executionResult = try await executeResolvedAction(
@@ -4371,9 +4419,10 @@ public actor AgentSession {
                         launchedAppNames.insert(name)
                     case .openURL: openedURLInSession = true
                     case .move: break
-                    default: observeApp(axSnapshot.windowContext)
+                    default: observeInput(axSnapshot.windowContext, clicked: clickedOwner)
                     }
                     sentInputInTurn = true
+                    lastSentInputStep = step
                     switch action {
                     case let .typeText(text, submit) where submit:
                         let terminal = SafetyGate.isTerminalApp(axSnapshot.windowContext.frontmostBundleID)
@@ -4733,7 +4782,8 @@ public actor AgentSession {
         config: ZeusConfig,
         planner: VisionPlannerClient,
         capturer: ScreenCapturing,
-        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0, sharesWebPages: true) },
+        // Speech may stop before a task starts, and then nothing would switch a browser's page sharing off again.
+        contextProvider: @escaping @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { AccessibilityInspector.captureSnapshot(geometry: $0) },
         interruptionEpoch: UInt64 = 0,
         conversationContext: [ConversationTurn] = []
     ) async -> SpeculativePreplan? {
@@ -5204,6 +5254,7 @@ public actor AgentSession {
             } onCancel: { task.cancel() }
             sentInput = true
             noteAppEffect(of: action)
+            ownPages.noteSent(action, in: expected.frontmostBundleID)
             // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
             guard route == .driver else { return }
             switch action {
@@ -5263,13 +5314,16 @@ public actor AgentSession {
             let bgType = backgroundTypeProvider
             // Pressed too soon, Return or Tab takes the suggestion Mail made for the empty field instead of the address.
             let waitsForSuggestions = expected.frontmostBundleID == MailDraftCheck.bundleID && MailDraftCheck.isAddress(text)
-            try await runLockedInput(backgroundAX: { tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
+            let opensTab = ownPages.needsNewTab(for: text, in: expected)
+            try await runLockedInput(backgroundAX: { !opensTab && tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
+                if opensTab { try await Self.openTab(with: driver) }
                 try await driver.typeText(text, submit: submit && !waitsForSuggestions)
                 if submit, waitsForSuggestions {
                     try await Task.sleep(for: MailDraftCheck.suggestionDelay)
                     try await driver.hotkey(["return"])
                 }
             }
+            if opensTab { ownPages.noteNewTab(in: expected.frontmostBundleID) }
             if waitsForSuggestions, !submit { try await Task.sleep(for: MailDraftCheck.suggestionDelay) }
         case let .hotkey(keys):
             if targetingNotificationCenter {
@@ -5311,9 +5365,12 @@ public actor AgentSession {
             if targetingNotificationCenter {
                 throw AgentSessionError.stopped("Close Notification Center first with Escape before pasting.")
             }
+            let opensTab = ownPages.needsNewTab(for: text, in: expected)
             try await runLockedInput {
+                if opensTab { try await Self.openTab(with: driver) }
                 try await driver.pasteText(text)
             }
+            if opensTab { ownPages.noteNewTab(in: expected.frontmostBundleID) }
         case .releaseAll:
             try await runLockedInput {
                 await driver.releaseAllHeld()

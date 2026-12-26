@@ -1,0 +1,66 @@
+import AppKit
+import CoreGraphics
+import ZeusCore
+
+/// The windows and pages Zeus worked in. In an app that was already open, only these may be closed afterwards:
+/// the person can open windows and tabs there at the same time.
+public struct WorkedWindows: Sendable, Equatable {
+    private var numbers: Set<UInt32> = []
+    private var titles: Set<String> = []
+
+    public init() {}
+
+    public mutating func note(_ context: WindowContextSnapshot) {
+        note(number: context.windowNumber)
+        guard !context.windowTitle.isEmpty else { return }
+        titles.insert(context.windowTitle)
+    }
+
+    public mutating func note(number: UInt32) {
+        guard number > 0 else { return }
+        numbers.insert(number)
+    }
+
+    func contains(_ window: DesktopWindowSnapshot) -> Bool {
+        numbers.contains(window.windowNumber) || hasTitle(window.title)
+    }
+
+    func contains(_ tab: DesktopBrowserTabSnapshot) -> Bool {
+        hasTitle(DesktopBrowserTabSnapshot.normalizeTitle(tab.title))
+    }
+
+    private func hasTitle(_ title: String) -> Bool {
+        titles.contains { DesktopCleanupPlan.windowTitlesMatch(cgName: title, axTitle: $0) }
+    }
+}
+
+/// The app whose window is on top at a point of the screen.
+public struct WindowOwner: Sendable, Equatable {
+    public let bundleID: String
+    public let name: String
+    public let windowNumber: UInt32
+
+    public init(bundleID: String, name: String, windowNumber: UInt32) {
+        self.bundleID = bundleID
+        self.name = name
+        self.windowNumber = windowNumber
+    }
+
+    public static func at(_ point: CGPoint) -> WindowOwner? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+        // The list runs from front to back. Other layers hold the menu bar, the Dock and overlays.
+        for row in rows where (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
+            guard let bounds = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  frame.contains(point), let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
+            guard let app = NSRunningApplication(processIdentifier: pid), let bundleID = app.bundleIdentifier else { return nil }
+            return WindowOwner(bundleID: bundleID, name: app.localizedName ?? bundleID,
+                               windowNumber: (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0)
+        }
+        return nil
+    }
+
+    public static func runningBrowsers() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(DesktopCleanupPlan.browserBundleIDs)
+    }
+}
