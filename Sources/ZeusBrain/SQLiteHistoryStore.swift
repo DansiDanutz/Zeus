@@ -403,16 +403,18 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
     /// 1: the entries know their pictures.
     private static let indexVersion: Int32 = 1
 
-    /// Fills an index from an earlier version again, once. It stays marked as old until that worked.
+    /// Reads what is new, and everything once in an index from an earlier version. A file that cannot be read stays
+    /// open and is tried again at the next start.
     func updateIndex(from directory: URL) throws {
         let isOld = try lock.withLock {
             let stmt = try prepare("PRAGMA user_version;")
             defer { sqlite3_finalize(stmt) }
             return sqlite3_step(stmt) != SQLITE_ROW || sqlite3_column_int(stmt, 0) < Self.indexVersion
         }
-        guard isOld || count() == 0 else { return }
-        _ = try reindex(from: directory, force: isOld)
-        try lock.withLock { try execute("PRAGMA user_version = \(Self.indexVersion);") }
+        if isOld {
+            try lock.withLock { try execute("BEGIN; DELETE FROM files; PRAGMA user_version = \(Self.indexVersion); COMMIT;") }
+        }
+        try reindex(from: directory)
     }
 
     // MARK: - SQL Helpers
@@ -581,10 +583,11 @@ public struct HistoryIndex: Sendable {
         case .jsonl:
             return try HistoryStore(directory: transcriptDirectory).transcript(sessionID: sessionID)
         case .sqlite:
-            if let store = sqliteStore(autoIndex: true), let transcript = try? store.transcript(sessionID: sessionID) {
-                return transcript
-            }
-            return try HistoryStore(directory: transcriptDirectory).transcript(sessionID: sessionID)
+            // The saved file is the source. An earlier version of Zeus may have written less into the index.
+            let saved = HistoryStore(directory: transcriptDirectory)
+            if let transcript = try? saved.transcript(sessionID: sessionID) { return transcript }
+            if let store = sqliteStore(autoIndex: true), let transcript = try? store.transcript(sessionID: sessionID) { return transcript }
+            return try saved.transcript(sessionID: sessionID)
         }
     }
 
@@ -593,10 +596,9 @@ public struct HistoryIndex: Sendable {
         case .jsonl:
             return HistoryStore(directory: transcriptDirectory).totalSessions()
         case .sqlite:
-            if let store = sqliteStore(autoIndex: true) {
-                return store.count()
-            }
-            return HistoryStore(directory: transcriptDirectory).totalSessions()
+            // A file that is not in the index yet counts as well.
+            let saved = HistoryStore(directory: transcriptDirectory).totalSessions()
+            return max(saved, sqliteStore(autoIndex: true)?.count() ?? 0)
         }
     }
 

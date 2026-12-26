@@ -4385,13 +4385,16 @@ public actor AgentSession {
                    other.bundleID != safetyContext.frontmostBundleID {
                     evidence.straysHeldBack += 1
                     let duration = elapsedMs(since: stepStart)
-                    let rejection = "aim again, that is a window of \(other.name): \(safeSummary)"
+                    // A protected or hidden app is not named, as this goes to the AI and into the log.
+                    let isUnnamed = isHiddenApp(other.bundleID) || SafetyGate.isVaultWindow(windowTitle: "", appName: other.name, bundleID: other.bundleID)
+                    let name = isUnnamed ? nil : other.name
+                    let rejection = "aim again, that is a window of \(name ?? "another app"): \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    let hint = PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: other.name)
+                    let hint = PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: name)
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not clicked — \(hint)")
                     planInvalidated = true

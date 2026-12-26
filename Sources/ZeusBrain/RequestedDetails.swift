@@ -28,11 +28,20 @@ struct RequestedDetails: Equatable {
         counts = Self.counts(in: text)
     }
 
-    /// `text` is what `later` was read from. "Move it one hour later" names no new time, but the old one no longer counts.
+    /// `text` is what `later` was read from. "One hour later" moves the time; other words that change it, such as
+    /// "in the evening instead", name none to compare with, so the old one no longer counts. Mentioning hours or days
+    /// alone, such as "also check the opening hours", changes nothing.
     func updated(by later: RequestedDetails, saying text: String) -> RequestedDetails {
-        let text = text.lowercased()
+        let text = text.lowercased().replacing(Self.asides, with: " ")
         var next = self
-        if !later.times.isEmpty || text.contains(Self.movesTime) { next.times = later.times }
+        if !later.times.isEmpty {
+            next.times = later.times
+        } else if let minutes = Self.shift(in: text) {
+            let moved = times.map { $0 + minutes }
+            next.times = moved.allSatisfy((0..<24 * 60).contains) ? moved : []
+        } else if text.contains(Self.movesTime) {
+            next.times = []
+        }
         if !later.days.isEmpty || text.contains(Self.movesDay) { next.days = later.days }
         if later.counts["people"] != nil { next.counts["adults"] = nil; next.counts["children"] = nil }
         if later.counts["adults"] != nil { next.counts["people"] = nil }
@@ -40,8 +49,20 @@ struct RequestedDetails: Equatable {
         return next
     }
 
-    private static var movesTime: Regex<Substring> { /\b(?:hours?|minutes?|mins?|noon|midday|midnight|morning|afternoon|evening|earlier|later|o'clock|half\s+past|quarter)\b|\b(?:at|to)\s+\d{1,2}(?=\s*(?:$|[\n,;.!?]|instead\b|please\b))/ }
-    private static var movesDay: Regex<Substring> { /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekend|weeks?|days?|months?|\d{1,2}(?:st|nd|rd|th))\b/ }
+    /// Hours and days that are not those of the request: opening hours, something to look up, or an alert.
+    private static var asides: Regex<Substring> { /\b(?:open(?:ing)?|clos(?:ed|ing)|business|working|office|visiting)\s+(?:hours?|times?|days?)\b|\bgood\s+(?:morning|afternoon|evening)\b|\b(?:check|tell\s+me|find\s+out|see\s+(?:if|whether)|let\s+me\s+know|ask|look\s+up|remind|alert|alarm|notif(?:y|ication))\b[^.;,\n]*?(?=[.;,\n]|\band\b|$)/ }
+    private static var movesTime: Regex<Substring> { /\b(?:\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|few)\s+(?:hours?|minutes?|mins?)\s+(?:later|earlier|sooner|before|after|back|forward)\b|\b(?:move|push|shift|postpone|delay|bring|reschedule)\b[^.;\n]*\b(?:hours?|minutes?|mins?|later|earlier|sooner)\b|\b(?:bit|little|much)\s+(?:later|earlier)\b|^\W*(?:no\W+)?(?:make\s+it\s+)?(?:later|earlier|sooner)\b|\b(?:noon|midday|midnight|morning|afternoon|evening|o'clock|half\s+past|quarter\s+(?:past|to))\b|\b(?:at|to)\s+\d{1,2}(?=\s*(?:$|[\n,;.!?]|instead\b|please\b))/ }
+    private static var movesDay: Regex<Substring> { /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|(?:next|following|previous)\s+(?:day|week|month)|(?:days?|weeks?|months?)\s+(?:later|earlier|sooner|before|after|back|forward))\b|\b(?:move|push|shift|postpone|delay|bring|reschedule)\b[^.;\n]*\b(?:days?|weeks?|months?)\b|\b\d{1,2}(?:st|nd|rd|th)\b(?!\s+(?:floor|table|room|row|seat|person|time|street|avenue))/ }
+
+    /// The minutes in "one hour later" or "30 minutes earlier". Nil for the end of something, which need not move its start.
+    private static func shift(in text: String) -> Int? {
+        guard let match = text.firstMatch(of: /\b(half\s+an|\d{1,3}|an?|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+(hours?|minutes?|mins?)\s+(later|earlier)\b/),
+              !text.contains(/\b(?:ends?|finish(?:es)?|stops?|until)\b/) else { return nil }
+        let words = ["a": 1, "an": 1, "fifteen": 15, "twenty": 20, "thirty": 30]
+        let unit = match.2.hasPrefix("hour") ? 60 : 1
+        let amount = match.1.hasPrefix("half") ? unit / 2 : (Int(match.1) ?? words[String(match.1)] ?? numbers[String(match.1)] ?? 0) * unit
+        return amount == 0 ? nil : match.3 == "later" ? amount : -amount
+    }
 
     /// How many people come: named as such, or adults and children together.
     var people: Set<Int> {

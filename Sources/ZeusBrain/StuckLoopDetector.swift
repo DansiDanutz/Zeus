@@ -75,9 +75,15 @@ struct StuckLoopDetector: Sendable {
     mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
-        noteRepeat(of: executed, madeProgress: content == nil ? frameChanged : lastContent.map { $0 != content } ?? false)
+        let madeProgress = content == nil ? frameChanged : lastContent.map { $0 != content } ?? false
+        noteRepeat(of: executed, madeProgress: madeProgress)
         lastContent = content
-        if let executed { recent = (recent + [(executed, content)]).suffix(6) }
+        if let executed {
+            recent = (recent + [(executed, content)]).suffix(6)
+        } else if madeProgress {
+            // Waiting was what helped.
+            recent = []
+        }
 
         if frameChanged {
             reset()

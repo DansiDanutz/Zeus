@@ -11,7 +11,10 @@ import Testing
 /// The points of the code review of 2.8.0.
 @Suite("Code review of 2.8.0")
 struct ReviewV280Tests {
-    private func day(_ text: String) throws -> Date { try #require(ISO8601DateFormatter().date(from: text + "T12:00:00Z")) }
+    private func day(_ text: String) throws -> Date {
+        let parts = try text.split(separator: "-").map { try #require(Int($0)) }
+        return try #require(Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)))
+    }
 
     private func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -38,15 +41,29 @@ struct ReviewV280Tests {
         func times(_ correction: String) -> [Int] {
             OrderCheck.request(goal: "Book a table on 12 January 2027 at 19:00 for 2 people", corrections: [correction]).times
         }
-        #expect(times("one hour later please").isEmpty)
+        #expect(times("one hour later please") == [20 * 60])
+        #expect(times("move it half an hour earlier") == [18 * 60 + 30])
+        #expect(times("let it end one hour later").isEmpty)
+        #expect(times("6 hours later").isEmpty)
+        #expect(times("push it back an hour").isEmpty)
+        #expect(times("a bit later").isEmpty)
+        #expect(times("in the evening instead").isEmpty)
         #expect(times("make it noon").isEmpty)
         #expect(times("no, at 4").isEmpty)
         #expect(times("change it to 4 people") == [19 * 60])
         #expect(times("use the terrace") == [19 * 60])
+        for aside in ["Also check opening hours and closed days", "tell me how many hours it takes", "check whether they open on Friday, and use the terrace",
+                      "we stay for 2 hours", "a table on the 2nd floor", "Good evening, use the terrace", "add an alert 30 minutes before"] {
+            let kept = OrderCheck.request(goal: "Book a table on 12 January 2027 at 19:00", corrections: [aside])
+            #expect(kept.times == [19 * 60] && kept.days.count == 1, "\(aside)")
+        }
         let moved = OrderCheck.request(goal: "Book a table on 12 January 2027 at 19:00", corrections: ["the week after"])
         #expect(moved.days.isEmpty && moved.times == [19 * 60])
         #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 at 15:00", corrections: ["one hour later"], typed: ["Dentist"],
                                       shown: ["Dentist. Starts on 12 January 2027 at 16:00 and ends at 17:00."], bundleID: "com.apple.iCal") == .right)
+        // The entry that was not moved is noticed.
+        #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 at 15:00", corrections: ["one hour later"], typed: ["Dentist"],
+                                      shown: ["Dentist. Starts on 12 January 2027 at 15:00 and ends at 15:30."], bundleID: "com.apple.iCal") != .right)
     }
 
     @Test func openingHoursAreNotTheBookedTime() {
@@ -113,6 +130,11 @@ struct ReviewV280Tests {
         steps = run { $0 % 2 }
         #expect(steps.isStuck && steps.recoveryHint?.contains("System Settings") == true)
         #expect(!run { $0 }.isStuck)
+        // Waiting changes nothing about a loop, unless the page went on meanwhile.
+        steps.observeStep(frameChanged: false, hasPreviousFrame: true, content: 1)
+        #expect(steps.isStuck)
+        steps.observeStep(frameChanged: true, hasPreviousFrame: true, content: 7)
+        #expect(!steps.isStuck)
     }
 
     @Test func aClickOnAnotherAppsWindowIsHeldBackAndExplained() async throws {
@@ -121,6 +143,10 @@ struct ReviewV280Tests {
         let held = try await run.start([.rightClick, .done("Done.")])
         #expect(!held.operations.contains { $0.lowercased().contains("click") })
         #expect(held.hints.contains { $0.contains("window of Other") })
+        run.behind = { _ in WindowOwner(bundleID: "com.example.secret", name: "1Password", windowNumber: 0) }
+        let unnamed = try await run.start([.rightClick, .done("Done.")])
+        #expect(unnamed.hints.contains { $0.contains("window of another app") })
+        #expect(!unnamed.hints.contains { $0.contains("1Password") })
         run.behind = { _ in WindowOwner(bundleID: "com.example.browser", name: "App", windowNumber: 0) }
         #expect(try await run.start([.rightClick, .done("Done."), .done("Done.")]).operations.contains { $0.lowercased().contains("click") })
     }
@@ -149,6 +175,10 @@ struct ReviewV280Tests {
         #expect(SafetyGate.isPrivateBrowserWindow(windowTitle: "Bank — Private Browsing", bundleID: "org.example.unknown"))
         #expect(SafetyGate.isPrivateBrowserWindow(windowTitle: "Bank (Incognito)", bundleID: "org.example.unknown"))
         #expect(!SafetyGate.isPrivateBrowserWindow(windowTitle: "Private", bundleID: "com.apple.Notes"))
+        for title in ["Bank - Google Chrome Incognito Work", "Bank — Mozilla Firefox Private Browsing 2", "Bank - Microsoft Edge InPrivate Work"] {
+            #expect(SafetyGate.isPrivateBrowserWindow(windowTitle: title, bundleID: "com.google.Chrome"), "\(title)")
+        }
+        #expect(!SafetyGate.isPrivateBrowserWindow(windowTitle: "What incognito mode hides - Google Chrome", bundleID: "com.google.Chrome"))
     }
 
     @Test func aWindowBehindASeeThroughOneIsInSight() {
@@ -230,6 +260,30 @@ struct ReviewV280Tests {
         #expect(sqlite3_exec(db, "UPDATE sessions SET goal = 'kept'", nil, nil, nil) == SQLITE_OK)
         try store.updateIndex(from: sessions)
         #expect(goal() == "kept")
+    }
+
+    @Test func aHistoryFileThatCouldNotBeReadIsTriedAgain() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("history.sqlite"), sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        for id in ["s1", "s2"] {
+            try SessionTranscript(sessionID: id, goal: id, provider: .deepseek, model: "m", interactionMode: .act, reviewMode: .never).save(to: sessions)
+        }
+        let broken = SessionTranscript.fileURL(for: "s2", in: sessions), whole = try Data(contentsOf: broken)
+        try Data("{".utf8).write(to: broken)
+        let first = HistoryIndex(transcriptDirectory: sessions, backend: .sqlite, sqliteURL: url)
+        #expect(first.recent().count == 1)
+        #expect(first.totalSessions() == HistoryIndex(transcriptDirectory: sessions, backend: .jsonl).totalSessions())
+        first.close()
+        try whole.write(to: broken)
+        let second = HistoryIndex(transcriptDirectory: sessions, backend: .sqlite, sqliteURL: url)
+        #expect(second.recent().count == 2 && second.totalSessions() == 2)
+        // The saved file counts more than the index, which an earlier version may have filled.
+        var db: OpaquePointer?
+        defer { sqlite3_close(db); second.close() }
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK && sqlite3_exec(db, "UPDATE sessions SET goal = 'old'", nil, nil, nil) == SQLITE_OK)
+        #expect(try second.transcript(sessionID: "s1").goal == "s1")
     }
 
     // MARK: - Window and models

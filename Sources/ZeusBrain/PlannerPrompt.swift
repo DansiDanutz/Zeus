@@ -123,8 +123,8 @@ public enum PlannerPrompt {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
 
-    static func strayClickHint(action: String, front: String, other: String) -> String {
-        "(\(action)) misses \(front): at that point is a window of \(other), so nothing was clicked. Use the `element_id` of the control from the list, or read its place in the screenshot again (0..1000 from top to bottom as well as from left to right). If you do want \(other), bring it to the front with `open_app` first."
+    static func strayClickHint(action: String, front: String, other: String?) -> String {
+        "(\(action)) misses \(front): at that point is a window of \(other ?? "another app"), so nothing was clicked. Use the `element_id` of the control from the list, or read its place in the screenshot again (0..1000 from top to bottom as well as from left to right)." + (other.map { " If you do want \($0), bring it to the front with `open_app` first." } ?? "")
     }
 
     static func repeatedPairRecoveryHint(first: String, second: String) -> String {

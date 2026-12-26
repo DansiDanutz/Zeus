@@ -31,9 +31,9 @@ All notable changes to Zeus are documented in this file.
 - **When stuck, never switches to a weaker model**, and passes over a service that is not running.
 - **Asks before Return in a chat**, as Return sends the message there. Also before "Send draft", "Discard changes" and similar buttons.
 - **No protected window in a screenshot**, also when it is behind the window in front, and shortcuts such as "copy" or "scroll down" stop at one too.
-- **Does not click another app's window by mistake.** If the AI aims beside the window it works in, Zeus holds the click back and tells it so.
+- **Does not click another app's window by mistake.** If the AI aims beside the window it works in, Zeus holds the click back and tells it so, up to three times in a task; after that, and in the last step, the click goes through.
 - **Notices going round in circles** also when two steps repeat in turn, such as opening an app and clicking beside it.
-- **"Tomorrow" means the day after you said it**, also when a task runs past midnight, and "one hour later" replaces the time you gave before.
+- **"Tomorrow" means the day after you said it**, also when a task runs past midnight, and "one hour later" moves the time you gave before. After a change without a number, such as "in the evening instead" or "a week later", the old time or day is no longer checked, and neither is the new one.
 - **Keeps your new windows**: in an app that Zeus started, it closes only the windows it worked in.
 - **"Show numbers" goes up to 99**, and each number lies inside its own button.
 - **Helper programs end** when you cancel or quit, also when they do not react.
