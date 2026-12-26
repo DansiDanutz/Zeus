@@ -76,6 +76,7 @@ struct NumberedControlsTests {
         #expect(shown.operations.isEmpty)
         let clicked = try await run("click 2", numbers: numbers, screen: screen)
         #expect(clicked.plannerCalls == 0)
+        #expect(clicked.summary == "Pressed number 2, “Save”.")
         #expect(clicked.operations.count == 1)
         #expect(clicked.operations.first?.contains("click") == true)
     }

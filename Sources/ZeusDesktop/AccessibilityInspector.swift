@@ -484,7 +484,8 @@ public enum AccessibilityInspector {
     public static func captureSnapshot(
         geometry: DisplayGeometry,
         maxElements: Int = 25,
-        sharesWebPages: Bool = false
+        sharesWebPages: Bool = false,
+        timeLimit: Duration = .milliseconds(20)
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -541,7 +542,7 @@ public enum AccessibilityInspector {
             page = []
         }
         let collected = traverseInteractiveElements(
-            root: root, geometry: geometry, maxElements: maxElements,
+            root: root, geometry: geometry, maxElements: maxElements, timeLimit: timeLimit,
             mailWindow: bundleID == "com.apple.mail" ? actualFocus : nil
         )
         guard page.isEmpty else {
@@ -912,6 +913,7 @@ public enum AccessibilityInspector {
         root: AXUIElement,
         geometry: DisplayGeometry,
         maxElements: Int,
+        timeLimit: Duration = .milliseconds(20),
         mailWindow: AXUIElement? = nil
     ) -> (elements: [UIElementSummary], identities: [Int: AXClickTargetIdentity]) {
         guard maxElements > 0 else { return ([], [:]) }
@@ -924,7 +926,7 @@ public enum AccessibilityInspector {
         var head = 0
         var visited = 0
         let visitBudget = 240
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(20))
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
         let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
         while head < queue.count && collected.count < collectionCap && visited < visitBudget {

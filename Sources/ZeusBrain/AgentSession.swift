@@ -282,8 +282,8 @@ public actor AgentSession {
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.numberedControls = numberedControls ?? .shared
-        // More controls than the planner is shown, as each one can get a number.
-        self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true) }
+        // More controls than the planner is shown, as each one can get a number. An app that has just started answers slowly.
+        self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -4646,7 +4646,7 @@ public actor AgentSession {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
-                    ? "Fast-path: \(localStep.actionSummary)"
+                    ? numberedChoice.map(\.pressed) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)

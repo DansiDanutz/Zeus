@@ -101,6 +101,8 @@ public final class NumberedControls: Sendable {
             }
         }
 
+        var pressed: String { "Pressed number \(number), “\(control.title.isEmpty ? control.label : control.title)”." }
+
         static func gone(_ number: Int) -> String {
             "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again."
         }
