@@ -738,7 +738,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         if provider.requiresAPIKey && (apiKey?.isEmpty ?? true) {
             throw ProviderClientError.missingAPIKey(provider)
         }
-        var urlRequest = try chatRequest()
+        var urlRequest = try chatRequest(fastMode: request.deepSeekFastMode)
         var payload = chatPayload(
             request: request,
             systemPrompt: PlannerPrompt.appendingCustomInstructions(
@@ -796,14 +796,20 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         return TokenUsage(inputTokens: input, cachedTokens: cached, outputTokens: output)
     }
 
-    private func chatRequest() throws -> URLRequest {
+    /// Longest silence allowed. DeepSeek without thinking starts to answer in about a second and sends
+    /// keep-alives while a request is queued, so silence means the connection is dead.
+    /// Thinking and local models can be quiet for much longer before their first word.
+    private static let fastSilenceLimit: TimeInterval = 15
+    private static let silenceLimit: TimeInterval = 60
+
+    func chatRequest(fastMode: Bool) throws -> URLRequest {
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 60
+        urlRequest.timeoutInterval = provider == .deepseek && fastMode ? Self.fastSilenceLimit : Self.silenceLimit
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("Zeus/\(zeusVersion)", forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {
@@ -896,7 +902,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         includeTools: Bool,
         start: ContinuousClock.Instant
     ) async throws -> PlannerResponse {
-        var urlRequest = try chatRequest()
+        var urlRequest = try chatRequest(fastMode: request.deepSeekFastMode)
 
         var systemPrompt = PlannerPrompt.appendingCustomInstructions(
             PlannerPrompt.systemPrompt(interactionMode: request.interactionMode),
