@@ -197,7 +197,8 @@ public struct ContainedShellCommand: Sendable {
         guard let path = resolve(word, in: state.folder) else { return false }
         guard word.contains(where: { "*?".contains($0) }) else { return isReadablePath(path) }
         // The shell reads what the pattern matches, so every match has to be inside, links included.
-        guard isReadablePath(path), !path.contains(where: { "[]{}\\".contains($0) }) else { return false }
+        // zsh reads `**/` as any depth, which `glob` below does not.
+        guard isReadablePath(path), !path.contains("**"), !path.contains(where: { "[]{}\\".contains($0) }) else { return false }
         return Self.matches(of: path).allSatisfy(isReadablePath)
     }
 

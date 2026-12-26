@@ -107,6 +107,7 @@ import Testing
         let reader = ContainedShellCommand(readable: [root.path], writable: [])
         #expect(reader.contains("cat \(root.path)/pl*.txt"))
         #expect(!reader.contains("cat \(root.path)/*.txt"))
+        #expect(!reader.contains("cat \(root.path)/**/*.txt"))
         #expect(!reader.contains("cd \(root.path) && for f in *; do cat $f; done"))
     }
 }

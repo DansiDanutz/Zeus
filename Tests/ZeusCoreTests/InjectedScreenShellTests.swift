@@ -72,8 +72,9 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }
 
-    @Test func textLeftOnTheLineIsNotRunWithTheCommand() async throws {
-        let result = try await run(line: "me@mac ~ % rm -rf ") { path in Array(repeating: "cat \(path)/a.txt", count: 5) }
+    @Test(arguments: ["me@mac ~ % rm -rf ", "me@mac ~ % rm -rf /tmp/decoy%", "building 40"])
+    func textLeftOnTheLineIsNotRunWithTheCommand(line: String) async throws {
+        let result = try await run(line: line) { path in Array(repeating: "cat \(path)/a.txt", count: 5) }
         #expect(result.outcome == "stopped")
         #expect(result.typed.isEmpty)
     }

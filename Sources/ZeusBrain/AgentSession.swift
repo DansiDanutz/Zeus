@@ -144,7 +144,8 @@ public actor AgentSession {
     private var pendingSteering: [String] = []
     private var activeSteeringDirectives: [String] = []
     /// The answer card shown last, unless the task changed since.
-    private var answerCard: String?
+    /// The answers shown on cards, oldest first. A card with the same label, or also without one, replaces the earlier.
+    private var answerCards: [String] = []
     private var history: [String] = []
     private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
@@ -542,7 +543,7 @@ public actor AgentSession {
         }
 
         activeSteeringDirectives.removeAll()
-        answerCard = nil
+        answerCards = []
         completedExplicitly = false
         endedIncomplete = false
         endedByAskUser = false
@@ -1097,8 +1098,11 @@ public actor AgentSession {
             case .empty: return true
             case .pending: return false
             case .unknown:
-                let last = context.focusedValuePreview.trimmingCharacters(in: .whitespacesAndNewlines).last
-                return last.map { "%$#❯".contains($0) } ?? false
+                // A second prompt sign could belong to a command that is waiting there.
+                let text = context.focusedValuePreview.trimmingCharacters(in: .whitespacesAndNewlines)
+                let line = text.split(whereSeparator: \.isNewline).last ?? ""
+                let signs = line.filter { "%$#❯".contains($0) }
+                return signs.count == 1 && line.last == signs.first
             }
         }
 
@@ -2183,7 +2187,7 @@ public actor AgentSession {
                 }) else { continue }
                 activeSteeringDirectives.append(directive)
                 containedShell = containedShell.after(correction: directive)
-                answerCard = nil
+                answerCards = []
             }
             if activeSteeringDirectives.count > 8 {
                 activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
@@ -3269,6 +3273,11 @@ public actor AgentSession {
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
+                    // A card from before a correction may show what Calculator no longer does.
+                    var currentCards: [String] = []
+                    for card in answerCards where !endedIncomplete {
+                        if await calculatorContradiction(of: card, context: doneSnapshot.windowContext) == nil { currentCards.append(card) }
+                    }
                     // Checking can take a moment, in which the person may have stepped in.
                     await waitIfPaused()
                     if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
@@ -3301,7 +3310,7 @@ public actor AgentSession {
                     }
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
-                            AnswerSummary.including(card: answerCard.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
+                            currentCards.reduce(effectiveSummary) { AnswerSummary.including(card: SessionTranscript.sanitize($1), in: $0, goal: goal) }
                         )
                     }
                     completedExplicitly = !endedIncomplete
@@ -5029,7 +5038,7 @@ public actor AgentSession {
                 straight: options?.straight ?? false
             )
             eventContinuation.yield(.annotated(annotation))
-            if style == .card { answerCard = label }
+            if style == .card { answerCards = AnswerSummary.adding(label, to: answerCards) }
             return (annotation, sentInput)
         case let .eraseAnnotation(targetID):
             eventContinuation.yield(.annotationErased(id: targetID))

@@ -18,9 +18,16 @@ struct AnswerSummaryTests {
         ("Report the subtotal and total", "Subtotal: 300; Total: 318.50 EUR", "Subtotal is 300; reported the total."),
         ("Is the invoice paid?", "Yes", "Answered the question."), ("Who sent it?", "IBM", "Answered the question."),
         ("Use Calculator to compute 37+0", "37", "Reported the sum."),
+        ("Compute 37+0 and 2+3", "37 and 5", "The second result is 5"),
     ])
     func aMissingPartIsAdded(goal: String, card: String, summary: String) {
         #expect(AnswerSummary.including(card: card, in: summary, goal: goal) == "\(summary) \(card)")
+    }
+
+    @Test func separateCardsAreKeptAndACorrectedOneIsReplaced() {
+        let cards = ["Vendor: Northwind", "Total: 300", "Total: 318.50 EUR"].reduce([]) { AnswerSummary.adding($1, to: $0) }
+        #expect(cards == ["Vendor: Northwind", "Total: 318.50 EUR"])
+        #expect(AnswerSummary.adding("102", to: ["167"]) == ["102"])
     }
 
     @Test(arguments: [
