@@ -35,7 +35,7 @@ struct AnswerSummaryTests {
         #expect(AnswerSummary.including(cards: cards, in: "Total is 300 EUR.", goal: goal) == "Total is 300 EUR.")
     }
 
-    @Test(arguments: [("The displayed answer is Paris.", false), ("The shown capital is Paris.", false), ("Displayed the capital: Paris.", false),
+    @Test(arguments: [("The displayed answer is Paris.", false), ("The shown capital is Paris.", false), ("Displayed the capital: Paris.", false), ("Displayed 5.", false),
                       ("Showed only the 3 exceptions.", true), ("The exceptions are listed.", true), ("Displayed the answer.", true)])
     func onlyAClaimWithoutTheAnswerCounts(summary: String, isClaim: Bool) {
         #expect(AnswerSummary.claimsToHaveShown(summary, goal: "What is the capital of France?") == isClaim)

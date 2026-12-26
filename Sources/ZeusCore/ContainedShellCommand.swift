@@ -10,13 +10,15 @@ public struct ContainedShellCommand: Sendable {
     let readable: [String]
     /// Files the goal told Zeus to write.
     let writable: [String]
+    /// False when the person said not to read anything, which covers the files they asked for as well.
+    private let readsOutputs: Bool
     private let folderExists: @Sendable (String) -> Bool
 
     /// A shorter root, such as a home folder, holds far more than one task needs.
     private static let minimumRootDepth = 4
     private static let maximumLength = 8_000
 
-    public init(readable: [String], writable: [String], folderExists: (@Sendable (String) -> Bool)? = nil) {
+    public init(readable: [String], writable: [String], readsOutputs: Bool = true, folderExists: (@Sendable (String) -> Bool)? = nil) {
         self.folderExists = folderExists ?? { path in
             var isFolder: ObjCBool = false
             return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
@@ -24,6 +26,7 @@ public struct ContainedShellCommand: Sendable {
         }
         self.readable = readable.filter { ($0 as NSString).pathComponents.count >= Self.minimumRootDepth }
         self.writable = writable
+        self.readsOutputs = readsOutputs
     }
 
     /// What is left after the person corrected the task. A correction that takes files away, or names
@@ -42,7 +45,8 @@ public struct ContainedShellCommand: Sendable {
         )
         return ContainedShellCommand(
             readable: namesFiles || takesReadingAway || takesInputAway ? [] : readable,
-            writable: namesFiles || takesReadingAway || takesInputAway || takesWritingAway ? [] : writable, folderExists: folderExists
+            writable: namesFiles || takesReadingAway || takesInputAway || takesWritingAway ? [] : writable,
+            readsOutputs: readsOutputs, folderExists: folderExists
         )
     }
 
@@ -249,7 +253,7 @@ public struct ContainedShellCommand: Sendable {
     }
 
     private func isReadablePath(_ path: String) -> Bool {
-        if isOutput(path) { return true }
+        if isOutput(path) { return readsOutputs }
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         return readable.contains { root in
             let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().path

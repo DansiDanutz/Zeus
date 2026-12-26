@@ -9,7 +9,10 @@ private actor QuotePlanner: VisionPlannerClient {
     private(set) var hints: [String] = []
     private let asksWhenReminded: Bool
     private let writes: Bool
-    init(asksWhenReminded: Bool, writes: Bool) { (self.asksWhenReminded, self.writes) = (asksWhenReminded, writes) }
+    private let answer: String
+    init(asksWhenReminded: Bool, writes: Bool, answer: String) {
+        (self.asksWhenReminded, self.writes, self.answer) = (asksWhenReminded, writes, answer)
+    }
 
     func ping() async throws -> PingResult { throw CancellationError() }
 
@@ -22,7 +25,7 @@ private actor QuotePlanner: VisionPlannerClient {
         } else if writes, request.step <= (reminded ? 2 : 1) {
             (name, arguments) = ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
         } else {
-            (name, arguments) = ("done", ["summary": "The amount is EUR 1,250.00."])
+            (name, arguments) = ("done", ["summary": answer])
         }
         let data = try JSONSerialization.data(withJSONObject: arguments)
         return PlannerResponse(toolCalls: [ToolCallPayload(name: name, argumentsJSON: String(decoding: data, as: UTF8.self))],
@@ -31,7 +34,7 @@ private actor QuotePlanner: VisionPlannerClient {
 }
 
 @Suite struct GuessCheckTests {
-    private func run(goal: String, asks: Bool, writes: Bool = true) async throws -> (typed: [String], outcome: String?, reminders: Int) {
+    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answer: String = "The amount is EUR 1,250.00.") async throws -> (typed: [String], outcome: String?, reminders: Int) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -47,9 +50,9 @@ private actor QuotePlanner: VisionPlannerClient {
         config.enableLocalROIGrounder = false
         config.enableVisualActionVerifier = false
         config.speedProfile = .fastest
-        config.maxSteps = 6
+        config.maxSteps = maxSteps
         let driver = DryRunInputDriver()
-        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes)
+        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answer: answer)
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
@@ -82,6 +85,13 @@ private actor QuotePlanner: VisionPlannerClient {
         #expect(result.typed.count == 1)
         #expect(result.outcome == "completed")
         #expect(result.reminders == 1)
+    }
+
+    /// No step is left to follow a reminder, so it must not make a finished task look failed.
+    @Test(arguments: [("Which amount do I owe? Don't guess.", "The amount is EUR 1,250.00."), ("What is the capital?", "Displayed the answer."), ("What is 2 + 3?", "Displayed 5.")])
+    func theLastStepIsNotFailedByAReminder(goal: String, answer: String) async throws {
+        let result = try await run(goal: goal, asks: true, writes: false, maxSteps: 1, answer: answer)
+        #expect(result.outcome == "completed")
     }
 
     @Test func otherTasksAreNotHeldUp() async throws {

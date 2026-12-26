@@ -63,6 +63,7 @@ enum AnswerSummary {
         summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\b/)
             && !summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\s+(?:\p{L}+\s+)?(?:is|are|was|were)\s+\S|:\s*\S/)
             && !numbers(in: summary).subtracting(numbers(in: goal)).contains { $0.count(where: \.isNumber) >= 3 }
+            && results(in: summary).isSubset(of: numbers(in: goal))
     }
 
     /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".

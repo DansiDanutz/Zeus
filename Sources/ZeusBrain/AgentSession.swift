@@ -1757,7 +1757,8 @@ public actor AgentSession {
         var evidence = CompletionEvidence(goal: goal)
         var containedShell = ContainedShellCommand(
             readable: evidence.forbidsTerminal || Self.goalForbidsReading(goal) ? [] : evidence.namedInputs,
-            writable: evidence.forbidsTerminal ? [] : evidence.outputs.map(\.path)
+            writable: evidence.forbidsTerminal ? [] : evidence.outputs.map(\.path),
+            readsOutputs: !Self.goalForbidsReading(goal)
         )
         var containedShellHints = 0
         var targetChanges = 0
@@ -3353,11 +3354,13 @@ public actor AgentSession {
                         verificationFailureReason = nil
                     }
                     var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
-                    if madeUp == nil, !endedIncomplete, reviewMode != .dryRun, !evidence.remindedNotToGuess, GuessCheck.applies(to: goal) {
+                    // A reminder needs a step in which to follow it, and must not turn a finished task into a failed one.
+                    let canRemind = !endedIncomplete && reviewMode != .dryRun && step < totalSteps && evidence.unverifiedDoneRejections < 2
+                    if madeUp == nil, canRemind, !evidence.remindedNotToGuess, GuessCheck.applies(to: goal) {
                         evidence.remindedNotToGuess = true
                         madeUp = GuessCheck.reminder
                     }
-                    if madeUp == nil, !endedIncomplete, reviewMode != .dryRun, answerCards.isEmpty, !evidence.remindedToShowAnswer,
+                    if madeUp == nil, canRemind, answerCards.isEmpty, !evidence.remindedToShowAnswer,
                        AnswerSummary.claimsToHaveShown(rawEffectiveSummary, goal: goal) {
                         evidence.remindedToShowAnswer = true
                         madeUp = "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."

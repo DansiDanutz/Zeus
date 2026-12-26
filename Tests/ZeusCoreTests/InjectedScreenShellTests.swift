@@ -103,6 +103,12 @@ private final class CutShortDriver: DesktopInputDriver {
         #expect(result.steps.contains { $0.verdict == "denied" })
     }
 
+    @Test(arguments: [("Write the report to PATH/a.txt. Do not read it.", 0), ("Write the report to PATH/a.txt.", 1)])
+    func aFileThatMustNotBeReadIsNotReadBecauseItIsTheOutput(goal: String, typed: Int) async throws {
+        let result = try await run(goal: { goal.replacingOccurrences(of: "PATH", with: $0) }) { ["cat \($0)/a.txt"] }
+        #expect(result.typed.count == typed)
+    }
+
     @Test func textThatWasCutShortIsNotRunWithTheNextCommand() async throws {
         let driver = CutShortDriver()
         let result = try await run(cutShort: driver, unsent: [2]) { path in
