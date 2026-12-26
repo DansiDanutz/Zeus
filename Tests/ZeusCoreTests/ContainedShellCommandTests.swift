@@ -86,6 +86,28 @@ import Testing
         #expect(left.contains("echo x > /Users/me/Work/october/out/result.csv") == writes)
     }
 
+    @Test(arguments: [
+        ("Skip the invoices.", false), ("Ignore the ledger", false), ("Please don't look at the invoice", false),
+        ("Stop, show me only the exceptions.", true), ("Skip the summary", true),
+    ])
+    func anInputThatIsTakenAwayByItsOrdinaryNameIsNoLongerReadable(correction: String, reads: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inputs = root.appendingPathComponent("inputs")
+        try FileManager.default.createDirectory(at: inputs.appendingPathComponent("invoices"), withIntermediateDirectories: true)
+        try "a".write(to: inputs.appendingPathComponent("ledger.csv"), atomically: true, encoding: .utf8)
+        let left = ContainedShellCommand(readable: [inputs.path], writable: []).after(correction: correction)
+        #expect(left.contains("cat \(inputs.path)/ledger.csv") == reads)
+    }
+
+    @Test(arguments: ["%n", "%5n", "%1$n", "%-3n", "%*n", "%.2n"])
+    func printfCannotChangeTheLoopVariable(conversion: String) {
+        let folder = "/Users/me/Work/october/inputs"
+        #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf 'abcdef\(conversion)' f; cat \"$f\"; done"))
+        #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf \"$f\" f; cat \"$f\"; done"))
+        #expect(check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%s\\n' \"$f\"; cat \"$f\"; done"))
+    }
+
     @Test func anOutputBehindALinkedFolderIsNotWritten() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("real"), withIntermediateDirectories: true)

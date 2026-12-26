@@ -34,13 +34,29 @@ public struct ContainedShellCommand: Sendable {
         let takesReadingAway = text.contains(
             #/\b(?:don't|do not|never|stop|without|skip|ignore|leave|instead|not)\b[^.;,]*\b(?:read(?:ing)?|open(?:ing)?|us(?:e|ing)|look(?:ing)?|touch(?:ing)?|files?|folders?|inputs?)\b/#
         )
+        let withdrawn = text.matches(of: #/\b(?:don't|do not|never|stop|without|skip|ignore|leave|forget|not|no)\b([^.;,]*)/#)
+            .flatMap { $0.output.1.split { !$0.isLetter }.map(Self.singular) }
+        let takesInputAway = !Set(withdrawn).isDisjoint(with: inputNames)
         let takesWritingAway = text.contains(
             #/\b(?:don't|do not|never|stop|without|skip|cancel|forget|leave|instead|only|just|no|not)\b/#
         )
         return ContainedShellCommand(
-            readable: namesFiles || takesReadingAway ? [] : readable,
-            writable: namesFiles || takesReadingAway || takesWritingAway ? [] : writable, folderExists: folderExists
+            readable: namesFiles || takesReadingAway || takesInputAway ? [] : readable,
+            writable: namesFiles || takesReadingAway || takesInputAway || takesWritingAway ? [] : writable, folderExists: folderExists
         )
+    }
+
+    /// The words in the names of the inputs and of what is directly inside them, such as "invoice" and "ledger".
+    private var inputNames: Set<String> {
+        let names = readable.flatMap { path in
+            [(path as NSString).lastPathComponent] + ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [])
+        }
+        return Set(names.flatMap { ($0 as NSString).deletingPathExtension.lowercased().split { !$0.isLetter }.map(Self.singular) }
+            .filter { $0.count >= 4 })
+    }
+
+    private static func singular(_ word: Substring) -> String {
+        String(word.count > 4 && word.hasSuffix("s") ? word.dropLast() : word)
     }
 
     /// The goal named nothing this check could allow.
@@ -177,6 +193,8 @@ public struct ContainedShellCommand: Sendable {
             return words.count == 2 && tokens.count == 3 && words[0].text == "-p" && words[1].literal
                 && resolve(words[1].text, in: state.folder).map(isOutputFolder) == true
         default:
+            // `%n` stores a number in the variable it is given, which could be the loop's own.
+            if name == "printf", words.first?.usesVariable != false || words[0].text.contains(#/%[^A-Za-z%]*n/#) { return false }
             if let options = Self.printers[name] {
                 return words.allSatisfy { word in
                     let isRule = name == "echo" && word.text.count > 2 && word.text.allSatisfy { $0 == "-" }

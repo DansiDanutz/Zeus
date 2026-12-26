@@ -30,6 +30,13 @@ struct AnswerSummaryTests {
         #expect(AnswerSummary.including(card: card, in: summary, goal: goal) == "\(summary) \(card)")
     }
 
+    @Test func everyMissingCardIsAdded() {
+        #expect(AnswerSummary.including(cards: ["Subtotal: 300", "Total: 318.50 EUR"], in: "Reported totals.", goal: "Report the subtotal and total")
+            == "Reported totals. Subtotal: 300 Total: 318.50 EUR")
+        #expect(AnswerSummary.including(cards: ["Subtotal: 300", "Total: 318.50 EUR"], in: "Subtotal is 300.", goal: "Report the subtotal and total")
+            == "Subtotal is 300. Total: 318.50 EUR")
+    }
+
     @Test func separateCardsAreKeptAndACorrectedOneIsReplaced() {
         let cards = ["Vendor: Northwind", "Total: 300", "Total: 318.50 EUR"].reduce([]) { AnswerSummary.adding($1, to: $0) }
         #expect(cards == ["Vendor: Northwind", "Total: 318.50 EUR"])

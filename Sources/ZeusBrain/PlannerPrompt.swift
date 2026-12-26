@@ -365,7 +365,7 @@ public enum PlannerPrompt {
         }
         if !steeringDirectives.isEmpty {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
-            lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested; if they asked for only some items, do not name or count the others. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
+            lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested; if they asked for only some items, do not name or count the others unless they asked for that too. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
         }
         lines.append("STEP: \(step) of \(maxSteps)")
         lines.append("")

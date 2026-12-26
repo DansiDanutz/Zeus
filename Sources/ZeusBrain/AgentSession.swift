@@ -979,9 +979,21 @@ public actor AgentSession {
 
         mutating func recordOpening(_ action: DesktopAction, step: Int) {
             lastInputStep = step
+            if canShowInput(action) { firstOpeningStep = firstOpeningStep ?? step }
+        }
+
+        /// Typed text has to name an input, one of its files or a pattern; keys have to open something.
+        private func canShowInput(_ action: DesktopAction) -> Bool {
             switch action {
-            case .openApp, .move, .releaseAll, .releaseMouse: break
-            default: firstOpeningStep = firstOpeningStep ?? step
+            case let .typeText(text, _), let .paste(text), let .spotlight(query: text), let .openURL(url: text):
+                return text.contains("*") || namedInputs.contains { path in
+                    ([(path as NSString).lastPathComponent] + ((try? FileManager.default.subpathsOfDirectory(atPath: path)) ?? [])
+                        .map { ($0 as NSString).lastPathComponent }).contains { $0.count >= 3 && text.contains($0) }
+                }
+            case let .hotkey(keys):
+                return keys.contains { ["o", "return", "enter", "down", "space"].contains($0.lowercased()) }
+            case .click, .doubleClick, .rightClick, .tripleClick: return true
+            default: return false
             }
         }
         /// What is already on the shell line, where the next text would be added to it.
@@ -3293,7 +3305,7 @@ public actor AgentSession {
                                 windowContext: doneSnapshot.windowContext,
                                 elements: doneSnapshot.elements
                             )
-                        } else if evidence.needsDraft,
+                        } else if evidence.needsDraft, !Self.steeringDropsMailDraft(activeSteeringDirectives),
                                   !evidence.confirmedMailAttach,
                                   CompletionEvidence.mailAttachSheetIsOpen(
                                       in: doneSnapshot.windowContext,
@@ -3354,7 +3366,7 @@ public actor AgentSession {
                     }
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
-                            currentCards.reduce(effectiveSummary) { AnswerSummary.including(card: SessionTranscript.sanitize($1), in: $0, goal: goal) }
+                            AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
                         )
                     }
                     completedExplicitly = !endedIncomplete

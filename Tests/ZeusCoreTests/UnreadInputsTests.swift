@@ -77,6 +77,22 @@ private struct ScriptedPlanner: VisionPlannerClient {
         #expect(try await run([open, Self.done]).outcome != "completed")
     }
 
+    @Test(arguments: [
+        ("type_text", #"{"text":"ls","submit":true}"#), ("type_text", #"{"text":"echo hello","submit":true}"#),
+        ("hotkey", #"{"keys":["cmd","n"]}"#),
+    ])
+    func anUnrelatedActionIsNotReadingTheFiles(name: String, arguments: String) async throws {
+        #expect(try await run([ToolCallPayload(name: name, argumentsJSON: arguments), Self.done]).outcome != "completed")
+    }
+
+    @Test(arguments: [
+        ("type_text", #"{"text":"cat a.txt","submit":true}"#), ("type_text", #"{"text":"for f in *; do cat \"$f\"; done","submit":true}"#),
+        ("hotkey", #"{"keys":["cmd","o"]}"#), ("double_click", #"{"point":{"x":500,"y":260}}"#),
+    ])
+    func anActionThatCanShowAFileCounts(name: String, arguments: String) async throws {
+        #expect(try await run([ToolCallPayload(name: name, argumentsJSON: arguments), Self.done]).outcome == "completed")
+    }
+
     @Test func figuresAreReportedOnceTheFilesWereRead() async throws {
         let read = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"cat inputs/a.txt","submit":true}"#)
         let result = try await run([read, Self.card, Self.done])

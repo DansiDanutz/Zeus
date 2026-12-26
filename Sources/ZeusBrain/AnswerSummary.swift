@@ -2,8 +2,14 @@ import Foundation
 
 /// The closing summary is all that the history and programs calling Zeus get to see of an answer.
 enum AnswerSummary {
+    /// Each card is compared with the summary itself, as an added card is not a newer answer.
+    static func including(cards: [String], in summary: String, goal: String) -> String {
+        let known = numbers(in: cards.joined(separator: " "))
+        return ([summary] + cards.filter { including(card: $0, in: summary, goal: goal, known: known) != summary }).joined(separator: " ")
+    }
+
     /// The summary, with the answer card added when it only says that something was reported.
-    static func including(card: String?, in summary: String, goal: String) -> String {
+    static func including(card: String?, in summary: String, goal: String, known: Set<String> = []) -> String {
         guard let card = card?.trimmingCharacters(in: .whitespacesAndNewlines), !card.isEmpty else { return summary }
         let withCard = "\(summary) \(card)"
         // Numbers tell answers apart best, so every new one has to be there.
@@ -12,7 +18,7 @@ enum AnswerSummary {
         let result = card.contains("=") ? String(card[card.lastIndex(of: "=")!...]) : card
         let numbers = self.numbers(in: result)
         // A summary with another result of its own is newer than the card.
-        if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
+        if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).subtracting(known).isEmpty { return summary }
         // "Paris" of "Paris or Berlin" is an answer although the goal names it.
         let missesChoice = !choices(in: goal).intersection(words(in: card, atLeast: 1)).isSubset(of: words(in: summary, atLeast: 1))
         if missesChoice { return withCard }
