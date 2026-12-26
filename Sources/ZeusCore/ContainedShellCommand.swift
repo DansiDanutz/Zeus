@@ -40,7 +40,8 @@ public struct ContainedShellCommand: Sendable {
         let withdrawn = text.matches(of: #/\b(?:don't|do not|never|stop|without|skip|ignore|leave|forget|not|no)\b([^.;,]*)/#)
             .flatMap { $0.output.1.split { !$0.isLetter }.map(Self.singular) }
         let takesInputAway = !Set(withdrawn).isDisjoint(with: inputNames)
-        let takesWritingAway = text.contains(
+        // "The cutoff is 2026-10-22, not 2026-10-01" corrects a value and takes nothing away.
+        let takesWritingAway = text.replacing(#/\bnot\s+(?:(?:eur|usd|gbp|on|from|after|before)\s+|[€$£]\s*)?\d[\d.,:-]*(?=$|[\s.,;)])/#, with: "").contains(
             #/\b(?:don't|do not|never|stop|without|skip|cancel|forget|leave|instead|only|just|no|not)\b/#
         )
         return ContainedShellCommand(
@@ -258,7 +259,10 @@ public struct ContainedShellCommand: Sendable {
         // The shell reads what the pattern matches, so every match has to be inside, links included.
         // zsh reads `**/` as any depth, which `glob` below does not.
         guard isReadablePath(path), !path.contains("**"), !path.contains(where: { "[]{}\\".contains($0) }) else { return false }
-        return Self.matches(of: path).allSatisfy(isReadablePath)
+        let matches = Self.matches(of: path)
+        // For a bare pattern a file named "-n" would arrive as an option instead of a file.
+        guard word.contains("/") || !matches.contains(where: { ($0 as NSString).lastPathComponent.hasPrefix("-") }) else { return false }
+        return matches.allSatisfy(isReadablePath)
     }
 
     private static func matches(of pattern: String) -> [String] {

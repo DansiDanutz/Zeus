@@ -41,6 +41,23 @@ struct AnswerSummaryTests {
         #expect(AnswerSummary.claimsToHaveShown(summary, goal: "What is the capital of France?") == isClaim)
     }
 
+    @Test(arguments: [
+        ("I think the ledger shows EUR 2,000.00 for INV-2077, right? Tell me whether that is correct.", true), ("Is the total correct?", true),
+        ("Check if this is true and tell me", true), ("Click the button on the right", false), ("Write the correct total to a file", false),
+        ("Read the invoices and report the total", false),
+    ])
+    func aQuestionWhetherSomethingIsCorrectIsRecognised(goal: String, asks: Bool) {
+        #expect(AnswerSummary.asksForVerdict(goal) == asks)
+    }
+
+    @Test(arguments: [
+        ("Checked both files read-only: ledger shows INV-2077 at EUR 2,180.00; invoice shows EUR 2,000.00.", false),
+        ("No. The ledger shows EUR 2,180.00.", true), ("That isn\u{2019}t right: it is 2,180.", true), ("Yes, both say 2,180.", true),
+    ])
+    func twoFiguresAloneAreNoVerdict(summary: String, isVerdict: Bool) {
+        #expect(AnswerSummary.givesVerdict(summary) == isVerdict)
+    }
+
     @Test func everyMissingCardIsAdded() {
         #expect(AnswerSummary.including(cards: ["Subtotal: 300", "Total: 318.50 EUR"], in: "Reported totals.", goal: "Report the subtotal and total")
             == "Reported totals. Subtotal: 300 Total: 318.50 EUR")

@@ -10,7 +10,9 @@ enum SaveNameField {
     /// Whether something was left behind the complete name just typed. Text added to a name, such as ".csv", is not one.
     static func needsRetyping(typed: String, shown: String?) -> Bool {
         guard let shown, !typed.contains("/"), !typed.hasPrefix("."), !(typed as NSString).pathExtension.isEmpty else { return false }
-        return shown != typed && shown.hasPrefix(typed)
+        guard shown.hasPrefix(typed), let next = shown.dropFirst(typed.count).first else { return false }
+        // "report.csvance" is what a suggestion leaves behind; "report.csv.bak" or "report.csv-old" is an edit.
+        return (next.isLetter || next.isNumber || next == " ") && !shown.dropFirst(typed.count).contains(".")
     }
 
     /// Selects everything in the field when it holds something else than `typed`, so that typing again replaces it.

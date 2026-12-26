@@ -51,7 +51,7 @@ private final class CutShortDriver: DesktopInputDriver {
 
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, takesOver: Bool = false, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
+    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, takesOver: Bool = false, correction: String? = nil, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -91,6 +91,9 @@ private final class CutShortDriver: DesktopInputDriver {
                 await session?.resume()
             }
         }
+        if let correction {
+            await planner.onSecondStep { [weak session] in await session?.steer(correction) }
+        }
         _ = await session.run(autoDenyConfirmations: true)
         let transcript = await session.lastTranscript
         return (await driver.recordedOperations, transcript?.steps ?? [], transcript?.outcome, await planner.feedback)
@@ -125,6 +128,15 @@ private final class CutShortDriver: DesktopInputDriver {
         let result = try await run(takesOver: takesOver) { ["cd \($0) && ls -la"] + Array(repeating: "cat a.txt", count: 7) }
         #expect(result.typed.contains { $0.contains("cat a.txt") } == !takesOver)
         #expect(result.outcome == (takesOver ? "stopped" : "completed"))
+    }
+
+    /// A correction is typed in Zeus's own window, so the Terminal is still where it was.
+    @Test func aTypedCorrectionKeepsTheFolderAndTheFileToWrite() async throws {
+        let result = try await run(goal: { "Using the invoices in \($0), write \($0)/result.csv as CSV." }, correction: "Correction: the cutoff is 2026-10-22, not 2026-10-01.") {
+            ["cd \($0) && ls -la", "cat a.txt", "cat a.txt", "printf 'id\n' > result.csv && cat result.csv"]
+        }
+        #expect(result.typed.contains { $0.contains("> result.csv") })
+        #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }
 
     @Test func textThatWasCutShortIsNotRunWithTheNextCommand() async throws {

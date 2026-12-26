@@ -71,6 +71,20 @@ enum AnswerSummary {
         text.lowercased().contains(/\b(?:show|tell|give|list|read)\s+me\b|\b(?:what|which|who|when|how\s+(?:many|much))\b[^.!\n]*\?/)
     }
 
+    /// "The ledger shows 2,000, right?" and "Tell me whether that is correct".
+    static func asksForVerdict(_ text: String) -> Bool {
+        text.lowercased().contains(
+            /\bright\s*\?|\b(?:is|are|was|were|whether|if|am)\b[^.?!\n]*\b(?:correct|true|right|wrong)\s*(?:[?.,;\n]|and\b|or\b|$)/
+        )
+    }
+
+    /// Two figures side by side leave it to the person to see that they were wrong.
+    static func givesVerdict(_ summary: String) -> Bool {
+        summary.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").contains(
+            /\b(?:yes|no|not|correct|incorrect|right|wrong|true|false|mistaken|actually)\b|n't\b/
+        )
+    }
+
     /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".
     private static func labelledValues(in card: String) -> [String] {
         card.split(separator: /[;\n]|,\s/).compactMap { part in

@@ -16,7 +16,10 @@ enum GuessCheck {
         let written: String
         switch action {
         case let .typeText(text, _), let .paste(text): written = text
-        case let .say(text), let .annotate(_, _, text, _, _, _, _, _, _): return text.contains(where: \.isNumber)
+        // A card holds an answer, in words as well: "Use vendor Alpha". Speech is mostly about what Zeus is doing.
+        case let .annotate(_, .card, text, _, _, _, _, _, _): return !text.isEmpty
+        case let .say(text), let .annotate(_, _, text, _, _, _, _, _, _):
+            return text.contains(where: \.isNumber) || text.lowercased().contains(#/\b(?:use|choose|chose|pick(?:ed)?|select(?:ed)?|recommend|go(?:ing)? with|pay)\b/#)
         default: return false
         }
         let text = written.trimmingCharacters(in: .whitespacesAndNewlines)

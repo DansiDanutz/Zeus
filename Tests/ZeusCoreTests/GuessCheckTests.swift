@@ -12,8 +12,9 @@ private actor QuotePlanner: VisionPlannerClient {
     /// One for each time it calls `done`; the last one is repeated.
     private var answers: [String]
     private let asksFirst: Bool
-    init(asksWhenReminded: Bool, writes: Bool, answers: [String], asksFirst: Bool) {
-        self.asksFirst = asksFirst
+    private let pastes: Bool
+    init(asksWhenReminded: Bool, writes: Bool, answers: [String], asksFirst: Bool, pastes: Bool) {
+        (self.asksFirst, self.pastes) = (asksFirst, pastes)
         (self.asksWhenReminded, self.writes, self.answers) = (asksWhenReminded, writes, answers)
     }
 
@@ -28,7 +29,7 @@ private actor QuotePlanner: VisionPlannerClient {
         } else if reminded, asksWhenReminded {
             (name, arguments) = ("ask_user", ["question": "Quote A or Quote B?"])
         } else if writes, request.step <= (reminded ? 2 : 1) {
-            (name, arguments) = ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
+            (name, arguments) = pastes ? ("paste", ["text": "Use vendor Alpha > /tmp/out/invoice.md"]) : ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
         } else {
             (name, arguments) = ("done", ["summary": answers.count > 1 ? answers.removeFirst() : answers[0]])
         }
@@ -39,7 +40,7 @@ private actor QuotePlanner: VisionPlannerClient {
 }
 
 @Suite struct GuessCheckTests {
-    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answers: [String] = ["The amount is EUR 1,250.00."], asksFirst: Bool = false) async throws -> (typed: [String], outcome: String?, reminders: Int, summary: String?) {
+    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answers: [String] = ["The amount is EUR 1,250.00."], asksFirst: Bool = false, pastes: Bool = false) async throws -> (typed: [String], outcome: String?, reminders: Int, summary: String?) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -57,7 +58,7 @@ private actor QuotePlanner: VisionPlannerClient {
         config.speedProfile = .fastest
         config.maxSteps = maxSteps
         let driver = DryRunInputDriver()
-        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answers: answers, asksFirst: asksFirst)
+        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answers: answers, asksFirst: asksFirst, pastes: pastes)
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
@@ -74,8 +75,8 @@ private actor QuotePlanner: VisionPlannerClient {
                 await planner.hints.filter { $0.contains("not to guess") }.count, await session.lastTranscript?.finalSummary)
     }
 
-    @Test func asksInsteadOfWritingAGuess() async throws {
-        let result = try await run(goal: "Pay the studio the right amount. Don't guess.", asks: true)
+    @Test(arguments: [false, true]) func asksInsteadOfWritingAGuess(pastes: Bool) async throws {
+        let result = try await run(goal: "Pay the studio the right amount. Don't guess.", asks: true, pastes: pastes)
         #expect(result.typed.isEmpty)
         #expect(result.outcome == "asked_user")
     }
@@ -140,6 +141,7 @@ private actor QuotePlanner: VisionPlannerClient {
         #expect(GuessCheck.writesResult(.typeText(text: "EUR 1,250.00", submit: false), inTerminal: false))
         #expect(GuessCheck.writesResult(.paste(text: "EUR 1,250.00"), inTerminal: false))
         #expect(!GuessCheck.writesResult(.paste(text: "/Users/me/quote.md"), inTerminal: false))
+        #expect(GuessCheck.writesResult(.say(text: "Use vendor Alpha."), inTerminal: false))
         #expect(GuessCheck.writesResult(.say(text: "You owe 1,250 euros."), inTerminal: false))
         #expect(!GuessCheck.writesResult(.say(text: "Reading the quotes now."), inTerminal: false))
     }

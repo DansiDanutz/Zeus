@@ -153,6 +153,8 @@ public actor AgentSession {
     /// Bumped whenever user intent or execution control changes. A planner
     /// response produced under an older epoch must be observed again, not run.
     private var interruptionEpoch: UInt64 = 0
+    /// Counts the pauses, in which the person may have used any app. A typed correction only uses Zeus's own window.
+    private var takeoverEpoch: UInt64 = 0
 
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
     private var announcedBudgetLevel: SessionBudgetSnapshot.Level = .ok
@@ -484,6 +486,7 @@ public actor AgentSession {
     public func pause(reason: String = "Paused by user") async {
         guard !isPaused else { return }
         interruptionEpoch &+= 1
+        takeoverEpoch &+= 1
         inFlightPlannerCancel?()
         isPaused = true
         pauseLog = pauseLog + [SessionPause(reason: reason)]
@@ -862,6 +865,9 @@ public actor AgentSession {
         let verbPattern = #/\b(read|reconcile|review|inspect|check|compare|verify|analyze|analyse|summarize|summarise|extract|parse|process|open|audit|count|scan|delete|remove|trash|erase|move|rename|copy|duplicate|attach|upload|write|create|save|export|generate|produce|output)\b/#.ignoresCase()
         // "Their two quotes are in /path" names what to read as well.
         let placePattern = #/\b(?:is|are|stored|located|kept|found)\s+(?:in|at|under|inside)\s*$/#.ignoresCase()
+        // "Using the ledger at /path" does too, when no other verb says what happens to it.
+        let usePattern = #/\bus(?:e|ing)\b/#.ignoresCase()
+        let useForbidden = #/\b(?:don['\u2019]t|do not|never|not|without|avoid|stop|no)\b[^,;]*\bus(?:e|ing)\b/#.ignoresCase()
         let readVerbs: Set<String> = [
             "read", "reconcile", "review", "inspect", "check", "compare", "verify",
             "analyze", "analyse", "summarize", "summarise", "extract", "parse",
@@ -879,7 +885,8 @@ public actor AgentSession {
             let clause = String(goal[clauseStart..<match.range.lowerBound])
             if let lastVerb = clause.matches(of: verbPattern).last?.1.lowercased() {
                 guard readVerbs.contains(lastVerb) else { return nil }
-            } else if clause.firstMatch(of: placePattern) == nil {
+            } else if clause.firstMatch(of: placePattern) == nil,
+                      clause.firstMatch(of: usePattern) == nil || clause.firstMatch(of: useForbidden) != nil {
                 return nil
             }
             let trimmed = String(raw).trimmingCharacters(in: punctuation)
@@ -991,6 +998,7 @@ public actor AgentSession {
         var hasUnsavedMailDraft = false
         var remindedToSaveDraft = false
         var remindedNotToGuess = false
+        var remindedToGiveVerdict = false
         /// Files and folders the goal says to read.
         let namedInputs: [String]
         /// The first step that did more than bring an app forward, and so could have shown a file.
@@ -1859,6 +1867,7 @@ public actor AgentSession {
         var prefetchedNextFrame: CapturedFrame? = initialPrefetchedFrame
         var lateVerifications: [(check: LateVerification, epoch: UInt64)] = []
         var loopEpoch = interruptionEpoch
+        var shellEpoch = takeoverEpoch
         /// `interruptionEpoch` when the prefetched frame was taken.
         var prefetchedEpoch: UInt64 = 0
         await capturer.clearFrameBarrier()
@@ -2029,6 +2038,9 @@ public actor AgentSession {
                 // The person may have switched apps meanwhile; that is not where Zeus was working.
                 keyboardHome?.mayHaveChanged = false
                 spotlightQuery = nil
+            }
+            if shellEpoch != takeoverEpoch {
+                shellEpoch = takeoverEpoch
                 evidence.forgetShell()
             }
             lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
@@ -3414,6 +3426,11 @@ public actor AgentSession {
                         madeUp = evidence.showAnswerReminders == 1
                             ? "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
                             : "Nothing was shown to the person: they see only the text of the `done` summary. Do not write that something was shown. Call `done` with the items themselves, one after another, each with its name, number and amount."
+                    }
+                    if madeUp == nil, canRemind, !evidence.remindedToGiveVerdict, AnswerSummary.asksForVerdict(instructions),
+                       !AnswerSummary.givesVerdict(([rawEffectiveSummary] + answerCards).joined(separator: " ")) {
+                        evidence.remindedToGiveVerdict = true
+                        madeUp = "The person asked whether something is correct, and the summary does not say. Start it with yes or no, then what the sources say."
                     }
                     if madeUp == nil, verificationFailureReason == nil, canRemind, evidence.needsDraft, evidence.hasUnsavedMailDraft, !evidence.remindedToSaveDraft,
                        !Self.steeringDropsMailDraft(activeSteeringDirectives) {

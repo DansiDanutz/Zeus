@@ -81,7 +81,8 @@ import Testing
     }
 
     @Test(arguments: [
-        ("Use Q4 and exclude duplicates", true, true), ("Stop, show me only the exceptions.", true, false),
+        ("Use Q4 and exclude duplicates", true, true), ("The cutoff is on or after 2026-10-22, not 2026-10-01.", true, true),
+        ("The limit is 60, not EUR 50. Do not write it", true, false), ("Do not write 2026-10-01", true, false), ("Stop, show me only the exceptions.", true, false),
         ("Don't create the file", false, false), ("Don't read the invoices folder", false, false),
         ("Use ledger-2.csv", false, false), ("Write it to /Users/me/other/x", false, false),
         ("Do not touch those inputs", false, false),
@@ -127,6 +128,19 @@ import Testing
             let path = "\(root.path)/\(folder)/x.csv"
             #expect(ContainedShellCommand(readable: [], writable: [path]).contains("echo x > \(path)") == allowed)
         }
+    }
+
+    @Test func aFileNamedLikeAnOptionIsNotReachedByABarePattern() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("a/b/in")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let check = ContainedShellCommand(readable: [root.path], writable: [])
+        try "x".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        #expect(check.contains("cd \(root.path) && cat *"))
+        try "x".write(to: root.appendingPathComponent("-n"), atomically: true, encoding: .utf8)
+        #expect(!check.contains("cd \(root.path) && cat *"))
+        #expect(!check.contains("cd \(root.path) && for f in *; do cat \"$f\"; done"))
+        #expect(check.contains("cat \(root.path)/*"))
     }
 
     @Test func aFolderThatDoesNotExistIsNotEntered() {

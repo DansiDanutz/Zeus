@@ -20,7 +20,7 @@ private struct ScriptedPlanner: VisionPlannerClient {
         name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"\#(answer)"}"#)
     private static let done = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"\#(answer)"}"#)
 
-    private func run(_ calls: [ToolCallPayload], windowTitle: String = "zsh", file: String? = nil,
+    private func run(_ calls: [ToolCallPayload], windowTitle: String = "zsh", file: String? = nil, asking question: String = "",
                      context: (@Sendable () -> WindowContextSnapshot)? = nil) async throws
         -> (cards: [String], outcome: String?, pauses: Int, typed: [String], summary: String?) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
@@ -43,7 +43,7 @@ private struct ScriptedPlanner: VisionPlannerClient {
         config.maxSteps = 6
         let driver = DryRunInputDriver()
         let session = AgentSession(
-            goal: "Check the invoices in \(file.map { inputs.path + "/" + $0 } ?? inputs.path) against the ledger, limit 50 EUR.", config: config,
+            goal: "Check the invoices in \(file.map { inputs.path + "/" + $0 } ?? inputs.path) against the ledger, limit 50 EUR.\(question)", config: config,
             planner: ScriptedPlanner(calls: calls), capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
@@ -117,6 +117,15 @@ private struct ScriptedPlanner: VisionPlannerClient {
         #expect(corrected.summary == Self.answer)
         let shown = try await run([Self.read, Self.card, empty])
         #expect(shown.summary?.contains(Self.answer) == true)
+    }
+
+    @Test func aQuestionWhetherSomethingIsRightGetsYesOrNo() async throws {
+        let verdict = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"No. \#(Self.answer)"}"#)
+        let corrected = try await run([Self.read, Self.done, verdict], asking: " I think INV-1042 is 50 EUR, right?")
+        #expect(corrected.summary == "No. \(Self.answer)")
+        // It is asked for once; a complete answer does not fail the task.
+        let unchanged = try await run([Self.read, Self.done, Self.done], asking: " I think INV-1042 is 50 EUR, right?")
+        #expect(unchanged.outcome == "completed")
     }
 
     /// The window in front as each read finds it: the plan sees the first ones, the check before typing the next.

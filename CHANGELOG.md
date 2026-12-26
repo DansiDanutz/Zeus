@@ -23,6 +23,8 @@ All notable changes to Zeus are documented in this file.
 - **Saves the Mail draft itself** after the last change, instead of leaving that to Mail.
 - **File names are typed cleanly**: macOS could add the end of its own suggestion to the name in a Save window, which left a second, misnamed file.
 - **Approvals are recorded** in the audit log.
+- **A corrected value no longer blocks saving**: "the cutoff is 22 October, not 1 October" could be taken as "do not write the file" while a suspicious document was open, and Zeus then waited for you. "Using the ledger at…" now counts as naming a file to read.
+- **Says yes or no**: asked whether something is right, Zeus could list what each file says without telling you that you were mistaken. It now starts with the verdict.
 
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
 
