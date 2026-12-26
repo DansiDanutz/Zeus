@@ -243,6 +243,15 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.audit.contains("denied"))
     }
 
+    /// Zeus's own earlier action in the turn moved the layout: the click is dropped, not the whole task.
+    @Test func layoutMovedByAnEarlierActionInTheTurnIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "a"]), fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations == ["hotkey(cmd+a)"])
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.presses == 0)
+    }
+
     private func expectBlocked(_ outcome: Outcome, deferrals: Int = 0) {
         guard case let .failure(error) = outcome.result,
               case let AgentSessionError.blocked(reason) = error else {

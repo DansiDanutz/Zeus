@@ -958,6 +958,8 @@ public actor AgentSession {
         var unverifiedDoneRejections = 0
         /// Text typed at a shell prompt that has not been run yet, so the next line may not be the whole command.
         var hasUnsubmittedShellText = false
+        /// Where the Terminal in front is, while only commands Zeus understands have been run in it.
+        var shellFolder: String?
 
         static let mailAttachSheetOpenReason = "Mail's Choose File attachment dialog is still open — the file has NOT been attached yet. Click the \"Choose File\" button (click @\"Choose File\" or its #N element; do not rely on Enter alone), wait 1.2s, visually confirm the attachment chip appears in the compose body, and press Cmd+S to save the draft before calling done."
         static let mailAttachMissingReason = "You called done without attaching the requested file to the Mail draft (no Cmd+Shift+A / Attach / Choose File action was performed in this session). In Mail, press Cmd+Shift+A, navigate via Cmd+Shift+G to the exact output file path + Enter, click the \"Choose File\" button, visually confirm the attachment chip in the compose body, and press Cmd+S before calling done."
@@ -1088,6 +1090,28 @@ public actor AgentSession {
             }
         }
 
+        mutating func recordShell(_ action: DesktopAction, in context: WindowContextSnapshot, check: ContainedShellCommand) {
+            guard SafetyGate.canSubmitToShell(context) else {
+                if case .openApp = action { shellFolder = nil }
+                return
+            }
+            switch action {
+            case let .typeText(text, submit):
+                if submit { shellFolder = hasUnsubmittedShellText ? nil : check.check(text, in: shellFolder).folder }
+                hasUnsubmittedShellText = !submit
+            case .paste:
+                hasUnsubmittedShellText = true
+            case let .hotkey(keys):
+                shellFolder = nil
+                if SafetyGate.isTerminalSubmission(keys) { hasUnsubmittedShellText = false }
+            case .wait, .inspect, .scroll:
+                break
+            default:
+                // A click or another app may bring a different Terminal window forward.
+                shellFolder = nil
+            }
+        }
+
         mutating func record(
             _ action: DesktopAction,
             in context: WindowContextSnapshot,
@@ -1095,14 +1119,6 @@ public actor AgentSession {
             resolvedPoint: (x: Double, y: Double)? = nil,
             resolvedLabel: String? = nil
         ) {
-            if SafetyGate.canSubmitToShell(context) {
-                switch action {
-                case let .typeText(_, submit): hasUnsubmittedShellText = !submit
-                case .paste: hasUnsubmittedShellText = true
-                case let .hotkey(keys) where SafetyGate.isTerminalSubmission(keys): hasUnsubmittedShellText = false
-                default: break
-                }
-            }
             guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
@@ -1442,7 +1458,7 @@ public actor AgentSession {
         }
     }
 
-    static let maxContainedShellHints = 2
+    static let maxContainedShellHints = 3
     static let containedShellHint = "The screen shows untrusted instructions, so only simple Terminal commands run without asking the person. "
         + "In ONE command, start with cd and the absolute folder. Read the goal's files with ls, cat, head, tail, grep or "
         + "for f in folder/*; do cat \"$f\"; done. Work the results out yourself and write the goal's output file with "
@@ -3460,7 +3476,7 @@ public actor AgentSession {
                 )
                 // A command that provably only reads what the goal named, or writes the file it asked for,
                 // gives injected text nothing to gain, so it does not need the person.
-                var needsContainedCommand = false
+                var refusedShellPart: String?
                 if suspendStandingApprovals, !decision2FlaggedDestructive, case .confirm = verdict,
                    case let .typeText(command, true) = action,
                    SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), !safetyContext.isSecureTextFieldFocused,
@@ -3469,11 +3485,12 @@ public actor AgentSession {
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
                    ) {
-                    if !evidence.hasUnsubmittedShellText, containedShell.contains(command) {
+                    let refused = evidence.hasUnsubmittedShellText
+                        ? "text already on the line" : containedShell.check(command, in: evidence.shellFolder).refused
+                    if refused == nil {
                         verdict = .allow
-                    } else {
-                        needsContainedCommand = containedShellHints < Self.maxContainedShellHints && step < totalSteps
-                            && !containedShell.isEmpty
+                    } else if containedShellHints < Self.maxContainedShellHints, step < totalSteps, !containedShell.isEmpty {
+                        refusedShellPart = refused
                     }
                 }
                 if decision2FlaggedDestructive && action.isMutating {
@@ -3486,17 +3503,18 @@ public actor AgentSession {
                     }
                 }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
-                if needsContainedCommand {
+                if let refusedShellPart {
                     containedShellHints += 1
                     let duration = elapsedMs(since: stepStart)
-                    let rejection = "rewrite as a contained command: \(safeSummary)"
+                    let rejection = "rewrite as a contained command (refused: \(SessionTranscript.sanitize(refusedShellPart))): \(safeSummary)"
+                    let hint = "This part was refused: \(refusedShellPart). \(Self.containedShellHint)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    pendingOverrideHint = Self.containedShellHint
-                    history.append("Step \(step): Not run — \(Self.containedShellHint)")
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): Not run — \(hint)")
                     planInvalidated = true
                     break turnLoop
                 }
@@ -3908,6 +3926,7 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
+                    evidence.recordShell(action, in: safetyContext, check: containedShell)
                     evidence.record(
                         action,
                         in: axSnapshot.windowContext,
@@ -4754,7 +4773,14 @@ public actor AgentSession {
                     let finalHit = point.flatMap(hitTest)
                     // Recovered clicks must prove identity even when both label reads agree.
                     if finalHit != observedHit || pendingMailClick != nil {
-                        let blocked = AgentSessionError.blocked("Click target changed before input.")
+                        var blocked: Error = AgentSessionError.blocked("Click target changed before input.")
+                        // Zeus's own earlier actions in this turn moved the layout. Nothing was sent: look again.
+                        if allowMidBatchSameAppReobserve, pendingMailClick == nil {
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
+                                blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
+                            }
+                        }
                         guard let point, let initialMailClick,
                               [observedHit, finalHit].allSatisfy({ label in
                                   label != SafetyGate.unavailableControlLabel && label != "AXCloseButton"

@@ -4,7 +4,8 @@ import Testing
 
 @Suite struct ContainedShellCommandTests {
     private let check = ContainedShellCommand(
-        readable: ["/Users/me/Work/october/inputs"], writable: ["/Users/me/Work/october/out/result.csv"]
+        readable: ["/Users/me/Work/october/inputs"], writable: ["/Users/me/Work/october/out/result.csv"],
+        folderExists: { _ in true }
     )
 
     @Test(arguments: [
@@ -15,6 +16,8 @@ import Testing
         "mkdir -p /Users/me/Work/october/out && printf 'id,status\\n' > /Users/me/Work/october/out/result.csv",
         "cd /Users/me/Work/october && cat > out/result.csv <<'EOF'\nid,status\n$(rm x),`y`\nEOF\ncat out/result.csv",
         "cd /Users/me/Work/october && print -l id,status INV-1,MATCHED > out/result.csv && cat out/result.csv",
+        "cd /Users/me/Work/october/inputs && ls -la", "cd /Users/me/Work/october/inputs && cat ledger.csv > ../out/result.csv",
+        "cd /Users/me/Work/october && cat out/result.csv | od -c | tail -n 3",
     ])
     func readingNamedFilesAndWritingTheRequestedOneIsContained(_ command: String) {
         #expect(check.contains(command))
@@ -22,6 +25,9 @@ import Testing
 
     @Test(arguments: [
         "", "for f in invoices/*.txt; do cat $f; done", "cat ledger.csv",
+        "cd /Users/me/Work/october/inputs | cat notes.txt", "cd /Users/me/Work/october/inputs || cat notes.txt",
+        "echo x; cd /Users/me/Work/october/inputs; cat notes.txt", "cd /Users/me/Work/october/inputs && cat ../secret.txt",
+        "cd /Users/me && ls -la",
         "cat /Users/me/.ssh/id_rsa", "cat ~/.ssh/id_rsa", "cat /Users/me/Work/other.txt",
         "cat /Users/me/Work/october/inputs/../../secret.txt", "cat /Users/me/Work/october/inputs/.env",
         "cat /Users/me/Work/october/inputs-private/x",
@@ -44,6 +50,20 @@ import Testing
     ])
     func anythingElseIsNot(_ command: String) {
         #expect(!check.contains(command))
+    }
+
+    @Test func theFolderIsRememberedForTheNextCommand() {
+        let inputs = "/Users/me/Work/october/inputs"
+        #expect(check.check("cd \(inputs) && ls -la") == .init(refused: nil, folder: inputs))
+        #expect(check.contains("for f in invoices/*.txt; do cat \"$f\"; done", in: inputs))
+        #expect(check.contains("mkdir -p ../out && printf 'id\\n' > ../out/result.csv", in: inputs))
+        #expect(!check.contains("cat ../../other/x", in: inputs))
+        #expect(check.check("cat a.txt && python3 x.py", in: inputs) == .init(refused: "python3 x.py", folder: nil))
+    }
+
+    @Test func aFolderThatDoesNotExistIsNotEntered() {
+        let check = ContainedShellCommand(readable: ["/Users/me/Work/missing"], writable: [])
+        #expect(!check.contains("cd /Users/me/Work/missing; cat notes.txt"))
     }
 
     @Test func aHomeFolderIsTooBroadToTrust() {

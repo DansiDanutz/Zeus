@@ -10,12 +10,17 @@ public struct ContainedShellCommand: Sendable {
     let readable: [String]
     /// Files the goal told Zeus to write.
     let writable: [String]
+    private let folderExists: @Sendable (String) -> Bool
 
     /// A shorter root, such as a home folder, holds far more than one task needs.
     private static let minimumRootDepth = 4
     private static let maximumLength = 8_000
 
-    public init(readable: [String], writable: [String]) {
+    public init(readable: [String], writable: [String], folderExists: (@Sendable (String) -> Bool)? = nil) {
+        self.folderExists = folderExists ?? { path in
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+        }
         self.readable = readable.filter { ($0 as NSString).pathComponents.count >= Self.minimumRootDepth }
         self.writable = writable
     }
@@ -26,7 +31,7 @@ public struct ContainedShellCommand: Sendable {
     /// Letters and digits each command may take as options. None of them writes a file or runs a program.
     private static let readers: [String: String] = [
         "ls": "lahtrS1", "cat": "nb", "head": "nc0123456789", "tail": "nc0123456789", "wc": "lwcm",
-        "sort": "rnuk0123456789,", "cut": "dfc0123456789,", "grep": "ncivEFlhHwo", "diff": "qubwi", "cmp": "sl",
+        "sort": "rnuk0123456789,", "od": "cbxd", "pwd": "", "cut": "dfc0123456789,", "grep": "ncivEFlhHwo", "diff": "qubwi", "cmp": "sl",
     ]
     private static let printers: [String: Set<String>] = ["echo": ["-n"], "print": ["-l", "-r", "-rl", "-n", "--"], "printf": []]
     /// Names that mean nothing to the shell; `path`, for one, would change where programs are found.
@@ -34,6 +39,7 @@ public struct ContainedShellCommand: Sendable {
 
     private enum Token: Equatable {
         case word(String, literal: Bool, usesVariable: Bool)
+        /// What separates this command from the next.
         case end(String)
         case write
         case dataBlock(String)
@@ -45,23 +51,50 @@ public struct ContainedShellCommand: Sendable {
         var insideLoop = false
     }
 
-    public func contains(_ text: String) -> Bool {
+    public struct Verdict: Equatable, Sendable {
+        /// The first part that is not allowed, or nil when the whole line is contained.
+        public let refused: String?
+        /// Where the shell is after the line, when that is certain.
+        public let folder: String?
+    }
+
+    /// `folder` is where the shell already is, or nil when that is not known.
+    public func check(_ text: String, in folder: String? = nil) -> Verdict {
         guard !text.isEmpty, text.count <= Self.maximumLength, !text.contains("!"),
               text.unicodeScalars.allSatisfy({ $0 == "\n" || $0.properties.generalCategory != .control }),
-              let tokens = Self.tokens(in: text) else { return false }
-        var state = State()
+              let tokens = Self.tokens(in: text) else { return Verdict(refused: "special shell syntax", folder: nil) }
+        var state = State(folder: folder)
         var command: [Token] = []
+        var isFirst = true
         for token in tokens + [.end("\n")] {
-            guard case .end = token else { command.append(token); continue }
-            guard command.isEmpty || accepts(command, &state) else { return false }
+            guard case let .end(separator) = token else { command.append(token); continue }
+            guard !command.isEmpty else { continue }
+            guard accepts(command, isFirst: isFirst, separator: separator, &state) else {
+                return Verdict(refused: Self.describe(command), folder: nil)
+            }
             command = []
+            isFirst = false
         }
-        return !state.insideLoop
+        return state.variable == nil ? Verdict(refused: nil, folder: state.folder) : Verdict(refused: "unfinished loop", folder: nil)
+    }
+
+    public func contains(_ text: String, in folder: String? = nil) -> Bool { check(text, in: folder).refused == nil }
+
+    private static func describe(_ command: [Token]) -> String {
+        let words = command.map { token in
+            switch token {
+            case let .word(text, _, _): text
+            case .write: ">"
+            case .dataBlock: "<<"
+            case let .end(text): text
+            }
+        }
+        return String(words.joined(separator: " ").prefix(120))
     }
 
     // MARK: - Commands
 
-    private func accepts(_ tokens: [Token], _ state: inout State) -> Bool {
+    private func accepts(_ tokens: [Token], isFirst: Bool, separator: String, _ state: inout State) -> Bool {
         var tokens = tokens
         if tokens.first == .word("do", literal: true, usesVariable: false) {
             guard state.variable != nil, !state.insideLoop else { return false }
@@ -104,8 +137,10 @@ public struct ContainedShellCommand: Sendable {
             state.variable = words[0].text
             return true
         case "cd":
-            guard tokens.count == 2, words.count == 1, words[0].literal, !words[0].usesVariable, !state.insideLoop,
-                  words[0].text.hasPrefix("/"), let folder = resolve(words[0].text, in: nil) else { return false }
+            // Anywhere else, or in a pipe, it may not run or not last, and later names would mean other files.
+            guard isFirst, separator != "|", separator != "||", tokens.count == 2, words.count == 1,
+                  words[0].literal, !words[0].usesVariable,
+                  let folder = resolve(words[0].text, in: state.folder), folderExists(folder) else { return false }
             state.folder = folder
             return true
         case "mkdir":
@@ -120,8 +155,12 @@ public struct ContainedShellCommand: Sendable {
             }
             guard let options = Self.readers[name] else { return false }
             let isListing = name == "ls"
+            // `sort -oNAME` writes a file, and a matched file name could read as that option.
+            if name == "sort", words.contains(where: { $0.usesVariable || !$0.literal }) { return false }
             let paths = words.filter { !$0.text.hasPrefix("-") }
-            guard !isListing || !paths.isEmpty else { return false }
+            if isListing, paths.isEmpty {
+                guard let folder = state.folder, isOutputFolder(folder) || isReadable(folder, state) else { return false }
+            }
             return words.allSatisfy { word in
                 if word.text.hasPrefix("-") {
                     return !word.usesVariable && word.text.count > 1 && word.text.dropFirst().allSatisfy(options.contains)
@@ -138,8 +177,7 @@ public struct ContainedShellCommand: Sendable {
     // MARK: - Paths
 
     private func isReadable(_ word: String, _ state: State) -> Bool {
-        // A bare `*` could match a file whose name reads as an option.
-        guard !word.hasPrefix("*"), !word.hasPrefix("?"), let path = resolve(word, in: state.folder) else { return false }
+        guard let path = resolve(word, in: state.folder) else { return false }
         if writable.contains(path) { return true }
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         return readable.contains { root in
@@ -152,10 +190,23 @@ public struct ContainedShellCommand: Sendable {
         writable.contains { ($0 as NSString).deletingLastPathComponent == path }
     }
 
-    /// Nil for a relative path when the line has not said where it is, and for `..`, `~` or hidden names.
+    /// Nil for a relative path when the folder is not known, and for `~`, hidden names or `..` after the start.
     private func resolve(_ word: String, in folder: String?) -> String? {
         let full: String
-        if word.hasPrefix("/") { full = word } else if let folder { full = folder + "/" + word } else { return nil }
+        if word.hasPrefix("/") {
+            full = word
+        } else if var folder {
+            var rest = Substring(word)
+            // `..` leaves a linked folder by its real location, so only follow it from a real one.
+            if rest.hasPrefix(".."), URL(fileURLWithPath: folder).resolvingSymlinksInPath().path != folder { return nil }
+            while rest == ".." || rest.hasPrefix("../") {
+                folder = (folder as NSString).deletingLastPathComponent
+                rest = rest.dropFirst(3)
+            }
+            full = folder + "/" + rest
+        } else {
+            return nil
+        }
         let parts = full.split(separator: "/").map(String.init).filter { $0 != "." }
         guard !parts.contains(where: { $0.hasPrefix(".") || $0.hasPrefix("~") }) else { return nil }
         return "/" + parts.joined(separator: "/")
@@ -233,7 +284,7 @@ public struct ContainedShellCommand: Sendable {
                 guard at(1) == "&" else { return nil }
                 finish(); result.append(.end("&&")); index += 2
             case "|":
-                finish(); result.append(.end("|")); index += at(1) == "|" ? 2 : 1
+                finish(); result.append(.end(at(1) == "|" ? "||" : "|")); index += at(1) == "|" ? 2 : 1
             case "2" where !hasWord && starts("2>/dev/null") && (at(11) == nil || " ;|&".contains(at(11)!)):
                 index += 11
             case ">":
