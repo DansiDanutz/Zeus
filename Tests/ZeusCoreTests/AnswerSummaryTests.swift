@@ -21,6 +21,7 @@ struct AnswerSummaryTests {
         ("Report the vendor and total", "Vendor: Northwind; Total: 318.50 EUR", "The total is 318.50 EUR."),
         ("Report the total", "318.50 EUR", "Checked 3 invoices and reported the total."),
         ("Choose Paris or Berlin.", "Paris is the winner", "The winner was reported."),
+        ("Choose tea, coffee, or juice.", "tea is the winner", "The winner was reported."),
         ("Which is cheaper, tea or coffee?", "Tea is cheaper", "Reported which is cheaper."),
         ("Which is cheaper, Paris or Berlin?", "Paris, 300 EUR", "It costs 300 EUR."),
         ("Compute 37+0 and 2+3", "37 and 5", "The second result is 5"),

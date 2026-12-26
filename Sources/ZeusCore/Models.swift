@@ -1338,6 +1338,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
     public let focusedRole: String
     public let isSecureTextFieldFocused: Bool
     public let focusedValuePreview: String
+    /// Stands for a line break in `focusedValuePreview`.
+    public static let previewLineBreak = " ↵ "
     public let focusedElementLabel: String
     public let frontmostPID: Int32
     public let windowNumber: UInt32

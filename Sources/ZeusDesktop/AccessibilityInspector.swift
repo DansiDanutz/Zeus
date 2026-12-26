@@ -449,7 +449,7 @@ public enum AccessibilityInspector {
             let normalized = String(raw[start..<end])
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
-                .replacingOccurrences(of: "\n", with: " ↵ ")
+                .replacingOccurrences(of: "\n", with: WindowContextSnapshot.previewLineBreak)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let sanitized = SelfLearningStore.redactSecrets(normalized)
             preview = start > raw.startIndex || sanitized.count > maxPreviewChars

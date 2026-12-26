@@ -32,10 +32,11 @@ enum AnswerSummary {
         return all.isEmpty || all.isSubset(of: words(in: summary, atLeast: 1)) ? summary : withCard
     }
 
-    /// What the goal offers to choose from: names, and the words around "or".
+    /// What the goal offers to choose from: names, and the words listed around "or".
     private static func choices(in goal: String) -> Set<String> {
         let names = goal.matches(of: /[\p{Ll},:] (\p{Lu}\p{L}+)/).map { $0.output.1.lowercased() }
-        let options = goal.lowercased().matches(of: /(\p{L}+),? or (\p{L}+)/).flatMap { [String($0.output.1), String($0.output.2)] }
+        let options = goal.lowercased().matches(of: /(?:\p{L}+, )*\p{L}+,? or \p{L}+/)
+            .flatMap { words(in: String($0.output), atLeast: 1) }.filter { $0 != "or" }
         return Set(names + options)
     }
 

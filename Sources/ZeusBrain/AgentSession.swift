@@ -1100,9 +1100,8 @@ public actor AgentSession {
             case .unknown:
                 // Only the standard zsh prompt, "me@mac folder %", shows where it ends. After any other
                 // one, or a second sign, the text could be a command that is waiting there.
-                let text = context.focusedValuePreview.trimmingCharacters(in: .whitespacesAndNewlines)
-                let line = text.split(whereSeparator: \.isNewline).last ?? ""
-                return line.wholeMatch(of: #/(?:\([\w.-]+\) )?[\w.-]+@[\w.-]+ [\w.~\/-]+ [%#]/#) != nil
+                let line = context.focusedValuePreview.components(separatedBy: WindowContextSnapshot.previewLineBreak).last ?? ""
+                return line.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/(?:\([\w.-]+\) )?[\w.-]+@[\w.-]+ [\w.~\/-]+ [%#]/#) != nil
             }
         }
 
