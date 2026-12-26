@@ -797,16 +797,24 @@ public enum AccessibilityInspector {
             fields[name] = element
         }
         guard let to = fields["To"] else { return nil }
-        // Each finished recipient is a field of its own; the outer text holds only a placeholder for it.
-        func recipients(_ field: AXUIElement) -> [String] {
-            let finished = (copyElementArray(field, attribute: "AXChildren") ?? []).compactMap { copyString($0, attribute: "AXValue") }
-            let typed = (copyString(field, attribute: "AXValue") ?? "").split { $0 == "\u{FFFC}" || $0 == "," }.map(String.init)
-            return (finished + typed).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        // Nil when Mail did not answer in time: that does not mean the field is empty.
+        func text(_ element: AXUIElement) -> String? {
+            let (value, status) = copyStringResult(element, attribute: "AXValue")
+            return status == .success || status == .noValue ? value ?? "" : nil
         }
-        return MailDraftFields(
-            to: recipients(to), cc: fields["Cc"].map(recipients) ?? [],
-            subject: fields["Subject"].flatMap { copyString($0, attribute: "AXValue") } ?? ""
-        )
+        // Each finished recipient is a field of its own; the outer text holds only a placeholder for it.
+        func recipients(_ field: AXUIElement) -> [String]? {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(field, "AXChildren" as CFString, &value)
+            guard [.success, .noValue, .attributeUnsupported].contains(status), let typed = text(field) else { return nil }
+            let finished = (value as? [AXUIElement] ?? []).map(text)
+            guard !finished.contains(nil) else { return nil }
+            return (finished.compactMap(\.self) + typed.split { $0 == "\u{FFFC}" || $0 == "," }.map(String.init))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        guard let toNames = recipients(to), let subject = fields["Subject"].map(text) ?? "" else { return nil }
+        guard let ccNames = fields["Cc"].map(recipients) ?? [] else { return nil }
+        return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
     }
 
     // MARK: - Private AX Helpers

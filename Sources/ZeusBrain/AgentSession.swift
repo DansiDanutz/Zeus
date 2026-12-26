@@ -730,9 +730,16 @@ public actor AgentSession {
 
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
-        guard needsDraft, interactionMode == .act, reviewMode != .dryRun, context.frontmostBundleID == MailDraftCheck.bundleID,
-              !Self.steeringDropsMailDraft(activeSteeringDirectives), let draft = mailDraftReader(context.frontmostPID) else { return nil }
-        return MailDraftCheck.problem(in: draft, goal: goal, corrections: activeSteeringDirectives, isFinished: isFinished)
+        // What is hidden from the planner is not read for it either.
+        let visible = AccessibilityInspector.privacyFilteredSnapshot(
+            AccessibilitySnapshot(windowContext: context, elements: []), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
+        ).windowContext
+        // A correction that just came in already counts.
+        let corrections = activeSteeringDirectives + pendingSteering
+        guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
+              !Self.steeringDropsMailDraft(corrections), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
+        return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
     private var lastSentAction: DesktopAction?
@@ -2272,7 +2279,8 @@ public actor AgentSession {
                 pendingOverrideHint = GuessCheck.lookNoFurther
             }
             // Said right away: later steps would build on a wrong recipient, or type into the wrong field.
-            if pendingOverrideHint == nil, let problem = mailDraftProblem(in: axSnapshot.windowContext, needsDraft: evidence.needsDraft, isFinished: false),
+            if pendingOverrideHint == nil, let problem = mailDraftProblem(
+                in: axSnapshot.windowContext, needsDraft: evidence.needsDraft && evidence.performedMailComposeAction, isFinished: false),
                problem != evidence.lastDraftProblem {
                 evidence.lastDraftProblem = problem
                 pendingOverrideHint = problem.message
@@ -3490,7 +3498,8 @@ public actor AgentSession {
                         madeUp = "The Mail draft changed after it was last saved. With the compose window in front, press Cmd+S, check that everything is in it, then call done."
                     }
                     let draftProblem = endedIncomplete ? nil
-                        : mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: evidence.needsDraft, isFinished: true)
+                        : mailDraftProblem(
+                            in: doneSnapshot.windowContext, needsDraft: evidence.needsDraft && evidence.performedMailComposeAction, isFinished: true)
                     if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message

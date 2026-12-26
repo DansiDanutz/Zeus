@@ -64,14 +64,17 @@ struct MailDraftCheckTests {
         #expect(problem(["finance@example.test"], corrections: ["No, send it to boss@example.test"])?.isCertain == true)
         #expect(problem(["finance@example.test", "Boss"], corrections: ["Send it to boss@example.test too"]) == nil)
         #expect(problem(["finance@example.test"], subject: "New", corrections: ["Make the subject New"]) == nil)
+        #expect(problem(["finance@example.test"], subject: "New", corrections: [#"Make the subject "New""#]) == nil)
+        #expect(problem(["finance@example.test"], corrections: [#"Make the subject "New""#])?.message.contains("\"New\"") == true)
     }
 
     @Test func anAddressInTheBodyIsNoRecipient() {
         let goal = "Create a draft email to finance@example.test. In the body ask them to reply to me@example.test."
         #expect(problem(["finance@example.test"], goal: goal) == nil)
         #expect(problem(["me@example.test"], goal: goal)?.isCertain == true)
-        // Which of these are recipients cannot be told, so nothing is corrected.
-        #expect(problem(["x@y.test"], goal: "Draft email to a@x.test saying that b@x.test has left") == nil)
+        #expect(problem(["b@x.test"], goal: "Draft email to a@x.test saying that b@x.test has left")?.isCertain == true)
+        // A word from the subject is not a person's name.
+        #expect(problem(["October"])?.isCertain == false)
         #expect(problem(["a@x.test", "Boss"], goal: "Read the note for a@x.test") == nil)
     }
 
@@ -81,6 +84,17 @@ struct MailDraftCheckTests {
         #expect(problem(["Alice", "Bob Pop"], goal: goal) == nil)
         #expect(problem(["alice@example.test"], goal: goal)?.message.contains("bob@example.test") == true)
         #expect(problem(["a@x.test"], cc: ["b@x.test"], goal: "Draft email to a@x.test, cc b@x.test") == nil)
+        // Mail may show Bob under his full name, so nothing is corrected.
+        #expect(problem(["a@x.test", "Robert Smith"], goal: "Draft email to a@x.test and Bob.") == nil)
+    }
+
+    @Test func aRequestedCopyIsCompared() {
+        let goal = "Create a draft email to finance@example.test. Cc audit@example.test."
+        #expect(problem(["finance@example.test"], cc: ["audit@example.test"], goal: goal) == nil)
+        #expect(problem(["finance@example.test"], cc: ["Audit"], goal: goal) == nil)
+        #expect(problem(["finance@example.test"], goal: goal)?.message.contains("no copy to audit@example.test") == true)
+        #expect(problem(["finance@example.test"], goal: goal, isFinished: false) == nil)
+        #expect(problem(["finance@example.test"], cc: ["wrong@example.test"], goal: goal)?.isCertain == true)
     }
 
     @Test func aNameThatMayBeRightDoesNotHideAWrongSubject() {
@@ -96,7 +110,8 @@ struct MailDraftCheckTests {
 
     @Test func aWrongRecipientIsNeverReportedAsSaved() async throws {
         let (hints, result) = try await run(MailDraftFields(to: ["other@example.test"], subject: "October exceptions"))
-        #expect(hints.first?.contains("other@example.test") == true)
+        #expect(hints.first == "", "A draft that Zeus did not open is not judged")
+        #expect(hints.dropFirst().first?.contains("other@example.test") == true)
         #expect { try result.get() } throws: { "\($0)".contains("other@example.test") }
     }
 
@@ -112,7 +127,12 @@ struct MailDraftCheckTests {
         #expect(throws: Never.self) { try result.get() }
     }
 
-    private func run(_ draft: MailDraftFields) async throws -> (hints: [String], result: Result<String, Error>) {
+    @Test func aHiddenMailAppIsNotRead() async throws {
+        let (hints, _) = try await run(MailDraftFields(to: ["other@example.test"], subject: "October exceptions"), hidden: ["com.apple.mail"])
+        #expect(!hints.contains { $0.contains("other@example.test") })
+    }
+
+    private func run(_ draft: MailDraftFields, hidden: [String] = []) async throws -> (hints: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -120,6 +140,7 @@ struct MailDraftCheckTests {
         config.reviewMode = .never
         config.selfLearningEnabled = false
         config.maxSteps = 8
+        config.privacyBlackoutBundleIDs = hidden
         config.autoCleanupOpenedWindows = false
         let planner = DraftingPlanner()
         let session = AgentSession(
