@@ -143,6 +143,7 @@ struct SecondAuditV280Tests {
         run.escalates = true
         let outcome = try await run.start([.keys(["cmd", "s"]), .keys(["cmd", "s"]), .keys(["cmd", "s"]), .keys(["cmd", "s"]), .nothing])
         #expect(outcome.escalations == 1)
+        #expect(outcome.hints.contains { $0.contains(output) && $0.contains(PlannerPrompt.stuckLoopRecoveryHint(repeatedActionSummary: "", repeatCount: 0).prefix(20)) })
     }
 
     // MARK: - Protected windows (F-07, F-08)

@@ -24,6 +24,19 @@ All notable changes to Zeus are documented in this file.
 - **Talk uses your chosen microphone and echo setting** with Fish Audio as well.
 - **A changed shortcut counts at once**: pressing your own shortcut for Zeus no longer pauses the running task.
 - **Updates check that the download is Zeus itself**, next to the signature checks.
+- **Looks before it says "done".** Zeus could click and finish in the same breath, without seeing what the click did. It now looks at the result first.
+- **Checks bookings, orders, events and reminders** against what you asked for: time, date, number of people and name. A form is compared before it is sent. If the saved entry differs, or cannot be found, Zeus says so and does not report success.
+- **"Write an email to Anna" makes a real draft in Mail**, and files in your home folder ("~/", "on the Desktop") are checked like others. "Attached" counts only when the draft holds that file.
+- **A mistake Zeus admits has to be put right**, not only the first time it is told.
+- **When stuck, never switches to a weaker model**, and passes over a service that is not running.
+- **Asks before Return in a chat**, as Return sends the message there. Also before "Send draft", "Discard changes" and similar buttons.
+- **No protected window in a screenshot**, also when it is behind the window in front, and shortcuts such as "copy" or "scroll down" stop at one too.
+- **Keeps your new windows**: in an app that Zeus started, it closes only the windows it worked in.
+- **"Show numbers" goes up to 99**, and each number lies inside its own button.
+- **Helper programs end** when you cancel or quit, also when they do not react.
+- **The remote view stops clicking at once** when the connection ends.
+- **The bar keeps the height you gave it.**
+- **Removed**: the Dexter robot card and an unused "Conversation ID" field in Settings.
 
 ## [2.7.33] — Sees the whole window, and more commands without an AI
 
