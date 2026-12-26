@@ -12,7 +12,7 @@ enum AnswerSummary {
         let result = card.contains("=") ? String(card[card.lastIndex(of: "=")!...]) : card
         let numbers = self.numbers(in: result)
         // A summary with another result of its own is newer than the card.
-        if numbers.isDisjoint(with: said), !said.subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
+        if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
         if !numbers.isEmpty { return numbers.isSubset(of: said) ? summary : withCard }
         // Words such as "file" also occur in a summary without the answer, so only a complete miss counts.
         let longWords = words(in: card, atLeast: 4).subtracting(words(in: goal, atLeast: 4))
@@ -35,6 +35,12 @@ enum AnswerSummary {
         Set(text.matches(of: /[0-9]+(?:[.,][0-9]+)*/).map { match in
             String(match.output).replacing(/,(?=[0-9]{3}(?:\D|$))/, with: "").replacing(/[.,]0+$/, with: "")
         })
+    }
+
+    /// Numbers that end a statement or carry a currency, unlike the count in "checked 3 invoices".
+    private static func results(in text: String) -> Set<String> {
+        text.matches(of: /([0-9]+(?:[.,][0-9]+)*)\s*(?:[.;:!)]|$|%|€|(?i:eur|euros?|usd|dollars?|gbp|pounds?)\b)/)
+            .reduce(into: []) { $0.formUnion(numbers(in: String($1.output.1))) }
     }
 
     private static func words(in text: String, atLeast length: Int) -> Set<String> {
