@@ -16,12 +16,28 @@ struct StuckLoopDetector: Sendable {
     private(set) var lastExecutedAction: ExecutedMutatingRecord?
     private(set) var baseline: ExecutedMutatingRecord?
     private(set) var consecutiveUnchangedCount = 0
+    /// The last action of each of the latest steps, to notice the same one being done and taken back again.
+    private var recent: [ExecutedMutatingRecord] = []
 
-    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold }
+    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil }
+
+    /// An action that was taken back twice, such as a click that opens a menu and Escape. The screen changes
+    /// each time, so counting unchanged steps does not see it.
+    private var undoneAction: DesktopAction? {
+        guard recent.count == 4, Self.takesBack(recent[1].action), Self.takesBack(recent[3].action),
+              !Self.takesBack(recent[0].action), Self.areSimilarMutatingActions(recent[0], recent[2]) else { return nil }
+        return recent[2].action
+    }
+
+    private static func takesBack(_ action: DesktopAction) -> Bool {
+        guard case let .hotkey(keys) = action else { return false }
+        return [["esc"], ["escape"], ["cmd", "z"]].contains(keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    }
 
     /// Planner hint describing the repeated action, or `nil` while the session is not stuck.
     var recoveryHint: String? {
         guard isStuck else { return nil }
+        if let undoneAction { return PlannerPrompt.undoneLoopRecoveryHint(actionSummary: undoneAction.summary) }
         return PlannerPrompt.stuckLoopRecoveryHint(
             repeatedActionSummary: baseline?.action.summary ?? "previous action",
             repeatCount: consecutiveUnchangedCount
@@ -36,6 +52,7 @@ struct StuckLoopDetector: Sendable {
     mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
+        if let executed { recent = (recent + [executed]).suffix(4) }
 
         if frameChanged {
             reset()

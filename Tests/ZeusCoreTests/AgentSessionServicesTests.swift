@@ -580,6 +580,26 @@ struct AgentSessionServicesTests {
         #expect(detector.baseline == nil && detector.lastExecutedAction == nil)
     }
 
+    @Test("The same click taken back twice is a loop, although the screen changes each time")
+    func undoneActionIsALoop() {
+        func hint(after actions: [ExecutedMutatingRecord]) -> String? {
+            var detector = StuckLoopDetector()
+            for action in actions {
+                detector.recordExecuted(action)
+                detector.observeStep(frameChanged: true, hasPreviousFrame: true)
+            }
+            return detector.recoveryHint
+        }
+        let menu = record(click(gridPoint(700, 330)), at: CGPoint(x: 700, y: 330)), other = record(click(gridPoint(100, 100)), at: CGPoint(x: 100, y: 100))
+        let esc = record(.hotkey(keys: ["esc"])), escape = record(.hotkey(keys: ["Escape"])), next = record(.hotkey(keys: ["tab"]))
+        #expect(hint(after: [menu, esc, menu, escape]) == PlannerPrompt.undoneLoopRecoveryHint(actionSummary: menu.action.summary))
+        #expect(hint(after: [menu, esc, menu, escape, next]) == nil)
+        #expect(hint(after: [menu, esc, menu]) == nil)
+        #expect(hint(after: [menu, esc, other, esc]) == nil)
+        #expect(hint(after: [menu, next, menu, next]) == nil)
+        #expect(hint(after: [esc, esc, esc, esc]) == nil)
+    }
+
     @Test("A different action restarts the count and an idle step resets it")
     func stuckLoopRestartsAndResets() {
         var detector = StuckLoopDetector()

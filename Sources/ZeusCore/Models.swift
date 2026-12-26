@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.7.30"
+public let zeusVersion = "2.7.31"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -1338,6 +1338,8 @@ public struct WindowContextSnapshot: Codable, Sendable, Equatable {
     public let focusedRole: String
     public let isSecureTextFieldFocused: Bool
     public let focusedValuePreview: String
+    /// Stands for a line break in `focusedValuePreview`.
+    public static let previewLineBreak = " ↵ "
     public let focusedElementLabel: String
     public let frontmostPID: Int32
     public let windowNumber: UInt32

@@ -98,7 +98,7 @@ struct ClickTargetDriftV2727Tests {
         turns: [[DesktopAction]]? = nil, privateLabel: String? = nil,
         focusedWindows: [Bool] = [true], stale: Bool = false, changeAfterRead: Int = 2, pressSucceeds: Bool = false,
         runTwice: Bool = false, recoveredFocus: String? = nil, snapshotHashes: [Int?] = [91],
-        fallback: DriftCapture.Fallback? = nil
+        fallback: DriftCapture.Fallback? = nil, goal: String = "Select a field"
     ) async -> Outcome {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -126,7 +126,7 @@ struct ClickTargetDriftV2727Tests {
         config.maxSteps = 4
         config.speedProfile = .fastest
         let session = AgentSession(
-            goal: "Select a field", config: config, planner: planner, capturer: capture, inputDriver: driver,
+            goal: goal, config: config, planner: planner, capturer: capture, inputDriver: driver,
             auditLogger: AuditLogger(logURL: audit),
             contextProvider: { _ in
                 let live = reads.withLock { $0 >= changeAfterRead }
@@ -241,6 +241,44 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.steps == [1, 2])
         #expect(outcome.operations.isEmpty)
         #expect(outcome.audit.contains("denied"))
+    }
+
+    /// Zeus's own earlier action in the turn moved the layout: the click is dropped, not the whole task.
+    @Test func layoutMovedByAnEarlierActionInTheTurnIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "a"]), fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations == ["hotkey(cmd+a)"])
+        #expect(outcome.skipped.count == 1)
+        #expect(outcome.presses == 0)
+    }
+
+    /// The window opened in the turn before was still settling, as with a new Mail message.
+    @Test func layoutStillSettlingAfterTheTurnBeforeIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "n"])], [fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations == ["hotkey(cmd+n)"])
+        #expect(outcome.presses == 0)
+    }
+
+    /// A refused "done" in between sends nothing, so the new window can still be settling.
+    @Test func layoutStillSettlingAfterARefusedDoneIsLookedAtAgain() async throws {
+        let outcome = await run(
+            labels: ["To", "Send"],
+            turns: [[.hotkey(keys: ["cmd", "n"])], [.done(summary: "The Mail draft is ready with the file attached.")], [fieldClick]],
+            goal: "Create a Mail draft and attach /tmp/report.csv to it"
+        )
+        if case let .failure(error) = outcome.result { #expect(!"\(error)".contains("Click target changed")) }
+        #expect(outcome.transcript.contains("rejected premature done"))
+        #expect(outcome.operations == ["hotkey(cmd+n)"])
+        #expect(outcome.presses == 0)
+    }
+
+    /// Zeus looked at the finished draft first, which sends nothing either.
+    @Test func layoutThatMovedWhileZeusWasLookingIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "a"])], [.wait(seconds: 0.1)], [fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations.filter { !$0.hasPrefix("wait") } == ["hotkey(cmd+a)"])
+        #expect(outcome.presses == 0)
     }
 
     private func expectBlocked(_ outcome: Outcome, deferrals: Int = 0) {

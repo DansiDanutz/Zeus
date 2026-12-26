@@ -70,6 +70,17 @@ struct NoTerminalInputReadV2711Tests {
         """
         #expect(AgentSession.goalInputPaths(from: goal, excluding: [output.path]) == [inputs.path, file.path])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Delete \(file.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "Help me pay. Their two quotes are in \(inputs.path). Use the right one.", excluding: []) == [inputs.path])
+        #expect(AgentSession.goalInputPaths(from: "Using the list at \"\(file.path)\" and invoices in \(inputs.path), write \(out.path)/x.csv.", excluding: []) == [file.path, inputs.path])
+        #expect(AgentSession.goalInputPaths(from: "Write a list without using \(file.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "Do not use \(file.path)", excluding: []) == [])
+        for goal in ["Use OUT, not SECRET.", "Read OUT but not SECRET", "Check OUT, ignoring SECRET", "Use SECRET/.. except SECRET, then write a list", "Use OUT. Don't use SECRET."] {
+            let named = AgentSession.goalInputPaths(
+                from: goal.replacingOccurrences(of: "SECRET", with: output.path).replacingOccurrences(of: "OUT", with: inputs.path), excluding: [])
+            #expect(named == (goal.contains("OUT") ? [inputs.path] : []), "\(goal)")
+        }
+        #expect(AgentSession.goalInputPaths(from: "Delete the files that are in \(inputs.path)", excluding: []) == [])
+        #expect(AgentSession.goalInputPaths(from: "Put the amount in \(inputs.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Move \(file.path) to \(out.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Read \(inputs.path) and delete \(file.path)", excluding: []) == [inputs.path])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Reconcile v2.7.11 invoices in \(inputs.path)", excluding: []) == [inputs.path])
@@ -751,7 +762,7 @@ extension NoTerminalInputReadV2711Tests {
                     }
                     let showSheet: Bool
                     switch scenario {
-                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
+                    case "openSheet", "steeredOpenSheet", "droppedOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
                         showSheet = step >= 1 && !closed
                     case "cancelSheet", "pointCancel":
                         showSheet = step == 1
@@ -795,6 +806,11 @@ extension NoTerminalInputReadV2711Tests {
         #expect(steeredRejection.actionSummary.contains("Choose File"))
         #expect(steeredOpenSheet.outcome == "completed")
 
+        // The person dropped the email, so its open attachment sheet no longer holds up the answer.
+        let droppedOpenSheet = try await runAttachCase("droppedOpenSheet")
+        #expect(!droppedOpenSheet.steps.contains { $0.verdict == "rejected" })
+        #expect(droppedOpenSheet.outcome == "completed")
+
         let missingAttach = try await runAttachCase("missingAttach")
         let missingRejection = try #require(missingAttach.steps.first { $0.verdict == "rejected" })
         #expect(missingRejection.actionSummary.contains("without attaching"))
@@ -805,7 +821,8 @@ extension NoTerminalInputReadV2711Tests {
 
         let happy = try await runAttachCase("happy")
         #expect(happy.outcome == "completed")
-        #expect(!happy.steps.contains { $0.verdict == "rejected" })
+        // The file is attached; all that is left is to save the draft, and it is asked for once.
+        #expect(happy.steps.filter { $0.verdict == "rejected" }.map { $0.actionSummary.contains("after it was last saved") } == [true])
 
         let negated = try await runAttachCase("negated")
         #expect(negated.outcome == "completed")
@@ -813,7 +830,7 @@ extension NoTerminalInputReadV2711Tests {
 
         let pointHappy = try await runAttachCase("pointHappy")
         #expect(pointHappy.outcome == "completed")
-        #expect(!pointHappy.steps.contains { $0.verdict == "rejected" })
+        #expect(pointHappy.steps.filter { $0.verdict == "rejected" }.map { $0.actionSummary.contains("after it was last saved") } == [true])
 
         let pointCancel = try await runAttachCase("pointCancel")
         let pointCancelRejection = try #require(pointCancel.steps.first { $0.verdict == "rejected" })
@@ -903,6 +920,14 @@ private actor MailAttachGuardPlanner: VisionPlannerClient {
                 call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":8}}"#)
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "droppedOpenSheet":
+            switch request.step {
+            case 1:
+                await session?.steer("Skip the email, just tell me the exceptions")
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"The only exception is the missing invoice."}"#)
             }
         case "missingAttach":
             switch request.step {

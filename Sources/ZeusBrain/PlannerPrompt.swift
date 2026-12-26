@@ -118,6 +118,10 @@ public enum PlannerPrompt {
         "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
     }
 
+    public static func undoneLoopRecoveryHint(actionSummary: String) -> String {
+        "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
+    }
+
     public static func guideFinishHint(activeCount: Int) -> String {
         "You have already drawn \(activeCount) annotation(s) on the user's screen (overlays are intentionally excluded from screenshots). Do NOT annotate or clear again—call done(summary: ...) now."
     }
@@ -365,7 +369,7 @@ public enum PlannerPrompt {
         }
         if !steeringDirectives.isEmpty {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
-            lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
+            lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested; if they asked for only some items, do not name or count the others unless they asked for that too. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
         }
         lines.append("STEP: \(step) of \(maxSteps)")
         lines.append("")

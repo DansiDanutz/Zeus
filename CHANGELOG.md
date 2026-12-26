@@ -4,6 +4,31 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.31] — Answers stay in the closing summary
+
+- **Answers are kept in the history**: when Zeus showed an answer on a card but closed the task with only "Reported the total", the saved session, and any program that had asked Zeus, now get the answer as well.
+- **Fewer interruptions next to a suspicious document**: when a file on screen tries to give Zeus instructions, Zeus still asks before it does anything risky, but no longer for Terminal commands that only read the files you named or write the file you asked for. It first tries to rewrite other commands that way, and is told which files it may use. "The quotes are in this folder" counts as naming them.
+- **"Stop, show me only the exceptions" is respected**: after such a correction Zeus no longer insists on the Mail draft and attachment from the original request.
+- **A button that moves no longer ends the task**: when Zeus's own previous action shifted the window just before a click, it drops the click and looks again, also when it only looked at the window in between.
+- **No figures from files it has not opened**: asked to "show only the exceptions" right after the start, Zeus could answer with invoice numbers it made up. When your request names files, it now has to open them before it shows or reports any figures. What an old Terminal window still shows does not count.
+- **"Showed the exceptions" has to be true**: when Zeus says it showed something but did not, it now has to give the answer itself before it finishes.
+- **Keeps going when the window changes just before typing**: Zeus looks again when a window was still opening, and pauses when you switched to another app. Before, either could end the task.
+- **Notices when it goes round in circles**: Zeus could click the same wrong spot and press Escape again and again until its steps ran out. After the second time it now tries another way.
+- **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
+- **"Don't guess" is enforced**: told not to guess, Zeus could still pick one of two quotes and write down that amount. It now stops once before it writes or reports a result, and asks you when nothing says which choice applies.
+- **"Showed the exceptions" twice is not an answer either**: Zeus is now told again, and otherwise says the task was not completed.
+- **Looks only where you said**: told not to guess, Zeus could search your other folders for more clues. It is now reminded to stay with the files you named and to ask.
+- **Opens apps from Spotlight without asking** while a suspicious document is still open behind it.
+- **Forgets the Terminal's folder when you step in**, so a command it runs without asking cannot reach other files than intended.
+- **Reads before it asks**: Zeus no longer asks whether it may read the files you already told it to use.
+- **Does not stop before it has looked**: after "stop, show me only the exceptions" Zeus could finish by saying that it had not opened the files. It now opens them and answers.
+- **Saves the Mail draft itself** after the last change, instead of leaving that to Mail.
+- **File names are typed cleanly**: macOS could add the end of its own suggestion to the name in a Save window, which left a second, misnamed file.
+- **Tighter limits next to a suspicious document**: files you exclude ("use a.txt, not b.txt") are never read without asking, Terminal is not moved to unrelated folders, a command that continues on the next line is refused, and stepping in is noticed even while Zeus is looking at the screen.
+- **Approvals are recorded** in the audit log.
+- **A corrected value no longer blocks saving**: "the cutoff is 22 October, not 1 October" could be taken as "do not write the file" while a suspicious document was open, and Zeus then waited for you. "Using the ledger at…" now counts as naming a file to read.
+- **Says yes or no**: asked whether something is right, Zeus could list what each file says without telling you that you were mistaken. It now starts with the verdict.
+
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
 
 - **No more answers Calculator does not show**: Zeus could miss a key, work the sum out in its head and report that result as done while Calculator showed another. It now compares its answer and on-screen card with the display, enters the sum again if they differ, and otherwise says the task was not completed.

@@ -447,9 +447,11 @@ public enum AccessibilityInspector {
             }
             let start = raw.index(end, offsetBy: -2 * maxPreviewChars, limitedBy: raw.startIndex) ?? raw.startIndex
             let normalized = String(raw[start..<end])
+                // The sign itself must not pass for a line break.
+                .replacingOccurrences(of: "↵", with: "⏎")
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
-                .replacingOccurrences(of: "\n", with: " ↵ ")
+                .replacingOccurrences(of: "\n", with: WindowContextSnapshot.previewLineBreak)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let sanitized = SelfLearningStore.redactSecrets(normalized)
             preview = start > raw.startIndex || sanitized.count > maxPreviewChars
