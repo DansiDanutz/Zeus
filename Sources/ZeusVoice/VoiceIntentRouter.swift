@@ -73,6 +73,19 @@ public enum VoiceIntentRouter {
         return .command(cleaned)
     }
 
+    /// "Now do it": a request that names no task itself, only what was just discussed.
+    public static func isGoAhead(_ transcript: String) -> Bool {
+        let filler: Set<String> = ["ok", "okay", "yes", "yeah", "now", "then", "please", "zeus", "alright", "great", "good", "so", "and"]
+        let core = normalizeForCommandMatch(stripNoiseTags(transcript)).split(separator: " ").map(String.init)
+            .filter { !filler.contains($0) }.joined(separator: " ")
+        return goAheadPhrases.contains(core)
+    }
+
+    private static let goAheadPhrases: Set<String> = [
+        "do it", "do that", "do this", "do it for me", "do that for me", "go ahead", "go ahead and do it",
+        "you do it", "do the plan", "follow the plan", "carry it out", "make it happen",
+    ]
+
     public static func stripNoiseTags(_ text: String) -> String {
         var result = text
         let tagPatterns = [

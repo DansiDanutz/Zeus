@@ -477,6 +477,9 @@ public final class AppController: ObservableObject {
     }
     private var voiceInterruptionEpoch: UInt64 = 0
     private var lastTurnTimestamp: Date?
+    /// When Zeus last answered in conversation, until a task starts. "Do it" then means what was discussed.
+    private var lastTalkReplyAt: Date?
+    static let goAheadWindowSeconds: TimeInterval = 120
     private var lastResolvedTargetPoint: CGPoint?
     private var annotationExpirationTasks: [String: Task<Void, Never>] = [:]
     private var activeRunMode: InteractionMode = .act
@@ -764,6 +767,7 @@ public final class AppController: ObservableObject {
             }
         }
         appendConversationTurn(ConversationTurn(role: .assistant, text: sealedText))
+        lastTalkReplyAt = Date()
     }
 
     public func dismissLiveReply() {
@@ -1561,6 +1565,7 @@ public final class AppController: ObservableObject {
         }
         conversationTurns.removeAll()
         lastTurnTimestamp = nil
+        lastTalkReplyAt = nil
     }
 
     public func flushBufferedVoiceCommand() {
@@ -1838,6 +1843,7 @@ public final class AppController: ObservableObject {
             conversationTurns.removeAll()
         }
         lastTurnTimestamp = Date()
+        lastTalkReplyAt = nil
         bufferedVoicePreview = ""
         livePartialTranscript = ""
         donePillResetTask?.cancel()
@@ -2394,6 +2400,7 @@ public final class AppController: ObservableObject {
     }
 
     func leaveFishTalkModeForActVoice() {
+        finishLiveReplyTurn() // Keeps an answer that "act mode" cut short.
         voiceSessionManager.leaveTalkForAct()
     }
 
@@ -2806,7 +2813,10 @@ public final class AppController: ObservableObject {
             isPaused: isPaused,
             hasPendingConfirmation: pendingConfirmation != nil || pendingReview != nil
         )
-        if config.decisionModelEnabled, case let .command(text) = intent {
+        // On its own "now do it" sounds like background talk, so it must not reach the decision model.
+        let continuesTalk = VoiceIntentRouter.isGoAhead(rawText)
+            && lastTalkReplyAt.map { Date().timeIntervalSince($0) <= Self.goAheadWindowSeconds } == true
+        if config.decisionModelEnabled, !continuesTalk, case let .command(text) = intent {
             let hasPending = pendingConfirmation != nil || pendingReview != nil
             let rules = SpeechDecisionModel.evaluate(
                 text,
