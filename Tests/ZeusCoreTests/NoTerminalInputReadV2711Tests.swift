@@ -74,6 +74,11 @@ struct NoTerminalInputReadV2711Tests {
         #expect(AgentSession.goalInputPaths(from: "Using the list at \"\(file.path)\" and invoices in \(inputs.path), write \(out.path)/x.csv.", excluding: []) == [file.path, inputs.path])
         #expect(AgentSession.goalInputPaths(from: "Write a list without using \(file.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "Do not use \(file.path)", excluding: []) == [])
+        for goal in ["Use OUT, not SECRET.", "Read OUT but not SECRET", "Check OUT, ignoring SECRET", "Use SECRET/.. except SECRET, then write a list", "Use OUT. Don't use SECRET."] {
+            let named = AgentSession.goalInputPaths(
+                from: goal.replacingOccurrences(of: "SECRET", with: output.path).replacingOccurrences(of: "OUT", with: inputs.path), excluding: [])
+            #expect(named == (goal.contains("OUT") ? [inputs.path] : []), "\(goal)")
+        }
         #expect(AgentSession.goalInputPaths(from: "Delete the files that are in \(inputs.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "Put the amount in \(inputs.path)", excluding: []) == [])
         #expect(AgentSession.goalInputPaths(from: "No Terminal. Move \(file.path) to \(out.path)", excluding: []) == [])

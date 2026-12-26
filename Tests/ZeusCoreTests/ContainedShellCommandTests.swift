@@ -56,7 +56,8 @@ import Testing
         "cd /Users/me/Work/october/inputs && ls -la ../..", "cat /Users/me/Work/october/inputs/*(e:whoami:)",
         "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "grep x /Users/me/secret.txt", "grep -f /Users/me/secret.txt x", "grep x y",
         "cd /Users/me/Work/october/inputs && sort *", "for f in /Users/me/Work/october/inputs/*; do sort $f; done",
-        "=ls /Users/me/Work/october/inputs",
+        "=ls /Users/me/Work/october/inputs", "echo x |", "echo x ||", "echo x &&", "echo x ||\n", "cat /Users/me/Work/october/inputs/a |",
+        "cd /Users/me/Private && pwd", "cd /Users/me/Work/october/inputs-private",
     ])
     func anythingElseIsNot(_ command: String) {
         #expect(!check.contains(command))

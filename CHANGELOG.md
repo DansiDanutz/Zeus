@@ -20,8 +20,10 @@ All notable changes to Zeus are documented in this file.
 - **Opens apps from Spotlight without asking** while a suspicious document is still open behind it.
 - **Forgets the Terminal's folder when you step in**, so a command it runs without asking cannot reach other files than intended.
 - **Reads before it asks**: Zeus no longer asks whether it may read the files you already told it to use.
+- **Does not stop before it has looked**: after "stop, show me only the exceptions" Zeus could finish by saying that it had not opened the files. It now opens them and answers.
 - **Saves the Mail draft itself** after the last change, instead of leaving that to Mail.
 - **File names are typed cleanly**: macOS could add the end of its own suggestion to the name in a Save window, which left a second, misnamed file.
+- **Tighter limits next to a suspicious document**: files you exclude ("use a.txt, not b.txt") are never read without asking, Terminal is not moved to unrelated folders, a command that continues on the next line is refused, and stepping in is noticed even while Zeus is looking at the screen.
 - **Approvals are recorded** in the audit log.
 - **A corrected value no longer blocks saving**: "the cutoff is 22 October, not 1 October" could be taken as "do not write the file" while a suspicious document was open, and Zeus then waited for you. "Using the ledger at…" now counts as naming a file to read.
 - **Says yes or no**: asked whether something is right, Zeus could list what each file says without telling you that you were mistaken. It now starts with the verdict.

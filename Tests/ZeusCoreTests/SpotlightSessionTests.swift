@@ -12,7 +12,7 @@ private final class SpotlightDriver: DesktopInputDriver {
 
     var spotlightHasKeys: Bool { isOpen.withLock { $0 } }
 
-    func hotkey(_ keys: [String]) async throws { isOpen.withLock { $0 = keys == ["cmd", "space"] } }
+    func hotkey(_ keys: [String]) async throws { isOpen.withLock { $0 = keys == ["cmd", "space"] || ($0 && keys == ["right"]) } }
     func typeText(_ text: String, submit: Bool) async throws { typed.withLock { $0.append(text) } }
     func move(to point: CGPoint) async throws {}
     func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {}
@@ -68,6 +68,16 @@ struct SpotlightSessionTests {
         let asked = Mutex(0)
         _ = try await run([summonCall, type, enter], injectedTerminal: true) { asked.withLock { $0 += 1 } }
         #expect((asked.withLock { $0 } > 0) == (questions > 0))
+    }
+
+    @Test("Text that was already in Spotlight is not taken for part of an app's name")
+    func editedSpotlightTextStillAsks() async throws {
+        let first = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"rm ","submit":false}"#)
+        let right = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["right"]}"#)
+        let second = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"Mail","submit":true}"#)
+        let asked = Mutex(0)
+        _ = try await run([summonCall, first, right, second], injectedTerminal: true) { asked.withLock { $0 += 1 } }
+        #expect(asked.withLock { $0 } > 0)
     }
 
     /// Returns the driver, and what was written straight into the app in front.

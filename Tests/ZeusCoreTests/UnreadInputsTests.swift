@@ -104,6 +104,14 @@ private struct ScriptedPlanner: VisionPlannerClient {
         #expect(try await run([Self.done], windowTitle: "a.txt \u{2014} Edited", file: "a.txt").outcome == "completed")
     }
 
+    @Test func stoppingBeforeTheFilesWereReadIsNoAnswer() async throws {
+        let stopped = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Stopped. The files were not opened, so the exceptions are not known."}"#)
+        let asked = try await run([stopped, Self.read, Self.done], asking: " Show me only the exceptions.")
+        #expect(asked.summary == Self.answer)
+        let unasked = try await run([stopped, Self.read, Self.done])
+        #expect(unasked.typed.isEmpty)
+    }
+
     @Test func stoppingWithoutFiguresIsFine() async throws {
         let stop = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Stopped after 2 steps, limit 50 EUR."}"#)
         #expect(try await run([stop]).outcome == "completed")

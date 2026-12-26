@@ -125,6 +125,7 @@ public struct ContainedShellCommand: Sendable {
         var state = State(folder: folder)
         var command: [Token] = []
         var isFirst = true
+        var lastSeparator = ""
         for token in tokens + [.end("\n")] {
             guard case let .end(separator) = token else { command.append(token); continue }
             guard !command.isEmpty else { continue }
@@ -132,9 +133,12 @@ public struct ContainedShellCommand: Sendable {
                 return Verdict(refused: Self.describe(command), folder: nil)
             }
             state.hasPipedInput = separator == "|"
+            lastSeparator = separator
             command = []
             isFirst = false
         }
+        // The shell would join the next command to this one.
+        guard !["|", "&&", "||"].contains(lastSeparator) else { return Verdict(refused: "\(lastSeparator) at the end", folder: nil) }
         return state.variable == nil ? Verdict(refused: nil, folder: state.folder) : Verdict(refused: "unfinished loop", folder: nil)
     }
 
@@ -150,6 +154,11 @@ public struct ContainedShellCommand: Sendable {
             }
         }
         return String(words.joined(separator: " ").prefix(120))
+    }
+
+    /// The shell is the person's own, so it is only moved to folders above or inside what they named.
+    private func leadsToAGrantedPath(_ folder: String) -> Bool {
+        (readable + writable).contains { $0 == folder || $0.hasPrefix(folder + "/") || folder.hasPrefix($0 + "/") }
     }
 
     // MARK: - Commands
@@ -199,7 +208,7 @@ public struct ContainedShellCommand: Sendable {
             // Anywhere else, or in a pipe, it may not run or not last, and later names would mean other files.
             guard isFirst, separator != "|", separator != "||", tokens.count == 2, words.count == 1,
                   words[0].literal, !words[0].usesVariable,
-                  let folder = resolve(words[0].text, in: state.folder), folderExists(folder) else { return false }
+                  let folder = resolve(words[0].text, in: state.folder), leadsToAGrantedPath(folder), folderExists(folder) else { return false }
             state.folder = folder
             return true
         case "mkdir":

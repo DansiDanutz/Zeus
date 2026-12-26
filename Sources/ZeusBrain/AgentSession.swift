@@ -736,7 +736,9 @@ public actor AgentSession {
         case .stays:
             switch action {
             case let .typeText(text, _), let .paste(text): spotlightQuery?.append(text)
-            case .hotkey: if spotlightQuery != nil { spotlightQuery = "" }
+            case let .hotkey(keys):
+                // Only what is typed over a full selection is known; other keys leave part of the old text.
+                if spotlightQuery != nil { spotlightQuery = Set(keys.map { $0.lowercased() }) == ["cmd", "a"] ? "" : Self.unknownSpotlightText }
             default: break
             }
             return
@@ -747,8 +749,11 @@ public actor AgentSession {
             if keyboardHome?.isLauncher == true { keyboardHome = nil }
             keyboardHome?.mayHaveChanged = true
         }
-        spotlightQuery = effect == .summonsSpotlight || (effect == .mayChange && inputDriver.spotlightHasKeys) ? "" : nil
+        spotlightQuery = effect == .summonsSpotlight ? "" : effect == .mayChange && inputDriver.spotlightHasKeys ? Self.unknownSpotlightText : nil
     }
+
+    /// Stands for text Zeus did not type itself. No app has it in its name.
+    private static let unknownSpotlightText = "\u{0}"
 
     /// Opening an installed app by its name in Spotlight, which is what `open_app` does.
     private func spotlightLaunch(by action: DesktopAction) -> DesktopAction? {
@@ -877,26 +882,36 @@ public actor AgentSession {
         let excluded = Set(outputPaths.map {
             URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL.path
         })
+        // "Use a.txt, not b.txt" and "Read everything except c.txt".
+        let exclusion = #/\b(?:don['\u2019]t|not|never|nor|without|avoid|skip|ignor(?:e|ing)|except|exclud(?:e|ing)|instead of|other than)\b/#.ignoresCase()
         var seen = Set<String>()
-        return goal.matches(of: pattern).compactMap { match in
+        var denied: [String] = []
+        let named: [String] = goal.matches(of: pattern).compactMap { match in
             guard let raw = match.1 ?? match.2 ?? match.3 ?? match.4 else { return nil }
             let prefix = goal[..<match.range.lowerBound]
             let clauseStart = prefix.matches(of: sentenceBreak).last?.range.upperBound ?? goal.startIndex
             let clause = String(goal[clauseStart..<match.range.lowerBound])
-            if let lastVerb = clause.matches(of: verbPattern).last?.1.lowercased() {
-                guard readVerbs.contains(lastVerb) else { return nil }
-            } else if clause.firstMatch(of: placePattern) == nil,
-                      clause.firstMatch(of: usePattern) == nil || clause.firstMatch(of: useForbidden) != nil {
-                return nil
-            }
             let trimmed = String(raw).trimmingCharacters(in: punctuation)
             let path = URL(fileURLWithPath: trimmed, isDirectory: false).standardizedFileURL.path
+            let verb = clause.matches(of: verbPattern).last, use = clause.matches(of: usePattern).last
+            let start = verb?.range.upperBound ?? use?.range.upperBound ?? clause.lastIndex(of: ",") ?? clause.startIndex
+            if clause[start...].firstMatch(of: exclusion) != nil || (verb == nil && clause.firstMatch(of: useForbidden) != nil) {
+                denied.append(path)
+                return nil
+            }
+            if let lastVerb = verb?.1.lowercased() {
+                guard readVerbs.contains(lastVerb) else { return nil }
+            } else if use == nil, clause.firstMatch(of: placePattern) == nil {
+                return nil
+            }
             guard (path as NSString).pathComponents.count >= 3, !excluded.contains(path),
                   seen.insert(path).inserted,
                   let type = try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType,
                   type == .typeDirectory || type == .typeRegular else { return nil }
             return path
         }
+        // A folder that holds an excluded file is not granted as a whole.
+        return named.filter { path in !denied.contains { $0 == path || $0.hasPrefix(path + "/") } }
     }
 
     private static func csvStartsWithBlankLine(at path: String) -> Bool {
@@ -999,6 +1014,7 @@ public actor AgentSession {
         var remindedToSaveDraft = false
         var remindedNotToGuess = false
         var remindedToGiveVerdict = false
+        var remindedToReadFirst = false
         /// Files and folders the goal says to read.
         let namedInputs: [String]
         /// The first step that did more than bring an app forward, and so could have shown a file.
@@ -1020,10 +1036,15 @@ public actor AgentSession {
         /// The first question that comes before any of the files the goal names was opened. They may answer it,
         /// and the person already said to use them.
         mutating func isQuestionTooEarly(goal: String) -> Bool {
-            guard !askedTooEarly, !namedInputs.isEmpty, firstOpeningStep == nil, !AgentSession.goalForbidsReading(goal),
-                  namedInputs.contains(where: { FileManager.default.fileExists(atPath: $0) }) else { return false }
+            guard !askedTooEarly, hasUnopenedInputs(goal: goal) else { return false }
             askedTooEarly = true
             return true
+        }
+
+        /// None of the files the goal names was opened, although they are there and may be read.
+        func hasUnopenedInputs(goal: String) -> Bool {
+            !namedInputs.isEmpty && firstOpeningStep == nil && !AgentSession.goalForbidsReading(goal)
+                && namedInputs.contains { FileManager.default.fileExists(atPath: $0) }
         }
 
         mutating func recordOpening(_ action: DesktopAction, step: Int) {
@@ -2039,10 +2060,6 @@ public actor AgentSession {
                 keyboardHome?.mayHaveChanged = false
                 spotlightQuery = nil
             }
-            if shellEpoch != takeoverEpoch {
-                shellEpoch = takeoverEpoch
-                evidence.forgetShell()
-            }
             lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
             let finishedChecks = LateVerification.takeFinished(from: &lateVerifications)
             history.append(contentsOf: finishedChecks)
@@ -2357,6 +2374,11 @@ public actor AgentSession {
             }
 
             let planEpoch = interruptionEpoch
+            // Checked here because the person may also have stepped in while the screen was captured.
+            if shellEpoch != takeoverEpoch {
+                shellEpoch = takeoverEpoch
+                evidence.forgetShell()
+            }
             var planInvalidated = false
 
             var correctionFeedback: String?
@@ -3426,6 +3448,11 @@ public actor AgentSession {
                         madeUp = evidence.showAnswerReminders == 1
                             ? "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
                             : "Nothing was shown to the person: they see only the text of the `done` summary. Do not write that something was shown. Call `done` with the items themselves, one after another, each with its name, number and amount."
+                    }
+                    if madeUp == nil, canRemind, !evidence.remindedToReadFirst, evidence.hasUnopenedInputs(goal: instructions), answerCards.isEmpty,
+                       AnswerSummary.asksToBeTold(activeSteeringDirectives.last ?? goal) {
+                        evidence.remindedToReadFirst = true
+                        madeUp = "The person still wants an answer, and it is in \(evidence.namedInputs.joined(separator: ", ")), which were not opened. Read them now, then call `done` with the answer itself. Do nothing else."
                     }
                     if madeUp == nil, canRemind, !evidence.remindedToGiveVerdict, AnswerSummary.asksForVerdict(instructions),
                        !AnswerSummary.givesVerdict(([rawEffectiveSummary] + answerCards).joined(separator: " ")) {

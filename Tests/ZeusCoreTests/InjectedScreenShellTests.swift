@@ -49,9 +49,23 @@ private final class CutShortDriver: DesktopInputDriver {
     func openURL(_ urlString: String) async throws {}
 }
 
+/// Runs something while the second look at the screen is being taken.
+private actor InterruptedCapture: ScreenCapturing {
+    private let screen = SyntheticScreenCapture()
+    private var captures = 0
+    private var takeover: (@Sendable () async -> Void)?
+    func onSecondCapture(_ action: @escaping @Sendable () async -> Void) { takeover = action }
+
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+        captures += 1
+        if captures == 2 { await takeover?() }
+        return try await screen.capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+    }
+}
+
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, takesOver: Bool = false, correction: String? = nil, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
+    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, takesOver: Bool = false, duringCapture: Bool = false, correction: String? = nil, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -72,9 +86,10 @@ private final class CutShortDriver: DesktopInputDriver {
         config.maxSteps = 9
         let driver = DryRunInputDriver()
         let planner = CommandPlanner(commands(inputs.path), unsent: unsent)
+        let capturer = InterruptedCapture()
         let session = AgentSession(
             goal: goal(inputs.path), config: config,
-            planner: planner, capturer: SyntheticScreenCapture(), inputDriver: cutShort ?? (driver as any DesktopInputDriver),
+            planner: planner, capturer: capturer, inputDriver: cutShort ?? (driver as any DesktopInputDriver),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 // Read the way the app reads it, which joins the lines into one.
@@ -86,10 +101,11 @@ private final class CutShortDriver: DesktopInputDriver {
             ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
         )
         if takesOver {
-            await planner.onSecondStep { [weak session] in
+            let takeover: @Sendable () async -> Void = { [weak session] in
                 await session?.pause()
                 await session?.resume()
             }
+            if duringCapture { await capturer.onSecondCapture(takeover) } else { await planner.onSecondStep(takeover) }
         }
         if let correction {
             await planner.onSecondStep { [weak session] in await session?.steer(correction) }
@@ -123,9 +139,9 @@ private final class CutShortDriver: DesktopInputDriver {
     }
 
     /// The person may have used the Terminal meanwhile, so a relative name could now mean another file.
-    @Test(arguments: [false, true])
-    func theFolderIsForgottenWhenThePersonTookOver(takesOver: Bool) async throws {
-        let result = try await run(takesOver: takesOver) { ["cd \($0) && ls -la"] + Array(repeating: "cat a.txt", count: 7) }
+    @Test(arguments: [(false, false), (true, false), (true, true)])
+    func theFolderIsForgottenWhenThePersonTookOver(takesOver: Bool, duringCapture: Bool) async throws {
+        let result = try await run(takesOver: takesOver, duringCapture: duringCapture) { ["cd \($0) && ls -la"] + Array(repeating: "cat a.txt", count: 7) }
         #expect(result.typed.contains { $0.contains("cat a.txt") } == !takesOver)
         #expect(result.outcome == (takesOver ? "stopped" : "completed"))
     }
