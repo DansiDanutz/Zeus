@@ -4,7 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.33] — Sees the whole window, and more commands without an AI
+
 - **More everyday commands run at once, without an AI.** "Hey Zeus, can you open Chrome, please?" now works like "open Chrome". New: open your own folders ("open downloads"), scroll by an amount ("scroll down 400", "scroll up a bit"), tabs by number, moving and selecting text, bold, italic and underline, and arrow keys.
+- **Commands for where the pointer is.** "Click here", "right click", "double click" and "label Budget", which writes that text there. Also new: "switch apps" goes to the app you used before, and "screenshot to clipboard" copies the whole screen.
 - **Press things by number.** "Show numbers" puts a number on each named button and field of the window in front, and "click 2" presses that one, without an AI. If the window has changed meanwhile, nothing is pressed.
 - **Open Zeus at login**, in Settings.
 - **An API key is not saved for the wrong company.** Zeus recognizes keys from Anthropic, OpenAI, OpenRouter and Gemini, and says which one to choose.

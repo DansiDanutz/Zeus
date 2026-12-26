@@ -62,7 +62,14 @@ public enum FastCommandRouter {
 
     /// True when `goal` is done on this Mac at once, so that nothing needs to be prepared with an AI.
     public static func isInstant(_ goal: String, interactionMode: InteractionMode) -> Bool {
-        NumberedControls.command(in: goal) != nil || match(goal: goal, interactionMode: interactionMode) != nil
+        NumberedControls.command(in: goal) != nil || PointerCommand(goal, interactionMode: interactionMode) != nil
+            || match(goal: goal, interactionMode: interactionMode) != nil
+    }
+
+    /// The request without polite words and end punctuation; empty when it holds more than one step.
+    static func singlePhrase(_ goal: String) -> String {
+        let text = withoutPoliteWords(goal.trimmingCharacters(in: .whitespacesAndNewlines))
+        return isCompound(text) ? "" : stripTerminalPunctuation(text)
     }
 
     /// "Hey Zeus, can you open Chrome, please?" asks for the same as "open Chrome".
@@ -356,6 +363,9 @@ public enum FastCommandRouter {
             (["new window", "open new window", "open a new window"], .hotkey(keys: ["cmd", "n"])),
             (["press enter", "hit enter", "press return", "hit return"], .hotkey(keys: ["return"])),
             (["press escape", "hit escape", "press esc", "hit esc"], .hotkey(keys: ["escape"])),
+            (["switch apps", "switch app", "previous app", "last app", "go to the previous app"], .hotkey(keys: ["cmd", "tab"])),
+            (["copy a screenshot", "screenshot to clipboard", "screenshot to the clipboard", "take a screenshot to the clipboard"],
+             .hotkey(keys: ["ctrl", "shift", "cmd", "3"])),
             (["screenshot", "take a screenshot", "capture screen", "take screenshot"], .inspect(reason: "screenshot")),
             (["hang up", "hangup", "end voice", "stop listening", "end the call"], .hangup),
             (["release all", "release keys", "release everything"], .releaseAll),

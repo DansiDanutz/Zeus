@@ -110,6 +110,7 @@ public actor AgentSession {
     /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
     private let lastPressReader: @Sendable () -> Double
     private let numberedControls: NumberedControls
+    private let pointerReader: @Sendable () -> CGPoint?
     private let numbersAtStart: Set<ScreenAnnotation.ID>?
     /// Which window and field are in front, without the slower reading of all controls.
     private let windowContextReader: @Sendable (DisplayGeometry) -> WindowContextSnapshot
@@ -208,6 +209,7 @@ public actor AgentSession {
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
         lastPressReader: (@Sendable () -> Double)? = nil,
         numberedControls: NumberedControls? = nil,
+        pointerReader: (@Sendable () -> CGPoint?)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -285,6 +287,7 @@ public actor AgentSession {
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.numberedControls = numberedControls ?? .shared
+        self.pointerReader = pointerReader ?? { synthetic ? nil : CGEvent(source: nil)?.location }
         self.numbersAtStart = self.numberedControls.currentList
         if let contextProvider {
             self.windowContextReader = { contextProvider($0).windowContext }
@@ -2771,6 +2774,9 @@ public actor AgentSession {
                     }
                     let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
                     fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
+                } else if let command = PointerCommand(goal, interactionMode: interactionMode),
+                          let place = pointerReader().flatMap({ PointerCommand.place(of: $0, on: frame.geometry) }) {
+                    fastPathHit = (command.action(at: place), "The place the pointer is at", "fast-path")
                 } else if let localAction = FastCommandRouter.matchContextual(
                     goal: goal,
                     interactionMode: interactionMode,
