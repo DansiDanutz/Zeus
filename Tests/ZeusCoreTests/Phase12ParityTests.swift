@@ -922,9 +922,9 @@ struct SessionBudgetAndPolishTests {
         #expect(OnboardingMediaStep.all.map(\.id) == [1, 2, 3, 4])
         #expect(Set(OnboardingMediaStep.all.map(\.videoResourceName)).count == 4)
 
-        #expect(SpeedProfile.careful.displayName.hasPrefix("Deliberate"))
+        #expect(SpeedProfile.careful.displayName == "Careful")
         #expect(SpeedProfile.balanced.displayName.hasPrefix("Balanced"))
-        #expect(SpeedProfile.fastest.displayName.hasPrefix("Fast "))
+        #expect(SpeedProfile.fastest.displayName == "Fast")
     }
 
     @Test("MCP exposes zeus_remote, zeus_decide, and zeus_movie and evaluates decisions")

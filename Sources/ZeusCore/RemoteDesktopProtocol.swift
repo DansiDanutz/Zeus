@@ -32,7 +32,7 @@ public enum RemoteVideoCodec: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .jpeg: "JPEG (universal fallback)"
+        case .jpeg: "JPEG (works everywhere)"
         case .h264: "H.264 (AVC)"
         case .hevc: "H.265 (HEVC)"
         }

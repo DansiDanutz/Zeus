@@ -789,7 +789,17 @@ public final class AppController: ObservableObject {
             || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    public var preferredPillWidth: CGFloat {
+    /// How much larger or smaller than usual the person made the Zeus bar and its cards.
+    @Published public private(set) var barScale = BarScale.saved
+
+    public func setBarScale(_ scale: BarScale) {
+        barScale = scale.limited
+        barScale.save()
+    }
+
+    public var preferredPillWidth: CGFloat { (naturalPillWidth * barScale.width).rounded() }
+
+    var naturalPillWidth: CGFloat {
         if isShowingQuestionAnswerCard { return CommandBarView.questionAnswerCardWidth }
         if hasExpandedSheet {
             return 410
@@ -1228,9 +1238,7 @@ public final class AppController: ObservableObject {
 
     public func switchToReadyFallbackBackend() {
         guard let suggestion = readyFallbackSuggestion else { return }
-        config.provider = suggestion.provider
-        config.model = suggestion.model
-        config.customBaseURL = ""
+        config = config.using(suggestion.provider, model: suggestion.model)
         saveConfig()
         appendLog("Switched to ready zero-key backend: \(suggestion.displayLabel) (\(suggestion.model))")
         Task { [weak self] in
@@ -1450,13 +1458,17 @@ public final class AppController: ObservableObject {
         }
     }
 
+    public private(set) lazy var modelSwitcher = ModelSwitcher(controller: self)
+
     public func selectProvider(_ provider: ProviderKind) {
-        config.provider = provider
-        if provider == .ollama, let firstVision = ollamaModels.first(where: \.supportsVision) {
-            config.model = firstVision.name
-        } else {
-            config.model = provider.defaultModel
-        }
+        let firstVision = provider == .ollama ? ollamaModels.first(where: \.supportsVision)?.name : nil
+        config = config.using(provider, model: config.rememberedModels[provider.rawValue] ?? firstVision)
+        saveConfig()
+    }
+
+    public func setBaseURL(_ address: String, for provider: ProviderKind) {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider == config.provider { config.customBaseURL = address } else { config.rememberedBaseURLs[provider.rawValue] = address.isEmpty ? nil : address }
         saveConfig()
     }
 

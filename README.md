@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Zeus v2.7.33 (Skydive Edition)
+# ⚡ Zeus v2.8.0 (Skydive Edition)
 
 **Skydive for free — DeepSeek-first, pure Swift 6 native macOS desktop agent (GUI + CLI + 22-tool stdio MCP).**
 
@@ -126,7 +126,7 @@ swift test --enable-swift-testing --disable-xctest
 make package
 ```
 
-> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory without replacing an installation elsewhere. Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → Software Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
+> Use `--no-install` with `./scripts/build-app.sh --no-install` (or `make app`), `--allow-adhoc` for local unsigned dev builds when no signing certificate is installed, or set `ZEUS_INSTALL_ROOT=/path/to/Applications` to target a custom external volume/directory without replacing an installation elsewhere. Running `zeus.app` also supports in-app updates (Menu Bar / **Settings → General → Updates**) verified with SHA-256, Developer ID Team ID pinning, and Gatekeeper (`spctl`).
 > Live MCP calls to `zeus_annotate`, `zeus_clear_annotations`, and `zeus_ink` render directly on the running `Zeus.app` overlay canvas via a user-private local Overlay IPC mailbox (0700/0600, same-user processes only). The History Replay Console opens from the Menu Bar, Command Bar, or **Control Center → History & Audit**.
 
 ### 2. Build, Notarize & Install Signed `Zeus.app`

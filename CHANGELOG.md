@@ -4,6 +4,16 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.0] — Choose any AI model, and a window that fits you
+
+- **Connect your AI services once and switch when you want.** Zeus finds the services on your Mac by itself: ChatGPT and Claude through their apps, Ollama, LM Studio and FreeLLMAPI. For the others you add a key once. Settings → AI Models shows what is connected, with a "Sign in" or "Add key" button for what is not. Switching keeps every other service connected, and Zeus remembers the last model you used with each.
+- **Switch from anywhere**: from the Zeus bar, the menu bar or Settings. The list shows the models your own account or Mac has, and you can search it.
+- **A server address stays with its service.** After switching away from a custom server, its address was kept, so the next service's key could be sent there. Each service now has its own address.
+- **Close Zeus with one click.** The new × in the bar hides or quits Zeus, and Settings has a Quit button.
+- **Every window changes size.** Drag the edges of the bar, Settings, History and the welcome window, and Zeus remembers the size. "Larger" and "Smaller" in the × menu also change the text and buttons.
+- **Settings in plain words.** Every page is rewritten, and switches that few people need are under "Advanced". The mode button in the bar now says Act, Quiet or Guide.
+- **A clearer closing sentence** when a quick check finds that a task is finished: "Done. The screen shows what you asked for."
+
 ## [2.7.33] — Sees the whole window, and more commands without an AI
 
 - **More everyday commands run at once, without an AI.** "Hey Zeus, can you open Chrome, please?" now works like "open Chrome". New: open your own folders ("open downloads"), scroll by an amount ("scroll down 400", "scroll up a bit"), tabs by number, moving and selecting text, bold, italic and underline, and arrow keys.

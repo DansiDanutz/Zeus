@@ -56,26 +56,26 @@ public struct HelperAgentStatus: Sendable, Equatable {
             let voice = registeredVoiceHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
             let command = registeredCommandHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
             let versionLabel = helperVersion.flatMap { $0.isEmpty ? nil : $0 } ?? zeusVersion
-            var text = "Helper XPC v\(versionLabel) active · Voice \(voice) · Command \(command)"
+            var text = "Shortcuts are on: \(command) opens Zeus, \(voice) starts voice"
             if !borrowedShortcuts.isEmpty {
-                text += " · Borrowed \(borrowedShortcuts.count)"
+                text += " · \(borrowedShortcuts.count) taken over from macOS"
             }
             if isVersionStale {
-                text += " (upgrade to v\(zeusVersion) available)"
+                text += " (helper v\(versionLabel), upgrade to v\(zeusVersion) available)"
             }
             return text
         }
         switch serviceState {
         case .requiresApproval:
-            return "Helper requires approval in System Settings → General → Login Items"
+            return "Allow Zeus in System Settings → General → Login Items"
         case .enabled:
-            return lastError ?? "Helper registered but not reachable (using in-process hotkeys)"
+            return lastError ?? "The shortcut helper does not answer. Shortcuts work while Zeus is open."
         case .notRegistered:
-            return "Helper not registered (using in-process hotkeys)"
+            return "The shortcut helper is not set up. Shortcuts work while Zeus is open."
         case .notFound:
-            return "Helper is not embedded in this build (using in-process hotkeys)"
+            return "This build has no shortcut helper. Shortcuts work while Zeus is open."
         case .unavailable:
-            return lastError ?? "Helper unavailable (using in-process hotkeys)"
+            return lastError ?? "The shortcut helper is unavailable. Shortcuts work while Zeus is open."
         }
     }
 }

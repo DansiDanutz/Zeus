@@ -7,6 +7,7 @@ import ZeusCore
 public struct CommandBarView: View {
     @ObservedObject var controller: AppController
     let onOpenSettings: () -> Void
+    let onOpenModels: () -> Void
     let onOpenOnboarding: () -> Void
     let onHideCommandBar: () -> Void
     let onSnapToCenter: () -> Void
@@ -23,6 +24,7 @@ public struct CommandBarView: View {
     public init(
         controller: AppController,
         onOpenSettings: @escaping () -> Void,
+        onOpenModels: @escaping () -> Void = {},
         onOpenOnboarding: @escaping () -> Void,
         onHideCommandBar: @escaping () -> Void = {},
         onSnapToCenter: @escaping () -> Void = {},
@@ -31,6 +33,7 @@ public struct CommandBarView: View {
     ) {
         self.controller = controller
         self.onOpenSettings = onOpenSettings
+        self.onOpenModels = onOpenModels
         self.onOpenOnboarding = onOpenOnboarding
         self.onHideCommandBar = onHideCommandBar
         self.onSnapToCenter = onSnapToCenter
@@ -146,6 +149,7 @@ public struct CommandBarView: View {
             }
         )
         .frame(width: controller.isShowingQuestionAnswerCard ? controller.questionHUDSize.width : controller.preferredPillWidth, alignment: .top)
+        .scaleEffect(controller.barScale.zoom, anchor: .top)
         .frame(maxHeight: .infinity, alignment: .top)
         .onHover { hovering in
             controller.setPillHovered(hovering)
@@ -297,8 +301,9 @@ public struct CommandBarView: View {
         HStack(spacing: 7) {
             zeusEmblemGrip
 
+            let hint = controller.pendingQuestion != nil ? "Reply to Zeus…" : "Talk or type…"
             TextField(
-                controller.pendingQuestion != nil ? "Reply to Zeus…" : "Talk or type…",
+                "",
                 text: $controller.inputText,
                 onEditingChanged: { editing in
                     controller.setPillFocused(editing)
@@ -307,7 +312,18 @@ public struct CommandBarView: View {
             .textFieldStyle(.plain)
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(ZeusTheme.textPrimary)
+            .accessibilityLabel(hint)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // The system's own hint is too dark on this glass.
+            .background(alignment: .leading) {
+                if controller.inputText.isEmpty {
+                    Text(hint)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+            }
             .onSubmit {
                 controller.submitOrSteer()
             }
@@ -339,7 +355,7 @@ public struct CommandBarView: View {
                 let isGuide = controller.config.interactionMode == .guide
                 let isBG = !isGuide && controller.config.preferBackgroundAXClicks
                 let tint = isGuide ? ZeusTheme.guide : (isBG ? ZeusTheme.speakingCyan : ZeusTheme.electricGold)
-                let title = isGuide ? "Guide" : (isBG ? "BG" : "Drive")
+                let title = isGuide ? "Guide" : (isBG ? "Quiet" : "Act")
                 HStack(spacing: 3) {
                     Circle()
                         .fill(tint)
@@ -347,6 +363,7 @@ public struct CommandBarView: View {
                     Text(title)
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(tint)
+                        .fixedSize()
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -354,7 +371,7 @@ public struct CommandBarView: View {
                 .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
-            .help("Cycle mode: Drive / Background AX / Guide")
+            .help("Act uses your pointer. Quiet works without it when possible. Guide only shows you. Click to change.")
 
             if controller.lastAnswerCardText != nil {
                 Button {
@@ -386,18 +403,9 @@ public struct CommandBarView: View {
             .buttonStyle(.plain)
             .help("Toggle history & steps drawer")
 
-            // History replay console
-            Button(action: onOpenHistoryConsole) {
-                Image(systemName: "play.rectangle.on.rectangle")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(controller.isHistoryConsoleOpen ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        Circle().fill(controller.isHistoryConsoleOpen ? ZeusTheme.electricGold.opacity(0.18) : ZeusTheme.pillControlFill)
-                    )
+            roundMenu(icon: "cpu", help: "AI model: \(controller.modelSwitcher.name(of: controller.config.model, from: controller.config.provider)) · \(controller.config.provider.shortName)") {
+                ModelMenuItems(switcher: controller.modelSwitcher, onManage: onOpenModels)
             }
-            .buttonStyle(.plain)
-            .help("Open History Replay Console")
 
             // Settings gear
             Button(action: onOpenSettings) {
@@ -408,8 +416,32 @@ public struct CommandBarView: View {
                     .background(Circle().fill(ZeusTheme.pillControlFill))
             }
             .buttonStyle(.plain)
-            .help("Open Zeus Control Center")
+            .help("Settings")
+
+            roundMenu(icon: "xmark", help: "Hide or quit Zeus, or change its size") {
+                Button("Hide (⌥Space brings it back)", action: onHideCommandBar)
+                Button("Quit Zeus") { NSApplication.shared.terminate(nil) }
+                Divider()
+                Button("Larger") { controller.setBarScale(controller.barScale.larger) }
+                Button("Smaller") { controller.setBarScale(controller.barScale.smaller) }
+                Button("Usual size") { controller.setBarScale(.normal) }
+            }
         }
+    }
+
+    private func roundMenu<Items: View>(icon: String, help: String, @ViewBuilder items: () -> Items) -> some View {
+        Menu(content: items) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ZeusTheme.textSecondary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(width: 24, height: 24)
+        .background(Circle().fill(ZeusTheme.pillControlFill))
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     public static func listeningPlaceholderLabel(statusLabel: String) -> String {
@@ -994,6 +1026,14 @@ public struct CommandBarView: View {
                     .buttonStyle(.plain)
                 }
 
+                Button(action: onOpenHistoryConsole) {
+                    Label("Replay", systemImage: "play.rectangle.on.rectangle")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(controller.isHistoryConsoleOpen ? ZeusTheme.electricGold : ZeusTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Look at earlier tasks step by step")
+
                 Button(action: onHideCommandBar) {
                     Image(systemName: "eye.slash")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -1133,7 +1173,7 @@ public struct CommandBarView: View {
             }
 
             HStack(spacing: 6) {
-                Text("\(controller.config.provider.displayName) · \(controller.config.model)")
+                Text("\(controller.config.provider.shortName) · \(controller.modelSwitcher.name(of: controller.config.model, from: controller.config.provider))")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(ZeusTheme.textMuted)
                     .lineLimit(1)

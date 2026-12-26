@@ -1129,7 +1129,7 @@ struct HoverParityV21Tests {
     func fishAgentLabelAccuracy() {
         #expect(VoiceEngineKind.fishLive3Agent.rawValue == "fish_live3_agent")
         #expect(!VoiceEngineKind.fishLive3Agent.displayName.contains("Full-Duplex"))
-        #expect(VoiceEngineKind.fishLive3Agent.displayName.contains("Realtime WS"))
+        #expect(VoiceEngineKind.fishLive3Agent.displayName.contains("online, paid"))
         #expect(VoiceEngineKind.fishLive3Agent.shortBadgeName == "Fish Agent")
     }
 

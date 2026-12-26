@@ -25,7 +25,7 @@ public struct HistoryConsoleView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 860, height: 580)
+        .frame(minWidth: 700, idealWidth: 860, maxWidth: .infinity, minHeight: 440, idealHeight: 580, maxHeight: .infinity)
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
         .onAppear { controller.refreshHistoryConsole() }
@@ -38,10 +38,10 @@ public struct HistoryConsoleView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(ZeusTheme.electricGold)
             VStack(alignment: .leading, spacing: 1) {
-                Text("History Console")
+                Text("History")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundStyle(ZeusTheme.textPrimary)
-                Text("\(controller.historyConsoleSessions.count) session(s) · click a step to replay")
+                Text("\(controller.historyConsoleSessions.count) tasks · click a step to see it again")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(ZeusTheme.textMuted)
             }
