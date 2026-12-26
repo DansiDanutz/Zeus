@@ -120,7 +120,8 @@ public struct ContainedShellCommand: Sendable {
             guard !text.isEmpty, text.count <= Self.maximumLength else { throw Refusal(part: "an empty or very long command") }
             tokens = try Self.tokens(in: text)
         } catch {
-            return Verdict(refused: (error as? Refusal)?.part ?? "special shell syntax", folder: nil)
+            // Told only that "!" was refused, the planner quoted the same awk program again and again.
+            return Verdict(refused: Self.otherProgram(in: text) ?? (error as? Refusal)?.part ?? "special shell syntax", folder: nil)
         }
         var state = State(folder: folder)
         var command: [Token] = []
@@ -143,6 +144,13 @@ public struct ContainedShellCommand: Sendable {
     }
 
     public func contains(_ text: String, in folder: String? = nil) -> Bool { check(text, in: folder).refused == nil }
+
+    /// A program that is refused whatever its options are.
+    private static func otherProgram(in text: String) -> String? {
+        // What follows `<<` is data and what is quoted is text, not commands.
+        String(text.prefix(upTo: text.firstRange(of: "<<")?.lowerBound ?? text.endIndex)).replacing(#/\\.|'[^']*'|"(?:\\.|[^"\\])*"/#, with: "''").firstMatch(of: #/(?:^|[;&|\n(])\s*(awk|sed|perl|ruby|node|python3?|xargs|find|tee|column)\s/#)
+            .map { "\($0.output.1), a program that is not allowed here" }
+    }
 
     private static func describe(_ command: [Token]) -> String {
         let words = command.map { token in

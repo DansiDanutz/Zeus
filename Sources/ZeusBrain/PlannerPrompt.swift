@@ -1,5 +1,6 @@
 import Foundation
 import ZeusCore
+import ZeusDesktop
 
 public enum PlannerPrompt {
     /// Appends user custom instructions (capped at 32 KiB) to any system prompt.
@@ -407,9 +408,12 @@ public enum PlannerPrompt {
         if !elements.isEmpty {
             lines.append("")
             lines.append("[ACCESSIBILITY ELEMENTS (Set-of-Marks)]")
-            for el in elements.prefix(25) {
+            // Every control costs time to read, but a page needs its whole form beside the browser's own buttons.
+            let limit = WebPageControls.isBrowser(windowContext.frontmostBundleID) ? WebPageControls.totalLimit : 25
+            for el in elements.prefix(limit) {
                 let label = el.bestLabel.replacingOccurrences(of: "\n", with: " ")
-                lines.append("[#\(el.elementID)] \(el.role) \"\(label)\" @(\(Int(el.normalizedCenterX)), \(Int(el.normalizedCenterY)))")
+                let value = el.value.isEmpty || el.value == el.bestLabel ? "" : " holding \"\(el.value.replacingOccurrences(of: "\n", with: " "))\""
+                lines.append("[#\(el.elementID)] \(el.role) \"\(label)\"\(value) @(\(Int(el.normalizedCenterX)), \(Int(el.normalizedCenterY)))")
             }
         }
 

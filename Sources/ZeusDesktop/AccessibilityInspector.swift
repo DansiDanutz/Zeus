@@ -121,6 +121,7 @@ public enum AccessibilityInspector {
         "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea",
         "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXTabButton",
         "AXPopUpButton", "AXComboBox", "AXSlider", "AXSwitch", "AXDisclosureTriangle",
+        RowLabel.dateRole,
     ]
 
     private static let pressableRoles: Set<String> = [
@@ -479,9 +480,11 @@ public enum AccessibilityInspector {
         return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
+    /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.endUse`.
     public static func captureSnapshot(
         geometry: DisplayGeometry,
-        maxElements: Int = 25
+        maxElements: Int = 25,
+        sharesWebPages: Bool = false
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -530,10 +533,21 @@ public enum AccessibilityInspector {
         )
 
         let root = focusedWindow ?? appElement
+        let page: [UIElementSummary]
+        if WebPageControls.isBrowser(bundleID), let focusedWindow {
+            if sharesWebPages { WebPageControls.wake(pid: targetApp.processIdentifier, bundleID: bundleID) }
+            page = WebPageControls.visible(in: focusedWindow, geometry: geometry)
+        } else {
+            page = []
+        }
         let collected = traverseInteractiveElements(
             root: root, geometry: geometry, maxElements: maxElements,
             mailWindow: bundleID == "com.apple.mail" ? actualFocus : nil
         )
+        guard page.isEmpty else {
+            let chosen = WebPageControls.choose(page: page, toolbar: collected.elements)
+            return AccessibilitySnapshot(windowContext: context, elements: indexElements(readingOrder(chosen, rowTolerance: 8)))
+        }
 
         return AccessibilitySnapshot(windowContext: context, elements: collected.elements,
                                      elementIdentities: collected.identities)
@@ -781,7 +795,118 @@ public enum AccessibilityInspector {
         return texts(window, depth: 0, inside: false)
     }
 
+    private static let mailFieldNames = [
+        "Mail.toField": "To", "Mail.ccField": "Cc", "Mail.bccField": "Bcc", "Mail.subjectField": "Subject",
+    ]
+
+    /// The header of the Mail draft in front, or nil when no compose window is.
+    public static func mailDraftFields(pid: Int32) -> MailDraftFields? {
+        guard canInspect(pid: pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = copyElement(app, attribute: "AXFocusedWindow") else { return nil }
+        var fields: [String: AXUIElement] = [:]
+        for element in copyElementArray(window, attribute: "AXChildren") ?? [] {
+            guard let name = copyString(element, attribute: "AXIdentifier").flatMap({ mailFieldNames[$0] }) else { continue }
+            fields[name] = element
+        }
+        guard let to = fields["To"] else { return nil }
+        // Nil when Mail did not answer in time: that does not mean the field is empty.
+        func text(_ element: AXUIElement) -> String? {
+            let (value, status) = copyStringResult(element, attribute: "AXValue")
+            return status == .success || status == .noValue ? value ?? "" : nil
+        }
+        // Each finished recipient is a field of its own; the outer text holds only a placeholder for it.
+        func recipients(_ field: AXUIElement) -> [String]? {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(field, "AXChildren" as CFString, &value)
+            guard [.success, .noValue, .attributeUnsupported].contains(status), let typed = text(field) else { return nil }
+            let finished = (value as? [AXUIElement] ?? []).map(text)
+            guard !finished.contains(nil) else { return nil }
+            return (finished.compactMap(\.self) + typed.split { $0 == "\u{FFFC}" || $0 == "," }.map(String.init))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        guard let toNames = recipients(to), let subject = fields["Subject"].map(text) ?? "" else { return nil }
+        guard let ccNames = fields["Cc"].map(recipients) ?? [] else { return nil }
+        return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
+    }
+
+    /// True while an event or reminder is open for editing, and its app has not saved the change yet.
+    public static func hasUnsavedEdit(bundleID: String, pid: Int32) -> Bool {
+        switch bundleID {
+        case "com.apple.iCal": calendarEventBoxIsOpen(pid: pid)
+        case "com.apple.reminders": isEditingInList(pid: pid)
+        default: false
+        }
+    }
+
+    /// The text cursor is in a line of a list, and not in a search field.
+    private static func isEditingInList(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard var element = copyElement(app, attribute: "AXFocusedUIElement"),
+              ["AXTextField", "AXTextArea"].contains(copyString(element, attribute: "AXRole") ?? "") else { return false }
+        for _ in 0..<6 {
+            guard let parent = copyElement(element, attribute: "AXParent") else { return false }
+            // The details of a reminder open in a pop-up beside the list.
+            if ["AXOutline", "AXTable", "AXPopover"].contains(copyString(parent, attribute: "AXRole") ?? "") { return true }
+            element = parent
+        }
+        return false
+    }
+
+    /// True while Calendar shows an event that can be changed, where changes are not saved yet.
+    /// Month and Week show it in a pop-up, Day beside the hours.
+    private static func calendarEventBoxIsOpen(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var level = copyElementArray(app, attribute: "AXWindows") ?? []
+        for _ in 0..<3 {
+            level = level.flatMap { copyElementArray($0, attribute: "AXChildren") ?? [] }
+            // Only an event that can be changed has a choice of calendar.
+            if level.contains(where: { copyString($0, attribute: "AXIdentifier") == "calendar-button" }) { return true }
+            // Events themselves sit in lists, which can be long.
+            level = level.filter { ["AXPopover", "AXSplitGroup", "AXGroup"].contains(copyString($0, attribute: "AXRole") ?? "") }
+        }
+        return false
+    }
+
     // MARK: - Private AX Helpers
+
+    private static func makeSummary(
+        id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry
+    ) -> UIElementSummary {
+        let normX = (((Double(frame.midX) - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
+        let normY = (((Double(frame.midY) - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
+        return UIElementSummary(
+            elementID: id,
+            role: role,
+            title: String(title.prefix(80)),
+            label: String(label.prefix(80)),
+            value: role == secureTextFieldRole ? "" : String(value.prefix(40)),
+            frameX: Double(frame.origin.x),
+            frameY: Double(frame.origin.y),
+            frameWidth: Double(frame.width),
+            frameHeight: Double(frame.height),
+            normalizedCenterX: min(max(normX, 0), 1000),
+            normalizedCenterY: min(max(normY, 0), 1000)
+        )
+    }
+
+    /// Nil for anything that cannot be used, and for a control without a name that is not a field.
+    static func summary(of element: AXUIElement, id: Int, frame: CGRect, geometry: DisplayGeometry) -> UIElementSummary? {
+        let role = copyString(element, attribute: "AXRole") ?? ""
+        guard interactiveRoles.contains(role) else { return nil }
+        let reportedRole = secureAwareRole(role: role, subrole: copyString(element, attribute: "AXSubrole") ?? "")
+        let title = copyString(element, attribute: "AXTitle") ?? ""
+        let label = copyString(element, attribute: "AXDescription") ?? ""
+        let isField = ["AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", secureTextFieldRole].contains(reportedRole)
+        guard isField || !title.isEmpty || !label.isEmpty else { return nil }
+        return makeSummary(id: id, role: reportedRole, title: title, label: label, value: copyValueState(element, role: reportedRole),
+                           frame: frame, geometry: geometry)
+    }
 
     private static func traverseInteractiveElements(
         root: AXUIElement,
@@ -793,7 +918,9 @@ public enum AccessibilityInspector {
 
         var collected: [UIElementSummary] = []
         var mailFields: [Int: AXUIElement] = [:]
-        var queue: [AXUIElement] = [root]
+        var queue = [Visit(element: root, group: 0, isInPopover: false)]
+        var siblings: [Int: [AXUIElement]] = [:]
+        var popoverItems: Set<Int> = []
         var head = 0
         var visited = 0
         let visitBudget = 240
@@ -804,11 +931,13 @@ public enum AccessibilityInspector {
             if visited & 15 == 15 && ContinuousClock.now >= deadline {
                 break
             }
-            let current = queue[head]
+            let visit = queue[head]
+            let current = visit.element
             head += 1
             visited += 1
 
             let role = copyString(current, attribute: "AXRole") ?? ""
+            let isInPopover = visit.isInPopover || role == "AXPopover"
             let isTokenGroup = mailWindow != nil && role == "AXGroup"
                 && copyString(current, attribute: "AXSubrole") == "AXTokenField"
             if interactiveRoles.contains(role) || isTokenGroup {
@@ -817,47 +946,42 @@ public enum AccessibilityInspector {
                    let frame = copyFrame(current),
                    frame.width >= 4, frame.height >= 4 {
                     let title = copyString(current, attribute: "AXTitle") ?? ""
-                    let label = copyString(current, attribute: "AXDescription") ?? ""
+                    var label = copyString(current, attribute: "AXDescription") ?? ""
+                    // Mail names these fields only in separate texts, so To, Cc and Subject would all look the same.
+                    if mailWindow != nil, title.isEmpty, label.isEmpty {
+                        label = copyString(current, attribute: "AXIdentifier").flatMap { mailFieldNames[$0] } ?? ""
+                    }
+                    if title.isEmpty, label.isEmpty, RowLabel.roles.contains(role) {
+                        label = rowLabel(role: role, frame: frame, siblings: siblings[visit.group] ?? [])
+                    }
                     let reportedRole = secureAwareRole(role: role, subrole: subrole)
                     let value = copyValueState(current, role: reportedRole)
 
                     if !title.isEmpty || !label.isEmpty || role == "AXTextField" || role == "AXTextArea" || reportedRole == secureTextFieldRole {
-                        let cx = Double(frame.midX)
-                        let cy = Double(frame.midY)
-                        let normX = (((cx - geometry.logicalOriginX) / max(1.0, geometry.logicalWidth)) * 1000.0).rounded()
-                        let normY = (((cy - geometry.logicalOriginY) / max(1.0, geometry.logicalHeight)) * 1000.0).rounded()
-
                         // Preserve the tree node through sorting, even if labels and frames coincide.
                         let sourceIndex = collected.count
                         if mailWindow != nil, isTokenGroup || ["AXTextField", "AXTextArea", "AXComboBox"].contains(reportedRole) {
                             mailFields[sourceIndex] = current
                         }
-                        collected.append(
-                            UIElementSummary(
-                                elementID: sourceIndex,
-                                role: reportedRole,
-                                title: String(title.prefix(80)),
-                                label: String(label.prefix(80)),
-                                value: reportedRole == secureTextFieldRole ? "" : String(value.prefix(40)),
-                                frameX: Double(frame.origin.x),
-                                frameY: Double(frame.origin.y),
-                                frameWidth: Double(frame.width),
-                                frameHeight: Double(frame.height),
-                                normalizedCenterX: min(max(normX, 0), 1000),
-                                normalizedCenterY: min(max(normY, 0), 1000)
-                            )
-                        )
+                        if isInPopover { popoverItems.insert(sourceIndex) }
+                        collected.append(makeSummary(
+                            id: sourceIndex, role: reportedRole, title: title, label: label, value: value, frame: frame, geometry: geometry))
                     }
                 }
             }
 
             if queue.count < visitBudget * 2,
                let children = copyElementArray(current, attribute: "AXChildren") {
-                queue.append(contentsOf: children.prefix(48))
+                let visits = children.prefix(48).map { Visit(element: $0, group: visited, isInPopover: isInPopover) }
+                siblings[visited] = visits.map(\.element)
+                // An open panel is what the person sees in front, so it comes before the window behind it.
+                if isInPopover { queue.insert(contentsOf: visits, at: head) } else { queue.append(contentsOf: visits) }
             }
         }
 
-        let ordered = Array(readingOrder(collected, rowTolerance: 8).prefix(maxElements))
+        let inOrder = readingOrder(collected, rowTolerance: 8)
+        let kept = inOrder.filter { popoverItems.contains($0.elementID) } + inOrder.filter { !popoverItems.contains($0.elementID) }
+        let ordered = readingOrder(Array(kept.prefix(maxElements)), rowTolerance: 8)
         let indexed = indexElements(ordered)
         var identities: [Int: AXClickTargetIdentity] = [:]
         if let mailWindow {
@@ -875,6 +999,30 @@ public enum AccessibilityInspector {
         return (indexed, identities)
     }
 
+    private struct Visit {
+        let element: AXUIElement
+        /// Children of one element share a group.
+        let group: Int
+        let isInPopover: Bool
+    }
+
+    private static func rowLabel(role: String, frame: CGRect, siblings: [AXUIElement]) -> String {
+        var texts: [RowLabel.Text] = []
+        var switches: [CGRect] = []
+        for sibling in siblings {
+            let siblingRole = copyString(sibling, attribute: "AXRole") ?? ""
+            guard siblingRole == "AXStaticText" || siblingRole == "AXCheckBox" || siblingRole == "AXSwitch",
+                  let place = copyFrame(sibling) else { continue }
+            if siblingRole == "AXStaticText" {
+                texts.append(RowLabel.Text(value: copyString(sibling, attribute: "AXValue") ?? "", frame: place))
+            } else {
+                switches.append(place)
+            }
+        }
+        guard role == RowLabel.dateRole else { return RowLabel.name(for: frame, among: texts) }
+        return RowLabel.dateFieldName(for: frame, among: texts, switches: switches)
+    }
+
     private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
         copyElementResult(element, attribute: attribute).value
     }
@@ -888,7 +1036,7 @@ public enum AccessibilityInspector {
         return (unsafeDowncast(value, to: AXUIElement.self), status)
     }
 
-    private static func copyElementArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
+    static func copyElementArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let array = value as? [AXUIElement] else {
@@ -897,7 +1045,7 @@ public enum AccessibilityInspector {
         return array
     }
 
-    private static func copyString(_ element: AXUIElement, attribute: String) -> String? {
+    static func copyString(_ element: AXUIElement, attribute: String) -> String? {
         copyStringResult(element, attribute: attribute).value
     }
 
@@ -926,7 +1074,9 @@ public enum AccessibilityInspector {
         guard role != secureTextFieldRole else { return "" }
         var rawValue: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &rawValue) == .success, let rawValue {
-            if let str = rawValue as? String {
+            if role == RowLabel.dateRole, let date = rawValue as? Date {
+                return RowLabel.shown(date)
+            } else if let str = rawValue as? String {
                 let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     return String(trimmed.prefix(40))
@@ -945,7 +1095,7 @@ public enum AccessibilityInspector {
         return ""
     }
 
-    private static func copyFrame(_ element: AXUIElement) -> CGRect? {
+    static func copyFrame(_ element: AXUIElement) -> CGRect? {
         var posRef: CFTypeRef?
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, "AXPosition" as CFString, &posRef) == .success,
@@ -1119,5 +1269,18 @@ public enum WindowGeometryContext {
             return "Open windows (front-to-back, screen \(screenStr)): (none)"
         }
         return "Open windows (front-to-back, screen \(screenStr)):\n" + rows.joined(separator: "\n")
+    }
+}
+
+/// Who a Mail draft is addressed to and what it is about, as Mail itself has it.
+public struct MailDraftFields: Sendable, Equatable {
+    public let to: [String]
+    public let cc: [String]
+    public let subject: String
+
+    public init(to: [String], cc: [String] = [], subject: String) {
+        self.to = to
+        self.cc = cc
+        self.subject = subject
     }
 }

@@ -247,7 +247,7 @@ public extension DesktopCleanupPlan {
     static func build(before: DesktopWorkspaceSnapshot, after: DesktopWorkspaceSnapshot,
                       observedBundleIDs: Set<String>, observedAppNames: Set<String>,
                       launchedAppNames: Set<String>, preserveBundleIDs: Set<String>,
-                      openedURL: Bool = false) -> Self {
+                      openedURL: Bool = false, worked: WorkedWindows) -> Self {
         guard before.captureAvailable, after.captureAvailable else {
             return Self(windowsToClose: [], appsToTerminate: [], skippedReasons: ["window snapshot unavailable"])
         }
@@ -272,11 +272,22 @@ public extension DesktopCleanupPlan {
             let browser = browserBundleIDs.contains(app.bundleID)
             guard observed || (openedURL && browser) else { continue }
             let previousCount = windows.count + tabs.count
+            // An app that ran before may also have a new window of the person's. If their window came first, Zeus may
+            // have taken it for its own, so one window it cannot account for keeps all new ones open.
+            let isNewApp = !pids.contains(app.pid) && !bundles.contains(app.bundleID)
+            let isAmbiguous = !isNewApp && after.windows.contains { window in
+                window.ownerPID == app.pid && window.windowNumber > 0 && !worked.contains(window)
+                    && byPID[app.pid]?.contains(window.windowNumber) != true && byBundle[app.bundleID]?.contains(window.windowNumber) != true
+            }
             for window in after.windows where window.ownerPID == app.pid && window.bundleID == app.bundleID {
                 let number = window.windowNumber
                 guard number > 0 else { continue }
                 guard byPID[app.pid]?.contains(number) == true || byBundle[app.bundleID]?.contains(number) == true else {
-                    windows.append(window)
+                    if isNewApp {
+                        windows.append(window)
+                    } else if worked.contains(window) {
+                        if isAmbiguous { skipped.append("\(app.bundleID) #\(number) may be the person's window") } else { windows.append(window) }
+                    }
                     continue
                 }
                 guard browser, before.capturedTabWindowNumbers.contains(number),
@@ -305,7 +316,7 @@ public extension DesktopCleanupPlan {
                 for tab in unmatched.reversed() {
                     if tab.normalizedTitle.isEmpty {
                         skipped.append("\(app.bundleID) #\(number) untitled tab")
-                    } else {
+                    } else if worked.contains(tab) {
                         tabs.append(tab)
                     }
                 }
@@ -336,7 +347,7 @@ public protocol DesktopCleanupManaging: Sendable {
     func captureSnapshot() -> DesktopWorkspaceSnapshot
     func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                         observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                        preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport
+                        preserveBundleIDs: Set<String>, openedURL: Bool, worked: WorkedWindows) -> DesktopCleanupReport
 }
 
 public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
@@ -346,7 +357,7 @@ public struct NoOpDesktopCleanupManager: DesktopCleanupManaging {
     }
     public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                                observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                               preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport { .init() }
+                               preserveBundleIDs: Set<String>, openedURL: Bool, worked: WorkedWindows) -> DesktopCleanupReport { .init() }
 }
 
 public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
@@ -405,11 +416,11 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
 
     public func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
                                observedAppNames: Set<String>, launchedAppNames: Set<String>,
-                               preserveBundleIDs: Set<String>, openedURL: Bool) -> DesktopCleanupReport {
+                               preserveBundleIDs: Set<String>, openedURL: Bool, worked: WorkedWindows) -> DesktopCleanupReport {
         let after = snapshot(options: [.optionOnScreenOnly, .excludeDesktopElements])
         let plan = DesktopCleanupPlan.build(before: before, after: after, observedBundleIDs: observedBundleIDs,
             observedAppNames: observedAppNames, launchedAppNames: launchedAppNames, preserveBundleIDs: preserveBundleIDs,
-            openedURL: openedURL)
+            openedURL: openedURL, worked: worked)
         var skipped = plan.skippedReasons
         var closed = [String]()
         var terminated = [String]()

@@ -1724,7 +1724,7 @@ private struct PlaybookCleanupSpy: DesktopCleanupManaging {
     func performCleanup(
         before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>,
         observedAppNames: Set<String>, launchedAppNames: Set<String>,
-        preserveBundleIDs: Set<String>, openedURL: Bool
+        preserveBundleIDs: Set<String>, openedURL: Bool, worked: WorkedWindows
     ) -> DesktopCleanupReport {
         count.withLock { $0 += 1 }
         return DesktopCleanupReport(closedWindows: ["Calculator #1"])

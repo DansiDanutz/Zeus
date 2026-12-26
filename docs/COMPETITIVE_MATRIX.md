@@ -1,5 +1,9 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+## Zeus v2.7.32 The Mail draft goes to the right person
+
+**Zeus v2.7.32** adds a check of the open Mail draft: Zeus reads the To, Cc and Subject fields from Mail itself and compares them with the request, because Mail can replace a typed address with a suggestion of its own. One requested Cc address is compared; several Cc addresses, Bcc and people named without an address are not.
+
 ## Zeus v2.7.31 Fewer needless questions, answers kept in the summary
 
 **Zeus v2.7.31** adds PR #115: beside on-screen text that tries to instruct Zeus, a Terminal command that provably only reads the files named in the goal or writes the requested one runs without asking, and every other command is still reviewed; the closing summary keeps the answer; a correction such as "Stop, show me only the exceptions" drops the mail work; and a button that moves mid-turn is looked at again.
