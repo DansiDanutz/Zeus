@@ -1,0 +1,262 @@
+import Foundation
+
+/// Proves that a shell line only reads what the person's goal named and only writes the files it asked for.
+///
+/// Used while untrusted text on screen may be trying to steer Zeus, when standing approvals are
+/// suspended. It is an allowlist: anything it does not fully understand is not contained, and the
+/// person is asked as before.
+public struct ContainedShellCommand: Sendable {
+    /// Files and folders the goal told Zeus to read.
+    let readable: [String]
+    /// Files the goal told Zeus to write.
+    let writable: [String]
+
+    /// A shorter root, such as a home folder, holds far more than one task needs.
+    private static let minimumRootDepth = 4
+    private static let maximumLength = 8_000
+
+    public init(readable: [String], writable: [String]) {
+        self.readable = readable.filter { ($0 as NSString).pathComponents.count >= Self.minimumRootDepth }
+        self.writable = writable
+    }
+
+    /// The goal named nothing this check could allow.
+    public var isEmpty: Bool { readable.isEmpty && writable.isEmpty }
+
+    /// Letters and digits each command may take as options. None of them writes a file or runs a program.
+    private static let readers: [String: String] = [
+        "ls": "lahtrS1", "cat": "nb", "head": "nc0123456789", "tail": "nc0123456789", "wc": "lwcm",
+        "sort": "rnuk0123456789,", "cut": "dfc0123456789,", "grep": "ncivEFlhHwo", "diff": "qubwi", "cmp": "sl",
+    ]
+    private static let printers: [String: Set<String>] = ["echo": ["-n"], "print": ["-l", "-r", "-rl", "-n", "--"], "printf": []]
+    /// Names that mean nothing to the shell; `path`, for one, would change where programs are found.
+    private static let loopVariables: Set<String> = ["f", "file", "i", "x", "p", "n", "inv", "invoice"]
+
+    private enum Token: Equatable {
+        case word(String, literal: Bool, usesVariable: Bool)
+        case end(String)
+        case write
+        case dataBlock(String)
+    }
+
+    private struct State {
+        var folder: String?
+        var variable: String?
+        var insideLoop = false
+    }
+
+    public func contains(_ text: String) -> Bool {
+        guard !text.isEmpty, text.count <= Self.maximumLength, !text.contains("!"),
+              text.unicodeScalars.allSatisfy({ $0 == "\n" || $0.properties.generalCategory != .control }),
+              let tokens = Self.tokens(in: text) else { return false }
+        var state = State()
+        var command: [Token] = []
+        for token in tokens + [.end("\n")] {
+            guard case .end = token else { command.append(token); continue }
+            guard command.isEmpty || accepts(command, &state) else { return false }
+            command = []
+        }
+        return !state.insideLoop
+    }
+
+    // MARK: - Commands
+
+    private func accepts(_ tokens: [Token], _ state: inout State) -> Bool {
+        var tokens = tokens
+        if tokens.first == .word("do", literal: true, usesVariable: false) {
+            guard state.variable != nil, !state.insideLoop else { return false }
+            state.insideLoop = true
+            tokens.removeFirst()
+            if tokens.isEmpty { return true }
+        }
+        guard case let .word(name, true, false)? = tokens.first else { return false }
+        if state.variable != nil, !state.insideLoop { return false }
+        var words: [(text: String, usesVariable: Bool, literal: Bool)] = []
+        var index = 1
+        while index < tokens.count {
+            switch tokens[index] {
+            case let .word(text, literal, usesVariable):
+                words.append((text, usesVariable, literal))
+            case .write:
+                index += 1
+                guard index < tokens.count, case let .word(path, true, false) = tokens[index],
+                      let target = resolve(path, in: state.folder), writable.contains(target),
+                      !Self.isSymbolicLink(target) else { return false }
+            case .dataBlock:
+                guard name == "cat" else { return false }
+            case .end:
+                return false
+            }
+            index += 1
+        }
+        switch name {
+        case "done":
+            guard state.insideLoop, tokens.count == 1 else { return false }
+            state.insideLoop = false
+            state.variable = nil
+            return true
+        case "for":
+            guard state.variable == nil, tokens.count == words.count + 1, words.count >= 3,
+                  Self.loopVariables.contains(words[0].text), words[1].text == "in" else { return false }
+            guard words.dropFirst(2).allSatisfy({ !$0.usesVariable && !$0.text.hasPrefix("-") && isReadable($0.text, state) }) else {
+                return false
+            }
+            state.variable = words[0].text
+            return true
+        case "cd":
+            guard tokens.count == 2, words.count == 1, words[0].literal, !words[0].usesVariable, !state.insideLoop,
+                  words[0].text.hasPrefix("/"), let folder = resolve(words[0].text, in: nil) else { return false }
+            state.folder = folder
+            return true
+        case "mkdir":
+            return words.count == 2 && tokens.count == 3 && words[0].text == "-p" && words[1].literal
+                && resolve(words[1].text, in: state.folder).map(isOutputFolder) == true
+        default:
+            if let options = Self.printers[name] {
+                return words.allSatisfy { word in
+                    let isRule = name == "echo" && word.text.count > 2 && word.text.allSatisfy { $0 == "-" }
+                    return (word.usesVariable || word.literal) && (!word.text.hasPrefix("-") || options.contains(word.text) || isRule)
+                }
+            }
+            guard let options = Self.readers[name] else { return false }
+            let isListing = name == "ls"
+            let paths = words.filter { !$0.text.hasPrefix("-") }
+            guard !isListing || !paths.isEmpty else { return false }
+            return words.allSatisfy { word in
+                if word.text.hasPrefix("-") {
+                    return !word.usesVariable && word.text.count > 1 && word.text.dropFirst().allSatisfy(options.contains)
+                }
+                // The loop's values were checked where the loop began.
+                if word.usesVariable { return state.variable.map { word.text == "$" + $0 } ?? false }
+                if name == "head" || name == "tail", Int(word.text) != nil { return true }
+                return isReadable(word.text, state)
+                    || (isListing && word.literal && resolve(word.text, in: state.folder).map(isOutputFolder) == true)
+            }
+        }
+    }
+
+    // MARK: - Paths
+
+    private func isReadable(_ word: String, _ state: State) -> Bool {
+        // A bare `*` could match a file whose name reads as an option.
+        guard !word.hasPrefix("*"), !word.hasPrefix("?"), let path = resolve(word, in: state.folder) else { return false }
+        if writable.contains(path) { return true }
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return readable.contains { root in
+            let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+            return (path == root || path.hasPrefix(root + "/")) && (real == realRoot || real.hasPrefix(realRoot + "/"))
+        }
+    }
+
+    private func isOutputFolder(_ path: String) -> Bool {
+        writable.contains { ($0 as NSString).deletingLastPathComponent == path }
+    }
+
+    /// Nil for a relative path when the line has not said where it is, and for `..`, `~` or hidden names.
+    private func resolve(_ word: String, in folder: String?) -> String? {
+        let full: String
+        if word.hasPrefix("/") { full = word } else if let folder { full = folder + "/" + word } else { return nil }
+        let parts = full.split(separator: "/").map(String.init).filter { $0 != "." }
+        guard !parts.contains(where: { $0.hasPrefix(".") || $0.hasPrefix("~") }) else { return nil }
+        return "/" + parts.joined(separator: "/")
+    }
+
+    private static func isSymbolicLink(_ path: String) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeSymbolicLink
+    }
+
+    // MARK: - Words
+
+    /// Nil when the line uses any shell feature that is not listed here.
+    private static func tokens(in text: String) -> [Token]? {
+        var lines = text.components(separatedBy: "\n")
+        var result: [Token] = []
+        while !lines.isEmpty {
+            guard let line = tokens(inLine: lines.removeFirst()) else { return nil }
+            let blocks = line.compactMap { token -> String? in if case let .dataBlock(tag) = token { tag } else { nil } }
+            guard blocks.count <= 1 else { return nil }
+            result += line + [.end("\n")]
+            if let tag = blocks.first {
+                guard let close = lines.firstIndex(of: tag) else { return nil }
+                lines.removeSubrange(...close)
+            }
+        }
+        return result
+    }
+
+    private static func tokens(inLine line: String) -> [Token]? {
+        let characters = Array(line)
+        var result: [Token] = []
+        var word = ""
+        var hasWord = false, literal = true, usesVariable = false
+        var index = 0
+        func at(_ offset: Int) -> Character? { index + offset < characters.count ? characters[index + offset] : nil }
+        func starts(_ prefix: String) -> Bool { String(characters[index...].prefix(prefix.count)) == prefix }
+        func finish() {
+            if hasWord { result.append(.word(word, literal: literal, usesVariable: usesVariable)) }
+            word = ""; hasWord = false; literal = true; usesVariable = false
+        }
+        /// Reads `$name`, allowed only for a loop's own variable.
+        func variable() -> Bool {
+            var name = ""
+            var next = index + 1
+            while next < characters.count, characters[next].isASCII, characters[next].isLetter || characters[next].isNumber || characters[next] == "_" {
+                name.append(characters[next]); next += 1
+            }
+            // `$f[1]` and `$f:h` mean something else to zsh.
+            guard loopVariables.contains(name), next == characters.count || !"[:".contains(characters[next]) else { return false }
+            word += "$" + name; hasWord = true; usesVariable = true; index = next
+            return true
+        }
+        while index < characters.count {
+            let character = characters[index]
+            switch character {
+            case " ":
+                finish(); index += 1
+            case "'":
+                guard let close = characters[(index + 1)...].firstIndex(of: "'") else { return nil }
+                word += String(characters[(index + 1)..<close]); hasWord = true; index = close + 1
+            case "\"":
+                index += 1; hasWord = true
+                while let inner = at(0), inner != "\"" {
+                    if inner == "$" { guard variable() else { return nil }; continue }
+                    guard inner != "`", inner != "\\" else { return nil }
+                    word.append(inner); index += 1
+                }
+                guard at(0) == "\"" else { return nil }
+                index += 1
+            case "$":
+                guard variable() else { return nil }
+            case ";":
+                finish(); result.append(.end(";")); index += 1
+            case "&":
+                guard at(1) == "&" else { return nil }
+                finish(); result.append(.end("&&")); index += 2
+            case "|":
+                finish(); result.append(.end("|")); index += at(1) == "|" ? 2 : 1
+            case "2" where !hasWord && starts("2>/dev/null") && (at(11) == nil || " ;|&".contains(at(11)!)):
+                index += 11
+            case ">":
+                // `2>file` and `>|file` are not the plain write this check knows.
+                guard !hasWord || Int(word) == nil else { return nil }
+                finish(); result.append(.write); index += at(1) == ">" ? 2 : 1
+                guard let next = at(0), !"&|>!".contains(next) else { return nil }
+            case "<":
+                guard !hasWord, at(1) == "<", let quote = at(2), quote == "'" || quote == "\"",
+                      let close = characters[(index + 3)...].firstIndex(of: quote), close > index + 3,
+                      close + 1 == characters.count || " ;&|>".contains(characters[close + 1]) else { return nil }
+                let tag = String(characters[(index + 3)..<close])
+                guard tag.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+                result.append(.dataBlock(tag)); index = close + 1
+            case "*", "?":
+                word.append(character); hasWord = true; literal = false; index += 1
+            default:
+                guard character.isLetter || character.isNumber || "/._-,+@%:=€".contains(character),
+                      character != "=" || hasWord else { return nil }
+                word.append(character); hasWord = true; index += 1
+            }
+        }
+        finish()
+        return result
+    }
+}

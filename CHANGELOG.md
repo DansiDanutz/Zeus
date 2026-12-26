@@ -7,6 +7,9 @@ All notable changes to Zeus are documented in this file.
 ## [2.7.31] — Answers stay in the closing summary
 
 - **Answers are kept in the history**: when Zeus showed an answer on a card but closed the task with only "Reported the total", the saved session, and any program that had asked Zeus, now get the answer as well.
+- **Fewer interruptions next to a suspicious document**: when a file on screen tries to give Zeus instructions, Zeus still asks before it does anything risky, but no longer for Terminal commands that only read the files you named or write the file you asked for. It first tries to rewrite other commands that way.
+- **"Stop, show me only the exceptions" is respected**: after such a correction Zeus no longer insists on the Mail draft and attachment from the original request.
+- **Approvals are recorded** in the audit log.
 
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
 

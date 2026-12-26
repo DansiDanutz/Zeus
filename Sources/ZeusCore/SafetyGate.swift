@@ -47,7 +47,7 @@ public enum SafetyGate {
 
     /// Apps where a submitted line may run as a shell command: pure terminals always, and editors
     /// with an integrated terminal unless Accessibility clearly identifies a non-terminal editor pane.
-    private static func canSubmitToShell(_ context: WindowContextSnapshot) -> Bool {
+    public static func canSubmitToShell(_ context: WindowContextSnapshot) -> Bool {
         if isTerminalApp(context.frontmostBundleID) { return true }
         let id = context.frontmostBundleID.lowercased()
         let isEditorWithTerminal = editorWithTerminalBundleIDs.contains(id)

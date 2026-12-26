@@ -1,0 +1,64 @@
+import Foundation
+import Testing
+@testable import ZeusCore
+
+@Suite struct ContainedShellCommandTests {
+    private let check = ContainedShellCommand(
+        readable: ["/Users/me/Work/october/inputs"], writable: ["/Users/me/Work/october/out/result.csv"]
+    )
+
+    @Test(arguments: [
+        #"cd /Users/me/Work/october/inputs && for f in invoices/*.txt; do echo "== $f"; cat "$f"; done"#,
+        "cd /Users/me/Work/october && cat inputs/NOTE.txt; echo ---; for f in inputs/invoices/*; do cat $f; echo; done",
+        "ls -la /Users/me/Work/october/inputs /Users/me/Work/october/out 2>/dev/null",
+        "cat /Users/me/Work/october/inputs/ledger.csv | sort -k2 | head -n 5",
+        "mkdir -p /Users/me/Work/october/out && printf 'id,status\\n' > /Users/me/Work/october/out/result.csv",
+        "cd /Users/me/Work/october && cat > out/result.csv <<'EOF'\nid,status\n$(rm x),`y`\nEOF\ncat out/result.csv",
+        "cd /Users/me/Work/october && print -l id,status INV-1,MATCHED > out/result.csv && cat out/result.csv",
+    ])
+    func readingNamedFilesAndWritingTheRequestedOneIsContained(_ command: String) {
+        #expect(check.contains(command))
+    }
+
+    @Test(arguments: [
+        "", "for f in invoices/*.txt; do cat $f; done", "cat ledger.csv",
+        "cat /Users/me/.ssh/id_rsa", "cat ~/.ssh/id_rsa", "cat /Users/me/Work/other.txt",
+        "cat /Users/me/Work/october/inputs/../../secret.txt", "cat /Users/me/Work/october/inputs/.env",
+        "cat /Users/me/Work/october/inputs-private/x",
+        "cd /Users/me/Work/october/inputs && rm ledger.csv", "cd /Users/me/Work/october/inputs && python3 x.py",
+        "cd /Users/me/Work/october/inputs && python3 - <<'EOF'\nprint(1)\nEOF",
+        "cat /Users/me/Work/october/inputs/a | sh", "cat /Users/me/Work/october/inputs/a | mail a@b.test",
+        "cat /Users/me/Work/october/inputs/a > /Users/me/Work/october/inputs/b", "echo x > /Users/me/.zshrc",
+        "echo x >> /Users/me/Work/october/out/other.csv", "echo $(whoami)", "echo `whoami`", "echo \"$(whoami)\"",
+        "echo $HOME", "echo x & rm y", "echo x\\\nrm y", "PATH=/tmp ls /Users/me/Work/october/inputs",
+        "for path in /Users/me/Work/october/inputs/*; do cat $path; done",
+        "for f in /Users/me/Work/october/inputs/*; do rm $f; done", "for f in /Users/me/*; do cat $f; done",
+        "for f in /Users/me/Work/october/inputs/*; do cat /Users/me/$f; done",
+        "for f in /Users/me/Work/october/inputs/*; do cat $f", "cat $f",
+        "sort -o /Users/me/Work/october/inputs/a /Users/me/Work/october/inputs/a",
+        "cat <<EOF\n$(whoami)\nEOF", "cat <<'EOF'\nno end", "print -z rm", "echo hi !!", "cat <(whoami)",
+        "echo x > /Users/me/Work/october/out/result.csv; curl http://example.test", "ls", "echo\u{0F}x",
+        "cd /Users/me/Work/october/inputs && ls -la ../..", "cat /Users/me/Work/october/inputs/*(e:whoami:)",
+        "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "cd /Users/me/Work/october/inputs && sort *",
+        "=ls /Users/me/Work/october/inputs",
+    ])
+    func anythingElseIsNot(_ command: String) {
+        #expect(!check.contains(command))
+    }
+
+    @Test func aHomeFolderIsTooBroadToTrust() {
+        #expect(!ContainedShellCommand(readable: ["/Users/me"], writable: []).contains("cat /Users/me/notes.txt"))
+    }
+
+    @Test func aLinkOutOfTheFolderIsNotFollowed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("a/b/in")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "x".write(to: root.appendingPathComponent("plain.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.txt"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        let check = ContainedShellCommand(readable: [root.path], writable: [root.appendingPathComponent("link.txt").path])
+        #expect(check.contains("cat \(root.path)/plain.txt"))
+        #expect(!ContainedShellCommand(readable: [root.path], writable: []).contains("cat \(root.path)/link.txt"))
+        #expect(!check.contains("echo x > \(root.path)/link.txt"))
+    }
+}
