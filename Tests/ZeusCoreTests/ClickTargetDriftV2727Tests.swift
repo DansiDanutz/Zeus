@@ -252,6 +252,14 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.presses == 0)
     }
 
+    /// The window opened in the turn before was still settling, as with a new Mail message.
+    @Test func layoutStillSettlingAfterTheTurnBeforeIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "n"])], [fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations == ["hotkey(cmd+n)"])
+        #expect(outcome.presses == 0)
+    }
+
     private func expectBlocked(_ outcome: Outcome, deferrals: Int = 0) {
         guard case let .failure(error) = outcome.result,
               case let AgentSessionError.blocked(reason) = error else {

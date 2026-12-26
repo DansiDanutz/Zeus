@@ -957,10 +957,14 @@ public actor AgentSession {
         var performedTextEditSave = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
+        /// Only asked once: a short answer without figures can be complete.
+        var remindedToShowAnswer = false
         /// Files and folders the goal says to read.
         let namedInputs: [String]
         /// The first step that did more than bring an app forward, and so could have shown a file.
         var firstOpeningStep: Int?
+        /// The last step that changed anything on screen.
+        var lastInputStep: Int?
 
         /// A reason to refuse figures for files that this run has not opened, as they can only be made up.
         func unreadInputs(claimed answer: String, asked: String, step: Int, windowTitle: String) -> String? {
@@ -974,6 +978,7 @@ public actor AgentSession {
         }
 
         mutating func recordOpening(_ action: DesktopAction, step: Int) {
+            lastInputStep = step
             switch action {
             case .openApp, .move, .releaseAll, .releaseMouse: break
             default: firstOpeningStep = firstOpeningStep ?? step
@@ -1502,6 +1507,8 @@ public actor AgentSession {
     }
 
     static let maxContainedShellHints = 5
+    /// A target that keeps changing under Zeus is not one it can use safely.
+    private static let maxTargetChanges = 5
     static let containedShellHint = "The screen shows untrusted instructions, so only simple Terminal commands run without asking the person. "
         + "In ONE command, start with cd and the absolute folder. Read the goal's files with ls, cat, head, tail, grep or "
         + "for f in folder/*; do cat \"$f\"; done. Work the results out yourself and write the goal's output file with "
@@ -1710,6 +1717,7 @@ public actor AgentSession {
             writable: evidence.outputs.map(\.path)
         )
         var containedShellHints = 0
+        var targetChanges = 0
         let optimizeTextEditWaits = Self.canOptimizeTextEditWaits(goal)
         var pendingOverrideHint: String?
         var consecutiveTargetResolutionFailures = 0
@@ -3301,7 +3309,12 @@ public actor AgentSession {
                     } else {
                         verificationFailureReason = nil
                     }
-                    let madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
+                    var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
+                    if madeUp == nil, !endedIncomplete, reviewMode != .dryRun, answerCards.isEmpty, !evidence.remindedToShowAnswer,
+                       AnswerSummary.claimsToHaveShown(rawEffectiveSummary, goal: goal) {
+                        evidence.remindedToShowAnswer = true
+                        madeUp = "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
+                    }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
                     // A card from before a correction may show what Calculator no longer does.
@@ -3828,7 +3841,10 @@ public actor AgentSession {
                             expected: safetyContext, observedHit: observedHit,
                             initialMailClick: risk == .low && !awaitedConfirmationInAction ? initialMailClick : nil,
                             pendingMailClick: pendingMailClick,
-                            allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction
+                            allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction,
+                            lookAgainWhenFocusMoved: !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges,
+                            lookAgainWhenClickMoved: evidence.lastInputStep == step - 1 && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                                && !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges
                         )
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
@@ -3930,6 +3946,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let notSent as InputNotSentError {
+                    if case .targetChanged = notSent { targetChanges += 1 }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
                     }
@@ -4774,7 +4791,8 @@ public actor AgentSession {
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
         initialMailClick: MailClickTarget? = nil, pendingMailClick: MailClickTarget? = nil,
-        allowMidBatchSameAppReobserve: Bool = false
+        allowMidBatchSameAppReobserve: Bool = false, lookAgainWhenFocusMoved: Bool = false,
+        lookAgainWhenClickMoved: Bool = false
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
@@ -4820,15 +4838,22 @@ public actor AgentSession {
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
                         // Classifying Return with only a title invokes SafetyGate's private
                         // destructive-dialog check even if the new focus is a text field.
-                        if allowMidBatchSameAppReobserve,
-                           !current.frontmostBundleID.isEmpty,
-                           current.frontmostBundleID == expected.frontmostBundleID,
-                           SafetyGate.classifyRisk(action: .hotkey(keys: ["return"]),
-                                                   context: WindowContextSnapshot(windowTitle: current.windowTitle)) == .low {
+                        guard lookAgainWhenFocusMoved || allowMidBatchSameAppReobserve,
+                              !current.frontmostBundleID.isEmpty, !expected.frontmostBundleID.isEmpty,
+                              SafetyGate.classifyRisk(action: .hotkey(keys: ["return"]),
+                                                      context: WindowContextSnapshot(windowTitle: current.windowTitle)) == .low else {
+                            throw AgentSessionError.blocked("Focus changed before input.")
+                        }
+                        // The person went to another app, so wait for them.
+                        guard current.frontmostBundleID == expected.frontmostBundleID else {
+                            throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName)
+                        }
+                        if allowMidBatchSameAppReobserve {
                             throw MidBatchFocusShiftError(appName: current.frontmostAppName.isEmpty
                                 ? expected.frontmostAppName : current.frontmostAppName)
                         }
-                        throw AgentSessionError.blocked("Focus changed before input.")
+                        // Nothing was sent, for instance because the window was still opening: look again.
+                        throw InputNotSentError.targetChanged
                     }
                 }
                 switch action {
@@ -4842,6 +4867,12 @@ public actor AgentSession {
                             let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
+                            }
+                        } else if lookAgainWhenClickMoved, pendingMailClick == nil {
+                            // The window Zeus opened in an earlier turn was still settling. Also nothing sent.
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
+                                blocked = InputNotSentError.targetChanged
                             }
                         }
                         guard let point, let initialMailClick,

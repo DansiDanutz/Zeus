@@ -11,6 +11,8 @@ All notable changes to Zeus are documented in this file.
 - **"Stop, show me only the exceptions" is respected**: after such a correction Zeus no longer insists on the Mail draft and attachment from the original request.
 - **A button that moves no longer ends the task**: when Zeus's own previous action shifted the window just before a click, it drops the click and looks again.
 - **No figures from files it has not opened**: asked to "show only the exceptions" right after the start, Zeus could answer with invoice numbers it made up. When your request names files, it now has to open them before it shows or reports any figures.
+- **"Showed the exceptions" has to be true**: when Zeus says it showed something but did not, it now has to give the answer itself before it finishes.
+- **Keeps going when the window changes just before typing**: Zeus looks again when a window was still opening, and pauses when you switched to another app. Before, either could end the task.
 - **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
 - **Approvals are recorded** in the audit log.
 

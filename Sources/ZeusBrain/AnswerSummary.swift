@@ -40,6 +40,12 @@ enum AnswerSummary {
         return Set(names + options)
     }
 
+    /// "Showed only the 3 exceptions", without any of them.
+    static func claimsToHaveShown(_ summary: String, goal: String) -> Bool {
+        summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\b/)
+            && !numbers(in: summary).subtracting(numbers(in: goal)).contains { $0.count(where: \.isNumber) >= 3 }
+    }
+
     /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".
     private static func labelledValues(in card: String) -> [String] {
         card.split(separator: /[;\n]|,\s/).compactMap { part in

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 import ZeusCore
@@ -19,8 +20,9 @@ private struct ScriptedPlanner: VisionPlannerClient {
         name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"\#(answer)"}"#)
     private static let done = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"\#(answer)"}"#)
 
-    private func run(_ calls: [ToolCallPayload], windowTitle: String = "zsh", file: String? = nil) async throws
-        -> (cards: [String], outcome: String?) {
+    private func run(_ calls: [ToolCallPayload], windowTitle: String = "zsh", file: String? = nil,
+                     context: (@Sendable () -> WindowContextSnapshot)? = nil) async throws
+        -> (cards: [String], outcome: String?, pauses: Int, typed: [String], summary: String?) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -39,12 +41,13 @@ private struct ScriptedPlanner: VisionPlannerClient {
         config.enableVisualActionVerifier = false
         config.speedProfile = .fastest
         config.maxSteps = 6
+        let driver = DryRunInputDriver()
         let session = AgentSession(
             goal: "Check the invoices in \(file.map { inputs.path + "/" + $0 } ?? inputs.path) against the ledger, limit 50 EUR.", config: config,
-            planner: ScriptedPlanner(calls: calls), capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            planner: ScriptedPlanner(calls: calls), capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
-                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                AccessibilitySnapshot(windowContext: context?() ?? WindowContextSnapshot(
                     frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", windowTitle: windowTitle,
                     focusedRole: "AXTextArea", focusedValuePreview: "me@mac ~ %"
                 ), elements: [])
@@ -53,11 +56,14 @@ private struct ScriptedPlanner: VisionPlannerClient {
         )
         async let outcome = session.run(autoDenyConfirmations: true)
         var cards: [String] = []
+        var pauses = 0
         for await event in session.events {
+            if case .paused = event { pauses += 1; await session.resume() }
             if case let .annotated(annotation) = event { cards.append(annotation.label) }
         }
         _ = await outcome
-        return (cards, await session.lastTranscript?.outcome)
+        let transcript = await session.lastTranscript
+        return (cards, transcript?.outcome, pauses, await driver.recordedOperations, transcript?.finalSummary)
     }
 
     @Test func figuresFromFilesThatWereNeverOpenedAreNotReported() async throws {
@@ -85,5 +91,49 @@ private struct ScriptedPlanner: VisionPlannerClient {
     @Test func stoppingWithoutFiguresIsFine() async throws {
         let stop = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Stopped after 2 steps, limit 50 EUR."}"#)
         #expect(try await run([stop]).outcome == "completed")
+    }
+
+    private static let read = ToolCallPayload(name: "type_text", argumentsJSON: #"{"text":"cat inputs/a.txt","submit":true}"#)
+
+    @Test func sayingThatSomethingWasShownIsNotShowingIt() async throws {
+        let empty = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Showed only the 3 exceptions."}"#)
+        let corrected = try await run([Self.read, empty, Self.done])
+        #expect(corrected.summary == Self.answer)
+        let shown = try await run([Self.read, Self.card, empty])
+        #expect(shown.summary?.contains(Self.answer) == true)
+    }
+
+    /// The window in front as each read finds it: the plan sees the first ones, the check before typing the next.
+    private func typing(whenFrontBecomes changed: WindowContextSnapshot, atRead: Int) async throws
+        -> (cards: [String], outcome: String?, pauses: Int, typed: [String], summary: String?) {
+        let reads = Mutex(0)
+        let steady = WindowContextSnapshot(frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", windowTitle: "zsh",
+                                           focusedRole: "AXTextArea", focusedValuePreview: "me@mac ~ %", frontmostPID: 7, windowNumber: 1)
+        return try await run([Self.read, Self.read, Self.read, Self.done], context: {
+            reads.withLock { $0 += 1; return $0 } == atRead ? changed : steady
+        })
+    }
+
+    @Test func aWindowThatIsStillOpeningIsLookedAtAgain() async throws {
+        let opening = WindowContextSnapshot(frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", windowTitle: "",
+                                            focusedRole: "AXWindow", frontmostPID: 7, windowNumber: 2)
+        for read in 1...4 {
+            let result = try await typing(whenFrontBecomes: opening, atRead: read)
+            #expect(result.outcome == "completed", "read \(read)")
+            #expect(result.typed.contains { $0.contains("cat inputs/a.txt") })
+        }
+    }
+
+    @Test func anotherAppInFrontPausesInsteadOfEndingTheTask() async throws {
+        let other = WindowContextSnapshot(frontmostAppName: "Safari", frontmostBundleID: "com.apple.Safari", windowTitle: "News",
+                                          focusedRole: "AXWebArea", frontmostPID: 9, windowNumber: 3)
+        for read in 3...4 {
+            let result = try await typing(whenFrontBecomes: other, atRead: read)
+            #expect(result.outcome == "completed", "read \(read)")
+        }
+        // Noticed before the plan was checked: Zeus is told to bring the right app forward and types nothing until then.
+        let early = try await typing(whenFrontBecomes: other, atRead: 2)
+        #expect(early.pauses == 1)
+        #expect(early.typed.isEmpty)
     }
 }

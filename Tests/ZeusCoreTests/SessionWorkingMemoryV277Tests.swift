@@ -178,6 +178,13 @@ private actor SheetPlanner: VisionPlannerClient {
             }
         } else if request.step == 2 {
             let operations = await driver.recordedOperations
+            guard scenario == .sheet else {
+                // Nothing was typed into the window that came up, and the new plan is made while looking at it.
+                #expect(operations == (scenario == .firstAction ? [] : ["hotkey(cmd+shift+g)"]))
+                #expect(request.windowContext.windowNumber == 102)
+                return PlannerResponse(toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#)],
+                                       assistantText: nil, modelUsed: "deepseek-chat", latencyMs: 1)
+            }
             #expect(operations == ["hotkey(cmd+shift+g)"])
             #expect(request.history.contains { $0.contains("Deferred remaining queued") })
             #expect(request.formattedUserText().contains("Deferred remaining queued"))
@@ -223,23 +230,33 @@ extension SessionWorkingMemoryV277Tests {
             contextProvider: { _ in planner.snapshot() }, sessionsDirectory: dir,
             confirmationHandler: { _ in confirmations.withLock { $0 += 1 }; return true },
             screenLockChecker: { false })
-        let result = await session.run()
+        async let running = session.run()
+        var pauses = 0
+        for await event in session.events {
+            if case .paused = event { pauses += 1; await session.resume() }
+        }
+        let result = await running
+        #expect(pauses == (scenario == .crossApp ? 1 : 0))
         let operations = await driver.recordedOperations
         let steps = await planner.requests.map(\.step)
-        #expect(steps == (scenario == .sheet ? [1, 2, 3] : [1]))
+        let looksAgain = scenario == .firstAction || scenario == .crossApp
+        #expect(steps == (scenario == .sheet ? [1, 2, 3] : looksAgain ? [1, 2] : [1]))
         if scenario == .sheet {
             _ = try result.get()
             #expect(operations == ["hotkey(cmd+shift+g)", "type(/tmp/out/reconciliation.csv, submit:true)"])
             let log = try String(contentsOf: audit, encoding: .utf8)
             #expect(log.contains("Mid-batch same-app focus shift in Mail"))
             #expect(log.contains("deferred"))
+        } else if looksAgain {
+            _ = try result.get()
+            #expect(operations == (scenario == .firstAction ? [] : ["hotkey(cmd+shift+g)"]))
         } else {
             guard case let .failure(error) = result, case let AgentSessionError.blocked(reason) = error else {
                 Issue.record("Expected blocked focus shift, got \(result)")
                 return
             }
             #expect(reason == "Focus changed before input.")
-            #expect(operations == (scenario == .firstAction ? [] : ["hotkey(cmd+shift+g)"]))
+            #expect(operations == ["hotkey(cmd+shift+g)"])
             if scenario == .confirmed { #expect(confirmations.withLock { $0 } == 2) }
         }
     }
