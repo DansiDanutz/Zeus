@@ -412,7 +412,12 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             return sqlite3_step(stmt) != SQLITE_ROW || sqlite3_column_int(stmt, 0) < Self.indexVersion
         }
         if isOld {
-            try lock.withLock { try execute("BEGIN; DELETE FROM files; PRAGMA user_version = \(Self.indexVersion); COMMIT;") }
+            try lock.withLock {
+                do { try execute("BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version = \(Self.indexVersion); COMMIT;") } catch {
+                    try? execute("ROLLBACK;")
+                    throw error
+                }
+            }
         }
         try reindex(from: directory)
     }

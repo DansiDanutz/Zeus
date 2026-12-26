@@ -57,6 +57,9 @@ struct ReviewV280Tests {
             let kept = OrderCheck.request(goal: "Book a table on 12 January 2027 at 19:00", corrections: [aside])
             #expect(kept.times == [19 * 60] && kept.days.count == 1, "\(aside)")
         }
+        for change in ["check in on Friday", "check-out is the 15th", "make it Friday, and check the opening hours"] {
+            #expect(OrderCheck.request(goal: "Book a room on 12 January 2027", corrections: [change]).days.isEmpty, "\(change)")
+        }
         let moved = OrderCheck.request(goal: "Book a table on 12 January 2027 at 19:00", corrections: ["the week after"])
         #expect(moved.days.isEmpty && moved.times == [19 * 60])
         #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 at 15:00", corrections: ["one hour later"], typed: ["Dentist"],
@@ -260,6 +263,21 @@ struct ReviewV280Tests {
         #expect(sqlite3_exec(db, "UPDATE sessions SET goal = 'kept'", nil, nil, nil) == SQLITE_OK)
         try store.updateIndex(from: sessions)
         #expect(goal() == "kept")
+    }
+
+    @Test func aFailedHistoryUpgradeLeavesNothingOpen() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("history.sqlite"), store = try SQLiteHistoryStore(url: url)
+        var db: OpaquePointer?
+        defer { sqlite3_close(db); store.close() }
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+        try store.upsert(SessionTranscript(sessionID: "s0", goal: "Zero", provider: .deepseek, model: "m", interactionMode: .act, reviewMode: .never))
+        #expect(sqlite3_exec(db, "INSERT INTO files (path, session_id, modified_at) VALUES ('x', 's0', 0); CREATE TRIGGER stop BEFORE DELETE ON files BEGIN SELECT RAISE(FAIL, 'no'); END;", nil, nil, nil) == SQLITE_OK)
+        #expect(throws: (any Error).self) { try store.updateIndex(from: root) }
+        #expect(sqlite3_exec(db, "DROP TRIGGER stop;", nil, nil, nil) == SQLITE_OK)
+        try store.updateIndex(from: root)
+        #expect(store.count() == 1)
     }
 
     @Test func aHistoryFileThatCouldNotBeReadIsTriedAgain() throws {
