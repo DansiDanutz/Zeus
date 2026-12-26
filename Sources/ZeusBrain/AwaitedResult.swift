@@ -9,6 +9,7 @@ struct AwaitedResult {
     let takeoverEpoch: UInt64
     /// False when the action cannot open a window, so that a new one must be the person's.
     let mayOpenWindow: Bool
+    let sentAt = ContinuousClock.now
     private var windowNumber: UInt32?
 
     init(before: WindowContextSnapshot, takeoverEpoch: UInt64, mayOpenWindow: Bool = true) {
