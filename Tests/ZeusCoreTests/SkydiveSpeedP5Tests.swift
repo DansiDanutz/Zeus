@@ -438,7 +438,7 @@ struct SkydiveSpeedP5Tests {
             imageHeight: 600
         )
         let snap = AccessibilityInspector.captureSnapshot(geometry: geom)
-        #expect(snap.elements.count <= 25)
+        #expect(snap.elements.count <= AccessibilityInspector.defaultMaxElements)
     }
 }
 
