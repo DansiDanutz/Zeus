@@ -108,6 +108,19 @@ struct OwnPagesTests {
         #expect(!pages.needsNewTab(for: "example.com", in: own))
     }
 
+    @Test func workInAnotherAppEndsTheWaitForANewWindow() {
+        let theirs = WindowContextSnapshot(frontmostBundleID: chrome, focusedElementLabel: "Address and search bar", windowNumber: 1)
+        let notes = WindowContextSnapshot(frontmostBundleID: "com.apple.Notes", windowNumber: 9)
+        func needsNewTab(after action: DesktopAction) -> Bool {
+            var pages = OwnPages(goal: "Open example.com", runningBrowsers: [chrome])
+            pages.noteSent(.hotkey(keys: ["cmd", "n"]), in: theirs)
+            pages.noteSent(action, in: notes)
+            return pages.needsNewTab(for: "example.com", in: theirs)
+        }
+        #expect(needsNewTab(after: .typeText(text: "Milk", submit: false)))
+        #expect(!needsNewTab(after: .wait(seconds: 1)), "Waiting is not work in another app")
+    }
+
     @Test func aPageOpenedJustBeforeTheEndIsKnown() async throws {
         let title = Mutex("Inbox")
         let worked = try await run([], planner: OneTurnPlanner { title.withLock { $0 = "Example Domain" } }, title: { title.withLock { $0 } }).worked
