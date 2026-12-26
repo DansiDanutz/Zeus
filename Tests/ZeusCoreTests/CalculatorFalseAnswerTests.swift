@@ -76,7 +76,9 @@ struct CalculatorFalseAnswerTests {
     @Test(arguments: [
         ("The total is 1,102.", ["1,000 + 102", "1,102"]), ("It is −5", ["2 − 7", "-5"]), ("12.50 in total", ["10 + 2.5", "12.5"]),
         ("Both done: 102 and 91", ["13 × 7", "91"]), ("204", ["102 × 2", "204"]), ("102.0", ["37 + 65", "102"]),
-        ("The total is 1234", ["1.000 + 234", "1.234"]), ("1234.5", ["1 234,5"]), ("1 234", ["1234"]), ("0.5", ["0,5"]),
+        ("The total is 1234", ["1.000 + 234", "1.234"]), ("1234.5", ["1 234,5"]), ("1 234", ["1234"]), ("0.5", ["0,5"]), ("The answer is .5", ["0.5"]), (".5", ["0.5"]),
+        ("Both calculations completed (2 total)", ["13 × 7", "91"]), ("It is 102 and 91", ["13 × 7", "91"]), ("**102**", ["102"]),
+        ("The result is correct after 3 steps", ["91"]), ("13 × 7 = 91, 37 + 65 = 102", ["102"]),
         ("1234", ["1\u{202F}234"]), ("The total is 1.234,50", ["1,234.5"]), ("Both: 102 204", ["102"]),
         ("Done", ["500 + 200", "700"]), ("Anything 9", []), ("Anything 9", ["Error"]),
     ])
@@ -84,7 +86,8 @@ struct CalculatorFalseAnswerTests {
         #expect(CalculatorCheck.contradiction(of: answer, goal: "Use Calculator to add up the invoices", display: display) == nil)
     }
 
-    @Test(arguments: [("1235", "1.234"), ("12", "1,2"), ("1 235", "1 234")])
+    @Test(arguments: [("1235", "1.234"), ("12", "1,2"), ("1 235", "1 234"), ("37 + 65 = 102", "65"),
+                      ("The answer is .5", "5"), ("Calculated 37 + 65", "68"), ("The result is **102**.", "68")])
     func localizedNumbersAreStillCompared(answer: String, display: String) {
         #expect(CalculatorCheck.contradiction(of: answer, goal: goal, display: [display]) != nil)
     }

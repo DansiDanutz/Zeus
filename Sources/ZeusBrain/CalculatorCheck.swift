@@ -1,4 +1,5 @@
 import Foundation
+import RegexBuilder
 import ZeusCore
 import ZeusDesktop
 
@@ -28,7 +29,7 @@ public enum CalculatorCheck {
     /// An answer worked out in the head is not proof that the right keys were pressed.
     static func contradiction(of answer: String, goal: String, display: [String]) -> String? {
         guard let line = display.last, let shown = shownNumber(in: line) else { return nil }
-        let claimed = numbers(in: answer)
+        let claimed = claimedResults(in: answer)
         if claimed.isEmpty {
             guard let asked = askedResult(in: goal), !shown.contains(asked) else { return nil }
         } else if !claimed.isDisjoint(with: shown) {
@@ -42,12 +43,24 @@ public enum CalculatorCheck {
     /// What the first number on the display can mean.
     private static func shownNumber(in line: String) -> Set<Double>? {
         line.filter { !$0.isWhitespace && !groupingMarks.contains($0) }
-            .firstMatch(of: /[0-9]+(?:[.,][0-9]+)*/).map { readings(of: String($0.output)) }
+            .firstMatch(of: /[.,]?[0-9]+(?:[.,][0-9]+)*/).map { readings(of: String($0.output)) }
     }
 
-    /// What the numbers in an answer can mean. Spaces may group digits or separate two numbers, so both count.
+    /// The numbers an answer gives as results, not the sum itself or counts such as "2 calculations done".
+    /// Empty when no number is clearly given as a result.
+    private static func claimedResults(in answer: String) -> Set<Double> {
+        let number = /[.,]?[0-9]+(?:[.,'’][0-9]+)*/
+        let sum = Regex { number; OneOrMore { /\s*[+\-−×x*÷\/]\s*/; number } }
+        let text = answer.replacing(sum, with: " ")
+        if text.wholeMatch(of: /[^\w.,]*[.,]?[0-9][0-9.,'’\s]*[^\w]*/) != nil { return numbers(in: text) }
+        // Everything from the first result on, because "It is 102 and 91" gives two.
+        let claim = /(?:=|\b(?:is|was|equals|shows|displays|gives|reads)\b|\b(?:result|answer|total|sum|done):)[^\w.,]*(?=[.,]?[0-9])/.ignoresCase()
+        return text.firstMatch(of: claim).map { numbers(in: String(text[$0.range.upperBound...])) } ?? []
+    }
+
+    /// What the numbers in a text can mean. Spaces may group digits or separate two numbers, so both count.
     private static func numbers(in text: String) -> Set<Double> {
-        Set(text.matches(of: /[0-9]+(?:[.,'’\s][0-9]+)*/).flatMap { match in
+        Set(text.matches(of: /[.,]?[0-9]+(?:[.,'’\s][0-9]+)*/).flatMap { match in
             let parts = match.output.split(whereSeparator: \.isWhitespace).map(String.init)
             return (parts + [parts.joined()]).flatMap { readings(of: $0.filter { !groupingMarks.contains($0) }) }
         })
@@ -58,6 +71,7 @@ public enum CalculatorCheck {
     /// "1.234" is 1234 in some regions and 1.234 in others; both count, so that a right answer is never rejected.
     /// Sizes only, so that the different minus signs do not matter.
     private static func readings(of number: String) -> Set<Double> {
+        if let first = number.first, ".,".contains(first) { return readings(of: "0" + number) }
         let parts = number.split(whereSeparator: { ".,".contains($0) }).map(String.init)
         guard parts.count > 1, let last = parts.last else { return Set([Double(number)].compactMap(\.self)) }
         let decimal = Double(parts.dropLast().joined() + "." + last)
