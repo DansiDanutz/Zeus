@@ -103,7 +103,7 @@ public actor AgentSession {
     private let appExistsProvider: @Sendable (String) -> Bool
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
-    private let calendarBoxReader: @Sendable (Int32) -> Bool
+    private let unsavedEditReader: @Sendable (String, Int32) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
@@ -184,7 +184,7 @@ public actor AgentSession {
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
-        calendarBoxReader: @escaping @Sendable (Int32) -> Bool = { AccessibilityInspector.calendarEventBoxIsOpen(pid: $0) },
+        unsavedEditReader: @escaping @Sendable (String, Int32) -> Bool = { AccessibilityInspector.hasUnsavedEdit(bundleID: $0, pid: $1) },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -255,7 +255,7 @@ public actor AgentSession {
         self.appExistsProvider = appExistsProvider
         self.calculatorDisplayReader = calculatorDisplayReader
         self.mailDraftReader = mailDraftReader
-        self.calendarBoxReader = calendarBoxReader
+        self.unsavedEditReader = unsavedEditReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -711,9 +711,9 @@ public actor AgentSession {
         // While Spotlight is open, the app beneath it is not the one being used.
         guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
-        guard context.frontmostBundleID == CalendarEventCheck.bundleID else { return }
+        guard UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) else { return }
         switch action {
-        case .typeText, .paste: typedInCalendar = true
+        case .typeText, .paste: typedIn.insert(context.frontmostBundleID)
         default: break
         }
     }
@@ -745,15 +745,16 @@ public actor AgentSession {
         ).windowContext
     }
 
-    private var typedInCalendar = false
+    /// Apps in which Zeus typed something that is only kept once the entry is left.
+    private var typedIn: Set<String> = []
 
-    /// True when an event was added or changed, and Calendar will only keep it once its box is closed.
-    private func leavesCalendarEventUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
+    /// True when an event or reminder was added or changed, and its app will only keep it once the entry is left.
+    private func leavesEditUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
         let visible = plannerVisible(context)
-        // Someone who only asked about an event may keep looking at it.
-        guard interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == CalendarEventCheck.bundleID,
-              typedInCalendar || !AnswerSummary.asksToBeTold(instructions) else { return false }
-        return calendarBoxReader(visible.frontmostPID)
+        // Someone who only asked about an entry may keep looking at it.
+        guard interactionMode == .act, reviewMode != .dryRun, UnsavedEditCheck.bundleIDs.contains(visible.frontmostBundleID),
+              typedIn.contains(visible.frontmostBundleID) || !AnswerSummary.asksToBeTold(instructions) else { return false }
+        return unsavedEditReader(visible.frontmostBundleID, visible.frontmostPID)
     }
 
     /// What is wrong with the draft in front, compared with the request.
@@ -1040,6 +1041,7 @@ public actor AgentSession {
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
+        var remindedToUndo = false
         var performedMailAttachAction = false
         var confirmedMailAttach = false
         var pendingTerminalMailAttach = false
@@ -3522,6 +3524,10 @@ public actor AgentSession {
                         evidence.remindedToSaveDraft = true
                         madeUp = "The Mail draft changed after it was last saved. With the compose window in front, press Cmd+S, check that everything is in it, then call done."
                     }
+                    if madeUp == nil, canRemind, !evidence.remindedToUndo, AnswerSummary.admitsUnaskedChange(rawEffectiveSummary) {
+                        evidence.remindedToUndo = true
+                        madeUp = "Your own summary says that something was changed which the person did not ask for. Put that part back as it was, save again if needed, look that everything else is right, and then call done."
+                    }
                     let draftProblem = endedIncomplete ? nil
                         : mailDraftProblem(
                             in: doneSnapshot.windowContext, needsDraft: evidence.needsDraft && evidence.performedMailComposeAction, isFinished: true)
@@ -3529,8 +3535,8 @@ public actor AgentSession {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
                     }
-                    if !endedIncomplete, leavesCalendarEventUnsaved(in: doneSnapshot.windowContext, instructions: instructions) {
-                        madeUp = CalendarEventCheck.boxIsOpen
+                    if !endedIncomplete, leavesEditUnsaved(in: doneSnapshot.windowContext, instructions: instructions) {
+                        madeUp = UnsavedEditCheck.message(bundleID: doneSnapshot.windowContext.frontmostBundleID)
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)

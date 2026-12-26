@@ -10,7 +10,8 @@ All notable changes to Zeus are documented in this file.
 - **Finds the right field in Mail**: To, Cc and Subject looked the same to Zeus, so text could end up in the wrong one. They now have their names.
 - **Sees web pages in Chrome**: in Chrome, Edge, Brave, Arc and similar browsers Zeus saw only the tabs and the toolbar, and guessed from a picture where a page's fields were. It now gets the page's own fields, buttons and links with their names and contents. The browser is asked to share them only while a task runs.
 - **Says why it was held back**: an action that Zeus decided not to send now appears in the history with the reason.
-- **Calendar events are really saved**: Zeus could report an event as added while its details in Calendar were still open, and the event was lost. It now closes them first, and otherwise reports the task as not completed.
+- **Calendar events and reminders are really saved**: Zeus could report an event or reminder as added while it was still open for editing, and the change was lost. It now leaves the entry first, and otherwise reports the task as not completed.
+- **Corrects a mistake it noticed itself**: when Zeus's closing summary says that it also changed something you did not ask for, it now has to put that back before it finishes.
 - **Says which command was refused**: next to a suspicious document, Zeus could send the same refused Terminal command until it had to ask you. It is now told which program is not allowed and what to use instead.
 
 ## [2.7.31] — Answers stay in the closing summary

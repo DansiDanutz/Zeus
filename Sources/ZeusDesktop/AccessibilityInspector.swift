@@ -830,9 +830,34 @@ public enum AccessibilityInspector {
         return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
     }
 
+    /// True while an event or reminder is open for editing, and its app has not saved the change yet.
+    public static func hasUnsavedEdit(bundleID: String, pid: Int32) -> Bool {
+        switch bundleID {
+        case "com.apple.iCal": calendarEventBoxIsOpen(pid: pid)
+        case "com.apple.reminders": isEditingInList(pid: pid)
+        default: false
+        }
+    }
+
+    /// The text cursor is in a line of a list, and not in a search field.
+    private static func isEditingInList(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard var element = copyElement(app, attribute: "AXFocusedUIElement"),
+              ["AXTextField", "AXTextArea"].contains(copyString(element, attribute: "AXRole") ?? "") else { return false }
+        for _ in 0..<6 {
+            guard let parent = copyElement(element, attribute: "AXParent") else { return false }
+            // The details of a reminder open in a pop-up beside the list.
+            if ["AXOutline", "AXTable", "AXPopover"].contains(copyString(parent, attribute: "AXRole") ?? "") { return true }
+            element = parent
+        }
+        return false
+    }
+
     /// True while Calendar shows an event that can be changed, where changes are not saved yet.
     /// Month and Week show it in a pop-up, Day beside the hours.
-    public static func calendarEventBoxIsOpen(pid: Int32) -> Bool {
+    private static func calendarEventBoxIsOpen(pid: Int32) -> Bool {
         guard canInspect(pid: pid) else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
