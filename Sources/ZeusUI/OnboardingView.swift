@@ -249,6 +249,10 @@ public struct OnboardingView: View {
                         SecureField("Paste \(controller.config.provider.displayName) API key", text: $uiState.apiKeyInput)
                             .textFieldStyle(.roundedBorder)
                         Button("Save Key") {
+                            if let mismatch = APIKeyOwner.mismatch(key: uiState.apiKeyInput, provider: controller.config.provider) {
+                                uiState.keySavedMessage = mismatch
+                                return
+                            }
                             do {
                                 try controller.keychainStore.saveKey(uiState.apiKeyInput, for: controller.config.provider)
                                 uiState.keySavedMessage = "Saved in Keychain."
