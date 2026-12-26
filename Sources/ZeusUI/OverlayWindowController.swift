@@ -859,8 +859,8 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Zeus History Console"
-        window.minSize = NSSize(width: 820, height: 480)
+        window.title = "Zeus History"
+        window.minSize = NSSize(width: 700, height: 480)
         rememberFrame(of: window, as: "History")
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
