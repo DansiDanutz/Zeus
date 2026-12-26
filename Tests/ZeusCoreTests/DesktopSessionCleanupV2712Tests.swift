@@ -21,6 +21,21 @@ struct DesktopSessionCleanupV2712Tests {
         return windows
     }
 
+    /// Cmd+N, and the person's window came first: Zeus took number 2 for its own, and number 3 appeared later.
+    @Test func aWindowThatMayBeThePersonsStaysOpen() {
+        let app = RunningAppSnapshot(pid: 0, bundleID: "com.apple.Safari", appName: "Safari")
+        func plan(_ numbers: [UInt32], worked: WorkedWindows) -> DesktopCleanupPlan {
+            .build(before: snapshot([app], [1]), after: snapshot([app], numbers), observedBundleIDs: [app.bundleID],
+                   observedAppNames: [], launchedAppNames: [], preserveBundleIDs: [], worked: worked)
+        }
+        let claimed = worked(titles: [], numbers: [2])
+        let unsure = plan([1, 2, 3], worked: claimed)
+        #expect(unsure.windowsToClose.isEmpty)
+        #expect(unsure.skippedReasons == ["com.apple.Safari #2 may be the person's window"])
+        #expect(plan([1, 2], worked: claimed).windowsToClose.map(\.windowNumber) == [2])
+        #expect(plan([1, 2, 3], worked: worked(titles: [], numbers: [2, 3])).windowsToClose.count == 2)
+    }
+
     @Test func onlyPagesZeusWorkedInAreClosed() {
         let old = ["Inbox", "Docs"]
         let both = old + ["Repair request", "Signed in"]

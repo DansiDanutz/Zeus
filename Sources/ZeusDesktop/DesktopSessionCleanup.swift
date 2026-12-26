@@ -272,13 +272,22 @@ public extension DesktopCleanupPlan {
             let browser = browserBundleIDs.contains(app.bundleID)
             guard observed || (openedURL && browser) else { continue }
             let previousCount = windows.count + tabs.count
+            // An app that ran before may also have a new window of the person's. If their window came first, Zeus may
+            // have taken it for its own, so one window it cannot account for keeps all new ones open.
+            let isNewApp = !pids.contains(app.pid) && !bundles.contains(app.bundleID)
+            let isAmbiguous = !isNewApp && after.windows.contains { window in
+                window.ownerPID == app.pid && window.windowNumber > 0 && !worked.contains(window)
+                    && byPID[app.pid]?.contains(window.windowNumber) != true && byBundle[app.bundleID]?.contains(window.windowNumber) != true
+            }
             for window in after.windows where window.ownerPID == app.pid && window.bundleID == app.bundleID {
                 let number = window.windowNumber
                 guard number > 0 else { continue }
                 guard byPID[app.pid]?.contains(number) == true || byBundle[app.bundleID]?.contains(number) == true else {
-                    // An app that ran before may also have a new window of the person's.
-                    let isNewApp = !pids.contains(app.pid) && !bundles.contains(app.bundleID)
-                    if isNewApp || worked.contains(window) { windows.append(window) }
+                    if isNewApp {
+                        windows.append(window)
+                    } else if worked.contains(window) {
+                        if isAmbiguous { skipped.append("\(app.bundleID) #\(number) may be the person's window") } else { windows.append(window) }
+                    }
                     continue
                 }
                 guard browser, before.capturedTabWindowNumbers.contains(number),
