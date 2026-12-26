@@ -754,7 +754,7 @@ extension NoTerminalInputReadV2711Tests {
                     }
                     let showSheet: Bool
                     switch scenario {
-                    case "openSheet", "steeredOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
+                    case "openSheet", "steeredOpenSheet", "droppedOpenSheet", "happy", "pointHappy", "cancelThenDoneSameTurn":
                         showSheet = step >= 1 && !closed
                     case "cancelSheet", "pointCancel":
                         showSheet = step == 1
@@ -797,6 +797,11 @@ extension NoTerminalInputReadV2711Tests {
         let steeredRejection = try #require(steeredOpenSheet.steps.first { $0.verdict == "rejected" })
         #expect(steeredRejection.actionSummary.contains("Choose File"))
         #expect(steeredOpenSheet.outcome == "completed")
+
+        // The person dropped the email, so its open attachment sheet no longer holds up the answer.
+        let droppedOpenSheet = try await runAttachCase("droppedOpenSheet")
+        #expect(!droppedOpenSheet.steps.contains { $0.verdict == "rejected" })
+        #expect(droppedOpenSheet.outcome == "completed")
 
         let missingAttach = try await runAttachCase("missingAttach")
         let missingRejection = try #require(missingAttach.steps.first { $0.verdict == "rejected" })
@@ -906,6 +911,14 @@ private actor MailAttachGuardPlanner: VisionPlannerClient {
                 call = ToolCallPayload(name: "click", argumentsJSON: #"{"target":{"element_id":8}}"#)
             default:
                 call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft created with reconciliation.csv attached."}"#)
+            }
+        case "droppedOpenSheet":
+            switch request.step {
+            case 1:
+                await session?.steer("Skip the email, just tell me the exceptions")
+                call = ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","shift","a"]}"#)
+            default:
+                call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"The only exception is the missing invoice."}"#)
             }
         case "missingAttach":
             switch request.step {
