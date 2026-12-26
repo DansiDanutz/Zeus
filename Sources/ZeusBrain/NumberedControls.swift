@@ -38,6 +38,8 @@ public final class NumberedControls: Sendable {
 
     private static let spoken = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 
+    private static let badgePrefix = "control-number-"
+
     /// Named controls whose badges do not cover each other.
     static func choose(from elements: [UIElementSummary]) -> [UIElementSummary] {
         var badges: [CGRect] = []
@@ -51,10 +53,10 @@ public final class NumberedControls: Sendable {
         return chosen
     }
 
-    /// Remembers what the numbers stand for and returns the badges to draw.
+    /// Remembers what the numbers stand for and returns the badges to draw, and those of the list they replace.
     /// A control gets a number only if it can be recognized again, which leaves out what is covered or off the screen.
     func show(_ snapshot: AccessibilitySnapshot, on display: DisplayGeometry, now: ContinuousClock.Instant = .now,
-              identify: (CGPoint) -> AXClickTargetIdentity) -> [ScreenAnnotation] {
+              identify: (CGPoint) -> AXClickTargetIdentity) -> (badges: [ScreenAnnotation], replaced: Set<ScreenAnnotation.ID>?) {
         let screen = CGRect(x: display.logicalOriginX, y: display.logicalOriginY, width: display.logicalWidth, height: display.logicalHeight)
         let deadline = ContinuousClock.now + Self.identifyLimit
         let choices = Self.choose(from: snapshot.elements.filter { screen.contains($0.center) })
@@ -65,11 +67,15 @@ public final class NumberedControls: Sendable {
             }
             .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
         let badges = choices.map {
-            ScreenAnnotation(style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
+            ScreenAnnotation(id: Self.badgePrefix + UUID().uuidString, style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
                              ttlSeconds: Self.lifetime / .seconds(1))
         }
-        shown.withLock { $0 = badges.isEmpty ? nil : Shown(choices: choices, badgeIDs: Set(badges.map(\.id)), until: now + Self.lifetime) }
-        return badges
+        let list = badges.isEmpty ? nil : Shown(choices: choices, badgeIDs: Set(badges.map(\.id)), until: now + Self.lifetime)
+        let replaced = shown.withLock { current in
+            defer { current = list }
+            return current?.badgeIDs
+        }
+        return (badges, replaced)
     }
 
     /// Returns the badges that no longer mean anything.
@@ -87,6 +93,11 @@ public final class NumberedControls: Sendable {
 
     /// Changes with every new list, so that a request can only choose from the list that was there when it was made.
     var currentList: Set<ScreenAnnotation.ID>? { shown.withLock { $0?.badgeIDs } }
+
+    /// True for a badge that arrives after its list was used or replaced. It must not be drawn any more.
+    public func isOutdated(_ annotation: ScreenAnnotation) -> Bool {
+        annotation.id.hasPrefix(Self.badgePrefix) && currentList?.contains(annotation.id) != true
+    }
 
     /// While no numbers are on the screen, "press 2" can mean a key or a button called 2.
     func areShown(now: ContinuousClock.Instant = .now) -> Bool {

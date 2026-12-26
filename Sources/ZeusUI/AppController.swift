@@ -4054,6 +4054,7 @@ public final class AppController: ObservableObject {
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
         case let .annotated(annotation):
+            guard !NumberedControls.shared.isOutdated(annotation) else { break }
             let isQuestion = isQuestionSession(session)
             if let session, isQuestion, annotation.style == .card {
                 let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -917,12 +917,12 @@ public actor AgentSession {
         guard let command = NumberedControls.command(in: goal) else { return nil }
         switch command {
         case .show:
-            eventContinuation.yield(.annotationsCleared)
             let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
             let controls = AccessibilityInspector.privacyFilteredSnapshot(
                 numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                 incognitoShieldEnabled: config.incognitoShieldEnabled)
-            let badges = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector)
+            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector)
+            eraseNumbers(replaced)
             for badge in badges { eventContinuation.yield(.annotated(badge)) }
             return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
                 : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."

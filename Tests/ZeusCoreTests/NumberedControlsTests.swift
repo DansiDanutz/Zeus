@@ -32,7 +32,7 @@ struct NumberedControlsTests {
     private let display = DisplayGeometry(logicalWidth: 1440, logicalHeight: 900)
 
     private func show(_ screen: Screen, in numbers: NumberedControls, now: ContinuousClock.Instant = .now) -> [ScreenAnnotation] {
-        numbers.show(screen.snapshot, on: display, now: now, identify: screen.hit)
+        numbers.show(screen.snapshot, on: display, now: now, identify: screen.hit).badges
     }
 
     @Test(arguments: [("show numbers", NumberedControls.Command.show), ("Hey Zeus, show numbers please.", .show), ("hide numbers", .hide),
@@ -97,7 +97,7 @@ struct NumberedControlsTests {
     @Test func coveredControlsAndThoseOffTheScreenGetNoNumber() {
         let numbers = NumberedControls()
         let screen = Screen(elements: [button("Save", x: 200), button("Far", x: 1600), button("Covered", x: 400)])
-        let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }
+        let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }.badges
         #expect(badges.map(\.logicalX) == [200])
     }
 
@@ -118,7 +118,7 @@ struct NumberedControlsTests {
 
         for x in [190.0, 200] {
             let covering = Screen(elements: [button("Delete", x: x)])
-            #expect(NumberedControls().show(Screen(elements: [save]).snapshot, on: display) { covering.hit($0) }.isEmpty)
+            #expect(NumberedControls().show(Screen(elements: [save]).snapshot, on: display) { covering.hit($0) }.badges.isEmpty)
         }
     }
 
@@ -141,13 +141,13 @@ struct NumberedControlsTests {
         app.clearAnnotations()
         #expect(!NumberedControls.shared.areShown())
 
-        // A choice from an older list takes only that list's badges away, also when they are gone already.
+        // Two requests at once: the older list's events arrive after the newer list, in any order.
         let old = show(Screen(elements: [button("Save", x: 200)]), in: .shared)
-        app.annotations = old
         let new = show(Screen(elements: [button("Open", x: 200)]), in: .shared)
-        app.annotations = old + new
+        let planned = ScreenAnnotation(style: .step, logicalX: 1, logicalY: 1, stepNumber: 1, label: "")
+        for badge in new + old + [planned] { app.handle(event: .annotated(badge), from: nil) }
         for badge in old { app.handle(event: .annotationErased(id: badge.id), from: nil) }
-        #expect(app.annotations == new)
+        #expect(app.annotations.map(\.id) == (new + [planned]).map(\.id))
         #expect(NumberedControls.shared.areShown())
         app.clearAnnotations()
     }
@@ -167,8 +167,12 @@ struct NumberedControlsTests {
         #expect(shown.plannerCalls == 0)
         #expect(shown.operations.isEmpty)
         let list = numbers.currentList
+        let again = try await run("show numbers", numbers: numbers) { screen }
+        #expect(again.erased == list)
+        #expect(!again.clearedAll)
+        let newList = numbers.currentList
         let clicked = try await run("click 2", numbers: numbers, sharesNames: sharesNames) { screen }
-        #expect(clicked.erased == list)
+        #expect(clicked.erased == newList)
         #expect(!clicked.clearedAll)
         #expect(clicked.plannerCalls == 0)
         #expect(clicked.summary == (sharesNames ? "Pressed number 2, “Save”." : "Pressed number 2."))
