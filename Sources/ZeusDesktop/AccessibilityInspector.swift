@@ -29,11 +29,12 @@ public struct AXClickTargetIdentity: Sendable {
     public let timedOut: Bool
     public let elementIdentityHash: Int?
     public let matchesFocusedWindow: Bool
+    public let frame: CGRect?
     fileprivate var native: NativeHit?
 
     public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
                 pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
-                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false) {
+                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false, frame: CGRect? = nil) {
         self.label = label
         self.role = role
         self.subrole = subrole
@@ -42,6 +43,29 @@ public struct AXClickTargetIdentity: Sendable {
         self.timedOut = timedOut
         self.elementIdentityHash = elementIdentityHash
         self.matchesFocusedWindow = matchesFocusedWindow
+        self.frame = frame
+    }
+
+    /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
+    /// False when another control lies over it, also one of the same size.
+    public func belongs(to control: UIElementSummary) -> Bool {
+        guard let frame else { return false }
+        let place = CGRect(x: control.frameX, y: control.frameY, width: control.frameWidth, height: control.frameHeight)
+        guard place.insetBy(dx: -2, dy: -2).contains(frame) else { return false }
+        guard let role, AccessibilityInspector.interactiveRoles.contains(role) else { return true }
+        return abs(place.width - frame.width) <= 2 && abs(place.height - frame.height) <= 2
+            && AccessibilityInspector.secureAwareRole(role: role, subrole: subrole ?? "") == control.role
+            && hasName(of: control)
+    }
+
+    private func hasName(of control: UIElementSummary) -> Bool {
+        let name = control.title.isEmpty ? control.label : control.title
+        // A summary keeps only the start of a long name. Role and place have to match as well.
+        let isCut = name.count == AccessibilityInspector.maxNameLength
+        let start = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let label, isCut ? label.hasPrefix(start) : label == start { return true }
+        // Switches and fields can be named by a text beside them, which a hit does not know.
+        return control.title.isEmpty && (RowLabel.roles.contains(control.role) || control.role.hasPrefix("AXText"))
     }
 
     /// The hash is a prefilter. Live hits also require equality of both AX objects.
@@ -51,6 +75,17 @@ public struct AXClickTargetIdentity: Sendable {
               let pid, pid > 0, pid == other.pid, let windowTitle, !windowTitle.isEmpty,
               windowTitle == other.windowTitle, let role, role == other.role,
               subrole == other.subrole else { return false }
+        switch (native, other.native) {
+        case let (lhs?, rhs?): return lhs.matches(rhs)
+        case (nil, nil): return true // Explicitly injected identities.
+        default: return false
+        }
+    }
+
+    /// The same live control in the same focused window. Unlike `isSameControl` it also works in windows without a title.
+    public func isSameElement(as other: Self) -> Bool {
+        guard !timedOut, !other.timedOut, matchesFocusedWindow, other.matchesFocusedWindow,
+              let elementIdentityHash, elementIdentityHash == other.elementIdentityHash, let pid, pid == other.pid else { return false }
         switch (native, other.native) {
         case let (lhs?, rhs?): return lhs.matches(rhs)
         case (nil, nil): return true // Explicitly injected identities.
@@ -117,7 +152,7 @@ public enum AccessibilityInspector {
         return snapshot
     }
 
-    private static let interactiveRoles: Set<String> = [
+    fileprivate static let interactiveRoles: Set<String> = [
         "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea",
         "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXTabButton",
         "AXPopUpButton", "AXComboBox", "AXSlider", "AXSwitch", "AXDisclosureTriangle",
@@ -284,7 +319,7 @@ public enum AccessibilityInspector {
         var identity = AXClickTargetIdentity(
             label: label, role: role.value, subrole: subrole.value, pid: pid,
             windowTitle: title.value, timedOut: title.status == .cannotComplete,
-            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true
+            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true, frame: copyFrame(element)
         )
         identity.native = AXClickTargetIdentity.NativeHit((element, hitWindow))
         return identity
@@ -480,11 +515,17 @@ public enum AccessibilityInspector {
         return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
+    /// Most windows have fewer controls than this.
+    public static let defaultMaxElements = 60
+    /// Apps answer slowly when first asked: in 20 ms System Settings gave none of its 31 controls, and Mail 5 of 41.
+    public static let defaultTimeLimit = Duration.milliseconds(250)
+
     /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.endUse`.
     public static func captureSnapshot(
         geometry: DisplayGeometry,
-        maxElements: Int = 25,
-        sharesWebPages: Bool = false
+        maxElements: Int = defaultMaxElements,
+        sharesWebPages: Bool = false,
+        timeLimit: Duration = defaultTimeLimit
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -534,14 +575,14 @@ public enum AccessibilityInspector {
 
         let root = focusedWindow ?? appElement
         let page: [UIElementSummary]
-        if WebPageControls.isBrowser(bundleID), let focusedWindow {
+        if maxElements > 0, WebPageControls.isBrowser(bundleID), let focusedWindow {
             if sharesWebPages { WebPageControls.wake(pid: targetApp.processIdentifier, bundleID: bundleID) }
             page = WebPageControls.visible(in: focusedWindow, geometry: geometry)
         } else {
             page = []
         }
         let collected = traverseInteractiveElements(
-            root: root, geometry: geometry, maxElements: maxElements,
+            root: root, geometry: geometry, maxElements: maxElements, timeLimit: timeLimit,
             mailWindow: bundleID == "com.apple.mail" ? actualFocus : nil
         )
         guard page.isEmpty else {
@@ -875,6 +916,8 @@ public enum AccessibilityInspector {
 
     // MARK: - Private AX Helpers
 
+    fileprivate static let maxNameLength = 80
+
     private static func makeSummary(
         id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry
     ) -> UIElementSummary {
@@ -883,8 +926,8 @@ public enum AccessibilityInspector {
         return UIElementSummary(
             elementID: id,
             role: role,
-            title: String(title.prefix(80)),
-            label: String(label.prefix(80)),
+            title: String(title.prefix(maxNameLength)),
+            label: String(label.prefix(maxNameLength)),
             value: role == secureTextFieldRole ? "" : String(value.prefix(40)),
             frameX: Double(frame.origin.x),
             frameY: Double(frame.origin.y),
@@ -912,6 +955,7 @@ public enum AccessibilityInspector {
         root: AXUIElement,
         geometry: DisplayGeometry,
         maxElements: Int,
+        timeLimit: Duration = defaultTimeLimit,
         mailWindow: AXUIElement? = nil
     ) -> (elements: [UIElementSummary], identities: [Int: AXClickTargetIdentity]) {
         guard maxElements > 0 else { return ([], [:]) }
@@ -924,7 +968,7 @@ public enum AccessibilityInspector {
         var head = 0
         var visited = 0
         let visitBudget = 240
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(20))
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
         let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
         while head < queue.count && collected.count < collectionCap && visited < visitBudget {

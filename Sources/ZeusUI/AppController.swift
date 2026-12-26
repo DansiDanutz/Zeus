@@ -234,6 +234,8 @@ public final class AppController: ObservableObject {
             // Every removal path (erase, expiry, eviction, clear) lands here.
             let retained = questionAnnotationIDs.intersection(annotations.map(\.id))
             if retained != questionAnnotationIDs { questionAnnotationIDs = retained }
+            let goneNumbers = Set(oldValue.filter(\.isControlNumber).map(\.id)).subtracting(annotations.map(\.id))
+            if !goneNumbers.isEmpty { NumberedControls.shared.withdraw(goneNumbers) }
         }
     }
     /// Annotations drawn as the 40pt answer card, fixed when each card is added.
@@ -886,7 +888,7 @@ public final class AppController: ObservableObject {
             }
             if !isRunning && !isPaused && config.useStreamingCommands && (config.provider != .deepseek || config.deepSeekFastMode),
                let stableClause = partialClauseDetector.ingest(partial: trimmed),
-               FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
+               !FastCommandRouter.isInstant(stableClause, interactionMode: config.interactionMode) {
                 launchSpeculativePreplan(for: stableClause)
             }
             if !isRunning && !isPaused && config.fastCommandRoutingEnabled && earlyLaunchedAppInUtterance == nil,
@@ -2026,7 +2028,7 @@ public final class AppController: ObservableObject {
 
         let isInstantFastPath = !useFakeDemo &&
             runConfig.fastCommandRoutingEnabled &&
-            FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) != nil
+            FastCommandRouter.isInstant(goal, interactionMode: runConfig.interactionMode)
         let useLiveStream = !useFakeDemo && !isInstantFastPath
         let task = Task { [weak self] in
             guard let self else { return }
@@ -4052,6 +4054,7 @@ public final class AppController: ObservableObject {
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
         case let .annotated(annotation):
+            guard !NumberedControls.shared.isOutdated(annotation) else { break }
             let isQuestion = isQuestionSession(session)
             if let session, isQuestion, annotation.style == .card {
                 let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4491,13 +4494,13 @@ public final class AppController: ObservableObject {
             annotations.removeAll { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
         }
         annotations.append(annotation)
-        if annotations.count > 12 {
-            let overflow = annotations.count - 12
-            for evicted in annotations.prefix(overflow) {
-                annotationExpirationTasks[evicted.id]?.cancel()
-                annotationExpirationTasks.removeValue(forKey: evicted.id)
+        let overflow = ScreenAnnotation.overflow(in: annotations)
+        if !overflow.isEmpty {
+            for id in overflow {
+                annotationExpirationTasks[id]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: id)
             }
-            annotations.removeFirst(overflow)
+            annotations.removeAll { overflow.contains($0.id) }
         }
         refreshLastAnswerCardText()
         if annotation.style == .card && (isQuestionAnswer ?? isActiveGoalQuestion) {

@@ -80,11 +80,11 @@ struct SkydiveSpeedP1Tests {
         #expect(details == ["auto"])
     }
 
-    @Test func streamingPromptUnder1500CharsAndAXCappedAt25() {
+    @Test func streamingPromptUnder1500CharsAndControlsAreCapped() {
         #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: .act).count < 1500)
         #expect(PlannerPrompt.streamingSystemPrompt(interactionMode: .guide).count < 1500)
 
-        let elements = (1...35).map { idx in
+        let elements = (1...70).map { idx in
             UIElementSummary(
                 elementID: idx,
                 role: "AXButton",
@@ -111,8 +111,14 @@ struct SkydiveSpeedP1Tests {
             steeringDirectives: [],
             correctionFeedback: nil
         )
-        #expect(msg.contains("[#25]"))
-        #expect(!msg.contains("[#26]"))
+        #expect(msg.contains("[#60]"))
+        #expect(!msg.contains("[#61]"))
+    }
+
+    /// The checks just before a click only ask which window is in front.
+    @Test func aWindowOnlyLookReadsNoControls() {
+        let geometry = DisplayGeometry(logicalWidth: 1440, logicalHeight: 900, pixelWidth: 2880, pixelHeight: 1800, backingScaleFactor: 2.0, imageWidth: 1280, imageHeight: 800)
+        #expect(AccessibilityInspector.captureSnapshot(geometry: geometry, maxElements: 0).elements.isEmpty)
     }
 
     @Test func configDefaultsAndGoalGridDetection() {

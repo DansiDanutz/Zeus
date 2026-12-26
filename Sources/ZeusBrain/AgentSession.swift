@@ -109,6 +109,12 @@ public actor AgentSession {
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
     /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
     private let lastPressReader: @Sendable () -> Double
+    private let numberedControls: NumberedControls
+    private let pointerReader: @Sendable () -> CGPoint?
+    private let numbersAtStart: Set<ScreenAnnotation.ID>?
+    /// Which window and field are in front, without the slower reading of all controls.
+    private let windowContextReader: @Sendable (DisplayGeometry) -> WindowContextSnapshot
+    private let numberableControlsReader: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
@@ -202,6 +208,8 @@ public actor AgentSession {
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
         lastPressReader: (@Sendable () -> Double)? = nil,
+        numberedControls: NumberedControls? = nil,
+        pointerReader: (@Sendable () -> CGPoint?)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -278,6 +286,16 @@ public actor AgentSession {
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
+        self.numberedControls = numberedControls ?? .shared
+        self.pointerReader = pointerReader ?? { synthetic ? nil : CGEvent(source: nil)?.location }
+        self.numbersAtStart = self.numberedControls.listSeen()
+        if let contextProvider {
+            self.windowContextReader = { contextProvider($0).windowContext }
+        } else {
+            self.windowContextReader = { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 0).windowContext }
+        }
+        // More controls than the planner is shown, as each one can get a number. An app that has just started answers slowly.
+        self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -286,7 +304,8 @@ public actor AgentSession {
                 ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
         }
         self.clickTargetIdentityInspector = clickTargetIdentityInspector ?? { point in
-            synthetic ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
+            // Reading what is there is also right when no input is sent, as in Guide mode.
+            capturer is SyntheticScreenCapture ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
@@ -854,7 +873,7 @@ public actor AgentSession {
     private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
         guard let home = keyboardHome, Self.sendsKeysToActiveApp(action), !targetingNotificationCenter, spotlightQuery == nil else { return }
         func isProtected() -> Bool {
-            config.includeAccessibilityContext && !contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext.frontmostBundleID.isEmpty
+            config.includeAccessibilityContext && !windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()).frontmostBundleID.isEmpty
         }
         switch home.check(context, isProtected: isProtected()) {
         case .inFront, .accepted: return
@@ -889,6 +908,41 @@ public actor AgentSession {
     private func noteWorked(_ context: WindowContextSnapshot) {
         guard !personsNewWindows.contains(context.windowNumber) else { return }
         workedWindows.note(context)
+    }
+
+    /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
+    private var numberedChoice: NumberedControls.Choice?
+
+    /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
+    private func runNumberCommand() async -> String? {
+        guard let command = NumberedControls.command(in: goal) else { return nil }
+        switch command {
+        case .show:
+            let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
+            let controls = AccessibilityInspector.privacyFilteredSnapshot(
+                numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled)
+            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
+                windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+            }
+            eraseNumbers(replaced)
+            for badge in badges { eventContinuation.yield(.annotated(badge)) }
+            return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
+                : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
+        case .hide:
+            eraseNumbers(numberedControls.hide())
+            return "The numbers are hidden."
+        case let .pick(number):
+            guard interactionMode == .act, numbersAtStart != nil else { return nil }
+            numberedChoice = numberedControls.take(number, from: numbersAtStart)
+            eraseNumbers(numbersAtStart)
+            return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
+        }
+    }
+
+    /// Only this list's badges: numbers that another request puts up meanwhile stay on the screen.
+    private func eraseNumbers(_ list: Set<ScreenAnnotation.ID>?) {
+        for id in list ?? [] { eventContinuation.yield(.annotationErased(id: id)) }
     }
 
     /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.
@@ -1909,7 +1963,7 @@ public actor AgentSession {
         guard lastSentInputStep >= lastLookStep else { return }
         for look in 0..<Self.stepsToShowResult {
             if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
-            noteResultWindow(contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext)
+            noteResultWindow(windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()))
             guard openedURLInSession else { return }
         }
     }
@@ -2074,6 +2128,13 @@ public actor AgentSession {
             }
         }
 
+        if config.fastCommandRoutingEnabled, pendingSteering.isEmpty, let summary = await runNumberCommand() {
+            completedExplicitly = true
+            usedFastPathOnly = true
+            eventContinuation.yield(.completed(summary: summary))
+            return .success(summary)
+        }
+
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty {
             let fastStart = ContinuousClock.now
             if let fastAction = FastCommandRouter.match(
@@ -2082,7 +2143,7 @@ public actor AgentSession {
                 appExists: appExistsProvider
             ) {
             let fastContext: WindowContextSnapshot = Self.requiresLiveWindowContextOnFastPath(fastAction)
-                ? contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                ? windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry())
                 : WindowContextSnapshot()
             let fastReport = SafetyGate.reportingAction(fastAction, context: fastContext)
             eventContinuation.yield(.planned(step: 1, action: fastReport, thought: "Fast-path local command routing (0ms VLM overhead)"))
@@ -2507,6 +2568,8 @@ public actor AgentSession {
 
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
+            // The number is meant for the first click only. Later clicks have their own checks.
+            if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
             for directive in steeringNow where !directive.isEmpty {
                 guard !InteractionMode.allCases.contains(where: {
@@ -2707,7 +2770,21 @@ public actor AgentSession {
 
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
-                if let localAction = FastCommandRouter.matchContextual(
+                if let numberedChoice {
+                    let control = numberedChoice.control
+                    guard numberedChoice.isReached(by: clickTargetIdentityInspector(control.center)) else {
+                        let summary = NumberedControls.Choice.gone(numberedChoice.number)
+                        completedExplicitly = true
+                        usedFastPathOnly = true
+                        eventContinuation.yield(.completed(summary: summary))
+                        return .success(summary)
+                    }
+                    let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
+                    fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
+                } else if let command = PointerCommand(goal, interactionMode: interactionMode),
+                          let place = pointerReader().flatMap({ PointerCommand.place(of: $0, on: frame.geometry) }) {
+                    fastPathHit = (command.action(at: place), "The place the pointer is at", "fast-path")
+                } else if let localAction = FastCommandRouter.matchContextual(
                     goal: goal,
                     interactionMode: interactionMode,
                     windowContext: axSnapshot.windowContext,
@@ -3522,7 +3599,7 @@ public actor AgentSession {
                 let actionSteering = isFirstActionInTurn ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let live = contextProvider(frame.geometry).windowContext
+                    let live = windowContextReader(frame.geometry)
                     if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField"
                         || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
                             && safetyContext.focusedRole != "AXSecureTextField") {
@@ -4591,7 +4668,7 @@ public actor AgentSession {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
-                    ? "Fast-path: \(localStep.actionSummary)"
+                    ? numberedChoice?.pressed(naming: config.includeAccessibilityContext) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)
@@ -5204,6 +5281,7 @@ public actor AgentSession {
         let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
             && !inputDriver.spotlightHasKeys ? keyboardFocusEnsurer : nil
         var sentInput = false
+        let driver = inputDriver
         func runLockedInput(
             backgroundAX: (@Sendable () -> Bool)? = nil,
             _ operation: @escaping @Sendable () async throws -> Void
@@ -5213,14 +5291,15 @@ public actor AgentSession {
             let hitTest = closeButtonInspector
             let inspectIdentity = clickTargetIdentityInspector
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
-            let readContext = contextProvider
+            let readContext = windowContextReader
             let point = resolution.primaryPoint
+            let numberedChoice = numberedChoice
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 // Waits first, so every check below describes the screen as it is when input is sent.
                 if Self.movesPointer(action), try await PersonPointer.waitForGap() {
                     guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     // A direct shortcut starts without having looked at the screen, so there is nothing to compare.
                     guard expected.frontmostBundleID.isEmpty
                         || SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
@@ -5237,7 +5316,7 @@ public actor AgentSession {
                     guard reached else { throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName) }
                 }
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
                         // Classifying Return with only a title invokes SafetyGate's private
                         // destructive-dialog check even if the new focus is a text field.
@@ -5261,19 +5340,20 @@ public actor AgentSession {
                 }
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
+                    // The person may have been asked first, or have used the mouse meanwhile.
                     let finalHit = point.flatMap(hitTest)
                     // Recovered clicks must prove identity even when both label reads agree.
                     if finalHit != observedHit || pendingMailClick != nil {
                         var blocked: Error = AgentSessionError.blocked("Click target changed before input.")
                         // Zeus's own earlier actions in this turn moved the layout. Nothing was sent: look again.
                         if allowMidBatchSameAppReobserve, pendingMailClick == nil {
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
                             }
                         } else if lookAgainWhenClickMoved, pendingMailClick == nil {
                             // A window Zeus worked in earlier was still settling, or was saved or resized since. Also nothing sent.
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = InputNotSentError.targetChanged
                             }
@@ -5293,7 +5373,7 @@ public actor AgentSession {
                         }
                         let live = useLiveWindowInspector
                             ? AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
-                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                         let hasFocus = [live.focusedRole, live.focusedElementLabel].contains {
                             let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                             return !value.isEmpty && value != SafetyGate.unavailableControlLabel
@@ -5311,7 +5391,19 @@ public actor AgentSession {
                 default: break
                 }
                 try Task.checkCancellation()
+                // Last, as two controls can have the same name.
+                func requireChosenControl() throws {
+                    guard let numberedChoice else { return }
+                    guard let point, numberedChoice.isReached(by: inspectIdentity(point)) else {
+                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                    }
+                }
+                try requireChosenControl()
                 if backgroundAX?() == true { return .backgroundAX }
+                if numberedChoice != nil, let point {
+                    try await driver.move(to: point) // Hovering can change a window.
+                    try requireChosenControl()
+                }
                 let destination = focusEnsurer != nil && expected.frontmostPID > 0 ? expected.frontmostPID : nil
                 do { try await KeyDestination.$pid.withValue(destination, operation: operation) } catch InputExecutionError.spotlightUnavailable {
                     throw InputNotSentError.spotlightUnavailable
@@ -5352,7 +5444,6 @@ public actor AgentSession {
             default: break
             }
         }
-        let driver = inputDriver
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return (nil, false) }

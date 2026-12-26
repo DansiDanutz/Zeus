@@ -4,6 +4,16 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.7.33] — Sees the whole window, and more commands without an AI
+
+- **More everyday commands run at once, without an AI.** "Hey Zeus, can you open Chrome, please?" now works like "open Chrome". New: open your own folders ("open downloads"), scroll by an amount ("scroll down 400", "scroll up a bit"), tabs by number, moving and selecting text, bold, italic and underline, and arrow keys.
+- **Commands for where the pointer is.** "Click here", "right click", "double click" and "label Budget", which writes that text there. Also new: "switch apps" goes to the app you used before, and "screenshot to clipboard" uses the Mac's own shortcut and copies everything on the screen, also apps you hide from Zeus.
+- **Press things by number.** "Show numbers" puts a number on each named button and field of the window in front, and "click 2" presses that one, without an AI. If the window has changed meanwhile, nothing is pressed.
+- **Open Zeus at login**, in Settings.
+- **An API key is not saved for the wrong company.** Zeus recognizes keys from Anthropic, OpenAI, OpenRouter and Gemini, and says which one to choose.
+- **Basic commands in 66 more languages.** Scrolling, the calculator and the browser, for example "Derulează în jos" or "向下滚动". The phrases come from Opensky (MIT License).
+- **Sees the whole window.** Zeus read an app's controls for at most 20 ms and passed on 25 of them. Apps answer slowly at first, so in System Settings it often saw none and had to guess positions from a picture. It now takes up to 250 ms and passes on 60. If "include accessibility context" is on, those names and values go to your AI service, as before with 25; blocked and private windows stay out.
+
 ## [2.7.32] — The Mail draft goes to the right person
 
 - **No more wrong recipient**: Mail could replace the address Zeus had just typed with a suggestion of its own, and Zeus then reported a draft to the right person. Zeus now gives Mail a moment to drop the old suggestion, and reads To, Cc and Subject from Mail itself to compare them with your request. If a wrong address or subject stays, the task is reported as not completed. If Mail shows only a name, the summary asks you to check it. One requested Cc address is compared; several Cc addresses and Bcc are not.

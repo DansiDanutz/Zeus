@@ -687,6 +687,10 @@ public struct SettingsView: View {
                 controller.refreshHelperAgentStatus()
             }
 
+            settingsCard(title: "Start", subtitle: "Zeus can be ready as soon as you log in.") {
+                LoginItemToggle()
+            }
+
             settingsCard(title: "Software Updates", subtitle: "Downloads signed, SHA-256 checksummed, and Apple-notarized releases from GitHub.") {
                 Toggle(isOn: $controller.config.autoCheckUpdates) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1185,6 +1189,10 @@ public struct SettingsView: View {
                         Button("Save") {
                             guard !uiState.apiKeyField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                                 uiState.keyStatusMessage = "API key cannot be empty."
+                                return
+                            }
+                            if let mismatch = APIKeyOwner.mismatch(key: uiState.apiKeyField, provider: controller.config.provider) {
+                                uiState.keyStatusMessage = mismatch
                                 return
                             }
                             do {

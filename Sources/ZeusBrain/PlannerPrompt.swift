@@ -409,7 +409,7 @@ public enum PlannerPrompt {
             lines.append("")
             lines.append("[ACCESSIBILITY ELEMENTS (Set-of-Marks)]")
             // Every control costs time to read, but a page needs its whole form beside the browser's own buttons.
-            let limit = WebPageControls.isBrowser(windowContext.frontmostBundleID) ? WebPageControls.totalLimit : 25
+            let limit = WebPageControls.isBrowser(windowContext.frontmostBundleID) ? WebPageControls.totalLimit : AccessibilityInspector.defaultMaxElements
             for el in elements.prefix(limit) {
                 let label = el.bestLabel.replacingOccurrences(of: "\n", with: " ")
                 let value = el.value.isEmpty || el.value == el.bestLabel ? "" : " holding \"\(el.value.replacingOccurrences(of: "\n", with: " "))\""

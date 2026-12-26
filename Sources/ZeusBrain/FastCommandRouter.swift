@@ -14,7 +14,7 @@ public enum FastCommandRouter {
     ) -> DesktopAction? {
         guard interactionMode == .act else { return nil }
 
-        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = withoutPoliteWords(goal.trimmingCharacters(in: .whitespacesAndNewlines))
         // A single-token URL is one intent even when it carries `&` or `,` in its query.
         if let url = matchURL(trimmed) {
             return .openURL(url: url)
@@ -28,6 +28,12 @@ public enum FastCommandRouter {
         // Exact phrases win over app launching so "open a new tab" is not read as an app name.
         if let instant = instantCommands[normalized] {
             return instant
+        }
+        if let counted = matchCounted(normalized) {
+            return counted
+        }
+        if let translated = matchTranslated(normalized, appExists: appExists) {
+            return translated
         }
 
         // Zero-AI direct site & search URLs (e.g. "search YouTube for lo-fi", "open GitHub").
@@ -47,9 +53,50 @@ public enum FastCommandRouter {
         // App launching / switching ("open <App>", "launch <App>", "switch to <App>")
         for prefix in ["open ", "launch ", "switch to "] where normalized.hasPrefix(prefix) {
             let rawArg = extractSuffix(preservingCaseFrom: phrase, prefixWordCount: prefix.split(separator: " ").count)
-            return matchApp(rawArg, appExists: appExists)
+            if let app = matchApp(rawArg, appExists: appExists) { return app }
+            guard prefix == "open ", let folder = StandardFolder(spokenName: rawArg) else { return nil }
+            return .openURL(url: folder.url.absoluteString)
         }
         return nil
+    }
+
+    /// True when `goal` is done on this Mac at once, so that nothing needs to be prepared with an AI.
+    public static func isInstant(_ goal: String, interactionMode: InteractionMode) -> Bool {
+        NumberedControls.command(in: goal) != nil || PointerCommand(goal, interactionMode: interactionMode) != nil
+            || match(goal: goal, interactionMode: interactionMode) != nil
+    }
+
+    /// The request without polite words and end punctuation; empty when it holds more than one step.
+    static func singlePhrase(_ goal: String) -> String {
+        let text = withoutPoliteWords(goal.trimmingCharacters(in: .whitespacesAndNewlines))
+        return isCompound(text) ? "" : stripTerminalPunctuation(text)
+    }
+
+    /// "Hey Zeus, can you open Chrome, please?" asks for the same as "open Chrome".
+    private static func withoutPoliteWords(_ text: String) -> String {
+        text.replacing(/^(?:(?:hey|hi|ok|okay)\s+)?zeus\b[\s,.!:]*/.ignoresCase(), with: "", maxReplacements: 1)
+            .replacing(/^(?:please[\s,]+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?/.ignoresCase(), with: "", maxReplacements: 1)
+            .replacing(/[\s,]+please(?<end>[.!?]*)$/.ignoresCase()) { $0.output.end }
+    }
+
+    /// "scroll down 400" and "switch to tab 3".
+    private static func matchCounted(_ normalized: String) -> DesktopAction? {
+        if let match = normalized.wholeMatch(of: /(?:switch to|go to|open) tab ([1-8])/) {
+            return .hotkey(keys: ["cmd", String(match.1)])
+        }
+        guard let match = normalized.wholeMatch(of: /scroll (up|down)(?: by)? (\d{1,4})/),
+              let amount = Double(match.2), (1...maxScrollAmount).contains(amount) else { return nil }
+        return .scroll(target: nil, deltaX: 0, deltaY: match.1 == "down" ? -amount : amount)
+    }
+
+    private static func matchTranslated(_ normalized: String, appExists: (String) -> Bool) -> DesktopAction? {
+        switch translatedCommands[normalized] {
+        case .scrollDown: instantCommands["scroll down"]
+        case .scrollUp: instantCommands["scroll up"]
+        case .openCalculator: matchApp("Calculator", appExists: appExists)
+        case .openBrowser: matchApp("browser", appExists: appExists)
+        case nil: nil
+        }
     }
 
     /// Superset of `match` that also uses the live window: typing into the already-focused text
@@ -232,6 +279,18 @@ public enum FastCommandRouter {
     // MARK: - Tables
 
     private static let maxGoalLength = 96
+    private static let maxScrollAmount = 3_000.0
+
+    private enum TranslatedCommand { case scrollDown, scrollUp, openCalculator, openBrowser }
+
+    private static let translatedCommands: [String: TranslatedCommand] = {
+        let table: [([String], TranslatedCommand)] = [
+            (TranslatedCommands.scrollDown, .scrollDown), (TranslatedCommands.scrollUp, .scrollUp),
+            (TranslatedCommands.openCalculator, .openCalculator), (TranslatedCommands.openBrowser, .openBrowser),
+        ]
+        return Dictionary(table.flatMap { phrases, command in phrases.map { ($0, command) } }, uniquingKeysWith: { first, _ in first })
+    }()
+
     private static let maxTypedGoalLength = 400
     private static let maxURLGoalLength = 2_048
 
@@ -256,29 +315,46 @@ public enum FastCommandRouter {
             (["scroll down more", "scroll down a lot"], .scroll(target: nil, deltaX: 0, deltaY: -720)),
             (["scroll up", "page up"], .scroll(target: nil, deltaX: 0, deltaY: 360)),
             (["scroll up more", "scroll up a lot"], .scroll(target: nil, deltaX: 0, deltaY: 720)),
+            (["scroll down a bit", "scroll down a little"], .scroll(target: nil, deltaX: 0, deltaY: -180)),
+            (["scroll up a bit", "scroll up a little"], .scroll(target: nil, deltaX: 0, deltaY: 180)),
             (["scroll left"], .scroll(target: nil, deltaX: 300, deltaY: 0)),
             (["scroll right"], .scroll(target: nil, deltaX: -300, deltaY: 0)),
             (["scroll to top", "scroll to the top", "go to top"], .hotkey(keys: ["cmd", "up"])),
             (["scroll to bottom", "scroll to the bottom", "go to bottom"], .hotkey(keys: ["cmd", "down"])),
-            (["copy", "copy that"], .hotkey(keys: ["cmd", "c"])),
+            (["copy", "copy that", "copy selection", "copy the selection"], .hotkey(keys: ["cmd", "c"])),
             (["cut", "cut that"], .hotkey(keys: ["cmd", "x"])),
             (["paste"], .hotkey(keys: ["cmd", "v"])),
             (["undo"], .hotkey(keys: ["cmd", "z"])),
             (["redo"], .hotkey(keys: ["cmd", "shift", "z"])),
             (["select all"], .hotkey(keys: ["cmd", "a"])),
             (["save"], .hotkey(keys: ["cmd", "s"])),
-            (["find"], .hotkey(keys: ["cmd", "f"])),
+            (["find", "find on page", "find on the page"], .hotkey(keys: ["cmd", "f"])),
             (["back", "go back"], .hotkey(keys: ["cmd", "["])),
             (["forward", "go forward"], .hotkey(keys: ["cmd", "]"])),
             (["reload", "refresh", "reload page", "refresh page", "reload the page", "refresh the page"],
              .hotkey(keys: ["cmd", "r"])),
             (["new tab", "open new tab", "open a new tab"], .hotkey(keys: ["cmd", "t"])),
-            (["next tab"], .hotkey(keys: ["ctrl", "tab"])),
-            (["previous tab", "prev tab"], .hotkey(keys: ["ctrl", "shift", "tab"])),
+            (["next tab", "go to the next tab", "go to next tab", "switch to the next tab"], .hotkey(keys: ["ctrl", "tab"])),
+            (["previous tab", "prev tab", "go to the previous tab", "go to previous tab", "switch to the previous tab"], .hotkey(keys: ["ctrl", "shift", "tab"])),
             (["next desktop", "next space", "space right", "switch desktop right", "move to space right", "go to next desktop"],
              .hotkey(keys: ["ctrl", "right"])),
             (["previous desktop", "prev desktop", "previous space", "space left", "switch desktop left", "move to space left", "go to previous desktop"],
              .hotkey(keys: ["ctrl", "left"])),
+            // Browsers use 9 for the last tab, however many there are.
+            (["last tab", "go to the last tab", "switch to the last tab"], .hotkey(keys: ["cmd", "9"])),
+            (["start of line", "start of the line", "go to the start of the line"], .hotkey(keys: ["cmd", "left"])),
+            (["end of line", "end of the line", "go to the end of the line"], .hotkey(keys: ["cmd", "right"])),
+            (["select previous word", "select the previous word"], .hotkey(keys: ["shift", "alt", "left"])),
+            (["select next word", "select the next word"], .hotkey(keys: ["shift", "alt", "right"])),
+            (["select to the start of the line"], .hotkey(keys: ["shift", "cmd", "left"])),
+            (["select to the end of the line"], .hotkey(keys: ["shift", "cmd", "right"])),
+            (["bold the selection", "make the selection bold"], .hotkey(keys: ["cmd", "b"])),
+            (["italicize the selection", "make the selection italic"], .hotkey(keys: ["cmd", "i"])),
+            (["underline the selection"], .hotkey(keys: ["cmd", "u"])),
+            (["press the left arrow key", "press left arrow", "left arrow"], .hotkey(keys: ["left"])),
+            (["press the right arrow key", "press right arrow", "right arrow"], .hotkey(keys: ["right"])),
+            (["press the up arrow key", "press up arrow", "up arrow"], .hotkey(keys: ["up"])),
+            (["press the down arrow key", "press down arrow", "down arrow"], .hotkey(keys: ["down"])),
             (["reopen tab", "reopen closed tab"], .hotkey(keys: ["cmd", "shift", "t"])),
             (["address bar", "focus address bar"], .hotkey(keys: ["cmd", "l"])),
             (["zoom in"], .hotkey(keys: ["cmd", "="])),
@@ -287,6 +363,9 @@ public enum FastCommandRouter {
             (["new window", "open new window", "open a new window"], .hotkey(keys: ["cmd", "n"])),
             (["press enter", "hit enter", "press return", "hit return"], .hotkey(keys: ["return"])),
             (["press escape", "hit escape", "press esc", "hit esc"], .hotkey(keys: ["escape"])),
+            (["switch apps", "switch app", "previous app", "last app", "go to the previous app"], .hotkey(keys: ["cmd", "tab"])),
+            (["copy a screenshot", "screenshot to clipboard", "screenshot to the clipboard", "take a screenshot to the clipboard"],
+             .hotkey(keys: ["ctrl", "shift", "cmd", "3"])),
             (["screenshot", "take a screenshot", "capture screen", "take screenshot"], .inspect(reason: "screenshot")),
             (["hang up", "hangup", "end voice", "stop listening", "end the call"], .hangup),
             (["release all", "release keys", "release everything"], .releaseAll),
@@ -464,12 +543,13 @@ public enum FastCommandRouter {
     }
 
     private static func stripTerminalPunctuation(_ text: String) -> String {
-        text.trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+        text.trimmingCharacters(in: CharacterSet(charactersIn: ".!?。！？"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func normalize(_ text: String) -> String {
-        text.lowercased()
+        text.precomposedStringWithCanonicalMapping.lowercased()
+            .replacing("\u{2019}", with: "'")
             .components(separatedBy: CharacterSet.whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
