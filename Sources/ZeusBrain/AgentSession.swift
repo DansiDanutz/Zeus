@@ -3855,7 +3855,7 @@ public actor AgentSession {
                             pendingMailClick: pendingMailClick,
                             allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction,
                             lookAgainWhenFocusMoved: !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges,
-                            lookAgainWhenClickMoved: evidence.lastInputStep == step - 1 && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                            lookAgainWhenClickMoved: transcript.onlyRejections(after: evidence.lastInputStep, before: step) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                                 && !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges
                         )
                         let emittedAnnotation = executionResult.annotation

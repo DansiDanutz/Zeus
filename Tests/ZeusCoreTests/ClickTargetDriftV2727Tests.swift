@@ -98,7 +98,7 @@ struct ClickTargetDriftV2727Tests {
         turns: [[DesktopAction]]? = nil, privateLabel: String? = nil,
         focusedWindows: [Bool] = [true], stale: Bool = false, changeAfterRead: Int = 2, pressSucceeds: Bool = false,
         runTwice: Bool = false, recoveredFocus: String? = nil, snapshotHashes: [Int?] = [91],
-        fallback: DriftCapture.Fallback? = nil
+        fallback: DriftCapture.Fallback? = nil, goal: String = "Select a field"
     ) async -> Outcome {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -126,7 +126,7 @@ struct ClickTargetDriftV2727Tests {
         config.maxSteps = 4
         config.speedProfile = .fastest
         let session = AgentSession(
-            goal: "Select a field", config: config, planner: planner, capturer: capture, inputDriver: driver,
+            goal: goal, config: config, planner: planner, capturer: capture, inputDriver: driver,
             auditLogger: AuditLogger(logURL: audit),
             contextProvider: { _ in
                 let live = reads.withLock { $0 >= changeAfterRead }
@@ -258,6 +258,33 @@ struct ClickTargetDriftV2727Tests {
         _ = try outcome.result.get()
         #expect(outcome.operations == ["hotkey(cmd+n)"])
         #expect(outcome.presses == 0)
+    }
+
+    /// A refused "done" in between sends nothing, so the new window can still be settling.
+    @Test func layoutStillSettlingAfterARefusedDoneIsLookedAtAgain() async throws {
+        let outcome = await run(
+            labels: ["To", "Send"],
+            turns: [[.hotkey(keys: ["cmd", "n"])], [.done(summary: "The Mail draft is ready with the file attached.")], [fieldClick]],
+            goal: "Create a Mail draft and attach /tmp/report.csv to it"
+        )
+        if case let .failure(error) = outcome.result { #expect(!"\(error)".contains("Click target changed")) }
+        #expect(outcome.transcript.contains("rejected premature done"))
+        #expect(outcome.operations == ["hotkey(cmd+n)"])
+        #expect(outcome.presses == 0)
+    }
+
+    @Test func onlyRejectionsKeepTheLastInputRecent() {
+        func entry(_ step: Int, _ verdict: String) -> TranscriptStep {
+            TranscriptStep(step: step, actionSummary: "x", risk: "low", verdict: verdict)
+        }
+        var transcript = SessionTranscript(sessionID: "s", goal: "g", provider: .demo, model: "m", interactionMode: .act, reviewMode: .safe)
+        transcript.steps = [entry(1, "executed"), entry(2, "rejected"), entry(3, "executed")]
+        #expect(transcript.onlyRejections(after: 1, before: 2))
+        #expect(transcript.onlyRejections(after: 1, before: 3))
+        #expect(!transcript.onlyRejections(after: 1, before: 4))
+        #expect(!transcript.onlyRejections(after: 1, before: 6))
+        #expect(!transcript.onlyRejections(after: nil, before: 2))
+        #expect(!transcript.onlyRejections(after: 2, before: 2))
     }
 
     private func expectBlocked(_ outcome: Outcome, deferrals: Int = 0) {
