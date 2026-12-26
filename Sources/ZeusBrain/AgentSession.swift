@@ -1047,13 +1047,14 @@ public actor AgentSession {
                 && namedInputs.contains { FileManager.default.fileExists(atPath: $0) }
         }
 
-        mutating func recordOpening(_ action: DesktopAction, step: Int) {
+        mutating func recordOpening(_ action: DesktopAction, inTerminal: Bool, step: Int) {
             lastInputStep = step
-            if canShowInput(action) { firstOpeningStep = firstOpeningStep ?? step }
+            if canShowInput(action, inTerminal: inTerminal) { firstOpeningStep = firstOpeningStep ?? step }
         }
 
         /// Typed text has to name an input, one of its files or a pattern; keys have to open something.
-        private func canShowInput(_ action: DesktopAction) -> Bool {
+        /// A Terminal shows a file only when a command is run, and may still show an earlier task's output.
+        private func canShowInput(_ action: DesktopAction, inTerminal: Bool) -> Bool {
             switch action {
             case let .typeText(text, _), let .paste(text), let .spotlight(query: text), let .openURL(url: text):
                 return text.contains("*") || namedInputs.contains { path in
@@ -1061,8 +1062,11 @@ public actor AgentSession {
                         .map { ($0 as NSString).lastPathComponent }).contains { $0.count >= 3 && text.contains($0) }
                 }
             case let .hotkey(keys):
-                return keys.contains { ["o", "return", "enter", "down", "space"].contains($0.lowercased()) }
-            case .click, .doubleClick, .rightClick, .tripleClick: return true
+                let lowered = Set(keys.map { $0.lowercased() })
+                if !lowered.isDisjoint(with: ["return", "enter"]) { return true }
+                // Space alone is Quick Look; with Cmd it opens Spotlight.
+                return !inTerminal && (!lowered.isDisjoint(with: ["o", "down"]) || lowered == ["space"])
+            case .click, .doubleClick, .rightClick, .tripleClick: return !inTerminal
             default: return false
             }
         }
@@ -4194,7 +4198,7 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
-                    evidence.recordOpening(action, step: step)
+                    evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
                     evidence.record(
                         action,

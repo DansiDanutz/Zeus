@@ -79,7 +79,9 @@ private struct ScriptedPlanner: VisionPlannerClient {
 
     @Test(arguments: [
         ("type_text", #"{"text":"ls","submit":true}"#), ("type_text", #"{"text":"echo hello","submit":true}"#),
-        ("hotkey", #"{"keys":["cmd","n"]}"#),
+        ("hotkey", #"{"keys":["cmd","n"]}"#), ("hotkey", #"{"keys":["cmd","space"]}"#),
+        // The Terminal in front may still show what an earlier task printed.
+        ("click", #"{"point":{"x":500,"y":260}}"#), ("double_click", #"{"point":{"x":500,"y":260}}"#),
     ])
     func anUnrelatedActionIsNotReadingTheFiles(name: String, arguments: String) async throws {
         #expect(try await run([ToolCallPayload(name: name, argumentsJSON: arguments), Self.done]).outcome != "completed")
@@ -87,10 +89,20 @@ private struct ScriptedPlanner: VisionPlannerClient {
 
     @Test(arguments: [
         ("type_text", #"{"text":"cat a.txt","submit":true}"#), ("type_text", #"{"text":"for f in *; do cat \"$f\"; done","submit":true}"#),
-        ("hotkey", #"{"keys":["cmd","o"]}"#), ("double_click", #"{"point":{"x":500,"y":260}}"#),
+        ("hotkey", #"{"keys":["return"]}"#),
     ])
     func anActionThatCanShowAFileCounts(name: String, arguments: String) async throws {
         #expect(try await run([ToolCallPayload(name: name, argumentsJSON: arguments), Self.done]).outcome == "completed")
+    }
+
+    @Test(arguments: [
+        ("hotkey", #"{"keys":["cmd","o"]}"#), ("hotkey", #"{"keys":["space"]}"#), ("double_click", #"{"point":{"x":500,"y":260}}"#),
+    ])
+    func inAnAppAClickOrShortcutCanShowAFile(name: String, arguments: String) async throws {
+        let finder: @Sendable () -> WindowContextSnapshot = {
+            WindowContextSnapshot(frontmostAppName: "Finder", frontmostBundleID: "com.apple.finder", windowTitle: "inputs", focusedRole: "AXOutline")
+        }
+        #expect(try await run([ToolCallPayload(name: name, argumentsJSON: arguments), Self.done], context: finder).outcome == "completed")
     }
 
     @Test func figuresAreReportedOnceTheFilesWereRead() async throws {
