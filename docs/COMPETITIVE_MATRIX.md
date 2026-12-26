@@ -2,7 +2,7 @@
 
 ## Zeus v2.7.32 The Mail draft goes to the right person
 
-**Zeus v2.7.32** adds a check of the open Mail draft: Zeus reads the To, Cc and Subject fields from Mail itself and compares them with the request, because Mail can replace a typed address with a suggestion of its own.
+**Zeus v2.7.32** adds a check of the open Mail draft: Zeus reads the To, Cc and Subject fields from Mail itself and compares them with the request, because Mail can replace a typed address with a suggestion of its own. One requested Cc address is compared; several Cc addresses, Bcc and people named without an address are not.
 
 ## Zeus v2.7.31 Fewer needless questions, answers kept in the summary
 
