@@ -52,6 +52,15 @@ struct CalculatorFalseAnswerTests {
         #expect(try result.get() == "Calculator shows 68")
     }
 
+    @Test func aSumChangedDuringTheTaskIsNotComparedWithTheFirstOne() async throws {
+        let (_, _, steered) = try await run(HeadCalculatingPlanner(answers: ["Done"]), display: ["13 × 7", "91"], steering: "Make it 13*7 instead")
+        #expect(throws: Never.self) { try steered.get() }
+        let (_, _, wrong) = try await run(HeadCalculatingPlanner(answers: ["It is 91"]), display: ["1 × 7", "7"], steering: "Make it 13*7 instead")
+        #expect(throws: (any Error).self) { try wrong.get() }
+        let (_, _, unsteered) = try await run(HeadCalculatingPlanner(answers: ["Done"]), display: ["13 × 7", "91"])
+        #expect(throws: (any Error).self) { try unsteered.get() }
+    }
+
     @Test func aWrongCardIsNotShown() async throws {
         let planner = HeadCalculatingPlanner(answers: ["68"], card: "102")
         let (_, cards, _) = try await run(planner, display: ["3 + 65", "68"])
@@ -119,7 +128,7 @@ struct CalculatorFalseAnswerTests {
         #expect(!elsewhere.formattedUserText().contains("[CALCULATOR]"))
     }
 
-    private func run(_ planner: HeadCalculatingPlanner, display: [String]) async throws
+    private func run(_ planner: HeadCalculatingPlanner, display: [String], steering: String? = nil) async throws
         -> (planner: HeadCalculatingPlanner, cards: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -140,6 +149,7 @@ struct CalculatorFalseAnswerTests {
             calculatorDisplayReader: { _ in display }, confirmationHandler: { _ in true },
             screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
+        if let steering { await session.steer(steering) }
         async let outcome = session.run()
         var cards: [String] = []
         for await event in session.events {

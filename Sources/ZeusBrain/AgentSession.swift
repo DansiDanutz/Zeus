@@ -704,8 +704,10 @@ public actor AgentSession {
         guard interactionMode == .act, reviewMode != .dryRun, context.frontmostBundleID == CalculatorCheck.bundleID,
               keyboardHome?.bundleID == CalculatorCheck.bundleID else { return nil }
         let claim = answer == Self.judgedDoneSummary ? "" : answer
+        // Steering may have replaced the sum in the goal.
+        let sumSource = activeSteeringDirectives.isEmpty && pendingSteering.isEmpty ? goal : ""
         func check() -> String? {
-            CalculatorCheck.contradiction(of: claim, goal: goal, display: calculatorDisplayReader(context.frontmostPID))
+            CalculatorCheck.contradiction(of: claim, goal: sumSource, display: calculatorDisplayReader(context.frontmostPID))
         }
         guard check() != nil else { return nil }
         try? await Task.sleep(for: .milliseconds(300))
