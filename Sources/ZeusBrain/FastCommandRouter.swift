@@ -60,6 +60,11 @@ public enum FastCommandRouter {
         return nil
     }
 
+    /// True when `goal` is done on this Mac at once, so that nothing needs to be prepared with an AI.
+    public static func isInstant(_ goal: String, interactionMode: InteractionMode) -> Bool {
+        NumberedControls.command(in: goal) != nil || match(goal: goal, interactionMode: interactionMode) != nil
+    }
+
     /// "Hey Zeus, can you open Chrome, please?" asks for the same as "open Chrome".
     private static func withoutPoliteWords(_ text: String) -> String {
         text.replacing(/^(?:(?:hey|hi|ok|okay)\s+)?zeus\b[\s,.!:]*/.ignoresCase(), with: "", maxReplacements: 1)

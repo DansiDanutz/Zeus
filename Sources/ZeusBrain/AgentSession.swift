@@ -109,6 +109,8 @@ public actor AgentSession {
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
     /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
     private let lastPressReader: @Sendable () -> Double
+    private let numberedControls: NumberedControls
+    private let numberableControlsReader: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
@@ -202,6 +204,7 @@ public actor AgentSession {
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
         lastPressReader: (@Sendable () -> Double)? = nil,
+        numberedControls: NumberedControls? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -278,6 +281,9 @@ public actor AgentSession {
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
+        self.numberedControls = numberedControls ?? .shared
+        // More controls than the planner is shown, as each one can get a number.
+        self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -889,6 +895,36 @@ public actor AgentSession {
     private func noteWorked(_ context: WindowContextSnapshot) {
         guard !personsNewWindows.contains(context.windowNumber) else { return }
         workedWindows.note(context)
+    }
+
+    /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
+    private var numberedControl: UIElementSummary?
+
+    /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
+    private func runNumberCommand() async -> String? {
+        guard let command = NumberedControls.command(in: goal) else { return nil }
+        func visibleControls() -> AccessibilitySnapshot {
+            AccessibilityInspector.privacyFilteredSnapshot(
+                numberableControlsReader(ScreenCaptureKitDriver.currentPrimaryGeometry()),
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+        }
+        switch command {
+        case .show:
+            eventContinuation.yield(.annotationsCleared)
+            let badges = numberedControls.show(visibleControls())
+            for badge in badges { eventContinuation.yield(.annotated(badge)) }
+            return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
+                : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
+        case .hide:
+            numberedControls.hide()
+            eventContinuation.yield(.annotationsCleared)
+            return "The numbers are hidden."
+        case let .pick(number):
+            guard interactionMode == .act, numberedControls.areShown() else { return nil }
+            eventContinuation.yield(.annotationsCleared)
+            numberedControl = numberedControls.take(number, from: visibleControls())
+            return numberedControl == nil ? "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again." : nil
+        }
     }
 
     /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.
@@ -2074,6 +2110,13 @@ public actor AgentSession {
             }
         }
 
+        if config.fastCommandRoutingEnabled, pendingSteering.isEmpty, let summary = await runNumberCommand() {
+            completedExplicitly = true
+            usedFastPathOnly = true
+            eventContinuation.yield(.completed(summary: summary))
+            return .success(summary)
+        }
+
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty {
             let fastStart = ContinuousClock.now
             if let fastAction = FastCommandRouter.match(
@@ -2707,7 +2750,10 @@ public actor AgentSession {
 
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
-                if let localAction = FastCommandRouter.matchContextual(
+                if let numberedControl {
+                    let center = PointSpec(x: numberedControl.normalizedCenterX, y: numberedControl.normalizedCenterY, unit: .grid1000)
+                    fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
+                } else if let localAction = FastCommandRouter.matchContextual(
                     goal: goal,
                     interactionMode: interactionMode,
                     windowContext: axSnapshot.windowContext,

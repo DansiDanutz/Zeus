@@ -886,7 +886,7 @@ public final class AppController: ObservableObject {
             }
             if !isRunning && !isPaused && config.useStreamingCommands && (config.provider != .deepseek || config.deepSeekFastMode),
                let stableClause = partialClauseDetector.ingest(partial: trimmed),
-               FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
+               !FastCommandRouter.isInstant(stableClause, interactionMode: config.interactionMode) {
                 launchSpeculativePreplan(for: stableClause)
             }
             if !isRunning && !isPaused && config.fastCommandRoutingEnabled && earlyLaunchedAppInUtterance == nil,
@@ -2026,7 +2026,7 @@ public final class AppController: ObservableObject {
 
         let isInstantFastPath = !useFakeDemo &&
             runConfig.fastCommandRoutingEnabled &&
-            FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) != nil
+            FastCommandRouter.isInstant(goal, interactionMode: runConfig.interactionMode)
         let useLiveStream = !useFakeDemo && !isInstantFastPath
         let task = Task { [weak self] in
             guard let self else { return }
