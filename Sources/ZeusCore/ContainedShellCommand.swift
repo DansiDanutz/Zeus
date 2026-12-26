@@ -46,6 +46,15 @@ public struct ContainedShellCommand: Sendable {
     /// The goal named nothing this check could allow.
     public var isEmpty: Bool { readable.isEmpty && writable.isEmpty }
 
+    /// What the planner needs to correct a path it guessed, given where the shell is now.
+    public func explanation(in folder: String?) -> String {
+        [
+            readable.isEmpty ? nil : "You may read only: \(readable.joined(separator: ", ")).",
+            writable.isEmpty ? nil : "You may write only: \(writable.joined(separator: ", ")).",
+            folder.map { "The shell is now in \($0)." },
+        ].compactMap { $0 }.joined(separator: " ")
+    }
+
     /// Letters and digits each command may take as options. None of them writes a file or runs a program.
     private static let readers: [String: String] = [
         "ls": "lahtrS1", "cat": "nb", "head": "nc0123456789", "tail": "nc0123456789", "wc": "lwcm",

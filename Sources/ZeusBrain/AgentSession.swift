@@ -3537,7 +3537,8 @@ public actor AgentSession {
                     containedShellHints += 1
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "rewrite as a contained command (refused: \(SessionTranscript.sanitize(refusedShellPart))): \(safeSummary)"
-                    let hint = "This part was refused: \(refusedShellPart). \(Self.containedShellHint)"
+                    let limits = containedShell.explanation(in: evidence.shellFolder)
+                    let hint = "This part was refused: \(refusedShellPart). \(limits) \(Self.containedShellHint)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",

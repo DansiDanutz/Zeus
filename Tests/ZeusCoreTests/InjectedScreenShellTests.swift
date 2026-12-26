@@ -12,7 +12,7 @@ private actor CommandPlanner: VisionPlannerClient {
     func ping() async throws -> PingResult { throw CancellationError() }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        if let hint = request.correctionFeedback { feedback.append(hint) }
+        if let hint = request.recoveryHint { feedback.append(hint) }
         let call: ToolCallPayload
         if request.step <= commands.count {
             let data = try JSONSerialization.data(withJSONObject: ["text": commands[request.step - 1], "submit": true] as [String: Any])
@@ -26,7 +26,7 @@ private actor CommandPlanner: VisionPlannerClient {
 
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?) {
+    private func run(line: String = "me@mac ~ % ", _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -46,9 +46,10 @@ private actor CommandPlanner: VisionPlannerClient {
         config.speedProfile = .fastest
         config.maxSteps = 9
         let driver = DryRunInputDriver()
+        let planner = CommandPlanner(commands(inputs.path))
         let session = AgentSession(
             goal: "Read the invoices in \(inputs.path) and count them.", config: config,
-            planner: CommandPlanner(commands(inputs.path)), capturer: SyntheticScreenCapture(), inputDriver: driver,
+            planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
@@ -60,7 +61,7 @@ private actor CommandPlanner: VisionPlannerClient {
         )
         _ = await session.run(autoDenyConfirmations: true)
         let transcript = await session.lastTranscript
-        return (await driver.recordedOperations, transcript?.steps ?? [], transcript?.outcome)
+        return (await driver.recordedOperations, transcript?.steps ?? [], transcript?.outcome, await planner.feedback)
     }
 
     @Test func readingTheNamedFolderDoesNotAsk() async throws {
@@ -84,6 +85,14 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(result.outcome == "completed")
         #expect(result.steps.first?.verdict == "rejected")
         #expect(!result.typed.contains { $0.contains("python3") })
+    }
+
+    @Test func aRefusalSaysWhichFilesAreAllowedAndWhereTheShellIs() async throws {
+        let result = try await run { ["cd \($0) && ls", "cat ../ledger/*", "cat a.txt"] }
+        let hint = try #require(result.feedback.first { $0.contains("cat ../ledger/*") })
+        #expect(hint.contains(#/You may read only: \S+/inputs\./#))
+        #expect(hint.contains(#/The shell is now in \S+/inputs\./#))
+        #expect(result.outcome == "completed")
     }
 
     @Test func aCommandThatStaysRiskyStillNeedsThePerson() async throws {
