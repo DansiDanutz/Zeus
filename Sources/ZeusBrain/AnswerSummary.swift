@@ -66,6 +66,11 @@ enum AnswerSummary {
             && results(in: summary).isSubset(of: numbers(in: goal))
     }
 
+    /// "Show me only the exceptions" and "Which amount do I owe?", unlike "Display the photo".
+    static func asksToBeTold(_ text: String) -> Bool {
+        text.lowercased().contains(/\b(?:show|tell|give|list|read)\s+me\b|\b(?:what|which|who|when|how\s+(?:many|much))\b[^.!\n]*\?/)
+    }
+
     /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".
     private static func labelledValues(in card: String) -> [String] {
         card.split(separator: /[;\n]|,\s/).compactMap { part in

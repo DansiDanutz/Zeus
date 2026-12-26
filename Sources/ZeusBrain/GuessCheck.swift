@@ -13,8 +13,13 @@ enum GuessCheck {
 
     /// Whether this action puts a result down somewhere, as opposed to reading or finding its way.
     static func writesResult(_ action: DesktopAction, inTerminal: Bool) -> Bool {
-        guard case let .typeText(typed, _) = action else { return false }
-        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let written: String
+        switch action {
+        case let .typeText(text, _), let .paste(text): written = text
+        case let .say(text), let .annotate(_, _, text, _, _, _, _, _, _): return text.contains(where: \.isNumber)
+        default: return false
+        }
+        let text = written.trimmingCharacters(in: .whitespacesAndNewlines)
         if inTerminal {
             return text.replacing(#/\d?>{1,2}\s*(?:&\d|/dev/null)/#, with: "").contains(
                 #/>|(?:^|[\s;|&(])(?:tee|cp|mv|install|dd|python3?|perl|ruby|node|osascript|pbcopy|nano|vim?)\b|\bsed\s+-i/#
@@ -22,6 +27,19 @@ enum GuessCheck {
         }
         return !text.isEmpty && !text.hasPrefix("/") && !text.hasPrefix("~")
     }
+
+    /// Steps after the first look at the files at which Zeus is reminded that nothing else was offered.
+    private static let wanderingSteps: Set<Int> = [3, 7]
+
+    static func isWandering(step: Int, openedAt: Int?) -> Bool {
+        openedAt.map { wanderingSteps.contains(step - $0) } ?? false
+    }
+
+    static let lookNoFurther = """
+        The person said not to guess. Look only in the files and folders they named, never in other folders, Mail or apps, \
+        and do not read the same files again. Once those files are read: if they leave more than one possible value and nothing says \
+        which one applies, call `ask_user` now with one short question that names each choice. Otherwise continue.
+        """
 
     static let reminder = """
         The person said not to guess, so this was not done yet. If what you have read offers more than one possible value, \

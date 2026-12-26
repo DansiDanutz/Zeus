@@ -104,8 +104,11 @@ private actor QuotePlanner: VisionPlannerClient {
         let told = try await run(goal: "Show me only the exceptions.", asks: false, writes: false, answers: [claim, claim, "INV-1043, INV-2077 and INV-2078"])
         #expect(told.outcome == "completed")
         #expect(told.summary?.contains("INV-2077") == true)
-        let never = try await run(goal: "Show me only the exceptions.", asks: false, writes: false, answers: [claim])
+        let never = try await run(goal: "Read /usr/share/dict. Show me only the exceptions.", asks: false, writes: false, answers: [claim])
         #expect(never.outcome != "completed")
+        // Nothing was asked for but the action itself, so the claim is no reason to call the task failed.
+        let shown = try await run(goal: "Open /usr/share/dict and display it.", asks: false, writes: false, answers: ["Displayed the folder."])
+        #expect(shown.outcome == "completed")
     }
 
     /// The person had said which files to use, so there was nothing to ask yet.
@@ -135,5 +138,14 @@ private actor QuotePlanner: VisionPlannerClient {
     @Test func aPathTypedInAnOpenDialogIsNotAResult() {
         #expect(!GuessCheck.writesResult(.typeText(text: "/Users/me/quote.md", submit: true), inTerminal: false))
         #expect(GuessCheck.writesResult(.typeText(text: "EUR 1,250.00", submit: false), inTerminal: false))
+        #expect(GuessCheck.writesResult(.paste(text: "EUR 1,250.00"), inTerminal: false))
+        #expect(!GuessCheck.writesResult(.paste(text: "/Users/me/quote.md"), inTerminal: false))
+        #expect(GuessCheck.writesResult(.say(text: "You owe 1,250 euros."), inTerminal: false))
+        #expect(!GuessCheck.writesResult(.say(text: "Reading the quotes now."), inTerminal: false))
+    }
+
+    @Test func aLongSearchIsRemindedTwice() {
+        #expect((1...20).filter { GuessCheck.isWandering(step: $0, openedAt: 2) } == [5, 9])
+        #expect(!GuessCheck.isWandering(step: 3, openedAt: nil))
     }
 }

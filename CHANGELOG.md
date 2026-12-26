@@ -16,6 +16,9 @@ All notable changes to Zeus are documented in this file.
 - **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
 - **"Don't guess" is enforced**: told not to guess, Zeus could still pick one of two quotes and write down that amount. It now stops once before it writes or reports a result, and asks you when nothing says which choice applies.
 - **"Showed the exceptions" twice is not an answer either**: Zeus is now told again, and otherwise says the task was not completed.
+- **Looks only where you said**: told not to guess, Zeus could search your other folders for more clues. It is now reminded to stay with the files you named and to ask.
+- **Opens apps from Spotlight without asking** while a suspicious document is still open behind it.
+- **Forgets the Terminal's folder when you step in**, so a command it runs without asking cannot reach other files than intended.
 - **Reads before it asks**: Zeus no longer asks whether it may read the files you already told it to use.
 - **Saves the Mail draft itself** after the last change, instead of leaving that to Mail.
 - **File names are typed cleanly**: macOS could add the end of its own suggestion to the name in a Save window, which left a second, misnamed file.

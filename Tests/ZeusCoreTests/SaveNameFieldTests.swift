@@ -7,6 +7,7 @@ import Testing
         ("reconciliation.csv", "reconciliation.csv", false),
         ("reconciliation.csv", nil, false),
         ("/Users/me/out/report.csv", "report", false),
+        (".csv", "report.csv", false), ("b", "ab", false), ("b", "bc", false), ("report.csv", "Invoice Variance", false),
         ("", "October 2026 Invoice Variance", false),
     ])
     func onlyAnotherNameIsTypedAgain(typed: String, shown: String?, expected: Bool) {

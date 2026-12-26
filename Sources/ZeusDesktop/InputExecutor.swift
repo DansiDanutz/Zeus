@@ -750,16 +750,16 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         guard spotlightHasKeys else {
             let destination = KeyDestination.current()
             let check: @Sendable () throws -> Void = { try Self.requireFront(destination) }
-            guard !text.contains(where: \.isNewline) else { return try await typeText(text, submit: submit, check: check) }
+            // Remote Desktop sends one key at a time, so only text that is submitted is known to be complete.
+            guard submit, !text.contains(where: \.isNewline) else { return try await typeText(text, submit: submit, check: check) }
             let generation = stateLock.withLock { typingGeneration }
-            try await typeText(text, submit: false, check: check)
+            try await typeText(text, submit: false, generation: generation, check: check)
             try await Task.sleep(for: .milliseconds(25))
             guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
             if SaveNameField.selectWrongName(typed: text, pid: destination) {
-                try await typeText(text, submit: false, check: check)
+                try await typeText(text, submit: false, generation: generation, check: check)
             }
-            guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
-            return submit ? try await typeText("", submit: true, check: check) : ()
+            return try await typeText("", submit: true, generation: generation, check: check)
         }
         // Spotlight takes one line, and its first Return opens the result. Further lines would have nowhere
         // to go, so such a text is refused before any of it is sent.
@@ -778,9 +778,10 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
 
     /// `check` runs before every keystroke: the person can close Spotlight, or an app can come forward,
     /// at any moment, and the rest would land in the wrong window.
-    private func typeText(_ text: String, submit: Bool, check: @Sendable () throws -> Void) async throws {
+    /// `generation`: the typing this continues, which a pause may have ended since.
+    private func typeText(_ text: String, submit: Bool, generation started: Int? = nil, check: @Sendable () throws -> Void) async throws {
         try ensureTrusted()
-        let generation = stateLock.withLock { typingGeneration }
+        let generation = started ?? stateLock.withLock { typingGeneration }
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw InputExecutionError.eventCreationFailed("typeText source")
         }

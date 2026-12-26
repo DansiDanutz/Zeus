@@ -96,6 +96,13 @@ public struct ContainedShellCommand: Sendable {
         var folder: String?
         var variable: String?
         var insideLoop = false
+        /// The command before this one feeds it, so it does not wait for the keyboard.
+        var hasPipedInput = false
+    }
+
+    private static func isDataBlock(_ token: Token) -> Bool {
+        if case .dataBlock = token { return true }
+        return false
     }
 
     public struct Verdict: Equatable, Sendable {
@@ -123,6 +130,7 @@ public struct ContainedShellCommand: Sendable {
             guard accepts(command, isFirst: isFirst, separator: separator, &state) else {
                 return Verdict(refused: Self.describe(command), folder: nil)
             }
+            state.hasPipedInput = separator == "|"
             command = []
             isFirst = false
         }
@@ -215,10 +223,15 @@ public struct ContainedShellCommand: Sendable {
             if name == "sort", words.contains(where: { $0.usesVariable || !$0.literal }) { return false }
             let paths = words.filter { !$0.text.hasPrefix("-") }
             if isListing, paths.isEmpty {
-                guard let folder = state.folder, isOutputFolder(folder) || isReadable(folder, state) else { return false }
+                guard let folder = state.folder, (readsOutputs && isOutputFolder(folder)) || isReadable(folder, state) else { return false }
             }
             // The first word grep gets is what to look for, not a file.
             let pattern = name == "grep" ? words.firstIndex { !$0.text.hasPrefix("-") } : nil
+            // Without a file or a pipe these wait for the keyboard, and the next command would be typed into them.
+            if !isListing, name != "pwd", !state.hasPipedInput, !tokens.contains(where: Self.isDataBlock) {
+                let isCount = { (text: String) in (name == "head" || name == "tail") && Int(text) != nil }
+                guard words.indices.contains(where: { $0 != pattern && !words[$0].text.hasPrefix("-") && !isCount(words[$0].text) }) else { return false }
+            }
             return words.indices.allSatisfy { index in
                 let word = words[index]
                 if index == pattern { return word.literal && !word.usesVariable }
@@ -227,10 +240,12 @@ public struct ContainedShellCommand: Sendable {
                     return !word.usesVariable && word.text.count > 1 && word.text.dropFirst().allSatisfy(options.contains)
                 }
                 // The loop's values were checked where the loop began.
+                // A matched name such as "-f" would be an option to `file`, which then reads names from another file.
+                if word.usesVariable, name == "file" { return false }
                 if word.usesVariable { return state.variable.map { word.text == "$" + $0 } ?? false }
                 if name == "head" || name == "tail", Int(word.text) != nil { return true }
                 return isReadable(word.text, state)
-                    || (isListing && word.literal && resolve(word.text, in: state.folder).map(isOutputFolder) == true)
+                    || (isListing && readsOutputs && word.literal && resolve(word.text, in: state.folder).map(isOutputFolder) == true)
             }
         }
     }

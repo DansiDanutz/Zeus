@@ -7,10 +7,10 @@ enum SaveNameField {
     private static let identifier = "saveAsNameTextField"
     private static let readTimeout: Float = 0.25
 
-    /// Whether the field shows another name than the one just typed. A name with a folder is resolved by the window.
+    /// Whether something was left behind the complete name just typed. Text added to a name, such as ".csv", is not one.
     static func needsRetyping(typed: String, shown: String?) -> Bool {
-        guard let shown, !typed.isEmpty, !typed.contains("/"), !typed.hasPrefix("~") else { return false }
-        return shown != typed
+        guard let shown, !typed.contains("/"), !typed.hasPrefix("."), !(typed as NSString).pathExtension.isEmpty else { return false }
+        return shown != typed && shown.hasPrefix(typed)
     }
 
     /// Selects everything in the field when it holds something else than `typed`, so that typing again replaces it.

@@ -10,12 +10,16 @@ private actor CommandPlanner: VisionPlannerClient {
     private let commands: [String]
     /// Steps whose text is typed without Return.
     private let unsent: Set<Int>
+    /// Called while the second step is planned.
+    private var takeover: (@Sendable () async -> Void)?
     init(_ commands: [String], unsent: Set<Int> = []) { (self.commands, self.unsent) = (commands, unsent) }
+    func onSecondStep(_ action: @escaping @Sendable () async -> Void) { takeover = action }
 
     func ping() async throws -> PingResult { throw CancellationError() }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         if let hint = request.recoveryHint { feedback.append(hint) }
+        if request.step == 2 { await takeover?() }
         let call: ToolCallPayload
         if request.step <= commands.count {
             let data = try JSONSerialization.data(withJSONObject: ["text": commands[request.step - 1], "submit": !unsent.contains(request.step)] as [String: Any])
@@ -47,7 +51,7 @@ private final class CutShortDriver: DesktopInputDriver {
 
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
+    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, takesOver: Bool = false, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -81,6 +85,12 @@ private final class CutShortDriver: DesktopInputDriver {
             },
             ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
         )
+        if takesOver {
+            await planner.onSecondStep { [weak session] in
+                await session?.pause()
+                await session?.resume()
+            }
+        }
         _ = await session.run(autoDenyConfirmations: true)
         let transcript = await session.lastTranscript
         return (await driver.recordedOperations, transcript?.steps ?? [], transcript?.outcome, await planner.feedback)
@@ -103,10 +113,18 @@ private final class CutShortDriver: DesktopInputDriver {
         #expect(result.steps.contains { $0.verdict == "denied" })
     }
 
-    @Test(arguments: [("Write the report to PATH/a.txt. Do not read it.", 0), ("Write the report to PATH/a.txt.", 1)])
-    func aFileThatMustNotBeReadIsNotReadBecauseItIsTheOutput(goal: String, typed: Int) async throws {
-        let result = try await run(goal: { goal.replacingOccurrences(of: "PATH", with: $0) }) { ["cat \($0)/a.txt"] }
-        #expect(result.typed.count == typed)
+    @Test(arguments: [("Write the report to PATH/a.txt. Do not read it.", 0), ("Write the report to PATH/a.txt.", 1)], ["cat PATH/a.txt", "ls -la PATH"])
+    func aFileThatMustNotBeReadIsNotReadBecauseItIsTheOutput(goal: (String, Int), command: String) async throws {
+        let result = try await run(goal: { goal.0.replacingOccurrences(of: "PATH", with: $0) }) { [command.replacingOccurrences(of: "PATH", with: $0)] }
+        #expect(result.typed.count == goal.1)
+    }
+
+    /// The person may have used the Terminal meanwhile, so a relative name could now mean another file.
+    @Test(arguments: [false, true])
+    func theFolderIsForgottenWhenThePersonTookOver(takesOver: Bool) async throws {
+        let result = try await run(takesOver: takesOver) { ["cd \($0) && ls -la"] + Array(repeating: "cat a.txt", count: 7) }
+        #expect(result.typed.contains { $0.contains("cat a.txt") } == !takesOver)
+        #expect(result.outcome == (takesOver ? "stopped" : "completed"))
     }
 
     @Test func textThatWasCutShortIsNotRunWithTheNextCommand() async throws {

@@ -143,6 +143,8 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var activeSteeringDirectives: [String] = []
+    /// The goal with the corrections the person gave since.
+    private var instructions: String { ([goal] + activeSteeringDirectives).joined(separator: ". ") }
     /// The answer card shown last, unless the task changed since.
     /// The answers shown on cards, oldest first. A card with the same label, or also without one, replaces the earlier.
     private var answerCards: [String] = []
@@ -745,6 +747,19 @@ public actor AgentSession {
         spotlightQuery = effect == .summonsSpotlight || (effect == .mayChange && inputDriver.spotlightHasKeys) ? "" : nil
     }
 
+    /// Opening an installed app by its name in Spotlight, which is what `open_app` does.
+    private func spotlightLaunch(by action: DesktopAction) -> DesktopAction? {
+        guard inputDriver.spotlightHasKeys, let query = spotlightQuery else { return nil }
+        let name: String
+        switch action {
+        case let .typeText(text, true): name = query + text
+        case let .hotkey(keys) where keys.count == 1 && ["return", "enter"].contains(keys[0].lowercased()): name = query
+        default: return nil
+        }
+        guard name.wholeMatch(of: #/\p{L}[\p{L}\p{N} ]{1,40}/#) != nil, appBundleResolver(name) != nil else { return nil }
+        return .openApp(name: name)
+    }
+
     private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
         guard let home = keyboardHome, Self.sendsKeysToActiveApp(action), !targetingNotificationCenter, spotlightQuery == nil else { return }
         func isProtected() -> Bool {
@@ -1028,6 +1043,12 @@ public actor AgentSession {
         /// Where the Terminal in front is, while only commands Zeus understands have been run in it.
         var shellFolder: String?
         private var shellLineBeforeInput: ShellLine?
+
+        /// The person may have used the Terminal, so what was known about it no longer holds.
+        mutating func forgetShell() {
+            shellFolder = nil
+            shellLine = .unknown
+        }
 
         /// Typing can be cut short, so until it is known to have finished or never begun, part of it may be on the line.
         mutating func expectShellInput(_ action: DesktopAction, in context: WindowContextSnapshot) {
@@ -1937,6 +1958,7 @@ public actor AgentSession {
                     eventContinuation.yield(.stopped(reason: "Action denied by user."))
                     return .failure(AgentSessionError.stopped("Action denied by user."))
                 }
+                await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "approved", durationMs: elapsedMs(since: fastStart), note: "fast-path")
                 if case .allowSession = choice {
                     sessionApprovedElevated = true
                 }
@@ -2007,6 +2029,7 @@ public actor AgentSession {
                 // The person may have switched apps meanwhile; that is not where Zeus was working.
                 keyboardHome?.mayHaveChanged = false
                 spotlightQuery = nil
+                evidence.forgetShell()
             }
             lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
             let finishedChecks = LateVerification.takeFinished(from: &lateVerifications)
@@ -2198,6 +2221,10 @@ public actor AgentSession {
                 hasPreviousFrame: previousFrame != nil
             )
 
+            if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
+               GuessCheck.applies(to: instructions) {
+                pendingOverrideHint = GuessCheck.lookNoFurther
+            }
             let recoveryHint: String?
             if let overrideHint = pendingOverrideHint {
                 recoveryHint = overrideHint
@@ -3375,11 +3402,13 @@ public actor AgentSession {
                     var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
                     // A reminder needs a step in which to follow it, and must not turn a finished task into a failed one.
                     let canRemind = !endedIncomplete && reviewMode != .dryRun && step < totalSteps && evidence.unverifiedDoneRejections < 2
-                    if madeUp == nil, canRemind, !evidence.remindedNotToGuess, GuessCheck.applies(to: goal) {
+                    if madeUp == nil, canRemind, !evidence.remindedNotToGuess, GuessCheck.applies(to: instructions) {
                         evidence.remindedNotToGuess = true
                         madeUp = GuessCheck.reminder
                     }
-                    if madeUp == nil, canRemind || evidence.showAnswerReminders == 2, !endedIncomplete, answerCards.isEmpty,
+                    // Only when the person asked to be told something is a claim without it a failure.
+                    let owesAnswer = evidence.showAnswerReminders == 2 && !evidence.namedInputs.isEmpty && AnswerSummary.asksToBeTold(instructions)
+                    if madeUp == nil, canRemind || owesAnswer, !endedIncomplete, answerCards.isEmpty,
                        AnswerSummary.claimsToHaveShown(rawEffectiveSummary, goal: goal) {
                         evidence.showAnswerReminders += 1
                         madeUp = evidence.showAnswerReminders == 1
@@ -3476,7 +3505,7 @@ public actor AgentSession {
                 }
 
                 if case .askUser = action, interactionMode == .act, reviewMode != .dryRun, step < totalSteps,
-                   evidence.isQuestionTooEarly(goal: ([goal] + activeSteeringDirectives).joined(separator: ". ")) {
+                   evidence.isQuestionTooEarly(goal: instructions) {
                     let reason = "The person already told you to use \(evidence.namedInputs.joined(separator: ", ")), and none of it has been opened. "
                         + "Do not ask whether to read it: read it now, then do exactly what the person last asked. Ask only what the files leave open."
                     let duration = elapsedMs(since: stepStart)
@@ -3624,8 +3653,10 @@ public actor AgentSession {
                     break
                 }
                 let safeSummary = SessionTranscript.sanitize(report.summary)
+                // With Spotlight open, Return after an app's name opens that app, whatever is behind the panel.
+                let judgedAction = spotlightLaunch(by: action) ?? action
                 var risk = SafetyGate.classifyRisk(
-                    action: action,
+                    action: judgedAction,
                     context: safetyContext,
                     resolvedTargetLabel: effectiveTargetLabel
                 )
@@ -3633,7 +3664,7 @@ public actor AgentSession {
                 // Plain Cmd+W keeps the user's setting so Zeus can still close the injected file.
                 let suspendStandingApprovals = stepDetectedPromptInjection && !Self.isPlainCloseWindowChord(action)
                 var verdict = SafetyGate.evaluate(
-                    action: action,
+                    action: judgedAction,
                     context: safetyContext,
                     interactionMode: interactionMode,
                     reviewMode: reviewMode,
@@ -3648,7 +3679,7 @@ public actor AgentSession {
                    case let .typeText(command, true) = action,
                    SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), !safetyContext.isSecureTextFieldFocused,
                    case .allow = SafetyGate.evaluate(
-                       action: action, context: safetyContext, interactionMode: interactionMode, reviewMode: reviewMode,
+                       action: judgedAction, context: safetyContext, interactionMode: interactionMode, reviewMode: reviewMode,
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
                    ) {
@@ -3687,7 +3718,7 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if !evidence.remindedNotToGuess, step < totalSteps, reviewMode != .dryRun, GuessCheck.applies(to: goal),
+                if !evidence.remindedNotToGuess, step < totalSteps, reviewMode != .dryRun, GuessCheck.applies(to: instructions),
                    GuessCheck.writesResult(action, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID)) {
                     evidence.remindedNotToGuess = true
                     let duration = elapsedMs(since: stepStart)
