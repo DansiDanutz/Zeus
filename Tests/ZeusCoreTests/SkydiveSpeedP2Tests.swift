@@ -139,6 +139,12 @@ struct SkydiveSpeedP2Tests {
         #expect(bytes1 == bytes2)
     }
 
+    /// Without it a session watches the real desktop, and switching apps during the test pauses it for good.
+    private static let sameApp: @Sendable (DisplayGeometry) -> AccessibilitySnapshot = { _ in
+        AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+            frontmostAppName: "Notes", frontmostBundleID: "com.example.notes", frontmostPID: 1), elements: [])
+    }
+
     @Test func sessionCapsHotImagesAt4AndKeepsThinkingSeparate() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeus-p2-test-\(UUID().uuidString)", isDirectory: true)
@@ -163,6 +169,7 @@ struct SkydiveSpeedP2Tests {
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-fast.jsonl")),
+            contextProvider: Self.sameApp,
             sessionsDirectory: tempDir
         )
         _ = await fastSession.run(autoDenyConfirmations: true)
@@ -189,6 +196,7 @@ struct SkydiveSpeedP2Tests {
             capturer: SyntheticScreenCapture(),
             inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-think.jsonl")),
+            contextProvider: Self.sameApp,
             sessionsDirectory: tempDir
         )
         _ = await thinkSession.run(autoDenyConfirmations: true)

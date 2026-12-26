@@ -14,15 +14,18 @@ private final class HeadCalculatingPlanner: VisionPlannerClient {
 
     private let cardTries: Int
 
-    init(answers: [String], card: String? = nil, cardTries: Int = 1) {
-        self.answers = answers; self.card = card; self.cardTries = cardTries
+    private let clicksFirst: Bool
+
+    init(answers: [String], card: String? = nil, cardTries: Int = 1, clicksFirst: Bool = true) {
+        self.clicksFirst = clicksFirst; self.answers = answers; self.card = card; self.cardTries = cardTries
     }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         requests.withLock { $0.append(request) }
         let call: ToolCallPayload
         if request.step == 1 {
-            call = ToolCallPayload(name: "click", argumentsJSON: #"{"point":{"x":500,"y":500}}"#)
+            call = !clicksFirst ? ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.1}"#)
+                : ToolCallPayload(name: "click", argumentsJSON: #"{"point":{"x":500,"y":500}}"#)
         } else if request.step <= 1 + cardTries, let card {
             call = ToolCallPayload(name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"\#(card)"}"#)
         } else {
@@ -61,6 +64,21 @@ struct CalculatorFalseAnswerTests {
         #expect(throws: (any Error).self) { try unsteered.get() }
     }
 
+    @Test func readingAnOpenCalculatorIsCheckedToo() async throws {
+        let (_, cards, wrong) = try await run(HeadCalculatingPlanner(answers: ["102"], card: "102", clicksFirst: false), display: ["68"])
+        #expect(cards.isEmpty)
+        #expect(throws: (any Error).self) { try wrong.get() }
+        // Calculator only happens to be in front.
+        let (_, _, other) = try await run(HeadCalculatingPlanner(answers: ["It is 180."], clicksFirst: false), display: ["0"],
+                                          goal: "How many minutes are in 3 hours?")
+        #expect(throws: Never.self) { try other.get() }
+    }
+
+    @Test func aStopWhileTheAnswerIsCheckedWins() async throws {
+        let (_, _, result) = try await run(HeadCalculatingPlanner(answers: ["102"]), display: ["68"], stopsAtFirstWrongAnswer: true)
+        #expect { try result.get() } throws: { "\($0)".contains("Stopped in the test") }
+    }
+
     @Test func aWrongCardIsNotShown() async throws {
         let planner = HeadCalculatingPlanner(answers: ["68"], card: "102")
         let (_, cards, _) = try await run(planner, display: ["3 + 65", "68"])
@@ -87,7 +105,8 @@ struct CalculatorFalseAnswerTests {
         ("Both done: 102 and 91", ["13 × 7", "91"]), ("204", ["102 × 2", "204"]), ("102.0", ["37 + 65", "102"]),
         ("The total is 1234", ["1.000 + 234", "1.234"]), ("1234.5", ["1 234,5"]), ("1 234", ["1234"]), ("0.5", ["0,5"]), ("The answer is .5", ["0.5"]), (".5", ["0.5"]),
         ("Both calculations completed (2 total)", ["13 × 7", "91"]), ("It is 102 and 91", ["13 × 7", "91"]), ("**102**", ["102"]),
-        ("The result is correct after 3 steps", ["91"]), ("The answer is 1.2e6", ["1,200,000"]),
+        ("The result is correct after 3 steps", ["91"]), ("The answer is 1.2e6", ["1,200,000"]), ("The loss is 5", ["-5"]), ("It is minus 5", ["-5"]),
+        ("2 − 7 = −5", ["\u{200E}-5"]), ("It is 102, not 68", ["102"]),
         ("It is 1.2 × 10^6", ["1,200,000"]), ("The answer is 1.2 × 10⁶", ["1,200,000"]), ("It is 1,200,000", ["1.2E6"]), ("13 × 7 = 91, 37 + 65 = 102", ["102"]),
         ("1234", ["1\u{202F}234"]), ("The total is 1.234,50", ["1,234.5"]), ("Both: 102 204", ["102"]),
         ("Done", ["500 + 200", "700"]), ("Anything 9", []), ("Anything 9", ["Error"]),
@@ -97,7 +116,8 @@ struct CalculatorFalseAnswerTests {
     }
 
     @Test(arguments: [("1235", "1.234"), ("12", "1,2"), ("1 235", "1 234"), ("37 + 65 = 102", "65"),
-                      ("The answer is .5", "5"), ("Calculated 37 + 65", "68"), ("The result is **102**.", "68")])
+                      ("The answer is .5", "5"), ("Calculated 37 + 65", "68"), ("5", "-5"), ("The result is 5", "−5"), ("It is -5", "5"),
+                      ("The result is 102, not 68", "68"), ("For 1e3 + 2, the result is 1003", "1002"), ("The result is **102**.", "68")])
     func localizedNumbersAreStillCompared(answer: String, display: String) {
         #expect(CalculatorCheck.contradiction(of: answer, goal: goal, display: [display]) != nil)
     }
@@ -111,6 +131,7 @@ struct CalculatorFalseAnswerTests {
         #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["3 + 65", "68"]) != nil)
         #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["37 + 65", "102"]) == nil)
         #expect(CalculatorCheck.contradiction(of: "Done", goal: "Use Calculator for 2 - 7", display: ["2 − 7", "-5"]) == nil)
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: "Use Calculator for 2 - 7", display: ["7 − 2", "5"]) != nil)
         #expect(CalculatorCheck.contradiction(of: "Done", goal: "In runs/2026-10 use Calculator for (3+4)*5 and 5% of 1,200+300",
                                               display: ["1", "35"]) == nil)
     }
@@ -128,7 +149,8 @@ struct CalculatorFalseAnswerTests {
         #expect(!elsewhere.formattedUserText().contains("[CALCULATOR]"))
     }
 
-    private func run(_ planner: HeadCalculatingPlanner, display: [String], steering: String? = nil) async throws
+    private func run(_ planner: HeadCalculatingPlanner, display: [String], steering: String? = nil,
+                     goal: String = "Open calculator and work out 37+65", stopsAtFirstWrongAnswer: Bool = false) async throws
         -> (planner: HeadCalculatingPlanner, cards: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -138,6 +160,7 @@ struct CalculatorFalseAnswerTests {
         config.selfLearningEnabled = false
         config.maxSteps = 8
         config.autoCleanupOpenedWindows = false
+        let toStop = Mutex<AgentSession?>(nil)
         let session = AgentSession(
             goal: goal, config: config, planner: planner,
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
@@ -146,9 +169,13 @@ struct CalculatorFalseAnswerTests {
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "Calculator", frontmostBundleID: CalculatorCheck.bundleID, frontmostPID: 7), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            calculatorDisplayReader: { _ in display }, confirmationHandler: { _ in true },
+            calculatorDisplayReader: { _ in
+                if let session = toStop.withLock({ $0 }) { Task { await session.emergencyStop(reason: "Stopped in the test") } }
+                return display
+            }, confirmationHandler: { _ in true },
             screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
+        if stopsAtFirstWrongAnswer { toStop.withLock { $0 = session } }
         if let steering { await session.steer(steering) }
         async let outcome = session.run()
         var cards: [String] = []

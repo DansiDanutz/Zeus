@@ -8,7 +8,7 @@ import ZeusCore
 @Suite("Doing what was just discussed")
 @MainActor
 struct GoAheadAfterTalkTests {
-    @Test(arguments: ["Now do it", "Do it.", "OK, do that please", "Go ahead", "Yes, now do it for me"])
+    @Test(arguments: ["Now do it", "Do it.", "OK, do that please", "Go ahead", "Go ahead and do it", "Yes, now do it for me"])
     func shortGoAheadsAreRecognised(text: String) {
         #expect(VoiceIntentRouter.isGoAhead(text))
     }
@@ -22,7 +22,7 @@ struct GoAheadAfterTalkTests {
         try withController { controller in
             controller.receiveLiveInputTranscript("Give me a plan for 37+65 in Calculator")
             controller.receiveLiveCaptionChunk("Type 37+65 and press equals.")
-            controller.leaveFishTalkModeForActVoice() // Also keeps an answer whose end was not announced.
+            finishTalk(controller)
             controller.isLiveVoiceMode = true
 
             controller.processVoiceTranscriptForTesting("Now do it")
@@ -43,9 +43,8 @@ struct GoAheadAfterTalkTests {
     @Test func anOverheardDoItDoesNotRepeatATask() throws {
         try withController { controller in
             controller.receiveLiveCaptionChunk("Type 37+65 and press equals.")
-            controller.finishLiveReplyTurn()
+            finishTalk(controller)
             controller.processVoiceTranscriptForTesting("Now do it")
-            controller.emergencyStop(endLiveSession: false)
             controller.isRunning = false
             let turns = controller.conversationTurns.count
 
@@ -53,6 +52,34 @@ struct GoAheadAfterTalkTests {
 
             #expect(controller.conversationTurns.count == turns)
         }
+    }
+
+    @Test func anAnswerOutsideTalkDoesNotCount() throws {
+        try withController { controller in
+            controller.receiveLiveCaptionChunk("Type 37+65 and press equals.")
+            controller.finishLiveReplyTurn()
+            controller.processVoiceTranscriptForTesting("Now do it")
+            #expect(controller.conversationTurns.count == 1)
+        }
+    }
+
+    @Test func stopTakesTheGoAheadBack() throws {
+        try withController { controller in
+            controller.receiveLiveCaptionChunk("Type 37+65 and press equals.")
+            finishTalk(controller)
+            controller.emergencyStop()
+            controller.isLiveVoiceMode = true
+            controller.processVoiceTranscriptForTesting("Now do it")
+            #expect(controller.conversationTurns.count == 1)
+        }
+    }
+
+    /// Without the switch to Act itself, which would open the microphone.
+    private func finishTalk(_ controller: AppController) {
+        controller.setFishTalkModeActiveForTesting(true)
+        controller.finishLiveReplyTurn()
+        controller.setFishTalkModeActiveForTesting(false)
+        controller.isLiveVoiceMode = true
     }
 
     private func withController(_ body: (AppController) throws -> Void) throws {

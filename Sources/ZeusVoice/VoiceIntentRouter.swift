@@ -81,8 +81,9 @@ public enum VoiceIntentRouter {
         return goAheadPhrases.contains(core)
     }
 
+    /// Without the filler words, so "go ahead and do it" is "go ahead do it".
     private static let goAheadPhrases: Set<String> = [
-        "do it", "do that", "do this", "do it for me", "do that for me", "go ahead", "go ahead and do it",
+        "do it", "do that", "do this", "do it for me", "do that for me", "go ahead", "go ahead do it",
         "you do it", "do the plan", "follow the plan", "carry it out", "make it happen",
     ]
 

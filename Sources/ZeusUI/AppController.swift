@@ -767,7 +767,7 @@ public final class AppController: ObservableObject {
             }
         }
         appendConversationTurn(ConversationTurn(role: .assistant, text: sealedText))
-        lastTalkReplyAt = Date()
+        if isFishTalkModeActive { lastTalkReplyAt = Date() }
     }
 
     public func dismissLiveReply() {
@@ -3293,6 +3293,7 @@ public final class AppController: ObservableObject {
     ///   and an open duplex live session should stay connected.
     public func emergencyStop(endLiveSession: Bool = true) {
         humanYield.cancel()
+        lastTalkReplyAt = nil
         pendingQuestion = nil
         // A duplex live session clicks and types from its own queue, outside the task lanes
         // cancelled below, and the model can start the next action by itself. A kill switch

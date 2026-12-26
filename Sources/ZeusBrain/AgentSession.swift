@@ -702,7 +702,9 @@ public actor AgentSession {
     /// Reads the display again after a moment, as the last key may still be taking effect.
     private func calculatorContradiction(of answer: String, context: WindowContextSnapshot) async -> String? {
         guard interactionMode == .act, reviewMode != .dryRun, context.frontmostBundleID == CalculatorCheck.bundleID,
-              keyboardHome?.bundleID == CalculatorCheck.bundleID else { return nil }
+              // Nothing used yet: only a task about Calculator can be to read what it already shows.
+              keyboardHome.map({ $0.bundleID == CalculatorCheck.bundleID }) ?? goal.localizedCaseInsensitiveContains("calculator")
+        else { return nil }
         let claim = answer == Self.judgedDoneSummary ? "" : answer
         // Steering may have replaced the sum in the goal.
         let sumSource = activeSteeringDirectives.isEmpty && pendingSteering.isEmpty ? goal : ""
@@ -3189,6 +3191,15 @@ public actor AgentSession {
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
+                    if wrongAnswer != nil {
+                        await waitIfPaused() // Checking took a moment, in which the person may have stepped in.
+                        if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
+                        if Task.isCancelled { return .failure(AgentSessionError.stopped("Stopped by user.")) }
+                        if interruptionEpoch != planEpoch {
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                    }
                     // Without a step left to look into it, a contradicted answer is not a success.
                     if let reason = verificationFailureReason ?? wrongAnswer ?? (endedIncomplete ? nil : lateNotes.first) {
                         evidence.unverifiedDoneRejections += 1

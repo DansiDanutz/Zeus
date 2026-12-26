@@ -40,12 +40,14 @@ struct ChosenMicrophoneTests {
             onLevel: { level in heard.withLock { $0.peak = max($0.peak, level) } },
             onPCMChunk: { _ in heard.withLock { $0.chunks += 1 } }
         )
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(3))
+        let early = heard.withLock { $0.chunks }
+        try await Task.sleep(for: .seconds(1))
         recorder.stopPCMStream()
 
         let (chunks, peak) = heard.withLock { $0 }
         print("[microphone] \(chosen.name): \(chunks) chunks, peak level \(peak)")
-        #expect(chunks > 5)
+        #expect(early > 5 && chunks > early)
     }
 
     private func device(of engine: AVAudioEngine, element: AudioUnitElement) throws -> AudioDeviceID {
