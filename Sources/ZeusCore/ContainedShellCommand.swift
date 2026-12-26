@@ -78,9 +78,13 @@ public struct ContainedShellCommand: Sendable {
 
     /// `folder` is where the shell already is, or nil when that is not known.
     public func check(_ text: String, in folder: String? = nil) -> Verdict {
-        guard !text.isEmpty, text.count <= Self.maximumLength, !text.contains("!"),
-              text.unicodeScalars.allSatisfy({ $0 == "\n" || $0.properties.generalCategory != .control }),
-              let tokens = Self.tokens(in: text) else { return Verdict(refused: "special shell syntax", folder: nil) }
+        let tokens: [Token]
+        do {
+            guard !text.isEmpty, text.count <= Self.maximumLength else { throw Refusal(part: "an empty or very long command") }
+            tokens = try Self.tokens(in: text)
+        } catch {
+            return Verdict(refused: (error as? Refusal)?.part ?? "special shell syntax", folder: nil)
+        }
         var state = State(folder: folder)
         var command: [Token] = []
         var isFirst = true
@@ -178,7 +182,12 @@ public struct ContainedShellCommand: Sendable {
             if isListing, paths.isEmpty {
                 guard let folder = state.folder, isOutputFolder(folder) || isReadable(folder, state) else { return false }
             }
-            return words.allSatisfy { word in
+            // The first word grep gets is what to look for, not a file.
+            let pattern = name == "grep" ? words.firstIndex { !$0.text.hasPrefix("-") } : nil
+            return words.indices.allSatisfy { index in
+                let word = words[index]
+                if index == pattern { return word.literal && !word.usesVariable }
+                if name == "cut", word.literal, [",", ";", ":", "|"].contains(word.text) { return true }
                 if word.text.hasPrefix("-") {
                     return !word.usesVariable && word.text.count > 1 && word.text.dropFirst().allSatisfy(options.contains)
                 }
@@ -257,96 +266,103 @@ public struct ContainedShellCommand: Sendable {
 
     // MARK: - Words
 
-    /// Nil when the line uses any shell feature that is not listed here.
-    private static func tokens(in text: String) -> [Token]? {
-        var lines = text.components(separatedBy: "\n")
-        var result: [Token] = []
-        while !lines.isEmpty {
-            guard let line = tokens(inLine: lines.removeFirst()) else { return nil }
-            let blocks = line.compactMap { token -> String? in if case let .dataBlock(tag) = token { tag } else { nil } }
-            guard blocks.count <= 1 else { return nil }
-            result += line + [.end("\n")]
-            if let tag = blocks.first {
-                guard let close = lines.firstIndex(of: tag) else { return nil }
-                lines.removeSubrange(...close)
-            }
-        }
-        return result
-    }
+    /// The shell feature that is not on the list, in words the planner can act on.
+    private struct Refusal: Error { let part: String }
 
-    private static func tokens(inLine line: String) -> [Token]? {
-        let characters = Array(line)
+    private static func tokens(in text: String) throws -> [Token] {
+        let characters = Array(text)
         var result: [Token] = []
         var word = ""
         var hasWord = false, literal = true, usesVariable = false
+        var dataTag: String?
         var index = 0
         func at(_ offset: Int) -> Character? { index + offset < characters.count ? characters[index + offset] : nil }
-        func starts(_ prefix: String) -> Bool { String(characters[index...].prefix(prefix.count)) == prefix }
+        func rest(_ length: Int) -> String { String(characters[index...].prefix(length)) }
         func finish() {
             if hasWord { result.append(.word(word, literal: literal, usesVariable: usesVariable)) }
             word = ""; hasWord = false; literal = true; usesVariable = false
         }
         /// Reads `$name`, allowed only for a loop's own variable.
-        func variable() -> Bool {
+        func readVariable() throws {
             var name = ""
             var next = index + 1
             while next < characters.count, characters[next].isASCII, characters[next].isLetter || characters[next].isNumber || characters[next] == "_" {
                 name.append(characters[next]); next += 1
             }
             // `$f[1]` and `$f:h` mean something else to zsh.
-            guard loopVariables.contains(name), next == characters.count || !"[:".contains(characters[next]) else { return false }
+            guard loopVariables.contains(name), next == characters.count || !"[:".contains(characters[next]) else {
+                throw Refusal(part: rest(12))
+            }
             word += "$" + name; hasWord = true; usesVariable = true; index = next
-            return true
+        }
+        /// Skips the lines of a data block, which the shell passes on as they are.
+        func skipData(until tag: String) throws {
+            while index < characters.count {
+                let end = characters[index...].firstIndex(of: "\n") ?? characters.count
+                let line = String(characters[index..<end])
+                index = min(end + 1, characters.count)
+                if line == tag { return }
+            }
+            throw Refusal(part: "<<'\(tag)' without its data and a closing \(tag) line in the same command")
+        }
+        // History expansion and editing keys act before the shell reads quotes.
+        if text.contains("!") { throw Refusal(part: "!") }
+        guard text.unicodeScalars.allSatisfy({ $0 == "\n" || $0.properties.generalCategory != .control }) else {
+            throw Refusal(part: "a tab or control character")
         }
         while index < characters.count {
             let character = characters[index]
             switch character {
             case " ":
                 finish(); index += 1
+            case "\n":
+                finish(); result.append(.end("\n")); index += 1
+                if let tag = dataTag { dataTag = nil; try skipData(until: tag) }
             case "'":
-                guard let close = characters[(index + 1)...].firstIndex(of: "'") else { return nil }
+                guard let close = characters[(index + 1)...].firstIndex(of: "'") else { throw Refusal(part: "an unclosed '") }
                 word += String(characters[(index + 1)..<close]); hasWord = true; index = close + 1
             case "\"":
                 index += 1; hasWord = true
                 while let inner = at(0), inner != "\"" {
-                    if inner == "$" { guard variable() else { return nil }; continue }
-                    guard inner != "`", inner != "\\" else { return nil }
+                    if inner == "$" { try readVariable(); continue }
+                    guard inner != "`", inner != "\\" else { throw Refusal(part: rest(12)) }
                     word.append(inner); index += 1
                 }
-                guard at(0) == "\"" else { return nil }
+                guard at(0) == "\"" else { throw Refusal(part: "an unclosed \"") }
                 index += 1
             case "$":
-                guard variable() else { return nil }
+                try readVariable()
             case ";":
                 finish(); result.append(.end(";")); index += 1
             case "&":
-                guard at(1) == "&" else { return nil }
+                guard at(1) == "&" else { throw Refusal(part: "&") }
                 finish(); result.append(.end("&&")); index += 2
             case "|":
                 finish(); result.append(.end(at(1) == "|" ? "||" : "|")); index += at(1) == "|" ? 2 : 1
-            case "2" where !hasWord && starts("2>/dev/null") && (at(11) == nil || " ;|&".contains(at(11)!)):
+            case "2" where !hasWord && rest(11) == "2>/dev/null" && (at(11) == nil || " ;|&\n".contains(at(11)!)):
                 index += 11
             case ">":
                 // `2>file` and `>|file` are not the plain write this check knows.
-                guard !hasWord || Int(word) == nil else { return nil }
+                guard !hasWord || Int(word) == nil else { throw Refusal(part: word + rest(12)) }
                 finish(); result.append(.write); index += at(1) == ">" ? 2 : 1
-                guard let next = at(0), !"&|>!".contains(next) else { return nil }
+                guard let next = at(0), !"&|>".contains(next) else { throw Refusal(part: ">" + rest(12)) }
             case "<":
-                guard !hasWord, at(1) == "<", let quote = at(2), quote == "'" || quote == "\"",
+                guard !hasWord, dataTag == nil, at(1) == "<", let quote = at(2), quote == "'" || quote == "\"",
                       let close = characters[(index + 3)...].firstIndex(of: quote), close > index + 3,
-                      close + 1 == characters.count || " ;&|>".contains(characters[close + 1]) else { return nil }
+                      close + 1 == characters.count || " ;&|>\n".contains(characters[close + 1]) else { throw Refusal(part: rest(12)) }
                 let tag = String(characters[(index + 3)..<close])
-                guard tag.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
-                result.append(.dataBlock(tag)); index = close + 1
+                guard tag.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { throw Refusal(part: rest(12)) }
+                result.append(.dataBlock(tag)); dataTag = tag; index = close + 1
             case "*", "?":
                 word.append(character); hasWord = true; literal = false; index += 1
             default:
                 guard character.isLetter || character.isNumber || "/._-,+@%:=€".contains(character),
-                      character != "=" || hasWord else { return nil }
+                      character != "=" || hasWord else { throw Refusal(part: rest(12)) }
                 word.append(character); hasWord = true; index += 1
             }
         }
         finish()
+        if let dataTag { try skipData(until: dataTag) }
         return result
     }
 }

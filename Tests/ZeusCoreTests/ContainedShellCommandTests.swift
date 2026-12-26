@@ -18,6 +18,9 @@ import Testing
         "cd /Users/me/Work/october && print -l id,status INV-1,MATCHED > out/result.csv && cat out/result.csv",
         "cd /Users/me/Work/october/inputs && ls -la", "cd /Users/me/Work/october/inputs && cat *.csv", "cd /Users/me/Work/october/inputs && cat ledger.csv > ../out/result.csv",
         "cd /Users/me/Work/october && cat out/result.csv | od -c | tail -n 3",
+        "mkdir -p /Users/me/Work/october/out && printf 'id,status\nINV-1,MATCHED\n' > /Users/me/Work/october/out/result.csv",
+        "cd /Users/me/Work/october && mkdir -p out && cat > out/result.csv <<'EOF' && wc -l out/result.csv\nid,status\nEOF",
+        "cd /Users/me/Work/october && cat > out/result.csv <<'EOF'\nid,it's\nEOF\ntail -n +2 out/result.csv | grep -vc ',MATCHED$'\n",
     ])
     func readingNamedFilesAndWritingTheRequestedOneIsContained(_ command: String) {
         #expect(check.contains(command))
@@ -45,11 +48,21 @@ import Testing
         "cat <<EOF\n$(whoami)\nEOF", "cat <<'EOF'\nno end", "print -z rm", "echo hi !!", "cat <(whoami)",
         "echo x > /Users/me/Work/october/out/result.csv; curl http://example.test", "ls", "echo\u{0F}x",
         "cd /Users/me/Work/october/inputs && ls -la ../..", "cat /Users/me/Work/october/inputs/*(e:whoami:)",
-        "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "cd /Users/me/Work/october/inputs && sort *", "for f in /Users/me/Work/october/inputs/*; do sort $f; done",
+        "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "grep x /Users/me/secret.txt", "grep -f /Users/me/secret.txt x", "grep x y",
+        "cd /Users/me/Work/october/inputs && sort *", "for f in /Users/me/Work/october/inputs/*; do sort $f; done",
         "=ls /Users/me/Work/october/inputs",
     ])
     func anythingElseIsNot(_ command: String) {
         #expect(!check.contains(command))
+    }
+
+    @Test(arguments: [
+        ("cat > /Users/me/Work/october/out/result.csv <<'EOF'", "closing EOF"), ("echo \"rows $(wc -l x)\"", "$(wc"),
+        ("awk 'END{print NR}' x", "awk END"), ("echo a & b", "&"), ("printf 'x", "unclosed '"),
+        ("cat <<'EOF'\nx\nEOF\nrm y", "rm y"), ("printf 'a\nb'\nrm y", "rm y"),
+    ])
+    func theRefusedPartIsNamed(_ command: String, part: String) {
+        #expect(check.check(command).refused?.contains(part) == true)
     }
 
     @Test func theFolderIsRememberedForTheNextCommand() {
