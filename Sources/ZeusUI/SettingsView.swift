@@ -7,8 +7,8 @@ import ZeusVoice
 
 public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case general
-    case voice
     case models
+    case voice
     case safety
     case memory
     case mcp
@@ -19,14 +19,14 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
     public var title: String {
         switch self {
-        case .general: "General & Speed"
-        case .voice: "Voice & Audio"
-        case .models: "Models & Fallbacks"
-        case .safety: "Safety & Shield"
+        case .general: "General"
+        case .voice: "Voice"
+        case .models: "AI Models"
+        case .safety: "Safety"
         case .memory: "Memory & Workflows"
-        case .mcp: "MCP & Diagnostics"
-        case .history: "History & Audit"
-        case .remote: "Remote & Export"
+        case .mcp: "Connections & Help"
+        case .history: "History"
+        case .remote: "Remote Control"
         }
     }
 
@@ -48,8 +48,11 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 public final class SettingsUIState: ObservableObject {
     @Published public var selectedPane: SettingsPane = .general
 
-    @Published public var apiKeyField: String = ""
-    @Published public var keyStatusMessage: String? = nil
+    @Published public var modelSearch = ""
+    @Published public var editingKeyFor: ProviderKind?
+    @Published public var newKey = ""
+    @Published public var newAddress = ""
+    @Published public var showsAdvancedModels = false
     @Published public var fishAPIKeyField: String = ""
     @Published public var fishKeyStatusMessage: String? = nil
     @Published public var geminiAPIKeyField: String = ""
@@ -188,10 +191,9 @@ public struct SettingsView: View {
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
         .tint(ZeusTheme.electricGold)
-        .frame(minWidth: 740, idealWidth: 780, minHeight: 540, idealHeight: 580)
+        .frame(minWidth: 640, idealWidth: 860, minHeight: 440, idealHeight: 660)
         .task {
             await controller.refreshReadiness()
-            uiState.apiKeyField = controller.keychainStore.loadKey(for: controller.config.provider, allowInteractiveUI: false) ?? ""
             uiState.fishAPIKeyField = controller.keychainStore.loadSecret(account: "fish_audio", allowInteractiveUI: false) ?? ""
             uiState.geminiAPIKeyField = controller.keychainStore.loadKey(for: .gemini, allowInteractiveUI: false) ?? ""
             await uiState.refreshAuditLog()
@@ -218,7 +220,7 @@ public struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("Zeus Control Center")
+                    Text("Zeus Settings")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(ZeusTheme.textPrimary)
                     Text("v\(zeusVersion)")
@@ -228,7 +230,7 @@ public struct SettingsView: View {
                         .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.18)))
                         .foregroundStyle(ZeusTheme.electricGold)
                 }
-                Text("\(controller.config.provider.displayName) · \(controller.config.model) · \(controller.config.voiceSpeakBackEnabled ? controller.config.voiceEngine.shortBadgeName : "Silent Act") · \(controller.config.interactionMode.displayName)")
+                Text("\(controller.modelSwitcher.name(of: controller.config.model, from: controller.config.provider)) · \(controller.config.provider.shortName)")
                     .font(.system(size: 11))
                     .foregroundStyle(ZeusTheme.textSecondary)
                     .lineLimit(1)
@@ -249,15 +251,19 @@ public struct SettingsView: View {
                     Circle()
                         .fill(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
                         .frame(width: 7, height: 7)
-                    Text(readiness.ready ? "READY" : "\(readiness.problems.count) ISSUE(S)")
-                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                    Text(readiness.ready ? "Ready" : readiness.problems.count == 1 ? "1 thing to fix" : "\(readiness.problems.count) things to fix")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(Capsule().fill(ZeusTheme.obsidianSurface))
                 .overlay(Capsule().stroke(ZeusTheme.cardGlassBorder, lineWidth: 1))
+                .help(readiness.problems.joined(separator: "\n"))
             }
+            Button("Quit Zeus") { NSApplication.shared.terminate(nil) }
+                .keyboardShortcut("q")
+                .controlSize(.small)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1114,173 +1120,149 @@ public struct SettingsView: View {
 
     private var modelsFallbacksPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "Primary Vision Model", subtitle: "Select your primary multimodal planner and store credentials in macOS Keychain.") {
-                Picker("Primary Provider", selection: Binding(
-                    get: { controller.config.provider },
-                    set: { prov in
-                        controller.selectProvider(prov)
-                        uiState.apiKeyField = controller.keychainStore.loadKey(for: prov, allowInteractiveUI: false) ?? ""
-                        uiState.keyStatusMessage = nil
+            ModelConnectionsView(switcher: controller.modelSwitcher, controller: controller, uiState: uiState)
+
+            settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
+                HStack {
+                    Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
+                        .onChange(of: controller.config.autoFallbackEnabled) { _, _ in controller.saveConfig() }
+                    Spacer()
+                    Button("Restore Defaults") {
+                        controller.restoreDefaultFallbacks()
                     }
-                )) {
-                    ForEach(ProviderKind.allCases) { p in
-                        Text(p.displayName).tag(p)
-                    }
+                    .controlSize(.small)
+                    .disabled(controller.config.fallbackChain == ModelFallbackTarget.defaults)
                 }
 
-                let available = ModelCatalog.models(
-                    for: controller.config.provider,
-                    includeNonVision: controller.config.showNonVisionModels,
-                    discoveredOllamaModels: controller.ollamaModels,
-                    discoveredFreeLLMModels: controller.freeLLMModels,
-                    discoveredLMStudioModels: controller.lmStudioModels
-                )
-                Picker("Primary Model", selection: $controller.config.model) {
-                    ForEach(available) { m in
-                        Text("\(m.id) — \(m.displayName)").tag(m.id)
-                    }
-                    if !available.contains(where: { $0.id == controller.config.model }) {
-                        Text(controller.config.model).tag(controller.config.model)
-                    }
-                }
-                .onChange(of: controller.config.model) { _, _ in controller.saveConfig() }
+                VStack(spacing: 6) {
+                    ForEach(Array(controller.config.fallbackChain.enumerated()), id: \.element.id) { index, target in
+                        HStack(spacing: 8) {
+                            Text("#\(index + 1)")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(target.enabled ? ZeusTheme.electricGold : ZeusTheme.textMuted)
+                                .frame(width: 24, alignment: .leading)
 
-                Toggle("Show text-only / non-vision models", isOn: $controller.config.showNonVisionModels)
-                    .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
+                            Toggle("", isOn: Binding(
+                                get: { target.enabled },
+                                set: { _ in controller.toggleFallback(id: target.id) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
 
-                if controller.config.provider == .custom {
-                    TextField("Custom Base URL", text: $controller.config.customBaseURL)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { controller.saveConfig() }
-                        .onChange(of: controller.config.customBaseURL) { _, _ in controller.saveConfig() }
-                }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(target.provider.displayName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(target.enabled ? ZeusTheme.textPrimary : ZeusTheme.textMuted)
+                                Text(target.model)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(ZeusTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
 
-                if controller.readiness?.ready == false, let suggestion = controller.readyFallbackSuggestion {
-                    HStack(spacing: 8) {
-                        Image(systemName: "bolt.circle.fill")
-                            .foregroundStyle(ZeusTheme.electricGold)
-                        Text("No \(controller.config.provider.displayName) key yet — \(suggestion.displayLabel) is ready now.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ZeusTheme.textPrimary)
-                        Spacer()
-                        Button("Switch to \(suggestion.displayLabel)") {
-                            controller.switchToReadyFallbackBackend()
+                            Spacer()
+
+                            Button {
+                                controller.moveFallback(from: index, to: index - 1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0)
+
+                            Button {
+                                controller.moveFallback(from: index, to: index + 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == controller.config.fallbackChain.count - 1)
+
+                            Button(role: .destructive) {
+                                controller.removeFallback(id: target.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(ZeusTheme.warning)
+                            }
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(ZeusTheme.electricGold)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(ZeusTheme.electricGold.opacity(0.10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(ZeusTheme.electricGold.opacity(0.30), lineWidth: 1)
-                            )
-                    )
-                }
-
-                if controller.config.provider.requiresAPIKey {
-                    HStack(spacing: 8) {
-                        SecureField("API Key (Keychain)", text: $uiState.apiKeyField)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Save") {
-                            guard !uiState.apiKeyField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                                uiState.keyStatusMessage = "API key cannot be empty."
-                                return
-                            }
-                            if let mismatch = APIKeyOwner.mismatch(key: uiState.apiKeyField, provider: controller.config.provider) {
-                                uiState.keyStatusMessage = mismatch
-                                return
-                            }
-                            do {
-                                try controller.keychainStore.saveKey(uiState.apiKeyField, for: controller.config.provider)
-                                uiState.keyStatusMessage = "Saved in Keychain."
-                            } catch {
-                                uiState.keyStatusMessage = error.localizedDescription
-                            }
-                        }
-                        Button("Clear") {
-                            do {
-                                try controller.keychainStore.deleteKey(for: controller.config.provider)
-                                uiState.apiKeyField = ""
-                                uiState.keyStatusMessage = "Cleared."
-                            } catch {
-                                uiState.keyStatusMessage = "Could not clear key: \(error.localizedDescription)"
-                            }
-                        }
-                        .accessibilityLabel("Clear primary provider API key")
-                    }
-                    if let keyMsg = uiState.keyStatusMessage {
-                        Text(keyMsg)
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.guide)
-                    }
-                }
-
-                if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
-                    let isCodex = controller.config.provider == .chatgptCLI
-                    let installed = isCodex
-                        ? (ChatGPTCodexCLIClient.locateBinary() != nil)
-                        : (ClaudeCodeCLIClient.locateBinary() != nil)
-                    HStack(spacing: 8) {
-                        statusPill(
-                            label: isCodex
-                                ? (installed ? "Codex CLI detected (uses `codex login`)" : "Codex CLI not found in PATH")
-                                : (installed ? "Claude CLI detected (uses `claude` login)" : "Claude CLI not found in PATH"),
-                            ok: installed
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(ZeusTheme.obsidianNight.opacity(0.75))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(ZeusTheme.obsidianBorder, lineWidth: 0.9)
+                                )
                         )
-                        Spacer()
                     }
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await controller.testProviderPing() }
-                    } label: {
-                        if controller.isPinging {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Test Connection")
+                Divider()
+                    .overlay(ZeusTheme.obsidianBorder)
+
+                HStack(spacing: 8) {
+                    Picker("Provider", selection: Binding(
+                        get: { uiState.newFallbackProvider },
+                        set: { prov in
+                            uiState.newFallbackProvider = prov
+                            uiState.newFallbackModel = prov.defaultModel
                         }
+                    )) {
+                        ForEach(ProviderKind.allCases.filter { $0 != .demo }) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+
+                    let quickModels = ModelCatalog.models(
+                        for: uiState.newFallbackProvider,
+                        includeNonVision: false,
+                        discoveredOllamaModels: controller.ollamaModels,
+                        discoveredFreeLLMModels: controller.freeLLMModels,
+                        discoveredLMStudioModels: controller.lmStudioModels
+                    )
+                    if !quickModels.isEmpty {
+                        Picker("Model", selection: $uiState.newFallbackModel) {
+                            ForEach(quickModels) { m in
+                                Text(m.id).tag(m.id)
+                            }
+                            if !quickModels.contains(where: { $0.id == uiState.newFallbackModel }) {
+                                Text(uiState.newFallbackModel).tag(uiState.newFallbackModel)
+                            }
+                        }
+                        .labelsHidden()
+                    } else {
+                        TextField("Model ID", text: $uiState.newFallbackModel)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    Button("Add") {
+                        controller.addFallback(provider: uiState.newFallbackProvider, model: uiState.newFallbackModel)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(ZeusTheme.electricGold)
-                    .disabled(controller.isPinging)
-
-                    if let msg = controller.lastPingMessage {
-                        Text(msg)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(msg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
-                            .lineLimit(2)
-                    }
+                    .disabled(uiState.newFallbackModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
 
-                HStack(spacing: 8) {
-                    statusPill(
-                        label: "Ollama (\(controller.ollamaModels.filter(\.supportsVision).count) VL)",
-                        ok: controller.ollamaReachable
-                    )
-                    statusPill(
-                        label: "FreeLLMAPI :31415 (\(controller.freeLLMModels.count))",
-                        ok: controller.freeLLMReachable
-                    )
-                    statusPill(
-                        label: "LM Studio :1234 (\(controller.lmStudioModels.count))",
-                        ok: controller.lmStudioReachable
-                    )
-                    Spacer()
-                    Button("Rediscover") {
-                        Task { await controller.refreshReadiness() }
-                    }
-                    .controlSize(.small)
-                }
+            DisclosureGroup(isExpanded: $uiState.showsAdvancedModels) {
+                VStack(alignment: .leading, spacing: 14) { advancedModelSettings }.padding(.top, 10)
+            } label: {
+                Text("Advanced").font(.system(size: 13, weight: .semibold)).foregroundStyle(ZeusTheme.textPrimary)
+            }
+        }
+    }
 
-                Text(controller.config.provider.privacyDisclosure(baseURL: controller.config.resolvedBaseURL()))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ZeusTheme.textSecondary)
+    @ViewBuilder private var advancedModelSettings: some View {
+            settingsCard(title: "Text-only models", subtitle: "They cannot see the screen, so Zeus works less reliably with them.") {
+                Toggle("Offer models that cannot see the screen", isOn: $controller.config.showNonVisionModels)
+                    .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
             }
 
             settingsCard(title: "Dexter-1-0.8B Local Motor Daemon (Optional)", subtitle: "Connect an external Steelman Labs `dexter-server` (`ws://127.0.0.1:8765/ws`) for local high-rate pointer trajectories.") {
@@ -1425,136 +1407,6 @@ public struct SettingsView: View {
                         .foregroundStyle(ZeusTheme.guide)
                 }
             }
-
-            settingsCard(title: "Automatic Model Fallback Chain", subtitle: "Automatically cascades to the next enabled model on HTTP 429/5xx, timeout, or outage.") {
-                HStack {
-                    Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
-                        .onChange(of: controller.config.autoFallbackEnabled) { _, _ in controller.saveConfig() }
-                    Spacer()
-                    Button("Restore Defaults") {
-                        controller.restoreDefaultFallbacks()
-                    }
-                    .controlSize(.small)
-                    .disabled(controller.config.fallbackChain == ModelFallbackTarget.defaults)
-                }
-
-                VStack(spacing: 6) {
-                    ForEach(Array(controller.config.fallbackChain.enumerated()), id: \.element.id) { index, target in
-                        HStack(spacing: 8) {
-                            Text("#\(index + 1)")
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(target.enabled ? ZeusTheme.electricGold : ZeusTheme.textMuted)
-                                .frame(width: 24, alignment: .leading)
-
-                            Toggle("", isOn: Binding(
-                                get: { target.enabled },
-                                set: { _ in controller.toggleFallback(id: target.id) }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(target.provider.displayName)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(target.enabled ? ZeusTheme.textPrimary : ZeusTheme.textMuted)
-                                Text(target.model)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(ZeusTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer()
-
-                            Button {
-                                controller.moveFallback(from: index, to: index - 1)
-                            } label: {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 10, weight: .bold))
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(index == 0)
-
-                            Button {
-                                controller.moveFallback(from: index, to: index + 1)
-                            } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 10, weight: .bold))
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(index == controller.config.fallbackChain.count - 1)
-
-                            Button(role: .destructive) {
-                                controller.removeFallback(id: target.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(ZeusTheme.warning)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(ZeusTheme.obsidianNight.opacity(0.75))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(ZeusTheme.obsidianBorder, lineWidth: 0.9)
-                                )
-                        )
-                    }
-                }
-
-                Divider()
-                    .overlay(ZeusTheme.obsidianBorder)
-
-                HStack(spacing: 8) {
-                    Picker("Provider", selection: Binding(
-                        get: { uiState.newFallbackProvider },
-                        set: { prov in
-                            uiState.newFallbackProvider = prov
-                            uiState.newFallbackModel = prov.defaultModel
-                        }
-                    )) {
-                        ForEach(ProviderKind.allCases.filter { $0 != .demo }) { p in
-                            Text(p.displayName).tag(p)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 170)
-
-                    let quickModels = ModelCatalog.models(
-                        for: uiState.newFallbackProvider,
-                        includeNonVision: false,
-                        discoveredOllamaModels: controller.ollamaModels,
-                        discoveredFreeLLMModels: controller.freeLLMModels,
-                        discoveredLMStudioModels: controller.lmStudioModels
-                    )
-                    if !quickModels.isEmpty {
-                        Picker("Model", selection: $uiState.newFallbackModel) {
-                            ForEach(quickModels) { m in
-                                Text(m.id).tag(m.id)
-                            }
-                            if !quickModels.contains(where: { $0.id == uiState.newFallbackModel }) {
-                                Text(uiState.newFallbackModel).tag(uiState.newFallbackModel)
-                            }
-                        }
-                        .labelsHidden()
-                    } else {
-                        TextField("Model ID", text: $uiState.newFallbackModel)
-                            .textFieldStyle(.roundedBorder)
-                    }
-
-                    Button("Add") {
-                        controller.addFallback(provider: uiState.newFallbackProvider, model: uiState.newFallbackModel)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(ZeusTheme.electricGold)
-                    .disabled(uiState.newFallbackModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
     }
 
     // MARK: - 4. Safety & Shield
@@ -2284,33 +2136,9 @@ public struct SettingsView: View {
     private func settingsCard<Content: View>(
         title: String,
         subtitle: String,
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(ZeusTheme.textPrimary)
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ZeusTheme.textSecondary)
-            }
-
-            Divider()
-                .overlay(ZeusTheme.obsidianBorder)
-
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(ZeusTheme.cardGlassFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(ZeusTheme.cardGlassBorder, lineWidth: 1)
-        )
+        SettingsCard(title: title, subtitle: subtitle, content: content)
     }
 
     private func hotkeyRow(keys: String, title: String, detail: String) -> some View {

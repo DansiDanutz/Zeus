@@ -92,7 +92,8 @@ struct ZeusSwiftUIApp: App {
                 onToggleCommandBar: { appDelegate.overlayController?.toggleCommandBar() },
                 onShowCommandBar: { appDelegate.overlayController?.showCommandBar() },
                 onShowOnboarding: { appDelegate.overlayController?.showOnboarding() },
-                onShowSettings: { appDelegate.overlayController?.showSettings() }
+                onShowSettings: { appDelegate.overlayController?.showSettings() },
+                onShowModels: { appDelegate.overlayController?.showSettings(pane: .models) }
             )
         }
     }
@@ -104,6 +105,7 @@ private struct ZeusMenuBarContentView: View {
     let onShowCommandBar: () -> Void
     let onShowOnboarding: () -> Void
     let onShowSettings: () -> Void
+    let onShowModels: () -> Void
 
     private var voiceMenuTitle: String {
         if controller.isLiveVoiceMode {
@@ -150,6 +152,9 @@ private struct ZeusMenuBarContentView: View {
         )) {
             Text("Act (Control Desktop)").tag(InteractionMode.act)
             Text("Guide (Annotate Only)").tag(InteractionMode.guide)
+        }
+        Menu("AI Model") {
+            ModelMenuItems(switcher: controller.modelSwitcher, onManage: onShowModels)
         }
         Toggle("Dry-Run Preview", isOn: Binding(
             get: { controller.config.reviewMode == .dryRun },
@@ -204,7 +209,7 @@ private struct ZeusMenuBarContentView: View {
                 Task { await controller.checkForUpdates(userInitiated: true) }
             }
         }
-        Button("Control Center Settings…") {
+        Button("Settings…") {
             onShowSettings()
         }
 
@@ -271,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             await controller.refreshReadiness()
+            await controller.modelSwitcher.check()
             if controller.config.autoCheckUpdates {
                 await controller.checkForUpdates(userInitiated: false)
             }

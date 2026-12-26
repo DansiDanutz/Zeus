@@ -42,21 +42,23 @@ public struct OnboardingView: View {
             OnboardingMediaBanner(step: Self.mediaStep(for: uiState.step))
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
-            Group {
-                switch uiState.step {
-                case 1: step1Provider
-                case 2: step2Connect
-                case 3: step3Permissions
-                default: step4Launch
+            ScrollView {
+                Group {
+                    switch uiState.step {
+                    case 1: step1Provider
+                    case 2: step2Connect
+                    case 3: step3Permissions
+                    default: step4Launch
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
             footer
         }
         .padding(24)
-        .frame(width: 700, height: 690)
+        .frame(minWidth: 600, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
         .tint(ZeusTheme.electricGold)

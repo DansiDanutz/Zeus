@@ -1897,6 +1897,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var includeOCRContext: Bool
     public var showSetOfMarksOverlay: Bool
     public var showNonVisionModels: Bool
+    /// The model and server address last used with each service, so that switching back restores them.
+    public var rememberedModels: [String: String] = [:]
+    public var rememberedBaseURLs: [String: String] = [:]
     public var privacyBlackoutBundleIDs: [String]
     public var workflows: [SavedWorkflow]
     public var onboardingCompleted: Bool
@@ -2129,6 +2132,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
         showSetOfMarksOverlay = try container.decodeIfPresent(Bool.self, forKey: .showSetOfMarksOverlay) ?? false
         showNonVisionModels = try container.decodeIfPresent(Bool.self, forKey: .showNonVisionModels) ?? false
+        rememberedModels = try container.decodeIfPresent([String: String].self, forKey: .rememberedModels) ?? [:]
+        rememberedBaseURLs = try container.decodeIfPresent([String: String].self, forKey: .rememberedBaseURLs) ?? [:]
         privacyBlackoutBundleIDs = try container.decodeIfPresent([String].self, forKey: .privacyBlackoutBundleIDs) ?? defaultPrivacyBlackoutBundleIDs
         workflows = try container.decodeIfPresent([SavedWorkflow].self, forKey: .workflows) ?? SavedWorkflow.defaults
         onboardingCompleted = try container.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
@@ -2205,6 +2210,23 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
             bytes += size
         }
         return result
+    }
+
+    /// Switches to another service or model. An address belongs to its service: it must not receive the key of another one.
+    public func using(_ provider: ProviderKind, model: String? = nil) -> ZeusConfig {
+        var next = self
+        next.rememberedModels[self.provider.rawValue] = self.model
+        next.rememberedBaseURLs[self.provider.rawValue] = customBaseURL.isEmpty ? nil : customBaseURL
+        next.provider = provider
+        next.model = model ?? next.rememberedModels[provider.rawValue] ?? provider.defaultModel
+        next.customBaseURL = next.rememberedBaseURLs[provider.rawValue] ?? ""
+        return next
+    }
+
+    /// The address the person entered for this service, if any.
+    public func baseURL(enteredFor provider: ProviderKind) -> String? {
+        let entered = provider == self.provider ? customBaseURL : rememberedBaseURLs[provider.rawValue] ?? ""
+        return entered.isEmpty ? nil : entered
     }
 
     public func resolvedBaseURL() -> String {
