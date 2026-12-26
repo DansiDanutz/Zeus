@@ -26,7 +26,7 @@ import Testing
     @Test(arguments: [
         "", "for f in invoices/*.txt; do cat $f; done", "cat ledger.csv",
         "cd /Users/me/Work/october/inputs | cat notes.txt", "cd /Users/me/Work/october/inputs || cat notes.txt",
-        "echo x; cd /Users/me/Work/october/inputs; cat notes.txt", "cd /Users/me/Work/october/inputs && cat ../secret.txt",
+        "cd /x || cd /Users/me/Work/october/inputs; cat a.txt", "echo x; cd /Users/me/Work/october/inputs; cat notes.txt", "cd /Users/me/Work/october/inputs && cat ../secret.txt",
         "cd /Users/me && ls -la",
         "cat /Users/me/.ssh/id_rsa", "cat ~/.ssh/id_rsa", "cat /Users/me/Work/other.txt",
         "cat /Users/me/Work/october/inputs/../../secret.txt", "cat /Users/me/Work/october/inputs/.env",
@@ -80,5 +80,10 @@ import Testing
         #expect(check.contains("cat \(root.path)/plain.txt"))
         #expect(!ContainedShellCommand(readable: [root.path], writable: []).contains("cat \(root.path)/link.txt"))
         #expect(!check.contains("echo x > \(root.path)/link.txt"))
+        #expect(!check.contains("cat \(root.path)/link.txt"))
+        let reader = ContainedShellCommand(readable: [root.path], writable: [])
+        #expect(reader.contains("cat \(root.path)/pl*.txt"))
+        #expect(!reader.contains("cat \(root.path)/*.txt"))
+        #expect(!reader.contains("cd \(root.path) && for f in *; do cat $f; done"))
     }
 }

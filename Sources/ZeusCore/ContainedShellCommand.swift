@@ -20,6 +20,7 @@ public struct ContainedShellCommand: Sendable {
         self.folderExists = folderExists ?? { path in
             var isFolder: ObjCBool = false
             return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+                && FileManager.default.isExecutableFile(atPath: path)
         }
         self.readable = readable.filter { ($0 as NSString).pathComponents.count >= Self.minimumRootDepth }
         self.writable = writable
@@ -178,7 +179,21 @@ public struct ContainedShellCommand: Sendable {
 
     private func isReadable(_ word: String, _ state: State) -> Bool {
         guard let path = resolve(word, in: state.folder) else { return false }
-        if writable.contains(path) { return true }
+        guard word.contains(where: { "*?".contains($0) }) else { return isReadablePath(path) }
+        // The shell reads what the pattern matches, so every match has to be inside, links included.
+        guard isReadablePath(path), !path.contains(where: { "[]{}\\".contains($0) }) else { return false }
+        return Self.matches(of: path).allSatisfy(isReadablePath)
+    }
+
+    private static func matches(of pattern: String) -> [String] {
+        var found = glob_t()
+        defer { globfree(&found) }
+        guard glob(pattern, 0, nil, &found) == 0 else { return [] }
+        return (0..<Int(found.gl_pathc)).compactMap { found.gl_pathv[$0].map { String(cString: $0) } }
+    }
+
+    private func isReadablePath(_ path: String) -> Bool {
+        if writable.contains(path), !Self.isSymbolicLink(path) { return true }
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         return readable.contains { root in
             let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().path

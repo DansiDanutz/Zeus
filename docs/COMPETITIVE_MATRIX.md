@@ -1,8 +1,12 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-## Zeus v2.7.31 Works alongside you, keys stay in the right app & private learning memory
+## Zeus v2.7.31 Fewer needless questions, answers kept in the summary
 
-**Zeus v2.7.31** adds PR #112 (forgets a saved rule when asked in plain or polite words) and a 15 s limit on a silent AI service in DeepSeek fast mode to PR #110 (shortcuts release their modifier keys, Calculator tasks end without a needless wait, and slow apps and text recognition no longer end or hang a task) to PR #108: Zeus steps aside when the person clicks or types and continues, after looking again, once they have stopped for 5 seconds; typing and Return are bound to the app in use, and to Spotlight only while its panel is open, including on macOS 27; text typed into apps no longer stays in learned playbooks, goals or keywords, and existing memory is cleaned when first loaded; Calculator results are checked before a sum counts as done; pauses are kept in session records; and slow visual checks run beside the next step, with a wait of up to 3 seconds before a task is reported done. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
+**Zeus v2.7.31** adds PR #115: beside on-screen text that tries to instruct Zeus, a Terminal command that provably only reads the files named in the goal or writes the requested one runs without asking, and every other command is still reviewed; the closing summary keeps the answer; a correction such as "Stop, show me only the exceptions" drops the mail work; and a button that moves mid-turn is looked at again.
+
+## Zeus v2.7.30 Works alongside you, keys stay in the right app & private learning memory
+
+**Zeus v2.7.30** adds PR #112 (forgets a saved rule when asked in plain or polite words) and a 15 s limit on a silent AI service in DeepSeek fast mode to PR #110 (shortcuts release their modifier keys, Calculator tasks end without a needless wait, and slow apps and text recognition no longer end or hang a task) to PR #108: Zeus steps aside when the person clicks or types and continues, after looking again, once they have stopped for 5 seconds; typing and Return are bound to the app in use, and to Spotlight only while its panel is open, including on macOS 27; text typed into apps no longer stays in learned playbooks, goals or keywords, and existing memory is cleaned when first loaded; Calculator results are checked before a sum counts as done; pauses are kept in session records; and slow visual checks run beside the next step, with a wait of up to 3 seconds before a task is reported done. Prior blind four-auditor scores remain scoped to `v2.6.1` (`2561bd0`).
 
 ## Zeus v2.7.24 TextEdit empty Untitled save-sheet cleanup, Calculator keypad typing, compact playbooks & recovery-turn screening
 

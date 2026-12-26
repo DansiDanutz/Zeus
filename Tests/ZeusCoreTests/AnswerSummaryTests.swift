@@ -15,6 +15,16 @@ struct AnswerSummaryTests {
     }
 
     @Test(arguments: [
+        ("Report the subtotal and total", "Subtotal: 300; Total: 318.50 EUR", "Subtotal is 300; reported the total."),
+        ("Is the invoice paid?", "Yes", "Answered the question."), ("Who sent it?", "IBM", "Answered the question."),
+        ("Use Calculator to compute 37+0", "37", "Reported the sum."),
+    ])
+    func aMissingPartIsAdded(goal: String, card: String, summary: String) {
+        #expect(AnswerSummary.including(card: card, in: summary, goal: goal) == "\(summary) \(card)")
+    }
+
+    @Test(arguments: [
+        ("The ledger says 2,180 EUR.", "2180.00 EUR"),
         ("Vendor Northwind, total due 318.50 EUR.", "Vendor: Northwind; Total due: 318.50 EUR"),
         ("It is 102.", "37 + 65 = 102"), ("The capital is Paris.", "Paris"), ("Done.", nil), ("Done.", " "),
     ])

@@ -956,8 +956,9 @@ public actor AgentSession {
         var performedTextEditSave = false
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
-        /// Text typed at a shell prompt that has not been run yet, so the next line may not be the whole command.
-        var hasUnsubmittedShellText = false
+        /// What is already on the shell line, where the next text would be added to it.
+        enum ShellLine { case unknown, empty, pending }
+        var shellLine = ShellLine.unknown
         /// Where the Terminal in front is, while only commands Zeus understands have been run in it.
         var shellFolder: String?
 
@@ -1090,25 +1091,41 @@ public actor AgentSession {
             }
         }
 
+        /// Text left by the person or an earlier run would become part of the next command.
+        func shellLineIsEmpty(in context: WindowContextSnapshot) -> Bool {
+            switch shellLine {
+            case .empty: return true
+            case .pending: return false
+            case .unknown:
+                let last = context.focusedValuePreview.trimmingCharacters(in: .whitespacesAndNewlines).last
+                return last.map { "%$#❯".contains($0) } ?? false
+            }
+        }
+
         mutating func recordShell(_ action: DesktopAction, in context: WindowContextSnapshot, check: ContainedShellCommand) {
             guard SafetyGate.canSubmitToShell(context) else {
-                if case .openApp = action { shellFolder = nil }
+                if case .openApp = action {
+                    shellFolder = nil
+                    if shellLine == .empty { shellLine = .unknown }
+                }
                 return
             }
             switch action {
             case let .typeText(text, submit):
-                if submit { shellFolder = hasUnsubmittedShellText ? nil : check.check(text, in: shellFolder).folder }
-                hasUnsubmittedShellText = !submit
+                if submit { shellFolder = shellLine == .pending ? nil : check.check(text, in: shellFolder).folder }
+                shellLine = submit ? .empty : .pending
             case .paste:
-                hasUnsubmittedShellText = true
+                shellLine = .pending
             case let .hotkey(keys):
                 shellFolder = nil
-                if SafetyGate.isTerminalSubmission(keys) { hasUnsubmittedShellText = false }
+                // Cmd+V may or may not end with a line break.
+                shellLine = keys.contains { $0.lowercased() == "v" } ? .pending : .unknown
             case .wait, .inspect, .scroll:
                 break
             default:
                 // A click or another app may bring a different Terminal window forward.
                 shellFolder = nil
+                if shellLine == .empty { shellLine = .unknown }
             }
         }
 
@@ -1465,16 +1482,17 @@ public actor AgentSession {
         + "cat > path <<'EOF' followed by its exact lines and EOF. No python, no $(...), no other programs or files."
 
     /// True when the person's latest correction replaces the rest of the task, such as "Stop, show me
-    /// only the exceptions" or "don't make the email". A correction that still talks about the mail keeps it.
+    /// only the exceptions" or "don't make the email". Changing how, or what the mail says, keeps it.
     static func steeringDropsMailDraft(_ directives: [String]) -> Bool {
         for directive in directives.reversed() {
             let text = directive.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-            let mail = #/\b(?:e-?mails?|mail|drafts?|attach(?:ed|ing|ments?)?)\b/#
-            if text.contains(mail) {
-                return text.contains(#/\b(?:don't|do not|no|without|skip|forget|cancel|drop|leave out|never mind)\b[^.;,]*\b(?:e-?mails?|mail|drafts?|attach(?:ed|ing|ments?)?)\b/#)
+            if text.contains(#/\b(?:e-?mails?|mail|drafts?|attach(?:ed|ing|ments?)?)\b/#) {
+                return !text.contains(#/\b(?:keep|still|instead)\b/#) && text.contains(
+                    #/\b(?:(?:don't|do not)(?:\s+(?:make|create|write|compose|prepare|draft|do|need|want|bother\s+with))?|no|without|skip|forget|cancel|drop|leave\s+out|never\s+mind)\s+(?:(?:about|the|an?|any|that|this)\s+)*(?:e-?mails?|mail|drafts?|attach(?:ing|ments?)?)\b/#
+                )
             }
-            if text.contains(#/^\W*(?:(?:ok|okay|no|wait|please|zeus)\W+)*(?:stop|never mind|nevermind|forget|cancel)\b/#)
-                || text.contains(#/\b(?:just|only)\s+(?:show|tell|give|list|read)\b|\b(?:show|tell|give|list)\s+(?:me\s+)?(?:just|only)\b/#) {
+            if text.contains(#/^\W*(?:(?:ok|okay|no|wait|please|zeus)\W+)*(?:stop|never\s*mind|forget|cancel)(?:\s+(?:it|that|this|everything|all|now|here|please|the\s+(?:task|rest)))*\W*$/#)
+                || text.contains(#/\b(?:just|only)\s+(?:show|tell|give|list|read)\b(?!\s+(?:me\s+)?(?:when|if|once|after))|\b(?:show|tell|give|list)\s+(?:me\s+)?(?:just|only)\b/#) {
                 return true
             }
         }
@@ -3281,7 +3299,9 @@ public actor AgentSession {
                         effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
                     }
                     if !endedIncomplete, reviewMode != .dryRun {
-                        effectiveSummary = AnswerSummary.including(card: answerCard.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
+                        effectiveSummary = SessionTranscript.sanitize(
+                            AnswerSummary.including(card: answerCard.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
+                        )
                     }
                     completedExplicitly = !endedIncomplete
                     let traceTotalMs = stepStart.elapsedMilliseconds
@@ -3485,8 +3505,8 @@ public actor AgentSession {
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
                    ) {
-                    let refused = evidence.hasUnsubmittedShellText
-                        ? "text already on the line" : containedShell.check(command, in: evidence.shellFolder).refused
+                    let refused = !evidence.shellLineIsEmpty(in: safetyContext)
+                        ? "text may already be on the line" : containedShell.check(command, in: evidence.shellFolder).refused
                     if refused == nil {
                         verdict = .allow
                     } else if containedShellHints < Self.maxContainedShellHints, step < totalSteps, !containedShell.isEmpty {
