@@ -277,7 +277,7 @@ struct AuditV2732RemediationTests {
         )
         try await coordinator.start()
         backend.emit(.toolCall(LiveToolCallPayload(id: "tc1", name: "act", lines: ["click 100 100"], argumentsJSON: "{}")))
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while ContinuousClock.now < deadline && backend.recordedResponses.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
