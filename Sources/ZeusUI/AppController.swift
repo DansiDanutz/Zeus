@@ -1609,11 +1609,7 @@ public final class AppController: ObservableObject {
         liveSpeechRecognizer.stop()
         voiceSpeaker.stop()
         isSpeakingVoice = false
-        let speaker = voiceSpeaker
-        Task { @MainActor in
-            await speaker.shutdown()
-            await VoiceTranscriber.shutdownServer()
-        }
+        voiceSpeaker.shutdownSync()
         VoiceTranscriber.shutdownServerSync()
     }
 
@@ -2624,7 +2620,14 @@ public final class AppController: ObservableObject {
             }
         }
         let voiceID = (voiceIDOverride ?? config.fishAudioVoiceID).trimmingCharacters(in: .whitespacesAndNewlines)
-        voiceSessionManager.connectFish(client, apiKey: apiKey, voiceID: voiceID, createResponse: createResponse) { [weak self] reason in
+        voiceSessionManager.connectFish(
+            client,
+            apiKey: apiKey,
+            voiceID: voiceID,
+            createResponse: createResponse,
+            inputDeviceUID: config.voiceInputDeviceUID,
+            enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: config)
+        ) { [weak self] reason in
             self?.appendLog("Fish Realtime unavailable (\(reason)) — switching to local Live VAD.")
             self?.startLocalContinuousVAD()
         }

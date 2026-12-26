@@ -255,6 +255,27 @@ struct NumberedControlsTests {
         #expect(result.summary.contains("show numbers"))
     }
 
+    /// Pressing without the pointer looks at a point again and may reach another control there.
+    @Test func aChosenControlIsNotPressedThroughAPoint() async throws {
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let presses = LockedCount()
+        let result = try await run("click 1", numbers: numbers, pressAtPoint: { _, _ in presses.add(); return true }) { screen }
+        #expect(presses.value == 0)
+        #expect(result.operations.contains { $0.hasPrefix("click") })
+        #expect(result.summary == "Pressed number 1, “Save”.")
+    }
+
+    /// While Zeus asks for approval, the person pauses and goes on without saying anything new: the bare number must not reach the AI.
+    @Test func anUnusedNumberEndsTheRequest() async throws {
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let result = try await run("click 1", numbers: numbers, pausesWhenAsked: true, plannerClicksFirst: true) { screen }
+        #expect(result.plannerCalls == 0)
+        #expect(!result.operations.contains { $0.hasPrefix("click") })
+        #expect(result.summary.contains("show numbers"))
+    }
+
     private final class Planner: VisionPlannerClient {
         let calls = LockedCount()
         let clicksFirst: Bool
@@ -281,6 +302,16 @@ struct NumberedControlsTests {
         }
     }
 
+    private actor Once {
+        private var action: (@Sendable () async -> Void)?
+        func set(_ action: @escaping @Sendable () async -> Void) { self.action = action }
+        func run() async {
+            let first = action
+            action = nil
+            await first?()
+        }
+    }
+
     private final class LockedCount: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0
@@ -289,29 +320,34 @@ struct NumberedControlsTests {
     }
 
     private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true, beforeStart: () -> Void = {},
-                     steer: String? = nil, plannerClicksFirst: Bool = false,
+                     steer: String? = nil, pausesWhenAsked: Bool = false, plannerClicksFirst: Bool = false,
+                     pressAtPoint: (@Sendable (CGPoint, String?) -> Bool)? = nil,
                      identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
         -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
         config.interactionMode = .act
-        config.reviewMode = .never
+        config.reviewMode = pausesWhenAsked ? .always : .never
         config.selfLearningEnabled = false
         config.maxSteps = 4
+        config.preferBackgroundAXClicks = pressAtPoint != nil
         config.includeAccessibilityContext = sharesNames
         let driver = DryRunInputDriver()
         let planner = Planner(clicksFirst: plannerClicksFirst)
         let capturer = Capturer()
+        let pauser = Once()
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: capturer, inputDriver: driver,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in read().snapshot }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            backgroundPressProvider: pressAtPoint ?? { _, _ in false },
             numberedControls: numbers,
             clickTargetIdentityInspector: identify ?? { read().hit($0) },
-            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
+            confirmationHandler: { _ in await pauser.run(); return true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
         beforeStart()
+        if pausesWhenAsked { await pauser.set { await session.pause(); await session.resume() } }
         if let steer { await capturer.beforeFirstCapture { await session.steer(steer) } }
         async let outcome = session.run()
         var badges = 0, erased: Set<String> = [], clearedAll = false

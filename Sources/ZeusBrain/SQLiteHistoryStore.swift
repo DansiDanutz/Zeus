@@ -92,7 +92,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             logical_y REAL,
             frame_changed INTEGER NOT NULL DEFAULT 0,
             latency_ms INTEGER NOT NULL DEFAULT 0,
-            steering TEXT
+            steering TEXT,
+            frame_file TEXT
         );
         """)
         try execute("""
@@ -102,6 +103,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             modified_at REAL NOT NULL
         );
         """)
+        try ensureEntryColumns()
         try execute("CREATE INDEX IF NOT EXISTS idx_entries_session ON entries(session_id);")
         try execute("CREATE INDEX IF NOT EXISTS idx_sessions_modified ON sessions(modified_at DESC);")
         Self.restrictPermissions(for: url)
@@ -168,8 +170,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
 
                 let entrySQL = """
                 INSERT INTO entries
-                (session_id, step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (session_id, step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering, frame_file)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 let entryStatement = try prepare(entrySQL)
                 defer { sqlite3_finalize(entryStatement) }
@@ -187,6 +189,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                     sqlite3_bind_int(entryStatement, 9, entry.frameChanged ? 1 : 0)
                     sqlite3_bind_int(entryStatement, 10, Int32(entry.latencyMs))
                     bindText(entryStatement, 11, entry.steeringDirectives.joined(separator: "\n"))
+                    if let frameFile = entry.frameFile { bindText(entryStatement, 12, frameFile) } else { sqlite3_bind_null(entryStatement, 12) }
                     try step(entryStatement, db: db)
                 }
                 try execute("COMMIT;")
@@ -317,7 +320,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             } ?? []
 
             let entrySQL = """
-            SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering
+            SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering, frame_file
             FROM entries WHERE session_id = ? ORDER BY step ASC, id ASC;
             """
             let entryStatement = try prepare(entrySQL)
@@ -337,7 +340,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                     logicalY: sqlite3_column_type(entryStatement, 6) == SQLITE_NULL ? nil : sqlite3_column_double(entryStatement, 6),
                     frameChanged: sqlite3_column_int(entryStatement, 7) != 0,
                     latencyMs: Int(sqlite3_column_int(entryStatement, 8)),
-                    steeringDirectives: steering
+                    steeringDirectives: steering,
+                    frameFile: text(entryStatement, 10)
                 ))
             }
             _ = db
@@ -378,6 +382,22 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         }
         if !existing.contains("pauses") {
             try execute("ALTER TABLE sessions ADD COLUMN pauses TEXT;")
+        }
+    }
+
+    private func ensureEntryColumns() throws {
+        let stmt = try prepare("PRAGMA table_info(entries);")
+        defer { sqlite3_finalize(stmt) }
+        var existing = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let col = text(stmt, 1) {
+                existing.insert(col)
+            }
+        }
+        if !existing.contains("frame_file") {
+            try execute("ALTER TABLE entries ADD COLUMN frame_file TEXT;")
+            // Read the saved sessions again, or their pictures would stay missing.
+            try execute("DELETE FROM files;")
         }
     }
 
@@ -555,7 +575,15 @@ public struct HistoryIndex: Sendable {
     }
 
     public func totalSessions() -> Int {
-        HistoryStore(directory: transcriptDirectory).totalSessions()
+        switch backend {
+        case .jsonl:
+            return HistoryStore(directory: transcriptDirectory).totalSessions()
+        case .sqlite:
+            if let store = sqliteStore(autoIndex: true) {
+                return store.count()
+            }
+            return HistoryStore(directory: transcriptDirectory).totalSessions()
+        }
     }
 
     /// Closes the cached SQLite connection (optional; deinit also closes it).

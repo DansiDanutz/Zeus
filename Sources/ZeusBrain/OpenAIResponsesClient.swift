@@ -54,6 +54,7 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
     private let maxRetries: Int
     private let retryBaseDelay: Duration
     private let sleepHandler: @Sendable (Duration) async throws -> Void
+    private let storeResponses: Bool
     private let stateLock = NSLock()
     private var state = SessionState()
 
@@ -64,7 +65,8 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         session: URLSession = WarmHTTPTransport.shared,
         maxRetries: Int = 2,
         retryBaseDelay: Duration = .milliseconds(350),
-        sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleepHandler: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        storeResponses: Bool = true
     ) {
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.model = model
@@ -73,6 +75,7 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         self.maxRetries = maxRetries
         self.retryBaseDelay = retryBaseDelay
         self.sleepHandler = sleepHandler
+        self.storeResponses = storeResponses
     }
 
     public func currentPreviousResponseID() -> String? {
@@ -119,7 +122,8 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         request: PlannerRequest,
         model: String,
         previousResponseID: String?,
-        streaming: Bool
+        streaming: Bool,
+        storeResponses: Bool = true
     ) -> [String: Any] {
         let instructions: String
         if streaming {
@@ -175,13 +179,13 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
             "instructions": instructions,
             "stream": streaming,
             "max_output_tokens": streaming ? 512 : 4096,
-            "store": true,
+            "store": storeResponses,
             "input": [[
                 "role": "user",
                 "content": content,
             ]],
         ]
-        if let previousResponseID, !previousResponseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if storeResponses, let previousResponseID, !previousResponseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["previous_response_id"] = previousResponseID
         }
         return payload
@@ -320,13 +324,14 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         if apiKey?.isEmpty ?? true {
             throw ProviderClientError.missingAPIKey(.openai)
         }
-        let previousID = preparePreviousResponseID(for: request)
+        let previousID = storeResponses ? preparePreviousResponseID(for: request) : nil
         var urlRequest = try makeURLRequest()
         let payload = Self.buildResponsesPayload(
             request: request,
             model: model,
             previousResponseID: previousID,
-            streaming: false
+            streaming: false,
+            storeResponses: storeResponses
         )
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
@@ -402,13 +407,14 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         if apiKey?.isEmpty ?? true {
             throw ProviderClientError.missingAPIKey(.openai)
         }
-        let previousID = preparePreviousResponseID(for: request)
+        let previousID = storeResponses ? preparePreviousResponseID(for: request) : nil
         var urlRequest = try makeURLRequest()
         let payload = Self.buildResponsesPayload(
             request: request,
             model: model,
             previousResponseID: previousID,
-            streaming: true
+            streaming: true,
+            storeResponses: storeResponses
         )
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
@@ -521,6 +527,8 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
         guard let url = URL(string: "\(baseURL)/responses") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        let hasCreds = apiKey.map { !$0.isEmpty } ?? false
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: hasCreds, isLocalOnly: false)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 60

@@ -150,6 +150,9 @@ public final class NumberedControls: Sendable {
             identity.isSameElement(as: hit) && identity.label == hit.label
         }
 
+        /// Presses this very control without the pointer. False when it cannot be pressed that way.
+        func press() -> Bool { identity.press() }
+
         /// `naming` is false when the person does not want names of controls to reach an AI: replies become part of the conversation.
         func pressed(naming: Bool) -> String {
             naming ? "Pressed number \(number), “\(control.title.isEmpty ? control.label : control.title)”." : "Pressed number \(number)."

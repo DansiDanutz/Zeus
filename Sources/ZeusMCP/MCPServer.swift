@@ -74,14 +74,43 @@ public final class MCPServer: @unchecked Sendable {
             .standardizedFileURL
     }
 
+    /// The control under the pointer and the one looked for can have different names. A destructive one decides.
+    static func riskierLabel(
+        hit: String?, resolved: String?, action: DesktopAction, context: WindowContextSnapshot
+    ) -> String? {
+        if let resolved,
+           SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: resolved) == .destructive {
+            return resolved
+        }
+        return hit ?? resolved
+    }
+
     public func runStdioLoop() async {
-        while let line = Swift.readLine(strippingNewline: true) {
+        let lines = AsyncStream<String> { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                while let line = Swift.readLine(strippingNewline: true) {
+                    continuation.yield(line)
+                }
+                continuation.finish()
+            }
+        }
+        for await line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             if let response = await handleLine(trimmed),
                let lineData = (response + "\n").data(using: .utf8) {
                 FileHandle.standardOutput.write(lineData)
             }
+        }
+        let oldStream: LiveScreenStream? = remoteLock.withLock {
+            remoteSession?.stop()
+            remoteSession = nil
+            let stream = remoteStream
+            remoteStream = nil
+            return stream
+        }
+        if let oldStream {
+            await oldStream.stop()
         }
     }
 
@@ -453,7 +482,7 @@ public final class MCPServer: @unchecked Sendable {
             case "zeus_status":
                 let config = configStore.load()
                 let perms = PermissionInspector.currentStatus()
-                let cred = keychainStore.resolveCredential(for: config.provider)
+                let cred = keychainStore.resolveCredential(for: config.provider, allowInteractiveUI: false)
                 let geom = ScreenCaptureKitDriver.currentPrimaryGeometry()
                 let whisper = VoiceTranscriber.inspectStatus()
                 let statusObj: [String: Any] = [
@@ -698,7 +727,22 @@ public final class MCPServer: @unchecked Sendable {
                     return errorResult("Missing required argument `goal`.")
                 }
                 var config = configStore.load()
-                if let provStr = args["provider"] as? String, let prov = ProviderKind(rawValue: provStr) {
+                let savedProvider = config.provider
+                if let rawProv = args["provider"] {
+                    guard let provStr = rawProv as? String, let prov = ProviderKind(rawValue: provStr) else {
+                        return errorResult("Invalid provider override.")
+                    }
+                    if savedProvider.isLocalOnly && !prov.isLocalOnly {
+                        return [
+                            "content": [["type": "text", "text": encodePrettyJSON([
+                                "ok": false,
+                                "policy_clamped": true,
+                                "effective_provider": savedProvider.rawValue,
+                                "error": "Local-only privacy policy active: caller cannot escalate from \(savedProvider.rawValue) to cloud provider \(prov.rawValue) over MCP.",
+                            ])]],
+                            "isError": true,
+                        ]
+                    }
                     config.provider = prov
                     config.model = prov.defaultModel
                 }
@@ -802,7 +846,8 @@ public final class MCPServer: @unchecked Sendable {
         let rawAxSnap = AccessibilityInspector.captureSnapshot(geometry: geom)
         let axSnap = AccessibilityInspector.privacyFilteredSnapshot(
             rawAxSnap,
-            blackoutBundleIDs: config.privacyBlackoutBundleIDs
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled
         )
 
         var resolvedPt: CGPoint?
@@ -833,26 +878,46 @@ public final class MCPServer: @unchecked Sendable {
         // Resolved names may come from OCR or an AX value. Compare only like hit tests.
         let initialHit = resolvedPt.flatMap { AccessibilityInspector.actionLabelAt(logicalPoint: $0) }
         let start = ContinuousClock.now
+        let elapsedMs: () -> Int = {
+            let d = start.duration(to: .now)
+            return max(1, Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000))
+        }
+        let report = SafetyGate.reportingAction(action, context: rawAxSnap.windowContext)
+        let effectiveInitialLabel = Self.riskierLabel(
+            hit: initialHit, resolved: resolvedLabel, action: action, context: rawAxSnap.windowContext
+        )
+        if !isDryRun && config.interactionMode != .guide && SafetyGate.targetsFocusedWindow(action)
+            && SafetyGate.isProtectedWindow(
+                rawAxSnap.windowContext,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled
+            ) {
+            let reason = "Protected app is in front — desktop input is blocked."
+            await auditLogger.append(
+                sessionID: "mcp",
+                step: 0,
+                action: report.summary,
+                risk: .destructive,
+                verdict: "blocked",
+                durationMs: elapsedMs(),
+                note: reason
+            )
+            return errorResult("Confirmation required / blocked via MCP: \(reason)")
+        }
         let risk = SafetyGate.classifyRisk(
             action: action,
             context: rawAxSnap.windowContext,
-            resolvedTargetLabel: resolvedLabel
+            resolvedTargetLabel: effectiveInitialLabel
         )
         let verdict = SafetyGate.evaluate(
             action: action,
             context: rawAxSnap.windowContext,
             interactionMode: config.interactionMode,
             reviewMode: isDryRun ? .dryRun : config.reviewMode,
-            resolvedTargetLabel: resolvedLabel,
+            resolvedTargetLabel: effectiveInitialLabel,
             allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
         )
 
-        let elapsedMs: () -> Int = {
-            let d = start.duration(to: .now)
-            return max(1, Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000))
-        }
-
-        let report = SafetyGate.reportingAction(action, context: rawAxSnap.windowContext)
         switch verdict {
         case let .dryRunPreview(reason):
             await auditLogger.append(
@@ -888,6 +953,24 @@ public final class MCPServer: @unchecked Sendable {
         }
 
         let current = AccessibilityInspector.captureSnapshot(geometry: geom).windowContext
+        if SafetyGate.targetsFocusedWindow(action)
+            && SafetyGate.isProtectedWindow(
+                current,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled
+            ) {
+            let reason = "Protected app is in front — desktop input is blocked."
+            await auditLogger.append(
+                sessionID: "mcp",
+                step: 0,
+                action: report.summary,
+                risk: .destructive,
+                verdict: "blocked",
+                durationMs: elapsedMs(),
+                note: reason
+            )
+            return errorResult("Confirmation required / blocked via MCP: \(reason)")
+        }
         let hit = resolvedPt.flatMap { AccessibilityInspector.actionLabelAt(logicalPoint: $0) }
         guard !Task.isCancelled, !screenLockChecker(),
               SafetyGate.targetIsStable(action: action, expected: rawAxSnap.windowContext, current: current,
@@ -895,6 +978,15 @@ public final class MCPServer: @unchecked Sendable {
               SafetyGate.evaluate(action: action, context: current, interactionMode: config.interactionMode,
                                   reviewMode: config.reviewMode, resolvedTargetLabel: hit ?? resolvedLabel,
                                   allowDestructiveInNeverMode: config.allowDestructiveInNeverMode) == .allow else {
+            await auditLogger.append(
+                sessionID: "mcp",
+                step: 0,
+                action: report.summary,
+                risk: risk,
+                verdict: "blocked",
+                durationMs: elapsedMs(),
+                note: "Desktop target changed or requires review before dispatch."
+            )
             return errorResult("Desktop target changed or requires review. No action sent.")
         }
         switch action {
@@ -1232,7 +1324,8 @@ public final class MCPServer: @unchecked Sendable {
                     maxDimension: max(1280, remote.remoteScale),
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                     frameRate: max(12, remote.fps),
-                    compressionQuality: 0.7
+                    compressionQuality: 0.7,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
                 remoteCapturer = stream
                 streamToStore = stream
@@ -1250,10 +1343,13 @@ public final class MCPServer: @unchecked Sendable {
                         interactionMode: config.interactionMode,
                         reviewMode: config.reviewMode,
                         allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                        privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled,
                         auditLogger: auditLogger,
                         sessionID: "mcp-remote"
                     ),
-                    blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
                 let info = try await session.start()
                 let oldStream: LiveScreenStream? = remoteLock.withLock {
@@ -1296,10 +1392,10 @@ public final class MCPServer: @unchecked Sendable {
             if let stream { await stream.stop() }
             return textResult(encodePrettyJSON(["ok": true, "running": false]))
         default:
-            let (status, info) = remoteLock.withLock { (remoteSession?.status(), remoteSession != nil) }
+            let (status, isRunning) = remoteLock.withLock { (remoteSession?.status(), remoteSession != nil) }
             var payload: [String: Any] = [
                 "ok": true,
-                "running": remoteSession != nil,
+                "running": isRunning,
                 "configuredEnabled": config.remoteDesktop.enabled,
                 "configuredPort": Int(config.remoteDesktop.port),
                 "configuredCodec": config.remoteDesktop.codec.rawValue,
@@ -1313,7 +1409,7 @@ public final class MCPServer: @unchecked Sendable {
                 payload["pairingCode"] = status.pairingCode
                 payload["playerURL"] = "http://127.0.0.1:\(status.port)/"
             }
-            payload["infoAvailable"] = info
+            payload["infoAvailable"] = isRunning
             return textResult(encodePrettyJSON(payload))
         }
     }

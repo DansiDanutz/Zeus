@@ -276,6 +276,9 @@ public final class LiveSpeechRecognizer: ObservableObject {
 
     private let engine = AVAudioEngine()
     private let input = SpeechInput()
+    private let meterState = OSAllocatedUnfairLock<(sessionID: UUID?, level: Float, speechAt: TimeInterval)>(
+        initialState: (sessionID: nil, level: 0, speechAt: 0)
+    )
     private var recognizer: SFSpeechRecognizer?
     private var task: SFSpeechRecognitionTask?
     private var timer: Task<Void, Never>?
@@ -384,7 +387,9 @@ public final class LiveSpeechRecognizer: ObservableObject {
             tapInstalled = false
         }
         beginRequest()
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self, input, monoSpeechFormat] buffer, _ in
+        let meterState = self.meterState
+        meterState.withLock { $0 = (sessionID: id, level: 0, speechAt: 0) }
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [input, monoSpeechFormat, meterState] buffer, _ in
             if let monoSpeechFormat,
                let src = buffer.floatChannelData?[0],
                buffer.frameLength > 0,
@@ -399,10 +404,13 @@ public final class LiveSpeechRecognizer: ObservableObject {
             guard let channel = buffer.floatChannelData?[0] else { return }
             let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
             let level = LiveSpeechMath.perceptualLoudness(samples: samples)
-            Task { @MainActor in
-                guard let self, self.session == id else { return }
-                if level > 0.25 { self.endpoint.noteSpeech(at: self.now) }
-                self.onLevel(level)
+            let uptime = ProcessInfo.processInfo.systemUptime
+            meterState.withLock { state in
+                guard state.sessionID == id else { return }
+                state.level = max(state.level, level)
+                if level > 0.25 {
+                    state.speechAt = uptime
+                }
             }
         }
         tapInstalled = true
@@ -446,6 +454,7 @@ public final class LiveSpeechRecognizer: ObservableObject {
     public func stop() {
         session = UUID()
         generation = UUID()
+        meterState.withLock { $0 = (sessionID: nil, level: 0, speechAt: 0) }
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
@@ -475,6 +484,16 @@ public final class LiveSpeechRecognizer: ObservableObject {
         guard engine.isRunning, recognizer?.isAvailable == true else {
             return fallback("Live microphone or speech recognition became unavailable.")
         }
+        let sampled = meterState.withLock { state -> (level: Float, speechAt: TimeInterval) in
+            let current = (state.level, state.speechAt)
+            state.level = 0
+            state.speechAt = 0
+            return current
+        }
+        if sampled.speechAt > 0 {
+            endpoint.noteSpeech(at: sampled.speechAt)
+        }
+        onLevel(sampled.level)
         if endpoint.shouldFinalize(at: now) {
             let text = endpoint.partial
             endpoint = LiveSpeechEndpointTracker.skydiveFast()

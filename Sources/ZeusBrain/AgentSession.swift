@@ -176,9 +176,9 @@ public actor AgentSession {
     /// Counts the pauses, in which the person may have used any app. A typed correction only uses Zeus's own window.
     private var takeoverEpoch: UInt64 = 0
 
-    private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pauseWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     private var announcedBudgetLevel: SessionBudgetSnapshot.Level = .ok
-    private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
+    private var confirmationContinuation: (id: UUID, continuation: CheckedContinuation<ConfirmationChoice, Never>)?
     private var inFlightPlannerCancel: (@Sendable () -> Void)?
 
     public init(
@@ -431,6 +431,15 @@ public actor AgentSession {
         return ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages"].contains(context.frontmostBundleID)
     }
 
+    /// Whether a protected app in front was opened by the person: Zeus had already acted, and not by opening something.
+    static func personOpenedProtectedApp(after lastAction: DesktopAction?) -> Bool {
+        guard let lastAction else { return false }
+        return switch lastAction {
+        case .openApp, .openURL, .spotlight, .hotkey: false
+        default: true
+        }
+    }
+
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
         switch action {
         case .typeText, .paste:
@@ -554,7 +563,7 @@ public actor AgentSession {
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume()
+            waiter.continuation.resume()
         }
         eventContinuation.yield(.resumed)
     }
@@ -574,19 +583,30 @@ public actor AgentSession {
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume()
+            waiter.continuation.resume()
         }
         if let confirm = confirmationContinuation {
             confirmationContinuation = nil
-            confirm.resume(returning: .deny)
+            confirm.continuation.resume(returning: .deny)
         }
         eventContinuation.yield(.stopped(reason: reason))
     }
 
     public func resolveConfirmation(_ choice: ConfirmationChoice) {
-        guard let cont = confirmationContinuation else { return }
+        guard let confirm = confirmationContinuation else { return }
         confirmationContinuation = nil
-        cont.resume(returning: choice)
+        confirm.continuation.resume(returning: choice)
+    }
+
+    private func cancelPauseWaiter(_ id: UUID) {
+        guard let idx = pauseWaiters.firstIndex(where: { $0.id == id }) else { return }
+        pauseWaiters.remove(at: idx).continuation.resume()
+    }
+
+    private func cancelConfirmationWaiter(_ id: UUID) {
+        guard let confirm = confirmationContinuation, confirm.id == id else { return }
+        confirmationContinuation = nil
+        confirm.continuation.resume(returning: .deny)
     }
 
     public func run(autoDenyConfirmations: Bool = false) async -> Result<String, Error> {
@@ -912,6 +932,7 @@ public actor AgentSession {
 
     /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
     private var numberedChoice: NumberedControls.Choice?
+    private var pressedNumberedChoice = false
 
     /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
     private func runNumberCommand() async -> String? {
@@ -2148,16 +2169,28 @@ public actor AgentSession {
             let fastReport = SafetyGate.reportingAction(fastAction, context: fastContext)
             eventContinuation.yield(.planned(step: 1, action: fastReport, thought: "Fast-path local command routing (0ms VLM overhead)"))
             let safetyStart = ContinuousClock.now
-            let risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
-            let verdict = SafetyGate.evaluate(
-                action: fastAction,
-                context: fastContext,
-                interactionMode: interactionMode,
-                reviewMode: reviewMode,
-                resolvedTargetLabel: nil,
-                sessionApprovedElevated: sessionApprovedElevated,
-                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
-            )
+            let risk: RiskLevel
+            let verdict: SafetyVerdict
+            if reviewMode != .dryRun && Self.requiresLiveWindowContextOnFastPath(fastAction)
+                && SafetyGate.isProtectedWindow(
+                    fastContext,
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
+                ) {
+                risk = .destructive
+                verdict = .block(reason: "Protected app is in front — desktop input is blocked.")
+            } else {
+                risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
+                verdict = SafetyGate.evaluate(
+                    action: fastAction,
+                    context: fastContext,
+                    interactionMode: interactionMode,
+                    reviewMode: reviewMode,
+                    resolvedTargetLabel: nil,
+                    sessionApprovedElevated: sessionApprovedElevated,
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                )
+            }
             let fastSafetyMs = safetyStart.elapsedMilliseconds
 
             switch verdict {
@@ -2226,7 +2259,8 @@ public actor AgentSession {
                     _ = try await executeResolvedAction(
                         action: fastAction,
                         resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil),
-                        step: 1, expected: fastContext, observedHit: nil
+                        step: 1, expected: fastContext, observedHit: nil,
+                        checkProtectedWindow: Self.requiresLiveWindowContextOnFastPath(fastAction)
                     )
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let fastFirstActionMs = fastStart.elapsedMilliseconds
@@ -2306,6 +2340,7 @@ public actor AgentSession {
             let frame: CapturedFrame
             let captureMs: Double
             var precomputedAXSnapshot: AccessibilitySnapshot?
+            var precomputedRawWindowContext: WindowContextSnapshot?
             let canAttemptAXZeroCapture = config.preferAXFirstOnDemandVision
                 && !needsVisionImage
                 && !stepUseGrid
@@ -2332,6 +2367,7 @@ public actor AgentSession {
                     )
                     captureMs = 0
                     precomputedAXSnapshot = candidateFiltered
+                    precomputedRawWindowContext = candidateRaw.windowContext
                 } else {
                     do {
                         frame = try await capturer.capture(
@@ -2407,10 +2443,13 @@ public actor AgentSession {
 
             let axStart = ContinuousClock.now
             let axSnapshot: AccessibilitySnapshot
+            let rawStepWindowContext: WindowContextSnapshot
             if let precomputedAXSnapshot {
                 axSnapshot = precomputedAXSnapshot
+                rawStepWindowContext = precomputedRawWindowContext ?? precomputedAXSnapshot.windowContext
             } else {
                 let rawAXSnapshot = observeAXSnapshot(geometry: frame.geometry)
+                rawStepWindowContext = rawAXSnapshot.windowContext
                 axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
                     rawAXSnapshot,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs,
@@ -2569,6 +2608,10 @@ public actor AgentSession {
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
             // The number is meant for the first click only. Later clicks have their own checks.
+            // A bare number means nothing to an AI, so without a correction an unused one ends the request.
+            if step > 1, steeringNow.isEmpty, let numberedChoice, !pressedNumberedChoice {
+                return .failure(AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number)))
+            }
             if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
             for directive in steeringNow where !directive.isEmpty {
@@ -4016,6 +4059,40 @@ public actor AgentSession {
                         verdict = .confirm(reason: "Decision 2 flagged this action as destructive or external: \(safeSummary)")
                     }
                 }
+                if interactionMode != .guide && reviewMode != .dryRun
+                    && SafetyGate.targetsFocusedWindow(judgedAction) {
+                    let rawEvalContext = Self.requiresLiveWindowContextOnFastPath(action)
+                        ? windowContextReader(frame.geometry)
+                        : rawStepWindowContext
+                    if SafetyGate.isProtectedWindow(
+                        rawEvalContext,
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled
+                    ) {
+                        let stepBeganProtected = SafetyGate.isProtectedWindow(
+                            rawStepWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        )
+                        // The person may open a protected app while Zeus works. That pauses the task and does not end it.
+                        if !stepBeganProtected || Self.personOpenedProtectedApp(after: stuckLoop.lastExecutedAction?.action) {
+                            stepSafetyMs += safetyStart.elapsedMilliseconds
+                            let fromApp = rawStepWindowContext.frontmostBundleID.isEmpty ? "unknown" : rawStepWindowContext.frontmostBundleID
+                            await pause(reason: stepBeganProtected
+                                ? "A protected app is in front; paused for safety."
+                                : "Active app switched from \(fromApp) to a protected app before acting; paused for safety.")
+                            await waitIfPaused()
+                            if let stopped = stopReason {
+                                return .failure(AgentSessionError.stopped(stopped))
+                            }
+                            planInvalidated = true
+                            history.append("Step \(step): A protected app came forward before acting — re-observing after resume.")
+                            break turnLoop
+                        }
+                        risk = .destructive
+                        verdict = .block(reason: "Protected app is in front — desktop input is blocked.")
+                    }
+                }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
                 if let refusedShellPart {
                     containedShellHints += 1
@@ -4194,8 +4271,24 @@ public actor AgentSession {
                     } else {
                         liveWindowContext = observeAXSnapshot(geometry: frame.geometry).windowContext
                     }
+                    if SafetyGate.targetsFocusedWindow(action)
+                        && SafetyGate.isProtectedWindow(
+                            liveWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        ) {
+                        await pause(reason: "A protected app is in front; paused for safety.")
+                        await waitIfPaused()
+                        if let stopped = stopReason {
+                            return .failure(AgentSessionError.stopped(stopped))
+                        }
+                        if interruptionEpoch != planEpoch {
+                            history.append("Step \(step): A protected app was in front before acting — after resuming, re-observing the screen before planning again.")
+                            break
+                        }
+                    }
                     if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
-                        expected: axSnapshot.windowContext,
+                        expected: rawStepWindowContext,
                         current: liveWindowContext
                     ) {
                         if let expected = expectedLaunchedAppName,
@@ -4207,12 +4300,17 @@ public actor AgentSession {
                         }
                         expectedLaunchedAppName = nil
                         // Pause reasons are saved, so a protected app must not be named.
-                        let isProtected = AccessibilityInspector.privacyFilteredSnapshot(
-                            AccessibilitySnapshot(windowContext: liveWindowContext, elements: []),
+                        let isProtected = SafetyGate.isProtectedWindow(
+                            liveWindowContext,
                             blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                             incognitoShieldEnabled: config.incognitoShieldEnabled
-                        ).windowContext.frontmostBundleID.isEmpty
-                        await pause(reason: "Active app switched from \(fromApp) to \(isProtected ? "a protected app" : toApp) before acting; paused for safety.")
+                        )
+                        let safeFromApp = SafetyGate.isProtectedWindow(
+                            rawStepWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        ) ? "a protected app" : fromApp
+                        await pause(reason: "Active app switched from \(safeFromApp) to \(isProtected ? "a protected app" : toApp) before acting; paused for safety.")
                         await waitIfPaused()
                         if let stopped = stopReason {
                             return .failure(AgentSessionError.stopped(stopped))
@@ -5272,7 +5370,7 @@ public actor AgentSession {
         expected: WindowContextSnapshot, observedHit: String?,
         initialMailClick: MailClickTarget? = nil, pendingMailClick: MailClickTarget? = nil,
         allowMidBatchSameAppReobserve: Bool = false, lookAgainWhenFocusMoved: Bool = false,
-        lookAgainWhenClickMoved: Bool = false
+        lookAgainWhenClickMoved: Bool = false, checkProtectedWindow: Bool = true
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
@@ -5292,6 +5390,8 @@ public actor AgentSession {
             let inspectIdentity = clickTargetIdentityInspector
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
             let readContext = windowContextReader
+            let blackoutBundleIDs = config.privacyBlackoutBundleIDs
+            let incognitoShieldEnabled = config.incognitoShieldEnabled
             let point = resolution.primaryPoint
             let numberedChoice = numberedChoice
             let dispatch: @Sendable () async throws -> InputRoute = {
@@ -5314,6 +5414,19 @@ public actor AgentSession {
                     guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
                     try Task.checkCancellation()
                     guard reached else { throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName) }
+                }
+                // After the wait for the keyboard, in which the person may have opened a protected app.
+                if checkProtectedWindow && SafetyGate.targetsFocusedWindow(action) {
+                    func isProtected(_ context: WindowContextSnapshot) -> Bool {
+                        SafetyGate.isProtectedWindow(
+                            context, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled
+                        )
+                    }
+                    if isProtected(readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())) {
+                        // Someone went there just now. Nothing was sent, so look again instead of ending the task.
+                        if !expected.frontmostBundleID.isEmpty, !isProtected(expected) { throw InputNotSentError.targetChanged }
+                        throw AgentSessionError.blocked("Protected app is in front — desktop input is blocked.")
+                    }
                 }
                 if Self.requiresLiveWindowContextOnFastPath(action) {
                     let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
@@ -5405,7 +5518,11 @@ public actor AgentSession {
                     try requireChosenControl()
                 }
                 let destination = focusEnsurer != nil && expected.frontmostPID > 0 ? expected.frontmostPID : nil
-                do { try await KeyDestination.$pid.withValue(destination, operation: operation) } catch InputExecutionError.spotlightUnavailable {
+                do {
+                    try await KeyDestination.$pid.withValue(destination) {
+                        try await operation()
+                    }
+                } catch InputExecutionError.spotlightUnavailable {
                     throw InputNotSentError.spotlightUnavailable
                 }
                 return .driver
@@ -5433,6 +5550,7 @@ public actor AgentSession {
                 throw error
             }
             sentInput = true
+            if numberedChoice != nil { pressedNumberedChoice = true }
             noteAppEffect(of: action)
             ownPages.noteSent(action, in: expected)
             // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
@@ -5450,7 +5568,9 @@ public actor AgentSession {
             let tryBackgroundPress = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1
             let bgPress = backgroundPressProvider
             let resolvedLabel = resolution.resolvedLabel
-            try await runLockedInput(backgroundAX: { tryBackgroundPress && bgPress(pt, resolvedLabel) }) {
+            // A point can lead to another control, so a chosen one is pressed itself.
+            let chosen = numberedChoice
+            try await runLockedInput(backgroundAX: { tryBackgroundPress && (chosen.map { $0.press() } ?? bgPress(pt, resolvedLabel)) }) {
                 try await driver.click(at: pt, button: button, clicks: clicks)
             }
         case .doubleClick:
@@ -5631,9 +5751,18 @@ public actor AgentSession {
     }
 
     private func waitIfPaused() async {
-        guard isPaused && stopReason == nil else { return }
-        await withCheckedContinuation { continuation in
-            pauseWaiters.append(continuation)
+        guard isPaused && stopReason == nil && !Task.isCancelled else { return }
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if !isPaused || stopReason != nil || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                pauseWaiters.append((id: waiterID, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelPauseWaiter(waiterID) }
         }
     }
 
@@ -5646,8 +5775,18 @@ public actor AgentSession {
     }
 
     private func awaitUserConfirmation() async -> ConfirmationChoice {
-        await withCheckedContinuation { continuation in
-            confirmationContinuation = continuation
+        guard !Task.isCancelled, stopReason == nil else { return .deny }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || stopReason != nil {
+                    continuation.resume(returning: .deny)
+                    return
+                }
+                confirmationContinuation = (id: waiterID, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelConfirmationWaiter(waiterID) }
         }
     }
 

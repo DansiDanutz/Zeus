@@ -138,8 +138,12 @@ public extension DesktopInputDriver {
     func pasteText(_ text: String) async throws {
         await MainActor.run {
             let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pasteboard.writeObjects([item])
         }
         try await Task.sleep(for: .milliseconds(30))
         try await hotkey(["cmd", "v"])
@@ -941,8 +945,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         await MainActor.run {
             let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pasteboard.writeObjects([item])
         }
         do {
             try await Task.sleep(for: .milliseconds(30))

@@ -157,6 +157,14 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     /// Starts listening. Port 0 binds an ephemeral port; the bound port is returned.
     /// Unless `allowLAN` is set, the listener binds strictly to 127.0.0.1.
     public func start() async throws -> Endpoint {
+        let previousListener = stateLock.withLock { () -> NWListener? in
+            let current = listener
+            listener = nil
+            running = false
+            return current
+        }
+        previousListener?.cancel()
+
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         let nwPort: NWEndpoint.Port
@@ -272,7 +280,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             stateLock.withLock { lastKeyframePacket = packet }
         }
         for client in snapshotClients() where client.isAuthenticated {
-            sendRaw(encoded, opcode: 0x2, to: client)
+            sendVideoFrame(encoded, opcode: 0x2, isKeyframe: packet.isKeyframe, to: client)
         }
     }
 
@@ -417,10 +425,22 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             headers[key] = value
         }
 
+        let forbiddenDest: Set<String> = ["iframe", "frame", "embed", "object"]
+        if path == "/" || path == "/index.html" || path == "/stream" {
+            if let fetchDest = headers["sec-fetch-dest"]?.lowercased(), forbiddenDest.contains(fetchDest) {
+                sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data("Framing not allowed".utf8), to: client, closeAfter: true)
+                return
+            }
+            if headers["sec-fetch-site"]?.lowercased() == "cross-site" {
+                sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data("Cross-site request not allowed".utf8), to: client, closeAfter: true)
+                return
+            }
+        }
+
         switch path {
         case "/stream":
             guard headers["upgrade"]?.lowercased() == "websocket", let key = headers["sec-websocket-key"] else {
-                sendHTTP(status: "400 Bad Request", contentType: "text/plain", body: Data("Expected WebSocket upgrade".utf8), to: client)
+                sendHTTP(status: "400 Bad Request", contentType: "text/plain", body: Data("Expected WebSocket upgrade".utf8), to: client, closeAfter: true)
                 return
             }
             let currentPort = stateLock.withLock { boundPort == 0 ? configuration.port : boundPort }
@@ -658,6 +678,11 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         client.sendRaw(frame, completion: completion)
     }
 
+    private func sendVideoFrame(_ payload: Data, opcode: UInt8, isKeyframe: Bool, to client: RemoteClient) {
+        let frame = Self.webSocketFrame(opcode: opcode, payload: payload)
+        if client.sendVideoFrame(frame, isKeyframe: isKeyframe) { onKeyframeRequest?() }
+    }
+
     private func sendHTTP(status: String, contentType: String, body: Data, to client: RemoteClient, closeAfter: Bool = false) {
         let response = Self.httpResponse(status: status, contentType: contentType, body: body, closeAfter: closeAfter)
         client.sendRaw(response) { [weak self, weak client] in
@@ -748,6 +773,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
         head += "Cache-Control: no-store\r\n"
+        head += "X-Frame-Options: DENY\r\n"
+        head += "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' blob:; frame-ancestors 'none'\r\n"
+        head += "X-Content-Type-Options: nosniff\r\n"
+        head += "Referrer-Policy: no-referrer\r\n"
         head += closeAfter ? "Connection: close\r\n" : "Connection: keep-alive\r\n"
         head += "\r\n"
         return Data(head.utf8) + body
@@ -915,7 +944,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
       ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 1200); };
       ws.onerror = () => setStatus('Connection error');
       ws.onmessage = (event) => {
-        if (typeof event.data === 'string') { handleJson(JSON.parse(event.data)); return; }
+        if (typeof event.data === 'string') {
+          try { handleJson(JSON.parse(event.data)); } catch (e) {}
+          return;
+        }
         handleBinary(event.data);
       };
     }
@@ -1002,7 +1034,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
       const payload = new Uint8Array(buffer, 18, Math.min(length, buffer.byteLength - 18));
       if (codec === 0) {
         const blob = new Blob([payload], { type: 'image/jpeg' });
-        createImageBitmap(blob).then((bitmap) => { drawFrame(bitmap, width, height); bitmap.close(); });
+        createImageBitmap(blob).then((bitmap) => { drawFrame(bitmap, width, height); bitmap.close(); }).catch(() => {});
         return;
       }
       if (!decoder || !codecConfigured) { return; }
@@ -1105,6 +1137,40 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     """#
 }
 
+/// Leaves out video frames for a slow client. A frame that only holds changes is useless
+/// once an earlier one is missing, so after a gap nothing is sent until the next full frame.
+struct RemoteVideoFlow {
+    enum Decision: Equatable { case send, drop(requestKeyframe: Bool) }
+
+    private static let maxChangesInFlight = 2
+    private static let maxKeyframesInFlight = 3
+    private var inFlight = 0
+    private var needsKeyframe = false
+    private var askedForKeyframe = false
+
+    mutating func admit(isKeyframe: Bool) -> Decision {
+        if isKeyframe {
+            askedForKeyframe = false
+            needsKeyframe = inFlight >= Self.maxKeyframesInFlight
+            guard !needsKeyframe else { return .drop(requestKeyframe: false) }
+        } else {
+            guard inFlight < Self.maxChangesInFlight else {
+                needsKeyframe = true
+                return .drop(requestKeyframe: false)
+            }
+            // The client has caught up, so ask once.
+            guard !needsKeyframe else {
+                defer { askedForKeyframe = true }
+                return .drop(requestKeyframe: !askedForKeyframe)
+            }
+        }
+        inFlight += 1
+        return .send
+    }
+
+    mutating func finish() { inFlight = max(0, inFlight - 1) }
+}
+
 private final class RemoteClient: @unchecked Sendable {
     let id = UUID()
     let connection: NWConnection
@@ -1121,6 +1187,7 @@ private final class RemoteClient: @unchecked Sendable {
     private var _authenticated = false
     private var _closed = false
     private var _failedAuthAttempts = 0
+    private var _videoFlow = RemoteVideoFlow()
 
     var isAuthenticated: Bool {
         get { stateLock.withLock { _authenticated } }
@@ -1153,6 +1220,22 @@ private final class RemoteClient: @unchecked Sendable {
             guard let self, !self.isClosed else { return }
             self.connection.send(content: data, completion: .contentProcessed { _ in completion?() })
         }
+    }
+
+    /// Returns true when the frame was left out and a new keyframe is needed.
+    func sendVideoFrame(_ data: Data, isKeyframe: Bool) -> Bool {
+        let decision = stateLock.withLock { _closed ? .drop(requestKeyframe: false) : _videoFlow.admit(isKeyframe: isKeyframe) }
+        if case let .drop(requestKeyframe) = decision { return requestKeyframe }
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard !self.isClosed else { return self.finishVideoFrame() }
+            self.connection.send(content: data, completion: .contentProcessed { [weak self] _ in self?.finishVideoFrame() })
+        }
+        return false
+    }
+
+    private func finishVideoFrame() {
+        stateLock.withLock { _videoFlow.finish() }
     }
 
     func sendWS(opcode: UInt8, payload: Data, on queue: DispatchQueue, completion: (@Sendable () -> Void)? = nil) {

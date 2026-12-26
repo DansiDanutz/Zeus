@@ -239,7 +239,16 @@ public enum SafetyGate {
                 if destructiveHotkeyChords.contains(candidate) {
                     return .destructive
                 }
-                if candidate == "cmd+backspace" && (context.frontmostBundleID.isEmpty || context.frontmostBundleID == "com.apple.finder") {
+                let lowerBundle = context.frontmostBundleID.lowercased()
+                if candidate == "cmd+backspace" && (lowerBundle.isEmpty
+                    || ["com.apple.finder", "com.apple.mail", "com.apple.notes", "com.apple.photos"].contains(lowerBundle)) {
+                    return .destructive
+                }
+                if candidate == "cmd+shift+d" && lowerBundle == "com.apple.mail" {
+                    return .destructive
+                }
+                if (candidate == "cmd+return" || candidate == "cmd+enter")
+                    && isEstablishedMessagingSurface(title: context.windowTitle, bundleID: context.frontmostBundleID) {
                     return .destructive
                 }
                 if candidate == "cmd+v",
@@ -256,6 +265,9 @@ public enum SafetyGate {
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
             if candidate == unavailableControlLabel.lowercased() { return .destructive }
             if !candidate.isEmpty && (containsDestructiveUILabel(candidate) || isWindowCloseLabel(candidate)) {
+                return .destructive
+            }
+            if candidate.isEmpty && isDestructiveDialogTitle(context.windowTitle) {
                 return .destructive
             }
             return .low
@@ -556,6 +568,44 @@ public enum SafetyGate {
         AuditLogger.redactSecrets(reportingAction(action, context: context).summary)
     }
 
+    /// Returns `true` when the given raw window context belongs to a privacy-blacked-out app,
+    /// password manager/vault, or (when enabled) a private/incognito browser window.
+    public static func isProtectedWindow(
+        _ context: WindowContextSnapshot,
+        blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool = true
+    ) -> Bool {
+        let lowerBundle = context.frontmostBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerBundle.isEmpty {
+            let blocked = Set(blackoutBundleIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if blocked.contains(lowerBundle) {
+                return true
+            }
+        }
+        if isVaultWindow(windowTitle: context.windowTitle, appName: context.frontmostAppName, bundleID: context.frontmostBundleID) {
+            return true
+        }
+        if incognitoShieldEnabled && isPrivateBrowserWindow(windowTitle: context.windowTitle, bundleID: context.frontmostBundleID) {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `true` for mutating desktop actions directed at the currently focused screen/window
+    /// (excluding launchers/navigation that switch away from a protected window).
+    public static func targetsFocusedWindow(_ action: DesktopAction) -> Bool {
+        guard action.isMutating else { return false }
+        switch action {
+        case .openApp, .openURL, .spotlight, .openNotificationCenter:
+            return false
+        case .click, .doubleClick, .tripleClick, .rightClick, .drag, .drawPath, .drawArc,
+             .scroll, .glideScroll, .holdMouse, .releaseMouse, .typeText, .paste, .hotkey:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Compare frontmost app identity before moving the cursor.
     public static func checkPreFlightStability(
         expected: WindowContextSnapshot,
@@ -565,6 +615,9 @@ public enum SafetyGate {
             return .unchanged
         }
         if expected.frontmostBundleID != current.frontmostBundleID {
+            return .appChanged(from: expected.frontmostBundleID, to: current.frontmostBundleID)
+        }
+        if expected.frontmostPID > 0 && current.frontmostPID > 0 && expected.frontmostPID != current.frontmostPID {
             return .appChanged(from: expected.frontmostBundleID, to: current.frontmostBundleID)
         }
         return .unchanged

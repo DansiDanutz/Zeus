@@ -265,6 +265,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onAgentActiveChanged = { [weak self] active in
             self?.takeoverGuard.setAgentActive(active)
         }
+        takeoverGuard.reservedShortcuts = { [weak controller] in
+            TakeoverGuard.reservedShortcuts(
+                voice: controller?.config.voiceHotkey ?? "", command: controller?.config.commandHotkey ?? ""
+            )
+        }
         takeoverGuard.start()
         controller.syncRemoteDesktopWithConfig()
         controller.startOverlayIPC()

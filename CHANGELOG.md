@@ -14,6 +14,16 @@ All notable changes to Zeus are documented in this file.
 - **Settings in plain words.** Every page is rewritten, and switches that few people need are under "Advanced". The mode button in the bar now says Act, Quiet or Guide.
 - **The command line and other AI apps get the same Zeus.** `zeus run` and tasks sent by Claude Code, Codex or Cursor did not switch to a stronger model when stuck, as the app does. Now they do.
 - **A clearer closing sentence** when a quick check finds that a task is finished: "Done. The screen shows what you asked for."
+- **Stays out of protected apps.** Zeus no longer clicks or types while a password manager, a private browser window or an app you hide from it is in front. This also counts for the remote view, live voice and tasks from other AI apps. If you open such an app during a task, Zeus pauses and does not name it.
+- **"Click 2" presses only that control.** Also with "click without moving your pointer", which could reach another control in the same place. If the number is no longer valid, the request ends there.
+- **Asks before more shortcuts** that send or delete: ⌘⏎ in messaging apps, ⇧⌘D in Mail, and ⌘⌫ in Mail, Notes and Photos.
+- **Local only stays local.** Another AI app can no longer move a task to a cloud service when you chose a model on your own Mac.
+- **Safer connections.** Keys and pictures of your screen are not sent over an unencrypted connection to another computer. Unencrypted Ollama and LM Studio servers without a key still work. The remote view cannot be put inside another website.
+- **Pasted text stays on this Mac**: it is kept from clipboard managers and your other Apple devices.
+- **Stopping works while Zeus waits**, also when it is paused, asking you something, or listening. The voice and AI helpers end when Zeus quits.
+- **Talk uses your chosen microphone and echo setting** with Fish Audio as well.
+- **A changed shortcut counts at once**: pressing your own shortcut for Zeus no longer pauses the running task.
+- **Updates check that the download is Zeus itself**, next to the signature checks.
 
 ## [2.7.33] — Sees the whole window, and more commands without an AI
 

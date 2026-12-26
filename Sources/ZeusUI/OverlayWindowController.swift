@@ -311,7 +311,7 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
             self?.showHistoryConsole()
         }
         if canvasPanel == nil {
-            let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let screenFrame = NSScreen.screens.first?.frame ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let panel = CanvasOverlayPanel(
                 contentRect: screenFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
@@ -466,7 +466,7 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                        let screenFrame = NSScreen.screens.first?.frame ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
                         self.canvasPanel?.setFrame(screenFrame, display: true)
                         self.resizeHUDToFit(animated: false)
                     }

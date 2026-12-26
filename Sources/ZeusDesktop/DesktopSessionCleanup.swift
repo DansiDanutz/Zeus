@@ -709,8 +709,18 @@ public struct LiveDesktopCleanupManager: DesktopCleanupManaging {
     }
 
     private func attributeResult(_ element: AXUIElement, _ key: String) -> (error: AXError, value: CFTypeRef?) {
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+        if error == .success, let value {
+            if CFGetTypeID(value) == AXUIElementGetTypeID() {
+                AXUIElementSetMessagingTimeout(unsafeDowncast(value, to: AXUIElement.self), 0.25)
+            } else if let array = value as? [AXUIElement] {
+                for child in array {
+                    AXUIElementSetMessagingTimeout(child, 0.25)
+                }
+            }
+        }
         return (error, error == .success ? value : nil)
     }
 

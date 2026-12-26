@@ -200,7 +200,9 @@ public final class FishRealtimeClient: @unchecked Sendable {
         apiKey: String,
         instructions: String,
         voiceReferenceID: String? = nil,
-        createResponse: Bool = true
+        createResponse: Bool = true,
+        inputDeviceUID: String? = nil,
+        enableHardwareAEC: Bool = true
     ) async throws {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -232,7 +234,11 @@ public final class FishRealtimeClient: @unchecked Sendable {
             try queue.sync {
                 guard connectionID == id else { throw CancellationError() }
                 try startPlayback()
-                try startCapture(sendingTo: task)
+                try startCapture(
+                    sendingTo: task,
+                    inputDeviceUID: inputDeviceUID,
+                    enableHardwareAEC: enableHardwareAEC
+                )
                 receiveTask = Task { [weak self] in
                     await self?.receive(from: task, connectionID: id)
                 }
@@ -299,10 +305,21 @@ public final class FishRealtimeClient: @unchecked Sendable {
         player = node
     }
 
-    private func startCapture(sendingTo task: URLSessionWebSocketTask) throws {
+    private func startCapture(
+        sendingTo task: URLSessionWebSocketTask,
+        inputDeviceUID: String?,
+        enableHardwareAEC: Bool
+    ) throws {
         let engine = AVAudioEngine()
+        _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: enableHardwareAEC, on: engine)
+        AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
         let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        var inputFormat = inputNode.outputFormat(forBus: 0)
+        if enableHardwareAEC && (inputFormat.channelCount == 0 || inputFormat.sampleRate <= 0) {
+            _ = AudioDeviceDiscovery.configureVoiceProcessing(enabled: false, on: engine)
+            AudioDeviceDiscovery.applyInputDevice(uid: inputDeviceUID, to: engine)
+            inputFormat = inputNode.outputFormat(forBus: 0)
+        }
         let resampler = try PCMResampler(inputFormat: inputFormat, sampleRate: Self.sampleRate)
         let levelHandler = onLevel
         let gate = echoGate

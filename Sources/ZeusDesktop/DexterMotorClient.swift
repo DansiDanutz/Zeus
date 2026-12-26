@@ -48,6 +48,11 @@ public actor DexterMotorClient {
         guard components.user == nil && components.password == nil && !trimmed.contains("@") else {
             throw DexterClientError.invalidURL("Dexter URL must not embed credentials.")
         }
+        let lowerHost = host.lowercased()
+        let isLoopback = lowerHost == "127.0.0.1" || lowerHost == "localhost" || lowerHost == "::1" || lowerHost == "[::1]"
+        if scheme == "ws" && !isLoopback {
+            throw DexterClientError.invalidURL("Non-loopback Dexter endpoints must use wss:// (got ws://\(host)).")
+        }
         var normalized = components
         if normalized.path.isEmpty || normalized.path == "/" {
             normalized.path = "/ws"
@@ -151,19 +156,47 @@ public actor DexterMotorClient {
         }
     }
 
-    /// Streams desktop frame + pointer requests to a running `dexter-server` (`ws://.../ws`)
-    /// and dispatches low-latency cursor trajectory steps until `done` or cancellation.
+    private static func receiveWithTimeout(
+        on socket: URLSessionWebSocketTask,
+        timeoutSeconds: Double
+    ) async throws -> URLSessionWebSocketTask.Message {
+        let timeoutMs = Int(max(1.0, timeoutSeconds) * 1000)
+        return try await withThrowingTaskGroup(of: URLSessionWebSocketTask.Message.self) { group in
+            group.addTask {
+                try await socket.receive()
+            }
+            group.addTask {
+                try await Task.sleep(for: .milliseconds(timeoutMs))
+                throw DexterClientError.connectionFailed("Timed out waiting for dexter-server response.")
+            }
+            let first = try await group.next()!
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// Streams desktop frame + pointer requests to a running `dexter-server` (`ws://127.0.0.1:.../ws`
+    /// or `wss://.../ws`) and dispatches SafetyGate-checked pointer steps until `done` or cancellation.
     public static func executePointerGoal(
         instruction: String,
         rawURL: String,
         apiKey: String? = nil,
         capturer: ScreenCapturing,
         inputDriver: DesktopInputDriver,
-        maxSteps: Int = 24
+        maxSteps: Int = 24,
+        blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool = true,
+        interactionMode: InteractionMode = .act,
+        reviewMode: ReviewMode = .safe,
+        allowDestructiveInNeverMode: Bool = false,
+        contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { AccessibilityInspector.captureWindowContext() },
+        actionLabelProvider: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.actionLabelAt(logicalPoint: $0) },
+        auditLogger: AuditLogger = AuditLogger(),
+        stepTimeoutSeconds: Double = 10.0
     ) async throws -> String {
         let url = try validateURL(rawURL)
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = max(5.0, stepTimeoutSeconds)
         if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
@@ -175,12 +208,23 @@ public actor DexterMotorClient {
         defer { socket.cancel(with: .normalClosure, reason: nil) }
 
         try await socket.send(.string(try encodeConfigFrame()))
-        _ = try await socket.receive()
+        let handshakeMsg = try await receiveWithTimeout(on: socket, timeoutSeconds: stepTimeoutSeconds)
+        let handshakeData: Data
+        switch handshakeMsg {
+        case let .data(d): handshakeData = d
+        case let .string(s): handshakeData = Data(s.utf8)
+        @unknown default: throw DexterClientError.protocolError("Unsupported WebSocket handshake frame.")
+        }
+        _ = try parseServerConfig(from: handshakeData)
 
-        let sessionID = UUID().uuidString
+        let sessionID = "dexter-\(UUID().uuidString.prefix(8))"
         for step in 1...max(1, maxSteps) {
             try Task.checkCancellation()
-            let frame = try await capturer.capture(maxDimension: 960, blackoutBundleIDs: defaultPrivacyBlackoutBundleIDs)
+            let frame = try await capturer.capture(
+                maxDimension: 960,
+                blackoutBundleIDs: blackoutBundleIDs,
+                incognitoShieldEnabled: incognitoShieldEnabled
+            )
             let jpeg = CoordinateGridOverlay.jpegData(for: frame, drawGrid: false)
             let reqPayload: [String: Any] = [
                 "type": "step",
@@ -194,7 +238,7 @@ public actor DexterMotorClient {
             let reqData = try JSONSerialization.data(withJSONObject: reqPayload)
             try await socket.send(.string(String(decoding: reqData, as: UTF8.self)))
 
-            let replyMsg = try await socket.receive()
+            let replyMsg = try await receiveWithTimeout(on: socket, timeoutSeconds: stepTimeoutSeconds)
             let replyData: Data
             switch replyMsg {
             case let .data(d): replyData = d
@@ -218,6 +262,62 @@ public actor DexterMotorClient {
                 let resolved = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
                 let pt = CGPoint(x: resolved.logicalX, y: resolved.logicalY)
                 let actionKind = (obj["action"] as? String)?.lowercased() ?? "move"
+                let desktopAction: DesktopAction
+                let target = ActionTarget.point(PointSpec(x: Double(pt.x), y: Double(pt.y), unit: .pixels))
+                switch actionKind {
+                case "click", "left_click":
+                    desktopAction = .click(target: target, button: .left, clicks: 1)
+                case "double_click":
+                    desktopAction = .doubleClick(target: target)
+                case "right_click":
+                    desktopAction = .rightClick(target: target)
+                default:
+                    desktopAction = .move(target: target)
+                }
+
+                let start = ContinuousClock.now
+                let context = contextProvider()
+                let label = actionKind == "move" ? nil : actionLabelProvider(pt)
+                if SafetyGate.targetsFocusedWindow(desktopAction) && interactionMode != .guide && reviewMode != .dryRun
+                    && SafetyGate.isProtectedWindow(
+                        context,
+                        blackoutBundleIDs: blackoutBundleIDs,
+                        incognitoShieldEnabled: incognitoShieldEnabled
+                    ) {
+                    let reason = "Protected app is in front — Dexter input is blocked."
+                    await auditLogger.append(sessionID: sessionID, step: step, action: desktopAction.summary, risk: .destructive, verdict: "blocked", durationMs: 1, note: reason)
+                    throw DexterClientError.protocolError(reason)
+                }
+                let risk = SafetyGate.classifyRisk(action: desktopAction, context: context, resolvedTargetLabel: label)
+                let verdict = SafetyGate.evaluate(
+                    action: desktopAction,
+                    context: context,
+                    interactionMode: interactionMode,
+                    reviewMode: reviewMode,
+                    resolvedTargetLabel: label,
+                    allowDestructiveInNeverMode: allowDestructiveInNeverMode
+                )
+                guard verdict == .allow else {
+                    let note: String = switch verdict {
+                    case let .block(reason), let .confirm(reason), let .dryRunPreview(reason): reason
+                    case .allow: ""
+                    }
+                    await auditLogger.append(sessionID: sessionID, step: step, action: desktopAction.summary, risk: risk, verdict: "blocked", durationMs: 1, note: note)
+                    throw DexterClientError.protocolError("Dexter action blocked by SafetyGate: \(note)")
+                }
+                let recheckedContext = contextProvider()
+                let recheckedLabel = actionKind == "move" ? nil : actionLabelProvider(pt)
+                guard SafetyGate.targetIsStable(
+                    action: desktopAction,
+                    expected: context,
+                    current: recheckedContext,
+                    originalLabel: label,
+                    currentLabel: recheckedLabel
+                ) else {
+                    await auditLogger.append(sessionID: sessionID, step: step, action: desktopAction.summary, risk: risk, verdict: "blocked", durationMs: 1, note: "Target changed before dispatch")
+                    throw DexterClientError.protocolError("Dexter action blocked: target changed before dispatch.")
+                }
+
                 switch actionKind {
                 case "click", "left_click":
                     try await inputDriver.click(at: pt, button: .left, clicks: 1)
@@ -227,6 +327,10 @@ public actor DexterMotorClient {
                     try await inputDriver.click(at: pt, button: .right, clicks: 1)
                 default:
                     try await inputDriver.move(to: pt)
+                }
+                if actionKind != "move" {
+                    let dur = max(1, Int(start.elapsedMilliseconds.rounded()))
+                    await auditLogger.append(sessionID: sessionID, step: step, action: desktopAction.summary, risk: risk, verdict: "executed", durationMs: dur)
                 }
             }
         }

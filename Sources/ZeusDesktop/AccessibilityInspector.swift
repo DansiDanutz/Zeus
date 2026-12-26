@@ -46,6 +46,13 @@ public struct AXClickTargetIdentity: Sendable {
         self.frame = frame
     }
 
+    /// Presses this element itself, without the pointer. False when that is not possible and nothing was sent.
+    public func press() -> Bool {
+        // Asking Zeus's own windows from here would wait for this very process.
+        guard let native, let pid, pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        return native.press()
+    }
+
     /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
     /// False when another control lies over it, also one of the same size.
     public func belongs(to control: UIElementSummary) -> Bool {
@@ -98,6 +105,15 @@ public struct AXClickTargetIdentity: Sendable {
         private let handles: Mutex<(element: AXUIElement, window: AXUIElement)>
 
         init(_ pair: sending (AXUIElement, AXUIElement)) { handles = Mutex(pair) }
+
+        func press() -> Bool {
+            handles.withLock { hit in
+                guard AccessibilityInspector.supportsPressAction(hit.element) else { return false }
+                let result = AXUIElementPerformAction(hit.element, kAXPressAction as CFString)
+                // No answer in time, as when a dialog opens: it was sent, and a second press could undo it.
+                return result == .success || result == .cannotComplete
+            }
+        }
 
         func matches(element: AXUIElement, window: AXUIElement) -> Bool {
             handles.withLock { CFEqual($0.element, element) && CFEqual($0.window, window) }
@@ -398,7 +414,7 @@ public enum AccessibilityInspector {
         return false
     }
 
-    private static func supportsPressAction(_ element: AXUIElement) -> Bool {
+    fileprivate static func supportsPressAction(_ element: AXUIElement) -> Bool {
         var namesRef: CFArray?
         guard AXUIElementCopyActionNames(element, &namesRef) == .success,
               let names = namesRef as? [String] else {
@@ -1072,19 +1088,26 @@ public enum AccessibilityInspector {
     }
 
     private static func copyElementResult(_ element: AXUIElement, attribute: String) -> (value: AXUIElement?, status: AXError) {
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return (nil, status)
         }
-        return (unsafeDowncast(value, to: AXUIElement.self), status)
+        let child = unsafeDowncast(value, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(child, 0.25)
+        return (child, status)
     }
 
     static func copyElementArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let array = value as? [AXUIElement] else {
             return nil
+        }
+        for child in array {
+            AXUIElementSetMessagingTimeout(child, 0.25)
         }
         return array
     }

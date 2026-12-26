@@ -60,11 +60,14 @@ final class RemoteDesktopManager {
                         interactionMode: settings.interactionMode,
                         reviewMode: settings.reviewMode,
                         allowDestructiveInNeverMode: settings.allowDestructiveInNeverMode,
+                        privacyBlackoutBundleIDs: settings.blackout,
+                        incognitoShieldEnabled: settings.incognito,
                         auditLogger: AuditLogger(),
                         sessionID: "remote"
                     ),
                     pairingCode: .generate(),
-                    blackoutBundleIDs: settings.blackout
+                    blackoutBundleIDs: settings.blackout,
+                    incognitoShieldEnabled: settings.incognito
                 )
             })
         }

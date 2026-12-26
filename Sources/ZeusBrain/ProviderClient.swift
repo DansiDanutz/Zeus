@@ -377,6 +377,18 @@ func isCancellation(_ error: Error) -> Bool {
 enum HTTPTransportHelper {
     static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
 
+    static func validateEndpointURL(_ url: URL, hasCredentials: Bool, isLocalOnly: Bool) throws {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw ProviderClientError.invalidEndpoint(url.absoluteString)
+        }
+        if scheme == "http" && !ProviderKind.isLoopbackEndpoint(url.absoluteString)
+            && (hasCredentials || !isLocalOnly) {
+            throw ProviderClientError.invalidEndpoint(
+                "Refusing insecure http:// endpoint on non-loopback host (\(url.host ?? url.absoluteString)). Use https://."
+            )
+        }
+    }
+
     static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let elapsed = start.duration(to: .now)
         return max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
@@ -806,6 +818,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        let hasCreds = apiKey.map { !$0.isEmpty } ?? false
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: hasCreds, isLocalOnly: provider.isLocalOnly)
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
@@ -1132,6 +1146,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         guard let url = URL(string: "\(baseURL)/messages") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: true, isLocalOnly: false)
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60

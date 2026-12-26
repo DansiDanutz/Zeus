@@ -38,6 +38,17 @@ public final class TakeoverGuard {
         var activationEpoch: UInt64 = 0
     }
 
+    nonisolated public static let defaultReservedShortcuts = reservedShortcuts(voice: "", command: "")
+
+    /// The shortcuts that open Zeus itself. One that cannot be read counts as its default, as when it is pressed.
+    nonisolated public static func reservedShortcuts(voice: String, command: String) -> [ShortcutSpec] {
+        [ShortcutSpec(shortcut: voice) ?? ShortcutSpec(shortcut: "ctrl+space"),
+         ShortcutSpec(shortcut: command) ?? ShortcutSpec(shortcut: "opt+space")].compactMap { $0 }
+    }
+
+    /// Asked at every key press, so a shortcut changed in Settings counts at once.
+    public var reservedShortcuts: () -> [ShortcutSpec] = { TakeoverGuard.defaultReservedShortcuts }
+
     public var onEmergencyStop: (() -> Void)?
     public var onHumanTakeover: (() -> Void)?
     public var onPermissionDegraded: ((String) -> Void)?
@@ -185,7 +196,9 @@ public final class TakeoverGuard {
             case .rightMouseDown: cgType = .rightMouseDown
             default: cgType = .leftMouseDown
             }
-            let loc = NSEvent.mouseLocation
+            let appKitLoc = NSEvent.mouseLocation
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+            let loc = CGPoint(x: appKitLoc.x, y: primaryHeight > 0 ? primaryHeight - appKitLoc.y : appKitLoc.y)
             let eventEpoch = sharedResources.lock.withLock { sharedResources.activationEpoch }
             Task { @MainActor [weak self] in
                 self?.handlePhysicalEvent(type: cgType, keyCode: -1, location: loc, flags: [], expectedEpoch: eventEpoch)
@@ -280,12 +293,21 @@ public final class TakeoverGuard {
     /// They must not pause the running session before its handler can turn the
     /// spoken/text command into steering.
     nonisolated public static func isReservedShortcut(keyCode: Int64, flags: CGEventFlags) -> Bool {
-        guard keyCode == 49 else { return false }
-        let mask = CGEventFlags.maskControl.rawValue | CGEventFlags.maskAlternate.rawValue
-            | CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue
-        let relevant = flags.rawValue & mask
-        return relevant == CGEventFlags.maskControl.rawValue
-            || relevant == CGEventFlags.maskAlternate.rawValue
+        isReservedShortcut(keyCode: keyCode, flags: flags, shortcuts: defaultReservedShortcuts)
+    }
+
+    nonisolated public static func isReservedShortcut(
+        keyCode: Int64,
+        flags: CGEventFlags,
+        shortcuts: [ShortcutSpec]
+    ) -> Bool {
+        var modifiers: UInt32 = 0
+        if flags.contains(.maskControl) { modifiers |= ShortcutSpec.carbonControl }
+        if flags.contains(.maskAlternate) { modifiers |= ShortcutSpec.carbonOption }
+        if flags.contains(.maskCommand) { modifiers |= ShortcutSpec.carbonCommand }
+        if flags.contains(.maskShift) { modifiers |= ShortcutSpec.carbonShift }
+        guard let code = UInt32(exactly: keyCode) else { return false }
+        return shortcuts.contains { $0.matches(keyCode: code, carbonModifiers: modifiers) }
     }
 
     public func handlePhysicalEvent(
@@ -295,7 +317,7 @@ public final class TakeoverGuard {
         flags: CGEventFlags,
         expectedEpoch: UInt64? = nil
     ) {
-        if type == .keyDown, Self.isReservedShortcut(keyCode: keyCode, flags: flags) {
+        if type == .keyDown, Self.isReservedShortcut(keyCode: keyCode, flags: flags, shortcuts: reservedShortcuts()) {
             return
         }
         if type == .keyDown && keyCode == 53 {

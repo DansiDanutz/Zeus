@@ -36,7 +36,8 @@ public actor ParakeetTranscriber {
     private let statusProvider: @Sendable () -> ParakeetStatus
     private let launchAttemptsLimit: Int
     private let writeQueue = DispatchQueue(label: "zeus.parakeet.stdin-writer")
-
+    private let activeProcessLock = NSLock()
+    private nonisolated(unsafe) var activeProcess: Process?
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
@@ -238,6 +239,7 @@ public actor ParakeetTranscriber {
         generation += 1
         let proc = process
         process = nil
+        activeProcessLock.withLock { activeProcess = nil }
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil
         proc?.terminate()
@@ -250,11 +252,26 @@ public actor ParakeetTranscriber {
         resolveAllReadyWaiters(false)
     }
 
-    public static func shutdownSync() {
-        let task = Task {
-            await ParakeetTranscriber.shared.shutdown()
+    public nonisolated func shutdownSync() {
+        let proc = activeProcessLock.withLock { () -> Process? in
+            let current = activeProcess
+            activeProcess = nil
+            return current
         }
-        _ = task
+        if let proc {
+            if proc.isRunning { proc.terminate() }
+            let deadline = Date().addingTimeInterval(0.35)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if proc.isRunning, proc.processIdentifier > 0 {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+    }
+
+    public static func shutdownSync() {
+        shared.shutdownSync()
     }
 
     private func ensureLaunched() {
@@ -301,11 +318,13 @@ public actor ParakeetTranscriber {
         do {
             try proc.run()
             process = proc
+            activeProcessLock.withLock { activeProcess = proc }
             stdinHandle = stdinPipe.fileHandleForWriting
             stdoutHandle = stdoutPipe.fileHandleForReading
         } catch {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             process = nil
+            activeProcessLock.withLock { activeProcess = nil }
             stdinHandle = nil
             stdoutHandle = nil
         }
@@ -420,6 +439,7 @@ public actor ParakeetTranscriber {
     private func handleProcessExit(generation exitGeneration: Int) {
         guard exitGeneration == generation else { return }
         process = nil
+        activeProcessLock.withLock { activeProcess = nil }
         stdinHandle = nil
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil
