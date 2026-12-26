@@ -13,6 +13,7 @@ All notable changes to Zeus are documented in this file.
 - **No figures from files it has not opened**: asked to "show only the exceptions" right after the start, Zeus could answer with invoice numbers it made up. When your request names files, it now has to open them before it shows or reports any figures. What an old Terminal window still shows does not count.
 - **"Showed the exceptions" has to be true**: when Zeus says it showed something but did not, it now has to give the answer itself before it finishes.
 - **Keeps going when the window changes just before typing**: Zeus looks again when a window was still opening, and pauses when you switched to another app. Before, either could end the task.
+- **Notices when it goes round in circles**: Zeus could click the same wrong spot and press Escape again and again until its steps ran out. After the second time it now tries another way.
 - **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
 - **"Don't guess" is enforced**: told not to guess, Zeus could still pick one of two quotes and write down that amount. It now stops once before it writes or reports a result, and asks you when nothing says which choice applies.
 - **"Showed the exceptions" twice is not an answer either**: Zeus is now told again, and otherwise says the task was not completed.

@@ -118,6 +118,10 @@ public enum PlannerPrompt {
         "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
     }
 
+    public static func undoneLoopRecoveryHint(actionSummary: String) -> String {
+        "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
+    }
+
     public static func guideFinishHint(activeCount: Int) -> String {
         "You have already drawn \(activeCount) annotation(s) on the user's screen (overlays are intentionally excluded from screenshots). Do NOT annotate or clear again—call done(summary: ...) now."
     }
