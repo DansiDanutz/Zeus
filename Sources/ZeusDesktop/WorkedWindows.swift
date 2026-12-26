@@ -60,6 +60,12 @@ public struct WindowOwner: Sendable, Equatable {
         return nil
     }
 
+    /// Every window there is, also hidden and minimized ones.
+    public static func openWindows() -> Set<UInt32> {
+        let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(rows.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+    }
+
     public static func runningBrowsers() -> Set<String> {
         Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(DesktopCleanupPlan.browserBundleIDs)
     }

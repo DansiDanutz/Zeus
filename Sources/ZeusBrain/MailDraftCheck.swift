@@ -70,6 +70,16 @@ enum MailDraftCheck {
             return Problem(message: "The subject of the Mail draft is \"\(draft.subject)\", but the person asked for \"\(subject)\". Correct it.",
                            isCertain: true, note: "")
         }
+        if recipientProblem == nil, isFinished, let wantedCopies = wanted.cc {
+            // As many names as missing addresses may be those people's contact cards.
+            let names = copied.filter { !isAddress($0) }
+            if names.count > wantedCopies.filter({ !addressed.contains($0) }).count {
+                let shown = names.joined(separator: ", ")
+                return Problem(message: "The Cc field of the Mail draft also shows \"\(shown)\". Remove it if it came from a suggestion "
+                               + "while typing. Leave it if Mail put it there itself, as it can do with a copy to the sender.",
+                               isCertain: false, note: "Mail also shows a copy to \"\(shown)\"; check that this is wanted.")
+            }
+        }
         return recipientProblem
     }
 
@@ -87,7 +97,7 @@ enum MailDraftCheck {
     /// "Put reply@example.test in the body" leaves the recipients as they were.
     private static func concernsOnlyTheBody(_ correction: String) -> Bool {
         correction.contains(/\b(?:in|into|to)\s+the\s+(?:body|text|signature|message\s+text)\b/.ignoresCase())
-            && !correction.contains(/\b(?:b?cc|copy|recipients?|send|address(?:ed)?\s+it|instead|to\s+[\w.+\-]+@)/.ignoresCase())
+            && !correction.contains(/\b(?:b?cc|copy|recipients?|send|address(?:ed)?\s+it|instead|(?:to|for)\s+[\w.+\-]+@)/.ignoresCase())
     }
 
     /// The part "a@b.c and Bob <d@e.f>" of "draft an email to a@b.c and Bob <d@e.f> with ...". An address elsewhere,

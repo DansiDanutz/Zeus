@@ -22,19 +22,6 @@ private final class DraftingPlanner: VisionPlannerClient {
     }
 }
 
-private struct MailWindows: DesktopCleanupManaging {
-    let numbers: [UInt32]
-
-    func captureSnapshot() -> DesktopWorkspaceSnapshot {
-        .init(captureAvailable: true, runningApps: [],
-              windows: numbers.map { .init(windowNumber: $0, ownerPID: 7, title: "", bundleID: "com.apple.mail") })
-    }
-
-    func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>, observedAppNames: Set<String>,
-                        launchedAppNames: Set<String>, preserveBundleIDs: Set<String>, openedURL: Bool,
-                        worked: WorkedWindows) -> DesktopCleanupReport { .init() }
-}
-
 @Suite("The Mail draft goes to the person who was asked for")
 struct MailDraftCheckTests {
     private static let goal = #"Create a draft email to finance@example.test with subject "October exceptions". List the exceptions."#
@@ -68,8 +55,9 @@ struct MailDraftCheckTests {
         #expect(problem(["finance@example.test"], cc: ["October exceptions"], subject: "INV-1")?.message.contains("Cc field") == true)
         #expect(problem(["finance@example.test"], subject: "INV-1043")?.message.contains("subject") == true)
         #expect(problem([])?.message.contains("not addressed") == true)
-        // A copy to oneself can be a setting in Mail.
-        #expect(problem(["finance@example.test"], cc: ["Me"]) == nil)
+        // A copy to oneself can be a setting in Mail, so it is mentioned but never called wrong.
+        #expect(problem(["finance@example.test"], cc: ["Me"])?.isCertain == false)
+        #expect(problem(["finance@example.test"], cc: ["Me"])?.message.contains("Leave it if Mail put it there itself") == true)
     }
 
     @Test func theLatestRecipientCounts() {
@@ -79,6 +67,9 @@ struct MailDraftCheckTests {
         #expect(problem(["finance@example.test"], subject: "New", corrections: ["Make the subject New"]) == nil)
         #expect(problem(["other@example.test"], corrections: ["Put reply@example.test in the body."])?.isCertain == true)
         #expect(problem(["finance@example.test"], corrections: ["Put reply@example.test in the body."]) == nil)
+        #expect(problem(["boss@example.test"], corrections: ["Make the draft for boss@example.test with a greeting in the body."]) == nil)
+        #expect(problem(["finance@example.test"], cc: ["Audit Team"])?.note.contains("Audit Team") == true)
+        #expect(problem(["finance@example.test"], cc: ["Audit Team"])?.isCertain == false)
         #expect(problem(["finance@example.test"], subject: "New", corrections: [#"Make the subject "New""#]) == nil)
         #expect(problem(["finance@example.test"], corrections: [#"Make the subject "New""#])?.message.contains("\"New\"") == true)
     }
@@ -152,7 +143,7 @@ struct MailDraftCheckTests {
         #expect(!hints.contains { $0.contains("other@example.test") })
     }
 
-    private func run(_ draft: MailDraftFields, hidden: [String] = [], openBefore: [UInt32] = []) async throws -> (hints: [String], result: Result<String, Error>) {
+    private func run(_ draft: MailDraftFields, hidden: [String] = [], openBefore: Set<UInt32> = []) async throws -> (hints: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -161,6 +152,7 @@ struct MailDraftCheckTests {
         config.selfLearningEnabled = false
         config.maxSteps = 8
         config.privacyBlackoutBundleIDs = hidden
+        config.autoCleanupOpenedWindows = false
         let planner = DraftingPlanner()
         let session = AgentSession(
             goal: Self.goal, config: config, planner: planner,
@@ -170,8 +162,7 @@ struct MailDraftCheckTests {
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail", frontmostPID: 7, windowNumber: 9), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            mailDraftReader: { _ in draft }, confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
-            desktopCleanupManager: MailWindows(numbers: openBefore)
+            mailDraftReader: { _ in draft }, openWindowsReader: { openBefore }, confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
         async let outcome = session.run()
         for await event in session.events {

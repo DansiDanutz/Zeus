@@ -19,7 +19,7 @@ public enum WebPageControls {
     private static let safariBundleIDs: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
     private static let sharingAttribute = "AXEnhancedUserInterface"
     /// Browsers that share their page only because Zeus asked.
-    private static let woken = Mutex(Set<Int32>())
+    private static let sharing = Mutex((users: 0, woken: Set<Int32>()))
 
     public static func isBrowser(_ bundleID: String) -> Bool {
         chromiumBundleIDs.contains(bundleID) || safariBundleIDs.contains(bundleID)
@@ -33,20 +33,28 @@ public enum WebPageControls {
         guard (current as? NSNumber)?.boolValue != true else { return }
         // Chrome reports an error here even when it does what it was asked.
         _ = AXUIElementSetAttributeValue(app, sharingAttribute as CFString, kCFBooleanTrue)
-        woken.withLock { _ = $0.insert(pid) }
+        sharing.withLock { _ = $0.woken.insert(pid) }
     }
 
-    /// Sharing costs the browser memory, so it ends with the task. A task still running asks again by itself.
-    public static func letBrowsersRest() {
-        let pids = woken.withLock { pids in
-            defer { pids = [] }
-            return pids
+    public static func beginUse() { sharing.withLock { $0.users += 1 } }
+
+    /// Sharing costs the browser memory, so it ends with the last task that is running.
+    public static func endUse() {
+        let pids = sharing.withLock { state -> Set<Int32> in
+            state.users = max(0, state.users - 1)
+            return state.users == 0 ? state.woken : []
         }
-        for pid in pids {
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, 0.25)
-            _ = AXUIElementSetAttributeValue(app, sharingAttribute as CFString, kCFBooleanFalse)
-        }
+        for pid in pids where rests(pid) { sharing.withLock { _ = $0.woken.remove(pid) } }
+    }
+
+    /// False when the browser still shares its page, so that the next task tries again.
+    private static func rests(_ pid: Int32) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        _ = AXUIElementSetAttributeValue(app, sharingAttribute as CFString, kCFBooleanFalse)
+        var current: CFTypeRef?
+        AXUIElementCopyAttributeValue(app, sharingAttribute as CFString, &current)
+        return (current as? NSNumber)?.boolValue != true
     }
 
     /// The page's visible controls, or nothing when the window shows no page or keeps it to itself.

@@ -480,7 +480,7 @@ public enum AccessibilityInspector {
         return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
-    /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.letBrowsersRest`.
+    /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.endUse`.
     public static func captureSnapshot(
         geometry: DisplayGeometry,
         maxElements: Int = 25,

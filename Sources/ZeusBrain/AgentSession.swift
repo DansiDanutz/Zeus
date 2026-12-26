@@ -105,11 +105,13 @@ public actor AgentSession {
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
     private let unsavedEditReader: @Sendable (String, Int32) -> Bool
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
+    private let openWindowsReader: @Sendable () -> Set<UInt32>
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
     private static let stepsToShowResult = 3
     private var lastSentInputStep = -10
+    private var lastLookStep = 0
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
@@ -193,6 +195,7 @@ public actor AgentSession {
         unsavedEditReader: @escaping @Sendable (String, Int32) -> Bool = { AccessibilityInspector.hasUnsavedEdit(bundleID: $0, pid: $1) },
         runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
+        openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -267,6 +270,7 @@ public actor AgentSession {
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
+        self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
@@ -573,6 +577,8 @@ public actor AgentSession {
         openedURLInSession = false
         workedWindows = WorkedWindows()
         workspaceBefore = nil
+        windowsBefore = openWindowsReader()
+        typedWindows = []
         didRunDesktopCleanup = false
         pendingOpenedApp = nil
         expectedLaunchedAppName = nil
@@ -636,9 +642,10 @@ public actor AgentSession {
                 result = .failure(error)
             }
         } else {
+            WebPageControls.beginUse()
             result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
             await releaseHeldInput()
-            WebPageControls.letBrowsersRest()
+            WebPageControls.endUse()
             if case let .failure(error) = result, error is AgentSessionError {
                 await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
             }
@@ -722,10 +729,6 @@ public actor AgentSession {
         // While Spotlight is open, the app beneath it is not the one being used.
         guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
-        switch action {
-        case .typeText, .paste: typedWindows.insert(context.windowNumber)
-        default: break
-        }
         guard UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) else { return }
         switch action {
         case .typeText, .paste: typedIn.insert(context.frontmostBundleID)
@@ -763,6 +766,7 @@ public actor AgentSession {
     /// Apps in which Zeus typed something that is only kept once the entry is left.
     private var typedIn: Set<String> = []
     private var typedWindows: Set<UInt32> = []
+    private var windowsBefore: Set<UInt32> = []
 
     /// True when an event or reminder was added or changed, and its app will only keep it once the entry is left.
     private func leavesEditUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
@@ -783,9 +787,16 @@ public actor AgentSession {
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
+    private func noteTyping(_ action: DesktopAction, in context: WindowContextSnapshot) {
+        switch action {
+        case .typeText, .paste: typedWindows.insert(context.windowNumber)
+        default: break
+        }
+    }
+
     /// Open since before the task and never typed in, such as a draft the person was writing.
     private func isPersonsWindow(_ number: UInt32) -> Bool {
-        number > 0 && !typedWindows.contains(number) && workspaceBefore?.windows.contains { $0.windowNumber == number } == true
+        number > 0 && windowsBefore.contains(number) && !typedWindows.contains(number)
     }
 
     private var lastSentAction: DesktopAction?
@@ -1831,8 +1842,10 @@ public actor AgentSession {
     }
 
     /// A new tab puts the cursor in its empty address field, where the address goes next.
-    private static func openTab(with driver: any DesktopInputDriver) async throws {
+    /// Noted at once: if typing is interrupted, the next try must not open another one.
+    private func openTab(with driver: any DesktopInputDriver, in browser: String) async throws {
         try await driver.hotkey(["cmd", "t"])
+        ownPages.noteNewTab(in: browser)
         try await Task.sleep(for: OwnPages.newTabDelay)
     }
 
@@ -1857,10 +1870,21 @@ public actor AgentSession {
         return text.matches(of: keep).contains { !text[..<$0.range.lowerBound].contains(refusal) }
     }
 
+    /// A page opened in the same turn that ends the task has not been looked at yet.
+    private func noteLastResult() async {
+        guard lastSentInputStep >= lastLookStep else { return }
+        for look in 0..<Self.stepsToShowResult {
+            if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
+            noteResultWindow(contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext)
+            guard openedURLInSession else { return }
+        }
+    }
+
     private func cleanupDesktop(transcript: inout SessionTranscript, needsDraft: Bool) async {
         guard cleanupEligible, !endedByAskUser, !usedFastPathOnly, !didRunDesktopCleanup,
               let workspaceBefore else { return }
         didRunDesktopCleanup = true
+        await noteLastResult()
         let start = Date()
         let manager = desktopCleanupManager
         // Only what is listed here can be closed, so an explicit "leave it showing" lists nothing.
@@ -2418,6 +2442,7 @@ public actor AgentSession {
                     observeApp(axSnapshot.windowContext)
                     pendingOpenedApp = nil
                 }
+                lastLookStep = step
                 if step - lastSentInputStep <= Self.stepsToShowResult { noteResultWindow(axSnapshot.windowContext) }
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
                 lastObservedAppName = axSnapshot.windowContext.frontmostAppName
@@ -5259,9 +5284,17 @@ public actor AgentSession {
             noteAppInUse(by: action, in: expected)
             activeInput = task
             defer { activeInput = nil }
-            let route = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: { task.cancel() }
+            let route: InputRoute
+            do {
+                route = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: { task.cancel() }
+                noteTyping(action, in: expected)
+            } catch {
+                // Input that was cut short may have changed the draft; input that was never sent has not.
+                if !(error is InputNotSentError) { noteTyping(action, in: expected) }
+                throw error
+            }
             sentInput = true
             noteAppEffect(of: action)
             ownPages.noteSent(action, in: expected.frontmostBundleID)
@@ -5326,14 +5359,13 @@ public actor AgentSession {
             let waitsForSuggestions = expected.frontmostBundleID == MailDraftCheck.bundleID && MailDraftCheck.isAddress(text)
             let opensTab = ownPages.needsNewTab(for: text, in: expected)
             try await runLockedInput(backgroundAX: { !opensTab && tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
-                if opensTab { try await Self.openTab(with: driver) }
+                if opensTab { try await self.openTab(with: driver, in: expected.frontmostBundleID) }
                 try await driver.typeText(text, submit: submit && !waitsForSuggestions)
                 if submit, waitsForSuggestions {
                     try await Task.sleep(for: MailDraftCheck.suggestionDelay)
                     try await driver.hotkey(["return"])
                 }
             }
-            if opensTab { ownPages.noteNewTab(in: expected.frontmostBundleID) }
             if waitsForSuggestions, !submit { try await Task.sleep(for: MailDraftCheck.suggestionDelay) }
         case let .hotkey(keys):
             if targetingNotificationCenter {
@@ -5377,10 +5409,9 @@ public actor AgentSession {
             }
             let opensTab = ownPages.needsNewTab(for: text, in: expected)
             try await runLockedInput {
-                if opensTab { try await Self.openTab(with: driver) }
+                if opensTab { try await self.openTab(with: driver, in: expected.frontmostBundleID) }
                 try await driver.pasteText(text)
             }
-            if opensTab { ownPages.noteNewTab(in: expected.frontmostBundleID) }
         case .releaseAll:
             try await runLockedInput {
                 await driver.releaseAllHeld()

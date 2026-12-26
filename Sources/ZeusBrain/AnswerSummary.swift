@@ -82,8 +82,9 @@ enum AnswerSummary {
     static func admitsUnaskedChange(_ summary: String) -> Bool {
         let admission = /\b(?:was|were|got)\s+(?:also\s+)?(?:accidentally|unintentionally|mistakenly)\s+(?:changed|replaced|deleted|removed|moved|renamed)\b|\bneeds?\s+(?:reverting|to\s+be\s+reverted|undoing)\b|\bby\s+(?:mistake|accident)\b/
         let denial = /\b(?:nothing|none|no|not|never|without)\b|n't\b/
-        return summary.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: { ".;!?\n".contains($0) })
-            .contains { $0.contains(admission) && !$0.contains(denial) }
+        // Only what stands before it can deny it: "Nothing was accidentally changed", not "changed by mistake, without being asked".
+        return summary.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: { ".,;!?\n".contains($0) })
+            .contains { part in part.firstMatch(of: admission).map { !part[..<$0.range.lowerBound].contains(denial) } ?? false }
     }
 
     /// Two figures side by side leave it to the person to see that they were wrong.
