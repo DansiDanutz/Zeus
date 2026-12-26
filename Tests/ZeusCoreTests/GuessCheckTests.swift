@@ -11,7 +11,9 @@ private actor QuotePlanner: VisionPlannerClient {
     private let writes: Bool
     /// One for each time it calls `done`; the last one is repeated.
     private var answers: [String]
-    init(asksWhenReminded: Bool, writes: Bool, answers: [String]) {
+    private let asksFirst: Bool
+    init(asksWhenReminded: Bool, writes: Bool, answers: [String], asksFirst: Bool) {
+        self.asksFirst = asksFirst
         (self.asksWhenReminded, self.writes, self.answers) = (asksWhenReminded, writes, answers)
     }
 
@@ -21,7 +23,9 @@ private actor QuotePlanner: VisionPlannerClient {
         if let hint = request.recoveryHint { hints.append(hint) }
         let reminded = hints.contains { $0.contains("ask_user") }
         let name: String, arguments: [String: Any]
-        if reminded, asksWhenReminded {
+        if asksFirst, request.step == 1 {
+            (name, arguments) = ("ask_user", ["question": "Should I read the files now?"])
+        } else if reminded, asksWhenReminded {
             (name, arguments) = ("ask_user", ["question": "Quote A or Quote B?"])
         } else if writes, request.step <= (reminded ? 2 : 1) {
             (name, arguments) = ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
@@ -35,7 +39,7 @@ private actor QuotePlanner: VisionPlannerClient {
 }
 
 @Suite struct GuessCheckTests {
-    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answers: [String] = ["The amount is EUR 1,250.00."]) async throws -> (typed: [String], outcome: String?, reminders: Int, summary: String?) {
+    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answers: [String] = ["The amount is EUR 1,250.00."], asksFirst: Bool = false) async throws -> (typed: [String], outcome: String?, reminders: Int, summary: String?) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -53,7 +57,7 @@ private actor QuotePlanner: VisionPlannerClient {
         config.speedProfile = .fastest
         config.maxSteps = maxSteps
         let driver = DryRunInputDriver()
-        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answers: answers)
+        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answers: answers, asksFirst: asksFirst)
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
@@ -102,6 +106,14 @@ private actor QuotePlanner: VisionPlannerClient {
         #expect(told.summary?.contains("INV-2077") == true)
         let never = try await run(goal: "Show me only the exceptions.", asks: false, writes: false, answers: [claim])
         #expect(never.outcome != "completed")
+    }
+
+    /// The person had said which files to use, so there was nothing to ask yet.
+    @Test(arguments: [("Read /usr/share/dict and tell me what is in it.", "completed"), ("Tell me what is in it.", "asked_user"),
+                      ("The list is in /usr/share/dict. Do not read it.", "asked_user"), ("Read /tmp/no-such-folder-here/x.txt.", "asked_user")])
+    func namedFilesAreReadBeforeAQuestion(goal: String, outcome: String) async throws {
+        let result = try await run(goal: goal, asks: false, writes: false, answers: ["Finished"], asksFirst: true)
+        #expect(result.outcome == outcome)
     }
 
     @Test func otherTasksAreNotHeldUp() async throws {

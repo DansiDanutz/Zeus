@@ -971,6 +971,7 @@ public actor AgentSession {
         var unverifiedDoneRejections = 0
         /// Only asked once: a short answer without figures can be complete.
         var showAnswerReminders = 0
+        private var askedTooEarly = false
         /// The compose window changed after the last Cmd+S; Mail saves on its own only now and then.
         var hasUnsavedMailDraft = false
         var remindedToSaveDraft = false
@@ -991,6 +992,15 @@ public actor AgentSession {
             guard AnswerSummary.numbers(in: answer).subtracting(AnswerSummary.numbers(in: asked)).contains(where: { digits($0) >= 3 }) else { return nil }
             return "You have not opened \(namedInputs.joined(separator: ", ")) yet, so these figures are not from the files. "
                 + "Read the files first and report only what they say."
+        }
+
+        /// The first question that comes before any of the files the goal names was opened. They may answer it,
+        /// and the person already said to use them.
+        mutating func isQuestionTooEarly(goal: String) -> Bool {
+            guard !askedTooEarly, !namedInputs.isEmpty, firstOpeningStep == nil, !AgentSession.goalForbidsReading(goal),
+                  namedInputs.contains(where: { FileManager.default.fileExists(atPath: $0) }) else { return false }
+            askedTooEarly = true
+            return true
         }
 
         mutating func recordOpening(_ action: DesktopAction, step: Int) {
@@ -3463,6 +3473,23 @@ public actor AgentSession {
                         return .failure(AgentSessionError.stopped(effectiveSummary))
                     }
                     return .success(effectiveSummary)
+                }
+
+                if case .askUser = action, interactionMode == .act, reviewMode != .dryRun, step < totalSteps,
+                   evidence.isQuestionTooEarly(goal: ([goal] + activeSteeringDirectives).joined(separator: ". ")) {
+                    let reason = "The person already told you to use \(evidence.namedInputs.joined(separator: ", ")), and none of it has been opened. "
+                        + "Do not ask whether to read it: read it now, then do exactly what the person last asked. Ask only what the files leave open."
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "read the files before asking: \(SessionTranscript.sanitize(action.summary))"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: .low, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: RiskLevel.low.rawValue, verdict: "rejected",
+                        frameChanged: frameChangedSincePreviousCapture, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = reason
+                    history.append("Step \(step): Question not asked — \(reason)")
+                    planInvalidated = true
+                    break turnLoop
                 }
 
                 if case let .askUser(question) = action {
