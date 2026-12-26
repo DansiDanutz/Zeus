@@ -3,7 +3,7 @@ import Testing
 @testable import ZeusBrain
 import ZeusCore
 import ZeusDesktop
-import ZeusUI
+@testable import ZeusUI
 
 @Suite("A control can be chosen by its number")
 struct NumberedControlsTests {
@@ -140,6 +140,16 @@ struct NumberedControlsTests {
         #expect(NumberedControls.shared.areShown())
         app.clearAnnotations()
         #expect(!NumberedControls.shared.areShown())
+
+        // A choice from an older list takes only that list's badges away, also when they are gone already.
+        let old = show(Screen(elements: [button("Save", x: 200)]), in: .shared)
+        app.annotations = old
+        let new = show(Screen(elements: [button("Open", x: 200)]), in: .shared)
+        app.annotations = old + new
+        for badge in old { app.handle(event: .annotationErased(id: badge.id), from: nil) }
+        #expect(app.annotations == new)
+        #expect(NumberedControls.shared.areShown())
+        app.clearAnnotations()
     }
 
     @Test func everyNumberStaysVisibleAndDrawingsKeepTheirLimit() {
@@ -156,7 +166,10 @@ struct NumberedControlsTests {
         #expect(shown.badges == 2)
         #expect(shown.plannerCalls == 0)
         #expect(shown.operations.isEmpty)
+        let list = numbers.currentList
         let clicked = try await run("click 2", numbers: numbers, sharesNames: sharesNames) { screen }
+        #expect(clicked.erased == list)
+        #expect(!clicked.clearedAll)
         #expect(clicked.plannerCalls == 0)
         #expect(clicked.summary == (sharesNames ? "Pressed number 2, “Save”." : "Pressed number 2."))
         #expect(clicked.operations.count == 1)
@@ -196,7 +209,7 @@ struct NumberedControlsTests {
 
     private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true,
                      identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
-        -> (summary: String, badges: Int, plannerCalls: Int, operations: [String]) {
+        -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -216,12 +229,19 @@ struct NumberedControlsTests {
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
         async let outcome = session.run()
-        var badges = 0
-        for await event in session.events { if case .annotated = event { badges += 1 } }
+        var badges = 0, erased: Set<String> = [], clearedAll = false
+        for await event in session.events {
+            switch event {
+            case .annotated: badges += 1
+            case let .annotationErased(id): erased.insert(id)
+            case .annotationsCleared: clearedAll = true
+            default: break
+            }
+        }
         let summary = switch await outcome {
         case let .success(text): text
         case let .failure(error): error.localizedDescription
         }
-        return (summary, badges, planner.calls.value, await driver.recordedOperations)
+        return (summary, badges, erased, clearedAll, planner.calls.value, await driver.recordedOperations)
     }
 }

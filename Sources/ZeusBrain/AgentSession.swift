@@ -927,16 +927,19 @@ public actor AgentSession {
             return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
                 : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
         case .hide:
-            numberedControls.hide()
-            eventContinuation.yield(.annotationsCleared)
+            eraseNumbers(numberedControls.hide())
             return "The numbers are hidden."
         case let .pick(number):
             guard interactionMode == .act, numberedControls.areShown() else { return nil }
             numberedChoice = numberedControls.take(number, from: numbersAtStart)
-            // Numbers that another request put up meanwhile stay on the screen.
-            if !numberedControls.areShown() { eventContinuation.yield(.annotationsCleared) }
+            eraseNumbers(numbersAtStart)
             return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
         }
+    }
+
+    /// Only this list's badges: numbers that another request puts up meanwhile stay on the screen.
+    private func eraseNumbers(_ list: Set<ScreenAnnotation.ID>?) {
+        for id in list ?? [] { eventContinuation.yield(.annotationErased(id: id)) }
     }
 
     /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.

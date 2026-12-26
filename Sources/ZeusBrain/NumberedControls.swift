@@ -72,7 +72,13 @@ public final class NumberedControls: Sendable {
         return badges
     }
 
-    func hide() { shown.withLock { $0 = nil } }
+    /// Returns the badges that no longer mean anything.
+    func hide() -> Set<ScreenAnnotation.ID>? {
+        shown.withLock { list in
+            defer { list = nil }
+            return list?.badgeIDs
+        }
+    }
 
     /// Badges went off the screen, so their numbers no longer mean anything. Older badges do not affect a newer list.
     public func withdraw(_ badgeIDs: Set<ScreenAnnotation.ID>) {
