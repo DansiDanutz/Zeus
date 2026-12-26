@@ -971,6 +971,7 @@ public actor AgentSession {
         var unverifiedDoneRejections = 0
         /// Only asked once: a short answer without figures can be complete.
         var remindedToShowAnswer = false
+        var remindedNotToGuess = false
         /// Files and folders the goal says to read.
         let namedInputs: [String]
         /// The first step that did more than bring an app forward, and so could have shown a file.
@@ -3352,6 +3353,10 @@ public actor AgentSession {
                         verificationFailureReason = nil
                     }
                     var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
+                    if madeUp == nil, !endedIncomplete, reviewMode != .dryRun, !evidence.remindedNotToGuess, GuessCheck.applies(to: goal) {
+                        evidence.remindedNotToGuess = true
+                        madeUp = GuessCheck.reminder
+                    }
                     if madeUp == nil, !endedIncomplete, reviewMode != .dryRun, answerCards.isEmpty, !evidence.remindedToShowAnswer,
                        AnswerSummary.claimsToHaveShown(rawEffectiveSummary, goal: goal) {
                         evidence.remindedToShowAnswer = true
@@ -3632,6 +3637,22 @@ public actor AgentSession {
                     ))
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not run — \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if !evidence.remindedNotToGuess, step < totalSteps, reviewMode != .dryRun, GuessCheck.applies(to: goal),
+                   GuessCheck.writesResult(action, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID)) {
+                    evidence.remindedNotToGuess = true
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "check that nothing is guessed before: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = GuessCheck.reminder
+                    history.append("Step \(step): Not done — \(GuessCheck.reminder)")
                     planInvalidated = true
                     break turnLoop
                 }

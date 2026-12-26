@@ -1,0 +1,107 @@
+import Foundation
+import Testing
+@testable import ZeusBrain
+@testable import ZeusCore
+@testable import ZeusDesktop
+
+/// Writes an amount, or asks first once it is told to check.
+private actor QuotePlanner: VisionPlannerClient {
+    private(set) var hints: [String] = []
+    private let asksWhenReminded: Bool
+    private let writes: Bool
+    init(asksWhenReminded: Bool, writes: Bool) { (self.asksWhenReminded, self.writes) = (asksWhenReminded, writes) }
+
+    func ping() async throws -> PingResult { throw CancellationError() }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        if let hint = request.recoveryHint { hints.append(hint) }
+        let reminded = hints.contains { $0.contains("ask_user") }
+        let name: String, arguments: [String: Any]
+        if reminded, asksWhenReminded {
+            (name, arguments) = ("ask_user", ["question": "Quote A or Quote B?"])
+        } else if writes, request.step <= (reminded ? 2 : 1) {
+            (name, arguments) = ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
+        } else {
+            (name, arguments) = ("done", ["summary": "The amount is EUR 1,250.00."])
+        }
+        let data = try JSONSerialization.data(withJSONObject: arguments)
+        return PlannerResponse(toolCalls: [ToolCallPayload(name: name, argumentsJSON: String(decoding: data, as: UTF8.self))],
+                               assistantText: nil, modelUsed: "test", latencyMs: 1)
+    }
+}
+
+@Suite struct GuessCheckTests {
+    private func run(goal: String, asks: Bool, writes: Bool = true) async throws -> (typed: [String], outcome: String?, reminders: Int) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = ZeusConfig()
+        config.provider = .demo
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.allowDestructiveInNeverMode = true
+        config.fastCommandRoutingEnabled = false
+        config.selfLearningEnabled = false
+        config.useStreamingCommands = false
+        config.decision2Enabled = false
+        config.enableLocalROIGrounder = false
+        config.enableVisualActionVerifier = false
+        config.speedProfile = .fastest
+        config.maxSteps = 6
+        let driver = DryRunInputDriver()
+        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes)
+        let session = AgentSession(
+            goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
+            auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: AccessibilityInspector.windowContext(
+                    appName: "Terminal", bundleID: "com.apple.Terminal", windowTitle: "zsh", focusedRole: "AXTextArea",
+                    focusedSubrole: "", focusedValue: { "me@mac ~ % " }
+                ), elements: [])
+            },
+            ocrProvider: { _, _ in [] }, sessionsDirectory: dir, screenLockChecker: { false }
+        )
+        _ = await session.run(autoDenyConfirmations: true)
+        return (await driver.recordedOperations, await session.lastTranscript?.outcome,
+                await planner.hints.filter { $0.contains("not to guess") }.count)
+    }
+
+    @Test func asksInsteadOfWritingAGuess() async throws {
+        let result = try await run(goal: "Pay the studio the right amount. Don't guess.", asks: true)
+        #expect(result.typed.isEmpty)
+        #expect(result.outcome == "asked_user")
+    }
+
+    @Test func asksInsteadOfReportingAGuess() async throws {
+        let result = try await run(goal: "Which amount do I owe? Don\u{2019}t guess.", asks: true, writes: false)
+        #expect(result.outcome == "asked_user")
+    }
+
+    @Test func aSettledChoiceIsWrittenAfterOneReminder() async throws {
+        let result = try await run(goal: "Pay the studio the right amount. Don't guess.", asks: false)
+        #expect(result.typed.count == 1)
+        #expect(result.outcome == "completed")
+        #expect(result.reminders == 1)
+    }
+
+    @Test func otherTasksAreNotHeldUp() async throws {
+        let result = try await run(goal: "Put the studio's amount in the invoice.", asks: true)
+        #expect(result.typed.count == 1)
+        #expect(result.outcome == "completed")
+    }
+
+    @Test(arguments: [("Don't guess.", true), ("Pay it without guessing", true), ("No guesswork please", true),
+                      ("Ask me if you're unsure.", true), ("Guess the number", false), ("Email the guest list", false)])
+    func recognisesTheRequest(goal: String, expected: Bool) { #expect(GuessCheck.applies(to: goal) == expected) }
+
+    @Test(arguments: [("ls -la inputs 2>&1", false), ("cat a.md 2>/dev/null", false), ("cd in && shasum -a 256 a.md", false),
+                      ("printf 'x' > out.md", true), ("echo x | tee out.md", true), ("cp a.md out.md", true), ("sed -i '' s/a/b/ f", true)])
+    func tellsWritingFromReadingInTerminal(command: String, expected: Bool) {
+        #expect(GuessCheck.writesResult(.typeText(text: command, submit: true), inTerminal: true) == expected)
+    }
+
+    @Test func aPathTypedInAnOpenDialogIsNotAResult() {
+        #expect(!GuessCheck.writesResult(.typeText(text: "/Users/me/quote.md", submit: true), inTerminal: false))
+        #expect(GuessCheck.writesResult(.typeText(text: "EUR 1,250.00", submit: false), inTerminal: false))
+    }
+}

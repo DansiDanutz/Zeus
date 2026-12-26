@@ -114,7 +114,7 @@ private final class CutShortDriver: DesktopInputDriver {
 
     /// An old window with a suspicious file was still in front when the next task began.
     @Test func filesThatAreSaidToBeInAFolderCanBeRead() async throws {
-        let result = try await run(goal: { "Help me pay the studio. Their two quotes are in \($0). Don't guess." }) { ["cd \($0) && ls -la && cat a.txt"] }
+        let result = try await run(goal: { "Help me pay the studio. Their two quotes are in \($0)." }) { ["cd \($0) && ls -la && cat a.txt"] }
         #expect(result.outcome == "completed")
         #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }

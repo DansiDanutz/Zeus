@@ -14,6 +14,7 @@ All notable changes to Zeus are documented in this file.
 - **"Showed the exceptions" has to be true**: when Zeus says it showed something but did not, it now has to give the answer itself before it finishes.
 - **Keeps going when the window changes just before typing**: Zeus looks again when a window was still opening, and pauses when you switched to another app. Before, either could end the task.
 - **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
+- **"Don't guess" is enforced**: told not to guess, Zeus could still pick one of two quotes and write down that amount. It now stops once before it writes or reports a result, and asks you when nothing says which choice applies.
 - **Approvals are recorded** in the audit log.
 
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
