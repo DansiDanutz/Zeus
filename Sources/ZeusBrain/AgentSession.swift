@@ -111,6 +111,8 @@ public actor AgentSession {
     private let lastPressReader: @Sendable () -> Double
     private let numberedControls: NumberedControls
     private let numbersAtStart: Set<ScreenAnnotation.ID>?
+    /// Which window and field are in front, without the slower reading of all controls.
+    private let windowContextReader: @Sendable (DisplayGeometry) -> WindowContextSnapshot
     private let numberableControlsReader: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
@@ -284,6 +286,11 @@ public actor AgentSession {
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.numberedControls = numberedControls ?? .shared
         self.numbersAtStart = self.numberedControls.currentList
+        if let contextProvider {
+            self.windowContextReader = { contextProvider($0).windowContext }
+        } else {
+            self.windowContextReader = { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 0).windowContext }
+        }
         // More controls than the planner is shown, as each one can get a number. An app that has just started answers slowly.
         self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
@@ -862,7 +869,7 @@ public actor AgentSession {
     private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
         guard let home = keyboardHome, Self.sendsKeysToActiveApp(action), !targetingNotificationCenter, spotlightQuery == nil else { return }
         func isProtected() -> Bool {
-            config.includeAccessibilityContext && !contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext.frontmostBundleID.isEmpty
+            config.includeAccessibilityContext && !windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()).frontmostBundleID.isEmpty
         }
         switch home.check(context, isProtected: isProtected()) {
         case .inFront, .accepted: return
@@ -1948,7 +1955,7 @@ public actor AgentSession {
         guard lastSentInputStep >= lastLookStep else { return }
         for look in 0..<Self.stepsToShowResult {
             if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
-            noteResultWindow(contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext)
+            noteResultWindow(windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()))
             guard openedURLInSession else { return }
         }
     }
@@ -2128,7 +2135,7 @@ public actor AgentSession {
                 appExists: appExistsProvider
             ) {
             let fastContext: WindowContextSnapshot = Self.requiresLiveWindowContextOnFastPath(fastAction)
-                ? contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                ? windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry())
                 : WindowContextSnapshot()
             let fastReport = SafetyGate.reportingAction(fastAction, context: fastContext)
             eventContinuation.yield(.planned(step: 1, action: fastReport, thought: "Fast-path local command routing (0ms VLM overhead)"))
@@ -3579,7 +3586,7 @@ public actor AgentSession {
                 let actionSteering = isFirstActionInTurn ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let live = contextProvider(frame.geometry).windowContext
+                    let live = windowContextReader(frame.geometry)
                     if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField"
                         || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
                             && safetyContext.focusedRole != "AXSecureTextField") {
@@ -5270,7 +5277,7 @@ public actor AgentSession {
             let hitTest = closeButtonInspector
             let inspectIdentity = clickTargetIdentityInspector
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
-            let readContext = contextProvider
+            let readContext = windowContextReader
             let point = resolution.primaryPoint
             let numberedChoice = numberedChoice
             let dispatch: @Sendable () async throws -> InputRoute = {
@@ -5278,7 +5285,7 @@ public actor AgentSession {
                 // Waits first, so every check below describes the screen as it is when input is sent.
                 if Self.movesPointer(action), try await PersonPointer.waitForGap() {
                     guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     // A direct shortcut starts without having looked at the screen, so there is nothing to compare.
                     guard expected.frontmostBundleID.isEmpty
                         || SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
@@ -5295,7 +5302,7 @@ public actor AgentSession {
                     guard reached else { throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName) }
                 }
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
                         // Classifying Return with only a title invokes SafetyGate's private
                         // destructive-dialog check even if the new focus is a text field.
@@ -5329,13 +5336,13 @@ public actor AgentSession {
                         var blocked: Error = AgentSessionError.blocked("Click target changed before input.")
                         // Zeus's own earlier actions in this turn moved the layout. Nothing was sent: look again.
                         if allowMidBatchSameAppReobserve, pendingMailClick == nil {
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
                             }
                         } else if lookAgainWhenClickMoved, pendingMailClick == nil {
                             // A window Zeus worked in earlier was still settling, or was saved or resized since. Also nothing sent.
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = InputNotSentError.targetChanged
                             }
@@ -5355,7 +5362,7 @@ public actor AgentSession {
                         }
                         let live = useLiveWindowInspector
                             ? AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
-                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                         let hasFocus = [live.focusedRole, live.focusedElementLabel].contains {
                             let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                             return !value.isEmpty && value != SafetyGate.unavailableControlLabel

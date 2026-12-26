@@ -491,12 +491,17 @@ public enum AccessibilityInspector {
         return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
+    /// Most windows have fewer controls than this.
+    public static let defaultMaxElements = 60
+    /// Apps answer slowly when first asked: in 20 ms System Settings gave none of its 31 controls, and Mail 5 of 41.
+    public static let defaultTimeLimit = Duration.milliseconds(250)
+
     /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.endUse`.
     public static func captureSnapshot(
         geometry: DisplayGeometry,
-        maxElements: Int = 25,
+        maxElements: Int = defaultMaxElements,
         sharesWebPages: Bool = false,
-        timeLimit: Duration = .milliseconds(20)
+        timeLimit: Duration = defaultTimeLimit
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -546,7 +551,7 @@ public enum AccessibilityInspector {
 
         let root = focusedWindow ?? appElement
         let page: [UIElementSummary]
-        if WebPageControls.isBrowser(bundleID), let focusedWindow {
+        if maxElements > 0, WebPageControls.isBrowser(bundleID), let focusedWindow {
             if sharesWebPages { WebPageControls.wake(pid: targetApp.processIdentifier, bundleID: bundleID) }
             page = WebPageControls.visible(in: focusedWindow, geometry: geometry)
         } else {
@@ -924,7 +929,7 @@ public enum AccessibilityInspector {
         root: AXUIElement,
         geometry: DisplayGeometry,
         maxElements: Int,
-        timeLimit: Duration = .milliseconds(20),
+        timeLimit: Duration = defaultTimeLimit,
         mailWindow: AXUIElement? = nil
     ) -> (elements: [UIElementSummary], identities: [Int: AXClickTargetIdentity]) {
         guard maxElements > 0 else { return ([], [:]) }
