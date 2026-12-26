@@ -50,7 +50,7 @@ public enum CalculatorCheck {
         let sums = goal.replacing("×", with: "*").replacing("÷", with: " / ").replacing("−", with: "-")
             .matches(of: /(?:^|\s)([0-9]+(?:\.[0-9]+)?(?:(?:\s*[+*]\s*|\s+[\-\/]\s+)[0-9]+(?:\.[0-9]+)?)+)(?=$|\s|[?!;]|[.,](?:\s|$))/)
         guard sums.count == 1, let sum = sums.first else { return nil }
-        return wholeResult(of: String(sum.output.1)).flatMap(Double.init)
+        return wholeResult(of: String(sum.output.1)).flatMap(Double.init).map(abs)
     }
 
     /// The result as Calculator's digits, only for plain sums with a whole result.

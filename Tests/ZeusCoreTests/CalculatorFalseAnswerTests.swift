@@ -12,14 +12,18 @@ private final class HeadCalculatingPlanner: VisionPlannerClient {
     let requests = Mutex([PlannerRequest]())
     private let finished = Mutex(0)
 
-    init(answers: [String], card: String? = nil) { self.answers = answers; self.card = card }
+    private let cardTries: Int
+
+    init(answers: [String], card: String? = nil, cardTries: Int = 1) {
+        self.answers = answers; self.card = card; self.cardTries = cardTries
+    }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         requests.withLock { $0.append(request) }
         let call: ToolCallPayload
         if request.step == 1 {
             call = ToolCallPayload(name: "click", argumentsJSON: #"{"point":{"x":500,"y":500}}"#)
-        } else if request.step == 2, let card {
+        } else if request.step <= 1 + cardTries, let card {
             call = ToolCallPayload(name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"\#(card)"}"#)
         } else {
             let index = finished.withLock { $0 += 1; return $0 - 1 }
@@ -54,6 +58,13 @@ struct CalculatorFalseAnswerTests {
         #expect(cards.isEmpty)
     }
 
+    @Test func aWrongCardStaysHiddenHoweverOftenItIsTried() async throws {
+        let planner = HeadCalculatingPlanner(answers: ["68"], card: "102", cardTries: 4)
+        let (_, cards, result) = try await run(planner, display: ["3 + 65", "68"])
+        #expect(cards.isEmpty)
+        #expect(throws: Never.self) { try result.get() }
+    }
+
     @Test func theRightAnswerFinishesAtOnce() async throws {
         let planner = HeadCalculatingPlanner(answers: ["37 + 65 = 102"], card: "102")
         let (_, cards, result) = try await run(planner, display: ["37 + 65", "102"])
@@ -74,8 +85,22 @@ struct CalculatorFalseAnswerTests {
     @Test func aBareDoneIsComparedWithTheSumThatWasAskedFor() {
         #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["3 + 65", "68"]) != nil)
         #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["37 + 65", "102"]) == nil)
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: "Use Calculator for 2 - 7", display: ["2 − 7", "-5"]) == nil)
         #expect(CalculatorCheck.contradiction(of: "Done", goal: "In runs/2026-10 use Calculator for (3+4)*5 and 5% of 1,200+300",
                                               display: ["1", "35"]) == nil)
+    }
+
+    @Test func thePlannerIsToldToTypeSumsOnlyInCalculator() async throws {
+        let planner = HeadCalculatingPlanner(answers: ["102"])
+        _ = try await run(planner, display: ["37 + 65", "102"])
+        let request = try #require(planner.requests.withLock { $0.first })
+        #expect(request.formattedUserText().contains("[CALCULATOR] Enter a sum in one command by typing it"))
+        let elsewhere = PlannerRequest(
+            goal: goal, step: 1, maxSteps: 4, interactionMode: .act, frame: request.frame,
+            windowContext: WindowContextSnapshot(frontmostAppName: "Finder", frontmostBundleID: "com.apple.finder"),
+            elements: [], history: [], steeringDirectives: [], correctionFeedback: nil
+        )
+        #expect(!elsewhere.formattedUserText().contains("[CALCULATOR]"))
     }
 
     private func run(_ planner: HeadCalculatingPlanner, display: [String]) async throws

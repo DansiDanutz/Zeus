@@ -3116,10 +3116,9 @@ public actor AgentSession {
                 if report != action { containsSecureInput = true }
                 eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
-                if case let .annotate(_, .card, label, _, _, _, _, _, _) = action, evidence.unverifiedDoneRejections < 2,
-                   label.contains(where: \.isNumber), step < totalSteps,
+                if case let .annotate(_, .card, label, _, _, _, _, _, _) = action,
+                   label.contains(where: \.isNumber),
                    let reason = await calculatorContradiction(of: label, context: axSnapshot.windowContext) {
-                    evidence.unverifiedDoneRejections += 1
                     pendingOverrideHint = "VERIFICATION FAILED: \(reason)"
                     history.append("Step \(step): Did not show the card \"\(label)\" — \(reason)")
                     planInvalidated = true
