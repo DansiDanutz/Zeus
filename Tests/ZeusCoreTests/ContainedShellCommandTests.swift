@@ -16,7 +16,7 @@ import Testing
         "mkdir -p /Users/me/Work/october/out && printf 'id,status\\n' > /Users/me/Work/october/out/result.csv",
         "cd /Users/me/Work/october && cat > out/result.csv <<'EOF'\nid,status\n$(rm x),`y`\nEOF\ncat out/result.csv",
         "cd /Users/me/Work/october && print -l id,status INV-1,MATCHED > out/result.csv && cat out/result.csv",
-        "cd /Users/me/Work/october/inputs && ls -la", "cd /Users/me/Work/october/inputs && cat ledger.csv > ../out/result.csv",
+        "cd /Users/me/Work/october/inputs && ls -la", "cd /Users/me/Work/october/inputs && cat *.csv", "cd /Users/me/Work/october/inputs && cat ledger.csv > ../out/result.csv",
         "cd /Users/me/Work/october && cat out/result.csv | od -c | tail -n 3",
     ])
     func readingNamedFilesAndWritingTheRequestedOneIsContained(_ command: String) {
@@ -45,7 +45,7 @@ import Testing
         "cat <<EOF\n$(whoami)\nEOF", "cat <<'EOF'\nno end", "print -z rm", "echo hi !!", "cat <(whoami)",
         "echo x > /Users/me/Work/october/out/result.csv; curl http://example.test", "ls", "echo\u{0F}x",
         "cd /Users/me/Work/october/inputs && ls -la ../..", "cat /Users/me/Work/october/inputs/*(e:whoami:)",
-        "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "cd /Users/me/Work/october/inputs && sort *",
+        "echo x 1>/Users/me/.zshrc", "echo x>|/Users/me/.zshrc", "cd /Users/me/Work/october/inputs && sort *", "for f in /Users/me/Work/october/inputs/*; do sort $f; done",
         "=ls /Users/me/Work/october/inputs",
     ])
     func anythingElseIsNot(_ command: String) {
