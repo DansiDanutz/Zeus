@@ -834,6 +834,13 @@ public actor AgentSession {
         }
     }
 
+    /// "Do not read them" can be about any file the goal names, so then none is read without asking.
+    static func goalForbidsReading(_ goal: String) -> Bool {
+        goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").contains(
+            #/\b(?:don't|do not|never|not|without|avoid|stop|no)\b[^.;,\n]*\b(?:read|reading|open|opening|look|looking|access|accessing|inspect|inspecting|view|viewing|touch|touching|peek|cat)\b/#
+        )
+    }
+
     static func goalInputPaths(from goal: String, excluding outputPaths: [String]) -> [String] {
         let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
         let sentenceBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
@@ -1006,6 +1013,24 @@ public actor AgentSession {
         var shellLine = ShellLine.unknown
         /// Where the Terminal in front is, while only commands Zeus understands have been run in it.
         var shellFolder: String?
+        private var shellLineBeforeInput: ShellLine?
+
+        /// Typing can be cut short, so until it is known to have finished or never begun, part of it may be on the line.
+        mutating func expectShellInput(_ action: DesktopAction, in context: WindowContextSnapshot) {
+            shellLineBeforeInput = nil
+            guard SafetyGate.canSubmitToShell(context) else { return }
+            switch action {
+            case .typeText, .paste:
+                shellLineBeforeInput = shellLine
+                shellLine = .pending
+            default: break
+            }
+        }
+
+        mutating func settleShellInput() {
+            shellLine = shellLineBeforeInput ?? shellLine
+            shellLineBeforeInput = nil
+        }
 
         static let mailAttachSheetOpenReason = "Mail's Choose File attachment dialog is still open — the file has NOT been attached yet. Click the \"Choose File\" button (click @\"Choose File\" or its #N element; do not rely on Enter alone), wait 1.2s, visually confirm the attachment chip appears in the compose body, and press Cmd+S to save the draft before calling done."
         static let mailAttachMissingReason = "You called done without attaching the requested file to the Mail draft (no Cmd+Shift+A / Attach / Choose File action was performed in this session). In Mail, press Cmd+Shift+A, navigate via Cmd+Shift+G to the exact output file path + Enter, click the \"Choose File\" button, visually confirm the attachment chip in the compose body, and press Cmd+S before calling done."
@@ -1730,8 +1755,8 @@ public actor AgentSession {
         var emptyPlanRelookCount = 0
         var evidence = CompletionEvidence(goal: goal)
         var containedShell = ContainedShellCommand(
-            readable: evidence.namedInputs,
-            writable: evidence.outputs.map(\.path)
+            readable: evidence.forbidsTerminal || Self.goalForbidsReading(goal) ? [] : evidence.namedInputs,
+            writable: evidence.forbidsTerminal ? [] : evidence.outputs.map(\.path)
         )
         var containedShellHints = 0
         var targetChanges = 0
@@ -3853,6 +3878,7 @@ public actor AgentSession {
                             break
                         }
                         let execStart = ContinuousClock.now
+                        evidence.expectShellInput(action, in: safetyContext)
                         let executionResult = try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
@@ -3865,6 +3891,7 @@ public actor AgentSession {
                         )
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
+                        evidence.settleShellInput()
                         if actionSentInput {
                             if !isMouseHeldAcrossTurns { isMouseHeldInTurn = false }
                             if case .click = action { pendingMailClick = nil }
@@ -3963,6 +3990,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let notSent as InputNotSentError {
+                    evidence.settleShellInput()
                     if case .targetChanged = notSent { targetChanges += 1 }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")

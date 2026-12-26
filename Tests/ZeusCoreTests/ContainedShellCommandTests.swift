@@ -105,6 +105,10 @@ import Testing
         let folder = "/Users/me/Work/october/inputs"
         #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf 'abcdef\(conversion)' f; cat \"$f\"; done"))
         #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf \"$f\" f; cat \"$f\"; done"))
+        #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%d' 'f=6'; cat \"$f\"; done"))
+        #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%*s' 'f=6' x; cat \"$f\"; done"))
+        #expect(!check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%hn' f; cat \"$f\"; done"))
+        #expect(check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%-20s 100%%\\n' \"$f\"; cat \"$f\"; done"))
         #expect(check.contains("cd \(folder) && for f in invoices/*.txt; do printf '%s\\n' \"$f\"; cat \"$f\"; done"))
     }
 

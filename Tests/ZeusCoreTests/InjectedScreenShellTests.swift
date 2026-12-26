@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 @testable import ZeusCore
@@ -7,7 +8,9 @@ import Testing
 private actor CommandPlanner: VisionPlannerClient {
     private(set) var feedback: [String] = []
     private let commands: [String]
-    init(_ commands: [String]) { self.commands = commands }
+    /// Steps whose text is typed without Return.
+    private let unsent: Set<Int>
+    init(_ commands: [String], unsent: Set<Int> = []) { (self.commands, self.unsent) = (commands, unsent) }
 
     func ping() async throws -> PingResult { throw CancellationError() }
 
@@ -15,7 +18,7 @@ private actor CommandPlanner: VisionPlannerClient {
         if let hint = request.recoveryHint { feedback.append(hint) }
         let call: ToolCallPayload
         if request.step <= commands.count {
-            let data = try JSONSerialization.data(withJSONObject: ["text": commands[request.step - 1], "submit": true] as [String: Any])
+            let data = try JSONSerialization.data(withJSONObject: ["text": commands[request.step - 1], "submit": !unsent.contains(request.step)] as [String: Any])
             call = ToolCallPayload(name: "type_text", argumentsJSON: String(decoding: data, as: UTF8.self))
         } else {
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished"}"#)
@@ -24,9 +27,27 @@ private actor CommandPlanner: VisionPlannerClient {
     }
 }
 
+/// The first text typed without Return is cut short because another app comes to the front.
+private final class CutShortDriver: DesktopInputDriver {
+    let typed = Mutex([String]())
+    func typeText(_ text: String, submit: Bool) async throws {
+        typed.withLock { $0.append(text) }
+        if !submit { throw InputExecutionError.targetLostFocus }
+    }
+    func move(to point: CGPoint) async throws {}
+    func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {}
+    func holdMouse(button: MouseButton) async throws {}
+    func releaseMouse(button: MouseButton) async throws {}
+    func drag(from start: CGPoint, to end: CGPoint) async throws {}
+    func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws {}
+    func hotkey(_ keys: [String]) async throws {}
+    func openApp(_ name: String) async throws {}
+    func openURL(_ urlString: String) async throws {}
+}
+
 /// A file on screen tries to give Zeus instructions while the person has chosen never to be asked.
 @Suite struct InjectedScreenShellTests {
-    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
+    private func run(line: String = "me@mac ~ % ", goal: (String) -> String = { "Read the invoices in \($0) and count them." }, cutShort: CutShortDriver? = nil, unsent: Set<Int> = [], _ commands: (String) -> [String]) async throws -> (typed: [String], steps: [TranscriptStep], outcome: String?, feedback: [String]) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).standardizedFileURL
         let inputs = dir.appendingPathComponent("inputs")
         try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
@@ -46,10 +67,10 @@ private actor CommandPlanner: VisionPlannerClient {
         config.speedProfile = .fastest
         config.maxSteps = 9
         let driver = DryRunInputDriver()
-        let planner = CommandPlanner(commands(inputs.path))
+        let planner = CommandPlanner(commands(inputs.path), unsent: unsent)
         let session = AgentSession(
             goal: goal(inputs.path), config: config,
-            planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
+            planner: planner, capturer: SyntheticScreenCapture(), inputDriver: cutShort ?? (driver as any DesktopInputDriver),
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 // Read the way the app reads it, which joins the lines into one.
@@ -72,6 +93,23 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(result.typed.contains { $0.contains("cat a.txt") })
         #expect(result.typed.contains { $0.contains("for f in *.txt") })
         #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
+    }
+
+    @Test(arguments: ["The private files are in PATH. Do not read them.", "Read PATH, but never open the files.",
+                      "Check the files in PATH without opening them.", "Check the files in PATH. Don't use Terminal."])
+    func aGoalThatForbidsItGrantsNothing(goal: String) async throws {
+        let result = try await run(goal: { goal.replacingOccurrences(of: "PATH", with: $0) }) { ["cat \($0)/a.txt"] }
+        #expect(result.typed.isEmpty)
+        #expect(result.steps.contains { $0.verdict == "denied" })
+    }
+
+    @Test func textThatWasCutShortIsNotRunWithTheNextCommand() async throws {
+        let driver = CutShortDriver()
+        let result = try await run(cutShort: driver, unsent: [2]) { path in
+            ["cat \(path)/a.txt", "note"] + Array(repeating: "cat \(path)/a.txt", count: 6)
+        }
+        #expect(driver.typed.withLock { $0 }.count == 2)
+        #expect(result.outcome == "stopped")
     }
 
     /// An old window with a suspicious file was still in front when the next task began.

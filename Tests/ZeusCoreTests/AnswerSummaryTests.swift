@@ -30,6 +30,17 @@ struct AnswerSummaryTests {
         #expect(AnswerSummary.including(card: card, in: summary, goal: goal) == "\(summary) \(card)")
     }
 
+    @Test func aCorrectedTotalIsNewerThanItsCard() {
+        let cards = ["Subtotal: 300", "Total: 318.50 EUR"], goal = "Report the subtotal and total"
+        #expect(AnswerSummary.including(cards: cards, in: "Total is 300 EUR.", goal: goal) == "Total is 300 EUR.")
+    }
+
+    @Test(arguments: [("The displayed answer is Paris.", false), ("The shown capital is Paris.", false), ("Displayed the capital: Paris.", false),
+                      ("Showed only the 3 exceptions.", true), ("The exceptions are listed.", true), ("Displayed the answer.", true)])
+    func onlyAClaimWithoutTheAnswerCounts(summary: String, isClaim: Bool) {
+        #expect(AnswerSummary.claimsToHaveShown(summary, goal: "What is the capital of France?") == isClaim)
+    }
+
     @Test func everyMissingCardIsAdded() {
         #expect(AnswerSummary.including(cards: ["Subtotal: 300", "Total: 318.50 EUR"], in: "Reported totals.", goal: "Report the subtotal and total")
             == "Reported totals. Subtotal: 300 Total: 318.50 EUR")

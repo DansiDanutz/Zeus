@@ -193,8 +193,11 @@ public struct ContainedShellCommand: Sendable {
             return words.count == 2 && tokens.count == 3 && words[0].text == "-p" && words[1].literal
                 && resolve(words[1].text, in: state.folder).map(isOutputFolder) == true
         default:
-            // `%n` stores a number in the variable it is given, which could be the loop's own.
-            if name == "printf", words.first?.usesVariable != false || words[0].text.contains(#/%[^A-Za-z%]*n/#) { return false }
+            // `%n` stores a number in a variable and `%d` works out "f=6", so either could change the loop's own.
+            if name == "printf" {
+                guard let format = words.first, !format.usesVariable else { return false }
+                guard !format.text.replacing("%%", with: "").replacing(#/%-?[0-9]*s/#, with: "").contains("%") else { return false }
+            }
             if let options = Self.printers[name] {
                 return words.allSatisfy { word in
                     let isRule = name == "echo" && word.text.count > 2 && word.text.allSatisfy { $0 == "-" }

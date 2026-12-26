@@ -18,6 +18,8 @@ enum AnswerSummary {
         let result = card.contains("=") ? String(card[card.lastIndex(of: "=")!...]) : card
         let numbers = self.numbers(in: result)
         // A summary with another result of its own is newer than the card.
+        // A number another card also has is not newer, unless the summary gives it for this card's own topic.
+        let known = known.subtracting(results(in: statements(about: topic(of: card), in: summary)))
         if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).subtracting(known).isEmpty { return summary }
         // "Paris" of "Paris or Berlin" is an answer although the goal names it.
         let missesChoice = !choices(in: goal).intersection(words(in: card, atLeast: 1)).isSubset(of: words(in: summary, atLeast: 1))
@@ -46,9 +48,20 @@ enum AnswerSummary {
         return Set(names + options)
     }
 
-    /// "Showed only the 3 exceptions", without any of them.
+    private static func statements(about topic: String, in summary: String) -> String {
+        guard !topic.isEmpty else { return "" }
+        return summary.split(separator: /[;\n]|[.,]\s|\band\b/).filter { part in
+            let text = part.lowercased()
+            return text.ranges(of: topic).contains { range in
+                !(text[..<range.lowerBound].last?.isLetter ?? false) && !(text[range.upperBound...].first?.isLetter ?? false)
+            }
+        }.joined(separator: "; ")
+    }
+
+    /// "Showed only the 3 exceptions", without any of them. "The displayed answer is Paris" does tell it.
     static func claimsToHaveShown(_ summary: String, goal: String) -> Bool {
         summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\b/)
+            && !summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\s+(?:\p{L}+\s+)?(?:is|are|was|were)\s+\S|:\s*\S/)
             && !numbers(in: summary).subtracting(numbers(in: goal)).contains { $0.count(where: \.isNumber) >= 3 }
     }
 
