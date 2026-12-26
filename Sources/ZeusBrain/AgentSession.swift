@@ -3449,9 +3449,11 @@ public actor AgentSession {
                             ? "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
                             : "Nothing was shown to the person: they see only the text of the `done` summary. Do not write that something was shown. Call `done` with the items themselves, one after another, each with its name, number and amount."
                     }
-                    if madeUp == nil, canRemind, !evidence.remindedToReadFirst, evidence.hasUnopenedInputs(goal: instructions), answerCards.isEmpty,
+                    if madeUp == nil, canRemind, !evidence.remindedToReadFirst, evidence.hasUnopenedInputs(goal: instructions),
                        AnswerSummary.asksToBeTold(activeSteeringDirectives.last ?? goal) {
                         evidence.remindedToReadFirst = true
+                        // A card from before the files were read can only say that they were not.
+                        answerCards = []
                         madeUp = "The person still wants an answer, and it is in \(evidence.namedInputs.joined(separator: ", ")), which were not opened. Read them now, then call `done` with the answer itself. Do nothing else."
                     }
                     if madeUp == nil, canRemind, !evidence.remindedToGiveVerdict, AnswerSummary.asksForVerdict(instructions),

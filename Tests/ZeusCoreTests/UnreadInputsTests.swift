@@ -108,6 +108,9 @@ private struct ScriptedPlanner: VisionPlannerClient {
         let stopped = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Stopped. The files were not opened, so the exceptions are not known."}"#)
         let asked = try await run([stopped, Self.read, Self.done], asking: " Show me only the exceptions.")
         #expect(asked.summary == Self.answer)
+        let excuse = ToolCallPayload(name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"I have not read the files yet. Say continue."}"#)
+        let excused = try await run([excuse, stopped, Self.read, Self.done], asking: " Show me only the exceptions.")
+        #expect(excused.summary == Self.answer)
         let unasked = try await run([stopped, Self.read, Self.done])
         #expect(unasked.typed.isEmpty)
     }
