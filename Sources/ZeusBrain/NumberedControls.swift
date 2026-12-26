@@ -7,6 +7,11 @@ import ZeusDesktop
 /// Both work without an AI, which helps with controls that are hard to name.
 public final class NumberedControls: Sendable {
     public static let shared = NumberedControls()
+
+    /// Reading a number and asking for it takes at least this long.
+    private let readingTime: Duration
+
+    init(readingTime: Duration = .seconds(1)) { self.readingTime = readingTime }
     static let limit = 48
     static let lifetime = Duration.seconds(20)
     private static let badge = CGSize(width: 30, height: 24)
@@ -56,7 +61,7 @@ public final class NumberedControls: Sendable {
     /// Remembers what the numbers stand for and returns the badges to draw, and those of the list they replace.
     /// A control gets a number only if it can be recognized again, which leaves out what is covered or off the screen.
     func show(_ snapshot: AccessibilitySnapshot, on display: DisplayGeometry, now: ContinuousClock.Instant = .now,
-              identify: (CGPoint) -> AXClickTargetIdentity) -> (badges: [ScreenAnnotation], replaced: Set<ScreenAnnotation.ID>?) {
+              identify: (CGPoint) -> AXClickTargetIdentity, isSameWindow: () -> Bool = { true }) -> (badges: [ScreenAnnotation], replaced: Set<ScreenAnnotation.ID>?) {
         let screen = CGRect(x: display.logicalOriginX, y: display.logicalOriginY, width: display.logicalWidth, height: display.logicalHeight)
         let deadline = ContinuousClock.now + Self.identifyLimit
         let choices = Self.choose(from: snapshot.elements.filter { screen.contains($0.center) })
@@ -66,7 +71,8 @@ public final class NumberedControls: Sendable {
                 return identity.isSameElement(as: identity) && identity.belongs(to: control) ? (control, identity) : nil
             }
             .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
-        let badges = choices.map {
+        // Numbers for a window that is no longer in front would point into another one.
+        let badges = !isSameWindow() ? [] : choices.map {
             ScreenAnnotation(id: Self.badgePrefix + UUID().uuidString, style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
                              ttlSeconds: Self.lifetime / .seconds(1))
         }
@@ -94,14 +100,19 @@ public final class NumberedControls: Sendable {
     /// Changes with every new list, so that a request can only choose from the list that was there when it was made.
     var currentList: Set<ScreenAnnotation.ID>? { shown.withLock { $0?.badgeIDs } }
 
+    /// The list a request made now can mean. Nil while no numbers are on the screen: then "press 2" can mean a key or a button called 2.
+    /// Empty, which matches no list, right after a new list came up: the person was still looking at the one before it.
+    func listSeen(now: ContinuousClock.Instant = .now) -> Set<ScreenAnnotation.ID>? {
+        shown.withLock { list in
+            // A badge can stay a little longer than its list.
+            guard let list, now < list.until + .seconds(1) else { return nil }
+            return now < list.until - Self.lifetime + readingTime ? [] : list.badgeIDs
+        }
+    }
+
     /// True for a badge that arrives after its list was used or replaced. It must not be drawn any more.
     public func isOutdated(_ annotation: ScreenAnnotation) -> Bool {
         annotation.id.hasPrefix(Self.badgePrefix) && currentList?.contains(annotation.id) != true
-    }
-
-    /// While no numbers are on the screen, "press 2" can mean a key or a button called 2.
-    func areShown(now: ContinuousClock.Instant = .now) -> Bool {
-        shown.withLock { $0.map { now < $0.until } ?? false }
     }
 
     /// The control with this number. Each list is good for one choice.

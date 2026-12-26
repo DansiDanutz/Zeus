@@ -288,7 +288,7 @@ public actor AgentSession {
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.numberedControls = numberedControls ?? .shared
         self.pointerReader = pointerReader ?? { synthetic ? nil : CGEvent(source: nil)?.location }
-        self.numbersAtStart = self.numberedControls.currentList
+        self.numbersAtStart = self.numberedControls.listSeen()
         if let contextProvider {
             self.windowContextReader = { contextProvider($0).windowContext }
         } else {
@@ -304,7 +304,8 @@ public actor AgentSession {
                 ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
         }
         self.clickTargetIdentityInspector = clickTargetIdentityInspector ?? { point in
-            synthetic ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
+            // Reading what is there is also right when no input is sent, as in Guide mode.
+            capturer is SyntheticScreenCapture ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
@@ -921,7 +922,9 @@ public actor AgentSession {
             let controls = AccessibilityInspector.privacyFilteredSnapshot(
                 numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                 incognitoShieldEnabled: config.incognitoShieldEnabled)
-            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector)
+            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
+                windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+            }
             eraseNumbers(replaced)
             for badge in badges { eventContinuation.yield(.annotated(badge)) }
             return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
@@ -930,7 +933,7 @@ public actor AgentSession {
             eraseNumbers(numberedControls.hide())
             return "The numbers are hidden."
         case let .pick(number):
-            guard interactionMode == .act, numberedControls.areShown() else { return nil }
+            guard interactionMode == .act, numbersAtStart != nil else { return nil }
             numberedChoice = numberedControls.take(number, from: numbersAtStart)
             eraseNumbers(numbersAtStart)
             return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
@@ -5276,6 +5279,7 @@ public actor AgentSession {
         let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
             && !inputDriver.spotlightHasKeys ? keyboardFocusEnsurer : nil
         var sentInput = false
+        let driver = inputDriver
         func runLockedInput(
             backgroundAX: (@Sendable () -> Bool)? = nil,
             _ operation: @escaping @Sendable () async throws -> Void
@@ -5335,6 +5339,7 @@ public actor AgentSession {
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     // The person may have been asked first, or have used the mouse meanwhile.
+                    if numberedChoice != nil, let point { try await driver.move(to: point) } // Hovering can change a window.
                     if let numberedChoice, point.map({ numberedChoice.isReached(by: inspectIdentity($0)) }) != true {
                         throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
                     }
@@ -5429,7 +5434,6 @@ public actor AgentSession {
             default: break
             }
         }
-        let driver = inputDriver
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return (nil, false) }

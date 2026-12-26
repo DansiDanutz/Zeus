@@ -60,7 +60,10 @@ public struct AXClickTargetIdentity: Sendable {
 
     private func hasName(of control: UIElementSummary) -> Bool {
         let name = control.title.isEmpty ? control.label : control.title
-        if label == name.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
+        // A summary keeps only the start of a long name. Role and place have to match as well.
+        let isCut = name.count == AccessibilityInspector.maxNameLength
+        let start = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let label, isCut ? label.hasPrefix(start) : label == start { return true }
         // Switches and fields can be named by a text beside them, which a hit does not know.
         return control.title.isEmpty && (RowLabel.roles.contains(control.role) || control.role.hasPrefix("AXText"))
     }
@@ -913,6 +916,8 @@ public enum AccessibilityInspector {
 
     // MARK: - Private AX Helpers
 
+    fileprivate static let maxNameLength = 80
+
     private static func makeSummary(
         id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry
     ) -> UIElementSummary {
@@ -921,8 +926,8 @@ public enum AccessibilityInspector {
         return UIElementSummary(
             elementID: id,
             role: role,
-            title: String(title.prefix(80)),
-            label: String(label.prefix(80)),
+            title: String(title.prefix(maxNameLength)),
+            label: String(label.prefix(maxNameLength)),
             value: role == secureTextFieldRole ? "" : String(value.prefix(40)),
             frameX: Double(frame.origin.x),
             frameY: Double(frame.origin.y),

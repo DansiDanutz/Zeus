@@ -53,15 +53,15 @@ struct NumberedControlsTests {
     }
 
     @Test func theNumberLeadsToItsControlOnce() {
-        let numbers = NumberedControls(), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         #expect(show(screen, in: numbers).map(\.stepNumber) == [1, 2])
-        #expect(numbers.areShown())
+        #expect(numbers.currentList != nil)
         #expect(numbers.take(2, from: numbers.currentList)?.control.title == "Save")
         #expect(numbers.take(2, from: numbers.currentList) == nil)
     }
 
     @Test func aListThatReplacedTheOneSeenIsNotUsed() {
-        let numbers = NumberedControls()
+        let numbers = NumberedControls(readingTime: .zero)
         _ = show(Screen(elements: [button("Save", x: 200)]), in: numbers)
         let seen = numbers.currentList
         _ = show(Screen(elements: [button("Delete", x: 200)]), in: numbers)
@@ -70,10 +70,36 @@ struct NumberedControlsTests {
         #expect(numbers.take(1, from: nil) == nil)
     }
 
+    @Test func aRequestMeansOnlyAListThePersonCouldRead() {
+        let numbers = NumberedControls(), now = ContinuousClock.now
+        #expect(numbers.listSeen(now: now) == nil)
+        _ = show(Screen(elements: [button("Save", x: 200)]), in: numbers, now: now)
+        #expect(numbers.listSeen(now: now + .milliseconds(500)) == [])
+        #expect(numbers.listSeen(now: now + .seconds(2)) == numbers.currentList)
+        #expect(numbers.listSeen(now: now + .seconds(20.5)) == numbers.currentList)
+        #expect(numbers.listSeen(now: now + .seconds(22)) == nil)
+    }
+
+    @Test func aWindowThatChangedMeanwhileGetsNoNumbers() {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        #expect(numbers.show(screen.snapshot, on: display, identify: screen.hit, isSameWindow: { false }).badges.isEmpty)
+        #expect(numbers.currentList == nil)
+    }
+
+    /// The list goes away between the request and its start, for instance through another request.
+    @Test func aChoiceWhoseListIsGoneNeedsNoAIAndPressesNothing() async throws {
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let result = try await run("click 1", numbers: numbers, beforeStart: { _ = numbers.hide() }) { screen }
+        #expect(result.plannerCalls == 0)
+        #expect(result.operations.isEmpty)
+        #expect(result.summary.contains("show numbers"))
+    }
+
     @Test func aNumberIsOnlyGoodForItsListAndTime() {
         let now = ContinuousClock.now, screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         func taken(_ number: Int, after seconds: Int = 1) -> NumberedControls.Choice? {
-            let numbers = NumberedControls()
+            let numbers = NumberedControls(readingTime: .zero)
             _ = show(screen, in: numbers, now: now)
             return numbers.take(number, from: numbers.currentList, now: now + .seconds(seconds))
         }
@@ -84,7 +110,7 @@ struct NumberedControlsTests {
     }
 
     @Test func onlyTheSameControlCountsEvenIfAnotherLooksTheSame() throws {
-        let numbers = NumberedControls(), point = CGPoint(x: 240, y: 112)
+        let numbers = NumberedControls(readingTime: .zero), point = CGPoint(x: 240, y: 112)
         let screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         _ = show(screen, in: numbers)
         let choice = try #require(numbers.take(2, from: numbers.currentList))
@@ -95,7 +121,7 @@ struct NumberedControlsTests {
     }
 
     @Test func coveredControlsAndThoseOffTheScreenGetNoNumber() {
-        let numbers = NumberedControls()
+        let numbers = NumberedControls(readingTime: .zero)
         let screen = Screen(elements: [button("Save", x: 200), button("Far", x: 1600), button("Covered", x: 400)])
         let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }.badges
         #expect(badges.map(\.logicalX) == [200])
@@ -115,6 +141,8 @@ struct NumberedControlsTests {
         #expect(!hit("AXButton", nil))
         #expect(!hit("AXButton", whole, "Delete"))
         #expect(!hit("AXCheckBox", whole))
+        let long = String(repeating: "a", count: 90), cut = button(String(long.prefix(80)), x: 200)
+        #expect(AXClickTargetIdentity(label: long, role: "AXButton", frame: CGRect(x: cut.frameX, y: cut.frameY, width: cut.frameWidth, height: cut.frameHeight)).belongs(to: cut))
 
         for x in [190.0, 200] {
             let covering = Screen(elements: [button("Delete", x: x)])
@@ -123,12 +151,12 @@ struct NumberedControlsTests {
     }
 
     @Test func numbersThatWentOffTheScreenMeanNothing() {
-        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
         let old = show(screen, in: numbers), new = show(screen, in: numbers)
         numbers.withdraw(Set(old.map(\.id)))
-        #expect(numbers.areShown())
+        #expect(numbers.currentList != nil)
         numbers.withdraw(Set(new.map(\.id)))
-        #expect(!numbers.areShown())
+        #expect(numbers.currentList == nil)
     }
 
     @Test @MainActor func clearingTheDrawingsInTheAppWithdrawsTheNumbers() {
@@ -137,9 +165,9 @@ struct NumberedControlsTests {
         let app = AppController(configStore: ConfigStore(configURL: root.appendingPathComponent("config.json")),
                                 learningStore: SelfLearningStore(memoryURL: root.appendingPathComponent("memory.json")))
         app.annotations = show(Screen(elements: [button("Save", x: 200)]), in: .shared)
-        #expect(NumberedControls.shared.areShown())
+        #expect(NumberedControls.shared.currentList != nil)
         app.clearAnnotations()
-        #expect(!NumberedControls.shared.areShown())
+        #expect(NumberedControls.shared.currentList == nil)
 
         // Two requests at once: the older list's events arrive after the newer list, in any order.
         let old = show(Screen(elements: [button("Save", x: 200)]), in: .shared)
@@ -148,7 +176,7 @@ struct NumberedControlsTests {
         for badge in new + old + [planned] { app.handle(event: .annotated(badge), from: nil) }
         for badge in old { app.handle(event: .annotationErased(id: badge.id), from: nil) }
         #expect(app.annotations.map(\.id) == (new + [planned]).map(\.id))
-        #expect(NumberedControls.shared.areShown())
+        #expect(NumberedControls.shared.currentList != nil)
         app.clearAnnotations()
     }
 
@@ -161,7 +189,7 @@ struct NumberedControlsTests {
     }
 
     @Test(arguments: [true, false]) func showingAndClickingNeedNoAI(sharesNames: Bool) async throws {
-        let numbers = NumberedControls(), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         let shown = try await run("show numbers", numbers: numbers) { screen }
         #expect(shown.badges == 2)
         #expect(shown.plannerCalls == 0)
@@ -176,13 +204,12 @@ struct NumberedControlsTests {
         #expect(!clicked.clearedAll)
         #expect(clicked.plannerCalls == 0)
         #expect(clicked.summary == (sharesNames ? "Pressed number 2, “Save”." : "Pressed number 2."))
-        #expect(clicked.operations.count == 1)
-        #expect(clicked.operations.first?.contains("click") == true)
+        #expect(clicked.operations.map { $0.prefix(5) } == ["move(", "click"])
     }
 
     /// The window changes before the n-th look at the control: right away, or while the person is asked.
     @Test(arguments: [1, 2]) func aWindowThatChangesMeanwhileIsNotClicked(look: Int) async throws {
-        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
         _ = show(screen, in: numbers)
         let looks = LockedCount()
         let result = try await run("click 1", numbers: numbers, identify: { point in
@@ -190,7 +217,7 @@ struct NumberedControlsTests {
             return (looks.value < look ? screen : Screen(elements: screen.elements, page: 2)).hit(point)
         }) { screen }
         #expect(looks.value == look)
-        #expect(result.operations.isEmpty)
+        #expect(!result.operations.contains { $0.hasPrefix("click") })
         #expect(result.plannerCalls == 0)
         #expect(result.summary.contains("show numbers"))
     }
@@ -211,7 +238,7 @@ struct NumberedControlsTests {
         func add() { lock.withLock { count += 1 } }
     }
 
-    private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true,
+    private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true, beforeStart: () -> Void = {},
                      identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
         -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -232,6 +259,7 @@ struct NumberedControlsTests {
             clickTargetIdentityInspector: identify ?? { read().hit($0) },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
+        beforeStart()
         async let outcome = session.run()
         var badges = 0, erased: Set<String> = [], clearedAll = false
         for await event in session.events {
