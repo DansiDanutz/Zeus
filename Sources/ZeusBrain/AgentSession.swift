@@ -898,16 +898,17 @@ public actor AgentSession {
     }
 
     /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
-    private var numberedControl: UIElementSummary?
+    private var numberedChoice: NumberedControls.Choice?
+
+    private func visibleControls() -> AccessibilitySnapshot {
+        AccessibilityInspector.privacyFilteredSnapshot(
+            numberableControlsReader(ScreenCaptureKitDriver.currentPrimaryGeometry()),
+            blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+    }
 
     /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
     private func runNumberCommand() async -> String? {
         guard let command = NumberedControls.command(in: goal) else { return nil }
-        func visibleControls() -> AccessibilitySnapshot {
-            AccessibilityInspector.privacyFilteredSnapshot(
-                numberableControlsReader(ScreenCaptureKitDriver.currentPrimaryGeometry()),
-                blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
-        }
         switch command {
         case .show:
             eventContinuation.yield(.annotationsCleared)
@@ -922,8 +923,8 @@ public actor AgentSession {
         case let .pick(number):
             guard interactionMode == .act, numberedControls.areShown() else { return nil }
             eventContinuation.yield(.annotationsCleared)
-            numberedControl = numberedControls.take(number, from: visibleControls())
-            return numberedControl == nil ? "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again." : nil
+            numberedChoice = numberedControls.take(number, from: visibleControls())
+            return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
         }
     }
 
@@ -2750,8 +2751,16 @@ public actor AgentSession {
 
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
-                if let numberedControl {
-                    let center = PointSpec(x: numberedControl.normalizedCenterX, y: numberedControl.normalizedCenterY, unit: .grid1000)
+                if let numberedChoice {
+                    // Taking the screenshot took time, so the window is read once more right before the click.
+                    guard let control = numberedChoice.current(in: visibleControls()) else {
+                        let summary = NumberedControls.Choice.gone(numberedChoice.number)
+                        completedExplicitly = true
+                        usedFastPathOnly = true
+                        eventContinuation.yield(.completed(summary: summary))
+                        return .success(summary)
+                    }
+                    let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
                     fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
                 } else if let localAction = FastCommandRouter.matchContextual(
                     goal: goal,

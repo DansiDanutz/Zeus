@@ -4491,13 +4491,13 @@ public final class AppController: ObservableObject {
             annotations.removeAll { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
         }
         annotations.append(annotation)
-        if annotations.count > 12 {
-            let overflow = annotations.count - 12
-            for evicted in annotations.prefix(overflow) {
-                annotationExpirationTasks[evicted.id]?.cancel()
-                annotationExpirationTasks.removeValue(forKey: evicted.id)
+        let overflow = ScreenAnnotation.overflow(in: annotations)
+        if !overflow.isEmpty {
+            for id in overflow {
+                annotationExpirationTasks[id]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: id)
             }
-            annotations.removeFirst(overflow)
+            annotations.removeAll { overflow.contains($0.id) }
         }
         refreshLastAnswerCardText()
         if annotation.style == .card && (isQuestionAnswer ?? isActiveGoalQuestion) {

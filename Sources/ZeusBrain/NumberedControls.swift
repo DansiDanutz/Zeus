@@ -74,19 +74,35 @@ public final class NumberedControls: Sendable {
     }
 
     /// The control with this number, if it is still exactly where it was. Each list is good for one choice.
-    func take(_ number: Int, from snapshot: AccessibilitySnapshot, now: ContinuousClock.Instant = .now) -> UIElementSummary? {
+    func take(_ number: Int, from snapshot: AccessibilitySnapshot, now: ContinuousClock.Instant = .now) -> Choice? {
         let list = shown.withLock { list in
             defer { list = nil }
             return list
         }
-        guard let list, now < list.until, list.controls.indices.contains(number - 1),
-              list.bundleID == snapshot.windowContext.frontmostBundleID,
-              list.windowNumber == snapshot.windowContext.windowNumber else { return nil }
-        let chosen = list.controls[number - 1]
-        return snapshot.elements.first { element in
-            element.role == chosen.role && element.title == chosen.title && element.label == chosen.label
-                && zip([element.frameX, element.frameY, element.frameWidth, element.frameHeight],
-                       [chosen.frameX, chosen.frameY, chosen.frameWidth, chosen.frameHeight]).allSatisfy { abs($0 - $1) <= Self.tolerance }
+        guard let list, now < list.until, list.controls.indices.contains(number - 1) else { return nil }
+        let choice = Choice(number: number, control: list.controls[number - 1], bundleID: list.bundleID, windowNumber: list.windowNumber)
+        return choice.current(in: snapshot) == nil ? nil : choice
+    }
+
+    /// A chosen control and the window it is in.
+    struct Choice: Sendable {
+        let number: Int
+        let control: UIElementSummary
+        fileprivate let bundleID: String
+        fileprivate let windowNumber: UInt32
+
+        /// The control as it is now, or nil when it or its window is no longer the same.
+        func current(in snapshot: AccessibilitySnapshot) -> UIElementSummary? {
+            guard bundleID == snapshot.windowContext.frontmostBundleID, windowNumber == snapshot.windowContext.windowNumber else { return nil }
+            return snapshot.elements.first { element in
+                element.role == control.role && element.title == control.title && element.label == control.label
+                    && zip([element.frameX, element.frameY, element.frameWidth, element.frameHeight],
+                           [control.frameX, control.frameY, control.frameWidth, control.frameHeight]).allSatisfy { abs($0 - $1) <= tolerance }
+            }
+        }
+
+        static func gone(_ number: Int) -> String {
+            "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again."
         }
     }
 }
