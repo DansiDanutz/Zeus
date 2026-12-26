@@ -39,6 +39,7 @@ struct TerminalAXTextAreaPreviewV274Tests {
         #expect(preview("a" + tail, role: "AXTextField") == "…" + tail)
         #expect(preview("  milk\neggs ", role: "AXTextField") == "milk ↵ eggs")
         #expect(preview("milk\reggs") == "milk ↵ eggs")
+        #expect(preview("milk ↵ eggs") == "milk ⏎ eggs")
     }
 
     @Test func secureValueIsNeverRequested() {
@@ -54,7 +55,7 @@ struct TerminalAXTextAreaPreviewV274Tests {
         let secrets = ["sk-testsecret12345", "Bearer abcdefghijklmnop", "api_key=mysecret",
                        "xai-testsecret12345", "AIza1234567890", String(repeating: "A", count: 36)]
         let normal = "Zeus Skydive UX test passed ↵ INV-1042.txt 2026-10-14 1240.00"
-        let raw = secrets.joined(separator: "\n") + "\n" + normal
+        let raw = secrets.joined(separator: "\n") + "\n" + normal.replacingOccurrences(of: " ↵ ", with: "\n")
         #expect(preview(raw) == String(repeating: "[REDACTED] ↵ ", count: 6) + normal)
     }
 

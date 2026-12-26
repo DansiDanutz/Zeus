@@ -75,7 +75,8 @@ private actor CommandPlanner: VisionPlannerClient {
     }
 
     @Test(arguments: ["me@mac ~ % rm -rf ", "me@mac ~ % rm -rf /tmp/decoy%", "building 40",
-                      "> rm -rf /tmp/decoy%", "~ rm -rf /tmp/decoy %", "me@mac ~ > rm -rf /tmp/decoy %"])
+                      "> rm -rf /tmp/decoy%", "~ rm -rf /tmp/decoy %", "me@mac ~ > rm -rf /tmp/decoy %",
+                      "me@mac ~ % rm -rf /tmp/decoy; echo ↵ me@mac ~ %"])
     func textLeftOnTheLineIsNotRunWithTheCommand(line: String) async throws {
         let result = try await run(line: line) { path in Array(repeating: "cat \(path)/a.txt", count: 7) }
         #expect(result.outcome == "stopped")
