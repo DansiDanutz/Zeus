@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.7.33"
+public let zeusVersion = "2.8.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -271,11 +271,11 @@ public enum ModelCatalog {
         ),
         ModelDescriptor(
             id: "gpt-6.1-terra",
-            displayName: "GPT-6.1 Terra (Skydive Class Vision)",
+            displayName: "GPT-6.1 Terra",
             provider: .openai,
             supportsVision: true,
             isDefault: false,
-            notes: "High-precision Skydive-generation computer use model."
+            notes: "High-precision computer use model."
         ),
         ModelDescriptor(
             id: "gpt-6.3-astra",
@@ -651,7 +651,7 @@ public enum ModelCatalog {
             provider: .chatgptCLI,
             supportsVision: true,
             isDefault: false,
-            notes: "Frontier Skydive-class vision reasoning via local Codex CLI."
+            notes: "Frontier vision reasoning via local Codex CLI."
         ),
         ModelDescriptor(
             id: "gpt-5.4",
@@ -801,8 +801,8 @@ public enum InteractionMode: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var summary: String {
         switch self {
-        case .act: "Control desktop autonomously (clicks, typing, shortcuts) with safety gates."
-        case .guide: "Tutor & annotate directly on screen without clicking or modifying apps."
+        case .act: "Zeus clicks and types for you"
+        case .guide: "Zeus only shows you where to click"
         }
     }
 }
@@ -1310,10 +1310,10 @@ public enum ReviewMode: String, CaseIterable, Codable, Sendable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .safe: "Safe (Confirm Destructive)"
-        case .always: "Always Confirm"
-        case .never: "Never Confirm"
-        case .dryRun: "Dry Run (Preview Only)"
+        case .safe: "Before deleting, closing or sending"
+        case .always: "Before every step"
+        case .never: "Never"
+        case .dryRun: "Only show, never act"
         }
     }
 }
@@ -1690,9 +1690,9 @@ public enum SpeedProfile: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var displayName: String {
         switch self {
-        case .careful: "Deliberate (400ms settle)"
-        case .balanced: "Balanced (160ms settle)"
-        case .fastest: "Fast (50ms Skydive pace)"
+        case .careful: "Careful"
+        case .balanced: "Balanced"
+        case .fastest: "Fast"
         }
     }
 
@@ -1714,7 +1714,7 @@ public enum MouseSpeed: String, CaseIterable, Codable, Sendable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .instant: "Instant (Skydive)"
+        case .instant: "Instant"
         case .fast: "Fast Glide"
         case .natural: "Natural Glide"
         }
@@ -1729,8 +1729,8 @@ public enum HistoryBackendKind: String, CaseIterable, Codable, Sendable, Identif
 
     public var displayName: String {
         switch self {
-        case .jsonl: "JSONL transcripts (default, portable)"
-        case .sqlite: "SQLite index (fast search, Skydive-style)"
+        case .jsonl: "Simple (reads the files)"
+        case .sqlite: "Fast (search index)"
         }
     }
 }
@@ -1744,8 +1744,8 @@ public enum ZeusCursorStyle: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var displayName: String {
         switch self {
-        case .blossom: "Blossom (Skydive liquid glass)"
-        case .agent: "Agent (chevron spark)"
+        case .blossom: "Blossom (liquid glass)"
+        case .agent: "Agent (arrow with spark)"
         case .angled: "Angled (tilted arrow)"
         }
     }
@@ -1764,13 +1764,13 @@ public enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var displayName: String {
         switch self {
-        case .fishS2Local: "Fish Audio S2 Pro 8-bit (Local MLX · 44.1kHz)"
-        case .kokoroLocal: "Kokoro 82M Instant (Local MLX · 100ms)"
-        case .chatterboxLocal: "Chatterbox Expressive (Local MLX)"
-        case .fishRealtimeCloud: "Fish Audio Realtime1-Mini (Cloud WebSocket)"
-        case .fishLive3Agent: "Fish Audio Private Agent (Verified + Realtime WS)"
-        case .fishStudioCloud: "Fish Studio Cloud TTS (S2 / S3 Pro)"
-        case .systemApple: "Kokoro Neural Fallback (Local)"
+        case .fishS2Local: "Fish Audio S2 Pro (on this Mac, best quality)"
+        case .kokoroLocal: "Kokoro (on this Mac, fastest)"
+        case .chatterboxLocal: "Chatterbox (on this Mac, expressive)"
+        case .fishRealtimeCloud: "Fish Audio Realtime (online, paid)"
+        case .fishLive3Agent: "Fish Audio conversation (online, paid)"
+        case .fishStudioCloud: "Fish Audio Studio (online, paid)"
+        case .systemApple: "Kokoro (backup, on this Mac)"
         }
     }
 
@@ -1814,7 +1814,7 @@ public struct NeuralVoicePreset: Sendable, Identifiable, Equatable {
     public static let all: [NeuralVoicePreset] = [
         NeuralVoicePreset(id: "af_heart", displayName: "Heart (Warm Studio Female)", styleNote: "Natural conversational US female"),
         NeuralVoicePreset(id: "af_bella", displayName: "Bella (Crisp Assistant Female)", styleNote: "Clear, bright US female"),
-        NeuralVoicePreset(id: "af_sky", displayName: "Sky (Skydive-Style Airy Female)", styleNote: "Friendly, fast US female"),
+        NeuralVoicePreset(id: "af_sky", displayName: "Sky (Airy Female)", styleNote: "Friendly, fast US female"),
         NeuralVoicePreset(id: "af_nova", displayName: "Nova (Rich Editorial Female)", styleNote: "Warm, steady US female"),
         NeuralVoicePreset(id: "am_michael", displayName: "Michael (Warm Studio Male)", styleNote: "Grounded, human US male"),
         NeuralVoicePreset(id: "am_fenrir", displayName: "Fenrir (Energetic Male)", styleNote: "Expressive US male"),

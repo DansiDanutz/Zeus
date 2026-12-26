@@ -480,13 +480,16 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
     public func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         guard sender === hudPanel, sender.inLiveResize else { return frameSize }
         let isQA = controller.isShowingQuestionAnswerCard
-        let height = controller.hasExpandedSheet ? frameSize.height / (isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) : controller.barScale.height
+        let zoom = controller.barScale.zoom
+        // The content is laid out at its usual text size and then enlarged.
+        let content = CGSize(width: frameSize.width / zoom, height: frameSize.height / zoom)
+        let height = controller.hasExpandedSheet ? content.height / (isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) : controller.barScale.height
         // The height follows the content, so only a real change of the edge counts.
         let changesHeight = abs(frameSize.height - sender.frame.height) > 1
-        controller.setBarScale(BarScale(width: frameSize.width / controller.naturalPillWidth, height: changesHeight ? height : controller.barScale.height))
+        controller.setBarScale(BarScale(width: content.width / controller.naturalPillWidth, height: changesHeight ? height : controller.barScale.height, zoom: zoom))
         let width = clampedHUDWidth(controller.preferredPillWidth)
-        if isQA { controller.questionHUDSize = CGSize(width: width, height: frameSize.height) }
-        return NSSize(width: width, height: controller.hasExpandedSheet ? max(Self.minHUDHeight, frameSize.height) : Self.minHUDHeight)
+        if isQA { controller.questionHUDSize = CGSize(width: width, height: content.height) }
+        return NSSize(width: (width * zoom).rounded(), height: (controller.hasExpandedSheet ? max(Self.minHUDHeight, content.height) : Self.minHUDHeight) * zoom)
     }
 
     public func windowDidEndLiveResize(_ notification: Notification) {
@@ -544,23 +547,26 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
 
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
         let isQA = controller.isShowingQuestionAnswerCard
-        let heightLimit = min((isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) * controller.barScale.height, visible.height - 48)
-        let desiredWidth = clampedHUDWidth(controller.preferredPillWidth)
-        let bounds = CGSize(width: desiredWidth, height: heightLimit)
+        let zoom = controller.barScale.zoom
+        let heightLimit = min((isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) * controller.barScale.height, (visible.height - 48) / zoom)
+        let contentWidth = clampedHUDWidth(controller.preferredPillWidth)
+        let desiredWidth = (contentWidth * zoom).rounded()
+        let bounds = CGSize(width: contentWidth, height: heightLimit)
         if isQA && controller.questionHUDSize != bounds { controller.questionHUDSize = bounds }
-        let desiredHeight: CGFloat
+        let contentHeight: CGFloat
         if controller.hasExpandedSheet {
             hosting.layoutSubtreeIfNeeded()
             let fitting = ceil(hosting.fittingSize.height)
             let measured = max(fitting, lastMeasuredSwiftUIHeight)
-            desiredHeight = min(heightLimit, max(Self.minHUDHeight, measured))
+            contentHeight = min(heightLimit, max(Self.minHUDHeight, measured))
         } else {
             lastMeasuredSwiftUIHeight = Self.minHUDHeight
-            desiredHeight = Self.minHUDHeight
+            contentHeight = Self.minHUDHeight
         }
+        let desiredHeight = (contentHeight * zoom).rounded(.up)
 
-        let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
-        effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
+        let isCollapsedPill = contentHeight <= Self.minHUDHeight + 2.0
+        effectView.applyCornerRadius((isCollapsedPill ? 26.0 : 22.0) * zoom)
 
         var (centerX, topY) = Self.resolvedAnchor(
             anchoredCenterX: anchoredCenterX,
@@ -642,7 +648,7 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
         if controller.isShowingQuestionAnswerCard {
             let visible = safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main)
-            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth * controller.barScale.width, visible.width - 32, round(width)))
+            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth * controller.barScale.width, (visible.width - 32) / controller.barScale.zoom, round(width)))
         }
         let scale = controller.barScale.width
         return min(Self.maxHUDWidth * max(1, scale), max(Self.minHUDWidth * min(1, scale), round(width)))

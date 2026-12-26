@@ -121,9 +121,10 @@ struct ModelConnectionsTests {
         let name = UUID().uuidString, defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         #expect(BarScale.load(from: defaults) == .normal)
-        #expect(BarScale(width: 9, height: .nan).limited == BarScale(width: 2, height: 1))
+        #expect(BarScale(width: 9, height: .nan, zoom: .infinity).limited == BarScale(width: 2, height: 1))
         BarScale.normal.larger.save(to: defaults)
-        #expect(BarScale.load(from: defaults).width > 1)
-        #expect((1...20).reduce(BarScale.normal) { scale, _ in scale.smaller }.width == BarScale.range.lowerBound)
+        #expect(BarScale.load(from: defaults).zoom > 1)
+        #expect(BarScale(width: 2, height: 1, zoom: 1.6).limited.width < 1.3)
+        #expect((1...20).reduce(BarScale.normal) { scale, _ in scale.smaller }.zoom == BarScale.zoomRange.lowerBound)
     }
 }

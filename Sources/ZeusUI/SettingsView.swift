@@ -53,6 +53,8 @@ public final class SettingsUIState: ObservableObject {
     @Published public var newKey = ""
     @Published public var newAddress = ""
     @Published public var showsAdvancedModels = false
+    @Published public var showsAdvancedGeneral = false
+    @Published public var showsAdvancedVoice = false
     @Published public var fishAPIKeyField: String = ""
     @Published public var fishKeyStatusMessage: String? = nil
     @Published public var geminiAPIKeyField: String = ""
@@ -318,15 +320,7 @@ public struct SettingsView: View {
                     Circle()
                         .fill(controller.neuralVoiceStatus.isLocalNeuralReady ? ZeusTheme.guide : ZeusTheme.dryRun)
                         .frame(width: 6, height: 6)
-                    Text(controller.neuralVoiceStatus.isLocalNeuralReady ? "Neural Voice Ready" : "System Voice Mode")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(ZeusTheme.textSecondary)
-                }
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(controller.freeLLMReachable ? ZeusTheme.guide : ZeusTheme.textMuted)
-                        .frame(width: 6, height: 6)
-                    Text(controller.freeLLMReachable ? "FreeLLMAPI :31415 Live" : "FreeLLMAPI Offline")
+                    Text(controller.neuralVoiceStatus.isLocalNeuralReady ? "Voice ready" : "Using the macOS voice")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(ZeusTheme.textSecondary)
                 }
@@ -380,8 +374,8 @@ public struct SettingsView: View {
 
     private var generalSpeedPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "Cursor Style & Custom Instructions", subtitle: "Choose the companion cursor material and add persistent instructions for every task (capped at 32 KB).") {
-                Picker("Companion Cursor", selection: $controller.config.cursorStyle) {
+            settingsCard(title: "Your instructions and cursor", subtitle: "Zeus follows these instructions in every task.") {
+                Picker("Zeus cursor", selection: $controller.config.cursorStyle) {
                     ForEach(ZeusCursorStyle.allCases) { style in
                         Text(style.displayName).tag(style)
                     }
@@ -390,10 +384,10 @@ public struct SettingsView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Custom Instructions")
+                        Text("Instructions")
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
-                        Text("\(controller.config.resolvedCustomInstructions.utf8.count)/\(ZeusConfig.customInstructionsMaxBytes) bytes")
+                        Text("\(controller.config.resolvedCustomInstructions.utf8.count * 100 / ZeusConfig.customInstructionsMaxBytes)% full")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -406,67 +400,46 @@ public struct SettingsView: View {
                                 .stroke(ZeusTheme.obsidianBorder, lineWidth: 1)
                         )
                     HStack {
-                        Text("Injected into every planner prompt (e.g. “Always answer in Romanian”, “Prefer keyboard shortcuts”).")
+                        Text("For example: “Always answer in Romanian” or “Prefer keyboard shortcuts”.")
                             .font(.system(size: 10.5))
                             .foregroundStyle(ZeusTheme.textSecondary)
                         Spacer()
-                        Button("Save Instructions") { controller.saveConfig() }
+                        Button("Save") { controller.saveConfig() }
                             .controlSize(.small)
                     }
                 }
             }
 
-            settingsCard(title: "Execution & Pace", subtitle: "Control how Zeus interacts with macOS and how fast each step settles.") {
-                Picker("Interaction Mode", selection: $controller.config.interactionMode) {
+            settingsCard(title: "How Zeus works", subtitle: "What Zeus may do on this Mac, and how fast.") {
+                Picker("Mode", selection: $controller.config.interactionMode) {
                     ForEach(InteractionMode.allCases) { mode in
                         Text("\(mode.displayName) — \(mode.summary)").tag(mode)
                     }
                 }
                 .onChange(of: controller.config.interactionMode) { _, _ in controller.saveConfig() }
 
-                Picker("Speed Profile", selection: $controller.config.speedProfile) {
+                Picker("Speed", selection: $controller.config.speedProfile) {
                     ForEach(SpeedProfile.allCases) { profile in
                         Text(profile.displayName).tag(profile)
                     }
                 }
                 .onChange(of: controller.config.speedProfile) { _, _ in controller.saveConfig() }
 
-                Picker("Pointer Speed", selection: $controller.config.mouseSpeed) {
+                Picker("Pointer movement", selection: $controller.config.mouseSpeed) {
                     ForEach(MouseSpeed.allCases) { speed in
                         Text(speed.displayName).tag(speed)
                     }
                 }
                 .onChange(of: controller.config.mouseSpeed) { _, _ in controller.saveConfig() }
 
-                Toggle(isOn: $controller.config.deepSeekFastMode) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("DeepSeek Fast Mode (`thinking: disabled`)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Skips long hidden chain-of-thought for sub-second interactive clicks and guidance.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.deepSeekFastMode) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.useStreamingCommands) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Streaming SSE Fast Actions")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Streams model tool calls over SSE and dispatches actions immediately for Skydive-grade responsiveness.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.useStreamingCommands) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Skydive Visual Canvas & Grounding", subtitle: "Tune visual overlays, companion pointer, and VLM spatial grounding.") {
+            settingsCard(title: "On the screen", subtitle: "What you see while Zeus works.") {
                 Toggle(isOn: $controller.config.showScreenEdgeGlow) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Living Screen-Edge Glow")
+                        Text("Glow at the screen edges")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Displays a subtle emerald/cyan aura along screen edges while listening and electric gold shimmer while acting.")
+                        Text("Green while Zeus listens, gold while it works.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -475,53 +448,20 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.showCompanionPointer) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Show Zeus Companion Pointer")
+                        Text("Show Zeus’s own pointer")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Displays an animated golden lightning cursor tracking Zeus's resolved target.")
+                        Text("Shows where Zeus is about to click.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
                 }
                 .onChange(of: controller.config.showCompanionPointer) { _, _ in controller.saveConfig() }
 
-                Toggle(isOn: $controller.config.letModelSeeDrawings) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Let Model See Its Own Drawings")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Shares the transparent drawing canvas with ScreenCaptureKit so Zeus can refine sketches & callouts (HUD remains always hidden).")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.letModelSeeDrawings) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.showVLMCoordinateGrid) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Inject VLM Calibration Coordinate Grid")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Composites a lightweight 0–1000 calibration grid onto screenshots sent to the model for pinpoint accuracy.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.showVLMCoordinateGrid) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.preferAXFirstOnDemandVision) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AX-First On-Demand Vision (Names First, Pictures on Demand)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Starts with Accessibility element names only and captures screenshots when the model asks or gets stuck (charts still send grids immediately).")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.preferAXFirstOnDemandVision) { _, _ in controller.saveConfig() }
-
                 Toggle(isOn: $controller.config.allowConcurrentLanes) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Concurrent Multi-Task Lanes (Up to 3)")
+                        Text("Work on up to 3 tasks at once")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Plans up to 3 requests in parallel while safely serializing mouse/keyboard actions and busy apps.")
+                        Text("Zeus plans them together and takes turns with the mouse and keyboard.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -530,7 +470,7 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.resumeAfterTakeover) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Continue After I Pause")
+                        Text("Continue after I pause")
                             .font(.system(size: 12.5, weight: .medium))
                         Text("Zeus steps aside when you click or type, and continues once you have stopped for 5 seconds. Moving the mouse does not stop it. When off, moving the mouse also pauses Zeus until you resume it.")
                             .font(.system(size: 11))
@@ -544,9 +484,9 @@ public struct SettingsView: View {
                     set: { controller.setGazeTrackingEnabled($0) }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Webcam Eye-Tracking Gaze Hint (Opt-In Camera)")
+                        Text("Use the camera to see where I look")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Rough in-memory fixation hints for \"click that\" / \"here\" via Apple Vision. Frames are never saved or sent.")
+                        Text("Helps with “click that” and “here”. Camera pictures are never saved or sent.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -557,7 +497,7 @@ public struct SettingsView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ZeusTheme.textSecondary)
                     Spacer()
-                    Button("Calibrate (9-Dot)") {
+                    Button("Calibrate…") {
                         controller.openGazeCalibration()
                     }
                     .buttonStyle(.borderedProminent)
@@ -572,8 +512,8 @@ public struct SettingsView: View {
             }
 
             settingsCard(
-                title: "Global Hotkeys & XPC Helper",
-                subtitle: "Registered globally by the com.danslab.zeus.agent helper when available, with an in-process fallback so shortcuts never stop working."
+                title: "Keyboard shortcuts",
+                subtitle: "They work in every app."
             ) {
                 HStack(spacing: 8) {
                     Text("Voice")
@@ -590,7 +530,7 @@ public struct SettingsView: View {
                     TextField("opt+space", text: $controller.config.commandHotkey)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
-                    Button("Apply & Sync") {
+                    Button("Apply") {
                         controller.saveConfig()
                         controller.syncHelperAgent()
                     }
@@ -603,9 +543,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.borrowSystemShortcuts) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Borrow Conflicting macOS Shortcuts")
+                        Text("Take over shortcuts that macOS already uses")
                             .font(.system(size: 12, weight: .medium))
-                        Text("Temporarily disables Spotlight / previous-input-source shortcuts that collide with Zeus's hotkeys, and remembers the originals.")
+                        Text("Switches off the Spotlight or keyboard-language shortcut that clashes with Zeus, and remembers it so you can give it back.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -625,7 +565,7 @@ public struct SettingsView: View {
                         .lineLimit(2)
                     Spacer()
                     if controller.helperAgentStatus.isVersionStale {
-                        Button("Upgrade Helper") {
+                        Button("Update helper") {
                             controller.restartHelperAgent()
                         }
                         .buttonStyle(.borderedProminent)
@@ -636,7 +576,7 @@ public struct SettingsView: View {
                         controller.refreshHelperAgentStatus()
                     }
                     .controlSize(.small)
-                    Button("Return Borrowed Shortcuts") {
+                    Button("Give them back") {
                         controller.restoreBorrowedShortcuts()
                     }
                     .controlSize(.small)
@@ -647,7 +587,7 @@ public struct SettingsView: View {
                 let activeConflicts = controller.helperAgentStatus.conflicts.filter { !borrowedIDs.contains($0.symbolID) }
 
                 if !controller.helperAgentStatus.borrowedShortcuts.isEmpty {
-                    Text("Borrowed cleanly (zero conflict): " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (#\($0.symbolID), \($0.shortcut))" }.joined(separator: ", "))
+                    Text("Taken over from macOS: " + controller.helperAgentStatus.borrowedShortcuts.map { "\($0.name) (\($0.shortcut))" }.joined(separator: ", "))
                         .font(.system(size: 10.5))
                         .foregroundStyle(ZeusTheme.doneEmerald)
                         .lineLimit(2)
@@ -662,7 +602,7 @@ public struct SettingsView: View {
 
                 if !activeConflicts.isEmpty && !controller.config.borrowSystemShortcuts {
                     HStack {
-                        Button("Borrow Conflicting Shortcuts") {
+                        Button("Take over these shortcuts") {
                             controller.config.borrowSystemShortcuts = true
                             controller.saveConfig()
                             controller.syncHelperAgent()
@@ -678,31 +618,31 @@ public struct SettingsView: View {
 
                 hotkeyRow(
                     keys: ShortcutSpec(shortcut: controller.config.commandHotkey)?.displaySymbol ?? "⌥Space",
-                    title: "Toggle Zeus Command Bar",
-                    detail: "Show or hide the floating HUD anywhere"
+                    title: "Show or hide Zeus",
+                    detail: "Opens the Zeus bar from any app"
                 )
                 hotkeyRow(
                     keys: ShortcutSpec(shortcut: controller.config.voiceHotkey)?.displaySymbol ?? "⌃Space",
-                    title: "Talk to Zeus (Live Voice / Mic)",
-                    detail: "Toggle hands-free VAD voice conversation or push-to-talk"
+                    title: "Talk to Zeus",
+                    detail: "Starts and stops listening"
                 )
-                hotkeyRow(keys: "Esc × 2", title: "Instant Emergency Stop", detail: "Immediately halts active automation and releases control")
-                hotkeyRow(keys: "Esc", title: "Clear On-Screen Drawings", detail: "Clears active Skydive annotations when idle")
+                hotkeyRow(keys: "Esc × 2", title: "Stop at once", detail: "Stops the task and gives you back the Mac")
+                hotkeyRow(keys: "Esc", title: "Clear drawings", detail: "Removes what Zeus drew on the screen")
             }
             .onAppear {
                 controller.refreshHelperAgentStatus()
             }
 
-            settingsCard(title: "Start", subtitle: "Zeus can be ready as soon as you log in.") {
+            settingsCard(title: "Start with the Mac", subtitle: "Zeus can be ready as soon as you log in.") {
                 LoginItemToggle()
             }
 
-            settingsCard(title: "Software Updates", subtitle: "Downloads signed, SHA-256 checksummed, and Apple-notarized releases from GitHub.") {
+            settingsCard(title: "Updates", subtitle: "Zeus checks that an update is genuine before it installs it.") {
                 Toggle(isOn: $controller.config.autoCheckUpdates) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Automatically Check for Updates on Launch")
+                        Text("Check for updates when Zeus starts")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Verifies Developer ID TeamIdentifier (\(ZeusUpdater.defaultExpectedTeamIdentifier)) and Gatekeeper before installing.")
+                        Text("Zeus asks before it installs anything.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -745,52 +685,92 @@ public struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            advancedSection(isExpanded: $uiState.showsAdvancedGeneral) { advancedGeneralSettings }
         }
+    }
+
+    @ViewBuilder private var advancedGeneralSettings: some View {
+            settingsCard(title: "How Zeus sees and thinks", subtitle: "The usual choices work well. Change them only to try something out.") {
+                Toggle(isOn: $controller.config.deepSeekFastMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Faster answers from DeepSeek")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("DeepSeek answers without its long thinking step.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.deepSeekFastMode) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.useStreamingCommands) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start before the full answer arrives")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Zeus begins the first action while the AI is still writing.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useStreamingCommands) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.preferAXFirstOnDemandVision) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Read the window before taking a screenshot")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Faster and more private. Zeus takes a screenshot when the AI asks for one, when it is stuck, or for a chart.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.preferAXFirstOnDemandVision) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.showVLMCoordinateGrid) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add a position grid to screenshots")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Helps some models click in the right place. Only the AI sees the grid.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.showVLMCoordinateGrid) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.letModelSeeDrawings) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let the AI see what it draws")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Zeus can then correct its own drawings. The Zeus bar itself is never shown to the AI.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.letModelSeeDrawings) { _, _ in controller.saveConfig() }
+
+                Toggle("Read buttons and text from the window", isOn: $controller.config.includeAccessibilityContext)
+                    .onChange(of: controller.config.includeAccessibilityContext) { _, _ in controller.saveConfig() }
+
+                Toggle("Show the numbers of buttons on the screen", isOn: $controller.config.showSetOfMarksOverlay)
+                    .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
+
+                Toggle("Do simple commands at once, without the AI", isOn: $controller.config.fastCommandRoutingEnabled)
+                    .onChange(of: controller.config.fastCommandRoutingEnabled) { _, _ in controller.saveConfig() }
+            }
     }
 
     // MARK: - 2. Voice & Audio
 
     private var voiceAudioPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "Speech Decision Model (Cheap Tier)", subtitle: "Fast local classifier answering: is this speech for me, is the user done, and is the instruction risky — before a planner runs.") {
-                Toggle(isOn: $controller.config.decisionModelEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Decision Model Filtering")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Ignores background chatter in live voice mode, steers active tasks to finish when you say “that’s all”, and logs risky instructions.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.decisionModelEnabled) { _, _ in controller.saveConfig() }
-
-                HStack(spacing: 10) {
-                    Text("Addressed threshold")
-                        .font(.system(size: 12))
-                    Slider(value: $controller.config.decisionModelThreshold, in: 0.3...0.9, step: 0.05)
-                    Text(String(format: "%.2f", controller.config.decisionModelThreshold))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(width: 36, alignment: .trailing)
-                }
-                .onChange(of: controller.config.decisionModelThreshold) { _, _ in controller.saveConfig() }
-
-                Toggle("Use local Ollama first-token logprob confidence when rules are uncertain", isOn: $controller.config.decisionModelUseOllama)
-                    .onChange(of: controller.config.decisionModelUseOllama) { _, _ in controller.saveConfig() }
-                TextField("Ollama decision model", text: $controller.config.decisionModelOllamaModel)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .onSubmit { controller.saveConfig() }
-            }
-
-            settingsCard(title: "Skydive Neural Voice Engine", subtitle: "Choose local MLX synthesis on Apple Silicon, Fish Audio Cloud, or Apple System Voice.") {
-                Picker("Voice Engine", selection: $controller.config.voiceEngine) {
+            settingsCard(title: "Voice and microphone", subtitle: "How Zeus sounds and which microphone it uses.") {
+                Picker("Voice made by", selection: $controller.config.voiceEngine) {
                     ForEach(VoiceEngineKind.allCases) { engine in
                         Text(engine.displayName).tag(engine)
                     }
                 }
                 .onChange(of: controller.config.voiceEngine) { _, _ in controller.saveConfig() }
 
-                Picker("Voice Preset", selection: $controller.config.voiceName) {
+                Picker("Voice", selection: $controller.config.voiceName) {
                     ForEach(NeuralVoicePreset.all) { preset in
                         Text("\(preset.displayName) — \(preset.styleNote)").tag(preset.id)
                     }
@@ -798,8 +778,8 @@ public struct SettingsView: View {
                 .onChange(of: controller.config.voiceName) { _, _ in controller.saveConfig() }
 
                 HStack(spacing: 8) {
-                    Picker("Microphone Input", selection: $controller.config.voiceInputDeviceUID) {
-                        Text("System Default Microphone").tag("")
+                    Picker("Microphone", selection: $controller.config.voiceInputDeviceUID) {
+                        Text("The one chosen in macOS").tag("")
                         ForEach(controller.availableAudioInputs) { device in
                             Text(device.name).tag(device.uid)
                         }
@@ -815,30 +795,8 @@ public struct SettingsView: View {
                     .help("Refresh CoreAudio input devices")
                 }
 
-                Toggle(isOn: $controller.config.enableHardwareAEC) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Hardware Echo Cancellation (Apple VPIO)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Suppresses speaker playback and background media via AVAudioInputNode voice processing while listening.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.enableHardwareAEC) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.useLiveMultimodalSocket) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Live Duplex Audio+Video Socket (Gemini Live / OpenAI Realtime)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("When a Gemini or OpenAI key is stored, streams 1 fps screen video + live PCM audio directly over WebSocket with instant barge-in.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.useLiveMultimodalSocket) { _, _ in controller.saveConfig() }
-
                 HStack(spacing: 12) {
-                    Text("Speech Speed")
+                    Text("Speaking speed")
                         .font(.system(size: 12.5, weight: .medium))
                     Slider(value: $controller.config.voiceSpeechRate, in: 0.80...1.35, step: 0.05)
                         .onChange(of: controller.config.voiceSpeechRate) { _, _ in controller.saveConfig() }
@@ -856,9 +814,9 @@ public struct SettingsView: View {
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Silent Act Mode (I Talk, Zeus Acts — Speak Back Off by default)")
+                        Text("Work silently")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Zeus listens and executes silently without launching local TTS. Turn off to have Zeus speak answers aloud.")
+                        Text("Zeus listens and acts without speaking. Turn this off to hear its answers.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -866,9 +824,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.useLiveOnDeviceSpeech) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Live On-Device Streaming Speech")
+                        Text("Show my words while I speak")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Streams partial words directly into the top pill in real time as you speak using on-device recognition.")
+                        Text("Your words appear in the Zeus bar as you say them. This happens on this Mac.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -877,9 +835,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.playSoundCues) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Skydive Sound Cues")
+                        Text("Sounds")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Plays subtle non-verbal audio ticks when listening starts, actions click, approvals pause, or tasks finish.")
+                        Text("Short sounds when Zeus starts listening, clicks, needs your answer or finishes.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -888,9 +846,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.voiceLiveAutoEndpoint) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Live Auto-Endpoint VAD & Instant Barge-In")
+                        Text("Hands-free")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Keep mic open hands-free: speak naturally to steer, approve, or interrupt Zeus mid-sentence.")
+                        Text("The microphone stays on, so you can correct, approve or interrupt Zeus at any time.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -899,36 +857,14 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.autoYieldMicToOtherApps) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Yield Mic to Calls & Dictation Apps")
+                        Text("Stop listening during calls")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Automatically pauses hands-free listening when FaceTime, Zoom, Voice Memos, or dictation apps use the microphone.")
+                        Text("Pauses while FaceTime, Zoom, Voice Memos or a dictation app uses the microphone.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
                 }
                 .onChange(of: controller.config.autoYieldMicToOtherApps) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.adaptiveNoiseFloorVAD) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Adaptive Room Noise-Floor VAD")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Tracks a rolling 3-second quietest floor so fans or videos never lock hands-free listening open.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.adaptiveNoiseFloorVAD) { _, _ in controller.saveConfig() }
-
-                Toggle(isOn: $controller.config.preferParakeetSTT) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Prefer NVIDIA Parakeet MLX STT (8-bit)")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Uses warm local parakeet-tdt-0.6b-v2 on Apple Silicon when installed, falling back seamlessly to Whisper.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZeusTheme.textSecondary)
-                    }
-                }
-                .onChange(of: controller.config.preferParakeetSTT) { _, _ in controller.saveConfig() }
 
                 if controller.config.provider == .chatgptCLI || controller.config.provider == .claudeCodeCLI {
                     let isCodex = controller.config.provider == .chatgptCLI
@@ -956,7 +892,7 @@ public struct SettingsView: View {
                             } else {
                                 Image(systemName: "play.fill")
                             }
-                            Text("Test Voice")
+                            Text("Hear the voice")
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -980,21 +916,21 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Custom Voice Cloning Reference (Optional)", subtitle: "Supply a short 5–15s reference WAV and its exact transcript for local Fish S2 / Chatterbox cloning.") {
-                TextField("Reference WAV path (e.g. ~/Voices/ref.wav)", text: $controller.config.voiceCustomReferenceAudioPath)
+            settingsCard(title: "Use your own voice", subtitle: "Add a recording of 5 to 15 seconds and the exact words in it. Works with the Fish Audio S2 and Chatterbox voices on this Mac.") {
+                TextField("Recording, for example ~/Voices/me.wav", text: $controller.config.voiceCustomReferenceAudioPath)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { controller.saveConfig() }
                     .onChange(of: controller.config.voiceCustomReferenceAudioPath) { _, _ in controller.saveConfig() }
 
-                TextField("Reference audio transcript text…", text: $controller.config.voiceCustomReferenceText)
+                TextField("The words in the recording", text: $controller.config.voiceCustomReferenceText)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { controller.saveConfig() }
                     .onChange(of: controller.config.voiceCustomReferenceText) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Fish Audio Live 3 Private Agent & Cloud", subtitle: "Private Live 3 agent setup & verification (zero-recording, client-tools only) with live audio over Fish Realtime WebSocket. Key stored in Keychain under `fish_audio`.") {
+            settingsCard(title: "Fish Audio (online voices and conversation)", subtitle: "Needed for Talk mode. This is a paid service. Your key is kept in the macOS Keychain.") {
                 HStack(spacing: 8) {
-                    SecureField("Fish Audio API Key (Keychain)", text: $uiState.fishAPIKeyField)
+                    SecureField("Fish Audio key", text: $uiState.fishAPIKeyField)
                         .textFieldStyle(.roundedBorder)
                     Button("Save") {
                         do {
@@ -1022,19 +958,19 @@ public struct SettingsView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Picker("Cloud Model", selection: $controller.config.fishAudioModel) {
+                    Picker("Online voice model", selection: $controller.config.fishAudioModel) {
                         ForEach(Self.fishCloudModels, id: \.id) { item in
                             Text(item.label).tag(item.id)
                         }
                     }
                     .onChange(of: controller.config.fishAudioModel) { _, _ in controller.saveConfig() }
 
-                    TextField("Reference Voice ID (optional)", text: $controller.config.fishAudioVoiceID)
+                    TextField("Voice ID (optional)", text: $controller.config.fishAudioVoiceID)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
                 }
 
-                TextField("Private Live 3 Agent ID (auto-filled by Setup)", text: $controller.config.fishAgentID)
+                TextField("Conversation ID (filled in by “Set up Talk”)", text: $controller.config.fishAgentID)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5, design: .monospaced))
                     .onSubmit { controller.saveConfig() }
@@ -1047,7 +983,7 @@ public struct SettingsView: View {
                         if controller.isSettingUpFishAgent {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Setup Private Agent")
+                            Text("Set up Talk")
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1061,7 +997,7 @@ public struct SettingsView: View {
                         if controller.isLoadingFishVoices {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Load Voices")
+                            Text("Load voices")
                         }
                     }
                     .controlSize(.small)
@@ -1076,20 +1012,101 @@ public struct SettingsView: View {
                 }
 
                 if let lib = controller.fishVoiceLibrary {
-                    Picker("Fish Voice Catalog", selection: $controller.config.fishAudioVoiceID) {
-                        Text("Account Default").tag("")
+                    Picker("Online voice", selection: $controller.config.fishAudioVoiceID) {
+                        Text("Account default").tag("")
                         ForEach(lib.mine) { voice in
-                            Text("[Clone] \(voice.name)").tag(voice.id)
+                            Text("\(voice.name) (yours)").tag(voice.id)
                         }
                         ForEach(lib.stock) { voice in
-                            Text("[Official] \(voice.name)").tag(voice.id)
+                            Text("\(voice.name)").tag(voice.id)
                         }
                     }
                     .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
                 }
             }
 
-            settingsCard(title: "SSD Neural Voice & Whisper Readiness", subtitle: "Live inspection of local MLX runtime, cached Hugging Face weights on XS1000, and speech recognition.") {
+            advancedSection(isExpanded: $uiState.showsAdvancedVoice) { advancedVoiceSettings }
+        }
+    }
+
+    @ViewBuilder private var advancedVoiceSettings: some View {
+            settingsCard(title: "Listening", subtitle: "How Zeus hears you.") {
+                Toggle(isOn: $controller.config.enableHardwareAEC) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Remove echo")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Zeus does not hear its own voice or your music while it listens.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableHardwareAEC) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.adaptiveNoiseFloorVAD) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Adapt to noise in the room")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("A fan or a video does not keep Zeus listening.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.adaptiveNoiseFloorVAD) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.preferParakeetSTT) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Faster speech recognition (Parakeet)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Runs on this Mac if it is installed. Otherwise Zeus uses Whisper.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.preferParakeetSTT) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.useLiveMultimodalSocket) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Live conversation with Gemini or OpenAI")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Needs a Gemini or OpenAI key. Your voice and one picture of the screen per second are sent to that service while you talk.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.useLiveMultimodalSocket) { _, _ in controller.saveConfig() }
+            }
+
+            settingsCard(title: "Is this meant for Zeus?", subtitle: "A quick check of what it heard, before Zeus acts on it.") {
+                Toggle(isOn: $controller.config.decisionModelEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ignore talk that is not meant for Zeus")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Also ends the task when you say “that’s all”, and notes risky requests.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.decisionModelEnabled) { _, _ in controller.saveConfig() }
+
+                HStack(spacing: 10) {
+                    Text("How sure Zeus must be")
+                        .font(.system(size: 12))
+                    Slider(value: $controller.config.decisionModelThreshold, in: 0.3...0.9, step: 0.05)
+                    Text(String(format: "%.2f", controller.config.decisionModelThreshold))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 36, alignment: .trailing)
+                }
+                .onChange(of: controller.config.decisionModelThreshold) { _, _ in controller.saveConfig() }
+
+                Toggle("Ask a small model on this Mac when in doubt (needs Ollama)", isOn: $controller.config.decisionModelUseOllama)
+                    .onChange(of: controller.config.decisionModelUseOllama) { _, _ in controller.saveConfig() }
+                TextField("Ollama decision model", text: $controller.config.decisionModelOllamaModel)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onSubmit { controller.saveConfig() }
+            }
+
+            settingsCard(title: "Voices installed on this Mac", subtitle: "What is ready to use without the internet.") {
                 let status = controller.neuralVoiceStatus
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
                     statusPill(label: "MLX Python", ok: status.venvPythonPath != nil)
@@ -1106,14 +1123,13 @@ public struct SettingsView: View {
                 }
 
                 HStack {
-                    Button("Refresh Voice Status") {
+                    Button("Look again") {
                         Task { await controller.refreshReadiness() }
                     }
                     .controlSize(.small)
                     Spacer()
                 }
             }
-        }
     }
 
     // MARK: - 3. Models & Fallbacks
@@ -1127,7 +1143,7 @@ public struct SettingsView: View {
                     Toggle("Enable Auto-Fallback", isOn: $controller.config.autoFallbackEnabled)
                         .onChange(of: controller.config.autoFallbackEnabled) { _, _ in controller.saveConfig() }
                     Spacer()
-                    Button("Restore Defaults") {
+                    Button("Restore the original list") {
                         controller.restoreDefaultFallbacks()
                     }
                     .controlSize(.small)
@@ -1251,11 +1267,7 @@ public struct SettingsView: View {
                 }
             }
 
-            DisclosureGroup(isExpanded: $uiState.showsAdvancedModels) {
-                VStack(alignment: .leading, spacing: 14) { advancedModelSettings }.padding(.top, 10)
-            } label: {
-                Text("Advanced").font(.system(size: 13, weight: .semibold)).foregroundStyle(ZeusTheme.textPrimary)
-            }
+            advancedSection(isExpanded: $uiState.showsAdvancedModels) { advancedModelSettings }
         }
     }
 
@@ -1265,7 +1277,7 @@ public struct SettingsView: View {
                     .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Dexter-1-0.8B Local Motor Daemon (Optional)", subtitle: "Connect an external Steelman Labs `dexter-server` (`ws://127.0.0.1:8765/ws`) for local high-rate pointer trajectories.") {
+            settingsCard(title: "Dexter pointer (optional)", subtitle: "Smoother pointer movement, if you run a separate Dexter server.") {
                 HStack(spacing: 8) {
                     TextField("ws://127.0.0.1:8765/ws", text: $controller.config.dexterServerURL)
                         .textFieldStyle(.roundedBorder)
@@ -1292,12 +1304,12 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Local Grounding, OpenAI Responses & Verifier", subtitle: "DeskDive-inspired acceleration and safety checks running locally on Apple Silicon.") {
+            settingsCard(title: "Speed and checking", subtitle: "How Zeus saves time and checks its own steps.") {
                 Toggle(isOn: $controller.config.useOpenAIResponsesAPI) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("OpenAI Stateful Responses API (/v1/responses)")
+                        Text("Send less to OpenAI")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Chains previous_response_id across OpenAI steps to cut multi-turn payload size.")
+                        Text("OpenAI remembers the earlier steps of a task, so Zeus does not send them again.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1306,9 +1318,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.enableLocalROIGrounder) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Apple Silicon Local ROI Grounder (Ollama)")
+                        Text("Find things on the screen with a model on this Mac")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Routes unresolved visual queries to local \(controller.config.localGrounderModel) on Ollama before failing.")
+                        Text("When Zeus cannot find something, it asks \(controller.config.localGrounderModel) in Ollama.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1317,9 +1329,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.enableVisualActionVerifier) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Conditional Before/After Action Verifier")
+                        Text("Check that each step worked")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Flags unchanged UI steps in 0 ms and escalates ambiguous clicks when local grounding is enabled.")
+                        Text("Zeus compares the screen before and after a step and notices when nothing changed.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1328,9 +1340,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.useWarmCLISessions) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Warm Persistent CLI Sessions (Claude / Codex)")
+                        Text("Keep Claude and ChatGPT ready")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Keeps locked-down `claude stream-json` processes warm across turns to skip cold-start latency.")
+                        Text("Avoids a new start for every step.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1339,9 +1351,9 @@ public struct SettingsView: View {
 
                 Toggle(isOn: $controller.config.escalateModelOnStuck) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Escalate to Stronger Model When Stuck")
+                        Text("Use a stronger model when stuck")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Automatically promotes to Opus / GPT-6.1 Terra / next fallback after repeated unchanged steps.")
+                        Text("After several steps without progress, Zeus switches to a stronger model or to your next backup.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1349,15 +1361,15 @@ public struct SettingsView: View {
                 .onChange(of: controller.config.escalateModelOnStuck) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Google Gemini Decision 2 (Fast Judge & Daily Budget)", subtitle: "Zero-output-token safety, click, injection, and voice-intent classifier backed by a shared persistent UTC daily cap.") {
-                Toggle("Enable Gemini Decision 2 Fast Judge", isOn: $controller.config.decision2Enabled)
+            settingsCard(title: "Second opinion from Gemini", subtitle: "A quick check of risky steps, clicks and voice requests, with a daily limit. Needs a Gemini key.") {
+                Toggle("Ask Gemini for a second opinion", isOn: $controller.config.decision2Enabled)
                     .onChange(of: controller.config.decision2Enabled) { _, _ in controller.saveConfig() }
 
-                Toggle("Use Decision 2 for Ambiguous Voice Intent", isOn: $controller.config.decision2ForVoiceIntent)
+                Toggle("Also when a voice request is unclear", isOn: $controller.config.decision2ForVoiceIntent)
                     .onChange(of: controller.config.decision2ForVoiceIntent) { _, _ in controller.saveConfig() }
 
                 HStack(spacing: 10) {
-                    Text("Daily cap")
+                    Text("Daily limit")
                         .font(.system(size: 12))
                     Slider(value: $controller.config.decision2DailyBudgetUSD, in: 0.05...5.00, step: 0.05)
                     Text(String(format: "$%.2f/day", controller.config.decision2DailyBudgetUSD))
@@ -1413,8 +1425,8 @@ public struct SettingsView: View {
 
     private var safetyShieldPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "Safety Gate & Automation Guardrails", subtitle: "Configure confirmation gates, step budgets, and perception channels.") {
-                Picker("Review Gate", selection: $controller.config.reviewMode) {
+            settingsCard(title: "When Zeus asks first", subtitle: "Decide which actions need your approval.") {
+                Picker("Ask me", selection: $controller.config.reviewMode) {
                     ForEach(ReviewMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
@@ -1434,9 +1446,9 @@ public struct SettingsView: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Full Autonomous Control (Skip All Approval Prompts)")
+                            Text("Never ask, even before deleting or sending")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("Execute destructive/close/send actions without asking for confirmation. Esc×2 emergency stop and Privacy Blackout apps stay active.")
+                            Text("Zeus closes, deletes and sends without your approval. Pressing Esc twice still stops it, and private apps stay hidden.")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(ZeusTheme.textSecondary)
                         }
@@ -1447,38 +1459,30 @@ public struct SettingsView: View {
                         isPresented: $uiState.confirmFullAutonomy,
                         titleVisibility: .visible
                     ) {
-                        Button("Enable Full Autonomous Control", role: .destructive) {
+                        Button("Never ask", role: .destructive) {
                             controller.config.allowDestructiveInNeverMode = true
                             controller.saveConfig()
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Zeus may close, delete, or send without asking. Esc×2 and Privacy Blackout remain active.")
+                        Text("Zeus may close, delete, or send without asking. Pressing Esc twice still stops it, and private apps stay hidden.")
                     }
                 }
 
-                Stepper("Max Steps per Task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
+                Stepper("Most steps in one task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
                     .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
 
-                Toggle("Include Accessibility Tree Context", isOn: $controller.config.includeAccessibilityContext)
-                    .onChange(of: controller.config.includeAccessibilityContext) { _, _ in controller.saveConfig() }
-
-                Toggle("Show Set-of-Marks (#1, #2) Overlay", isOn: $controller.config.showSetOfMarksOverlay)
-                    .onChange(of: controller.config.showSetOfMarksOverlay) { _, _ in controller.saveConfig() }
-
-                Toggle("Background AX Clicks & Typing (No Cursor Move When Possible)", isOn: $controller.config.preferBackgroundAXClicks)
+                Toggle("Click and type without moving your pointer when possible", isOn: $controller.config.preferBackgroundAXClicks)
                     .onChange(of: controller.config.preferBackgroundAXClicks) { _, _ in controller.saveConfig() }
 
-                Toggle("Fast-Path 0ms Command Routing (Open / Scroll / Hotkey)", isOn: $controller.config.fastCommandRoutingEnabled)
-                    .onChange(of: controller.config.fastCommandRoutingEnabled) { _, _ in controller.saveConfig() }
             }
 
-            settingsCard(title: "Privacy Blackout Shield", subtitle: "Excluded at the ScreenCaptureKit compositor level so sensitive apps never appear in captures.") {
+            settingsCard(title: "Private apps", subtitle: "Zeus never takes pictures of these apps.") {
                 Toggle(isOn: $controller.config.incognitoShieldEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Live Incognito & Private Browser Shield")
+                        Text("Hide private browser windows too")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Password vaults are always excluded unconditionally. When enabled, private/incognito browser windows dynamically update SCStream.updateContentFilter mid-stream. Local prompt-injection detection (SafetyGate.detectPromptInjection) stays active automatically.")
+                        Text("Password apps are always hidden, whatever you choose here.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -1488,7 +1492,7 @@ public struct SettingsView: View {
                 Divider().overlay(Color.white.opacity(0.08))
 
                 HStack(spacing: 8) {
-                    TextField("Add bundle ID (e.g. com.apple.Notes)", text: $uiState.newBlackoutBundleID)
+                    TextField("App ID, for example com.apple.Notes", text: $uiState.newBlackoutBundleID)
                         .textFieldStyle(.roundedBorder)
                     Button("Add") {
                         let trimmed = uiState.newBlackoutBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1500,7 +1504,7 @@ public struct SettingsView: View {
                     }
                     .disabled(uiState.newBlackoutBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button("Restore Defaults") {
+                    Button("Restore the original list") {
                         controller.restoreDefaultPrivacyBlackoutBundleIDs()
                     }
                     .disabled(controller.config.privacyBlackoutBundleIDs == defaultPrivacyBlackoutBundleIDs)
@@ -1512,9 +1516,10 @@ public struct SettingsView: View {
                             Image(systemName: "shield.lefthalf.filled")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ZeusTheme.shield)
-                            Text(bundleID)
-                                .font(.system(size: 12, design: .monospaced))
+                            Text(appName(bundleID))
+                                .font(.system(size: 12))
                                 .foregroundStyle(ZeusTheme.textPrimary)
+                                .help(bundleID)
                             Spacer()
                             Button("Remove") {
                                 controller.config.privacyBlackoutBundleIDs.removeAll { $0 == bundleID }
@@ -1540,16 +1545,16 @@ public struct SettingsView: View {
     private var memoryWorkflowsPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             settingsCard(
-                title: "Self-Learning Memory",
-                subtitle: "\(uiState.learningMemory.playbooks.count) playbooks · \(uiState.learningMemory.uiAnchors.count) UI anchors · \(uiState.learningMemory.lessons.count) taught rules"
+                title: "What Zeus has learned",
+                subtitle: "\(uiState.learningMemory.playbooks.count) tasks · \(uiState.learningMemory.uiAnchors.count) places on the screen · \(uiState.learningMemory.lessons.count) rules"
             ) {
-                Toggle("Enable Self-Learning Memory (Playbooks, UI Anchors, Corrections)", isOn: $controller.config.selfLearningEnabled)
+                Toggle("Learn from my tasks and corrections", isOn: $controller.config.selfLearningEnabled)
                     .onChange(of: controller.config.selfLearningEnabled) { _, _ in controller.saveConfig() }
 
                 HStack(spacing: 8) {
                     TextField("Teach Zeus a rule (e.g. Always press C first in Calculator)", text: $uiState.newLessonRule)
                         .textFieldStyle(.roundedBorder)
-                    TextField("Bundle ID (opt)", text: $uiState.newLessonAppBundleID)
+                    TextField("App ID (optional)", text: $uiState.newLessonAppBundleID)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 135)
                     Button("Teach") {
@@ -1573,7 +1578,7 @@ public struct SettingsView: View {
                 }
 
                 if uiState.learningMemory.lessons.isEmpty && uiState.learningMemory.playbooks.isEmpty {
-                    Text("No learned playbooks or rules yet. Teach a rule above or complete tasks to build memory.")
+                    Text("Nothing yet. Teach Zeus a rule above, or let it finish a task.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ZeusTheme.textMuted)
                 } else {
@@ -1586,7 +1591,7 @@ public struct SettingsView: View {
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(ZeusTheme.electricGold.opacity(0.20)))
                                     .foregroundStyle(ZeusTheme.electricGold)
-                                Text("[\(lesson.appBundleID ?? "global")] \(lesson.rule)")
+                                Text("\(lesson.appBundleID.map(appName) ?? "Every app"): \(lesson.rule)")
                                     .font(.system(size: 11.5))
                                     .lineLimit(2)
                                 Spacer()
@@ -1605,7 +1610,7 @@ public struct SettingsView: View {
 
                         ForEach(uiState.learningMemory.playbooks.prefix(8)) { pb in
                             HStack {
-                                Text("PLAYBOOK")
+                                Text("TASK")
                                     .font(.system(size: 9, weight: .heavy, design: .rounded))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
@@ -1638,7 +1643,7 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Suggested Workflows (2×+ Repeated Successes)", subtitle: "Error-free playbooks Zeus has completed at least twice, ready to promote to one-click Saved Workflows.") {
+            settingsCard(title: "Suggested workflows", subtitle: "Tasks that worked at least twice. Save one to start it with a click.") {
                 HStack {
                     Spacer()
                     Button("Refresh") {
@@ -1648,7 +1653,7 @@ public struct SettingsView: View {
                 }
 
                 if controller.pendingWorkflowSuggestions.isEmpty {
-                    Text("Complete a task twice without errors and Zeus will suggest promoting it here.")
+                    Text("When a task has worked twice, it appears here.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ZeusTheme.textMuted)
                 } else {
@@ -1685,7 +1690,7 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Saved Workflows", subtitle: "One-click workflows shown directly on the Zeus Command Bar and Menu Bar.") {
+            settingsCard(title: "Saved workflows", subtitle: "Start them with one click from the Zeus bar or the menu bar.") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         TextField("Workflow name", text: $uiState.newWorkflowName)
@@ -1698,10 +1703,10 @@ public struct SettingsView: View {
                         }
                         .labelsHidden()
                         .frame(width: 90)
-                        Toggle("Dry Run", isOn: $uiState.newWorkflowDryRun)
+                        Toggle("Only show", isOn: $uiState.newWorkflowDryRun)
                             .toggleStyle(.checkbox)
                         Spacer()
-                        Button("Restore Defaults") {
+                        Button("Restore the original list") {
                             uiState.resetWorkflowDraft()
                             controller.restoreDefaultWorkflows()
                         }
@@ -1760,7 +1765,7 @@ public struct SettingsView: View {
                                         .background(Capsule().fill((wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act).opacity(0.18)))
                                         .foregroundStyle(wf.mode == .guide ? ZeusTheme.guide : ZeusTheme.act)
                                     if wf.reviewMode == .dryRun {
-                                        Text("Dry Run")
+                                        Text("Only show")
                                             .font(.system(size: 9.5, weight: .bold))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
@@ -1811,7 +1816,7 @@ public struct SettingsView: View {
         let genericJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
 
         return VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "Stdio MCP Server Configuration", subtitle: "Copy ready-to-paste client configs for Claude Code, Codex, Cursor, OpenCode, or generic MCP hosts.") {
+            settingsCard(title: "Use Zeus from other AI apps", subtitle: "Copy these settings into Claude Code, Codex, Cursor, OpenCode or another app that supports MCP.") {
                 ScrollView {
                     Text(genericJSON)
                         .font(.system(size: 11.5, design: .monospaced))
@@ -1830,18 +1835,18 @@ public struct SettingsView: View {
                 )
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 8)], spacing: 8) {
-                    mcpCopyButton(title: "Copy Claude", payload: genericJSON)
+                    mcpCopyButton(title: "Claude Code", payload: genericJSON)
                     mcpCopyButton(
-                        title: "Copy Codex",
+                        title: "Codex",
                         payload: """
                         [mcp_servers.zeus]
                         command = "\(binaryPath)"
                         args = ["mcp"]
                         """
                     )
-                    mcpCopyButton(title: "Copy Cursor", payload: genericJSON)
+                    mcpCopyButton(title: "Cursor", payload: genericJSON)
                     mcpCopyButton(
-                        title: "Copy OpenCode",
+                        title: "OpenCode",
                         payload: """
                         {
                           "mcp": {
@@ -1854,7 +1859,7 @@ public struct SettingsView: View {
                         }
                         """
                     )
-                    mcpCopyButton(title: "Generic JSON", payload: genericJSON)
+                    mcpCopyButton(title: "Other apps", payload: genericJSON)
                 }
 
                 if let copied = uiState.copiedMCPClient {
@@ -1864,9 +1869,9 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Doctor & Smoke Readiness Checklist", subtitle: "Inspect macOS permissions, local neural voice readiness, and full JSON diagnostics.") {
+            settingsCard(title: "Is everything working?", subtitle: "macOS permissions, the AI service and the voice.") {
                 HStack(spacing: 8) {
-                    Button("Refresh Doctor") {
+                    Button("Check again") {
                         Task { await controller.refreshReadiness() }
                     }
                     Button {
@@ -1880,7 +1885,7 @@ public struct SettingsView: View {
                             if uiState.isRunningSmoke {
                                 ProgressView().controlSize(.small)
                             }
-                            Text("Test Smoke Readiness")
+                            Text("Full report")
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1893,12 +1898,12 @@ public struct SettingsView: View {
                         statusPill(label: "Screen Recording", ok: readiness.permissions.screenRecording == .granted)
                         statusPill(label: "Accessibility", ok: readiness.permissions.accessibility == .granted)
                         statusPill(label: "Microphone", ok: readiness.permissions.microphone == .granted)
-                        statusPill(label: "Provider Key", ok: readiness.credentialPresent || !readiness.provider.requiresAPIKey)
-                        statusPill(label: "Whisper STT", ok: readiness.whisper.isReady)
-                        statusPill(label: "Local Neural TTS", ok: controller.neuralVoiceStatus.isLocalNeuralReady)
+                        statusPill(label: "AI service", ok: readiness.credentialPresent || !readiness.provider.requiresAPIKey)
+                        statusPill(label: "Speech recognition", ok: readiness.whisper.isReady)
+                        statusPill(label: "Voice on this Mac", ok: controller.neuralVoiceStatus.isLocalNeuralReady)
                     }
 
-                    Text("macOS \(readiness.permissions.macOSVersion) · \(readiness.ready ? "All checks passed" : "\(readiness.problems.count) item(s) need attention")")
+                    Text("macOS \(readiness.permissions.macOSVersion) · \(readiness.ready ? "Everything works" : "\(readiness.problems.count) to fix")")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(readiness.ready ? ZeusTheme.guide : ZeusTheme.dryRun)
 
@@ -1935,8 +1940,8 @@ public struct SettingsView: View {
 
     private var historyAuditPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "History Backend & Movie Export", subtitle: "JSONL transcripts stay portable; the optional SQLite index makes search fast across thousands of sessions.") {
-                Picker("History Backend", selection: $controller.config.historyBackend) {
+            settingsCard(title: "Search and video", subtitle: "How Zeus searches your past tasks, and a video of the last one.") {
+                Picker("Search", selection: $controller.config.historyBackend) {
                     ForEach(HistoryBackendKind.allCases) { backend in
                         Text(backend.displayName).tag(backend)
                     }
@@ -1948,11 +1953,11 @@ public struct SettingsView: View {
                     }
                 }
                 HStack {
-                    Button("Reindex SQLite Now") {
+                    Button("Rebuild the search index") {
                         _ = controller.reindexSQLiteHistory()
                     }
                     .controlSize(.small)
-                    Button("Export Latest Session as Movie") {
+                    Button("Save the last task as a video") {
                         Task { await controller.exportLatestSessionMovie() }
                     }
                     .controlSize(.small)
@@ -1966,9 +1971,9 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Recent Sessions (Last 8)", subtitle: "Persisted Zeus session transcripts with mode, model, and outcome.") {
+            settingsCard(title: "Last 8 tasks", subtitle: "What you asked, which model worked on it, and how it ended.") {
                 HStack {
-                    Button("Open History Console") {
+                    Button("Open full history") {
                         controller.requestHistoryConsole()
                     }
                     .controlSize(.small)
@@ -1983,7 +1988,7 @@ public struct SettingsView: View {
                 }
 
                 if uiState.recentSessions.isEmpty {
-                    Text("No persisted session transcripts yet.")
+                    Text("No tasks yet.")
                         .font(.system(size: 12))
                         .foregroundStyle(ZeusTheme.textMuted)
                 } else {
@@ -1995,9 +2000,9 @@ public struct SettingsView: View {
                 }
             }
 
-            settingsCard(title: "Redacted Audit Log (Recent 20)", subtitle: "API keys, bearer tokens, and secrets are automatically redacted before display.") {
+            settingsCard(title: "Last 20 actions", subtitle: "Keys and passwords that Zeus recognises are hidden.") {
                 if uiState.auditEntries.isEmpty {
-                    Text("No sanitized audit entries recorded yet.")
+                    Text("No actions yet.")
                         .font(.system(size: 12))
                         .foregroundStyle(ZeusTheme.textMuted)
                 } else {
@@ -2016,17 +2021,17 @@ public struct SettingsView: View {
     private var remoteExportPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             settingsCard(
-                title: "Remote Desktop (Skydive RemoteScreen Parity)",
-                subtitle: "Pair a phone or tablet browser with a 6-digit code; stream JPEG/H.264/H.265 frames at ≥64 px remote scale and send pointer/keyboard input back."
+                title: "Control this Mac from your phone",
+                subtitle: "See this Mac in the browser of your phone or tablet, and control it from there."
             ) {
                 Toggle(isOn: Binding(
                     get: { controller.config.remoteDesktop.enabled },
                     set: { controller.config.remoteDesktop.enabled = $0 }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Remote Desktop Server")
+                        Text("Allow remote control")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("Runs inside Zeus on the port below, respects Privacy Blackout, and stops when you quit Zeus.")
+                        Text("Private apps stay hidden. It stops when you quit Zeus.")
                             .font(.system(size: 11))
                             .foregroundStyle(ZeusTheme.textSecondary)
                     }
@@ -2066,14 +2071,14 @@ public struct SettingsView: View {
                         .controlSize(.small)
                 }
 
-                Toggle("Require pairing code", isOn: $controller.config.remoteDesktop.requirePairing)
+                Toggle("Ask for a 6-digit code", isOn: $controller.config.remoteDesktop.requirePairing)
                     .onChange(of: controller.config.remoteDesktop.requirePairing) { _, _ in controller.saveConfig() }
-                Toggle("Allow LAN access (all interfaces; pairing always required)", isOn: $controller.config.remoteDesktop.allowLAN)
+                Toggle("Allow devices on my network (always asks for the code)", isOn: $controller.config.remoteDesktop.allowLAN)
                     .onChange(of: controller.config.remoteDesktop.allowLAN) { _, _ in controller.saveConfig() }
-                Text("LAN/phone access is plain HTTP. For HTTPS, run `\(RemoteDesktopHints.tailscaleServeCommand(port: controller.config.remoteDesktop.port))` with Tailscale and open the Tailscale HTTPS URL.")
+                Text("This connection is not encrypted, so use it only on a network you trust. For an encrypted one, run `\(RemoteDesktopHints.tailscaleServeCommand(port: controller.config.remoteDesktop.port))` with Tailscale and open the address it gives you.")
                     .font(.system(size: 11))
                     .foregroundStyle(ZeusTheme.textSecondary)
-                Toggle("Allow remote pointer & keyboard input", isOn: $controller.config.remoteDesktop.allowRemoteInput)
+                Toggle("Let the other device click and type", isOn: $controller.config.remoteDesktop.allowRemoteInput)
                     .onChange(of: controller.config.remoteDesktop.allowRemoteInput) { _, _ in controller.saveConfig() }
 
                 if let info = controller.remoteDesktopInfo {
@@ -2082,7 +2087,7 @@ public struct SettingsView: View {
                             .font(.system(size: 11.5, design: .monospaced))
                             .textSelection(.enabled)
                         HStack(spacing: 8) {
-                            Text("Pairing code:")
+                            Text("Code:")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ZeusTheme.textSecondary)
                             Text(info.pairingCode)
@@ -2104,15 +2109,15 @@ public struct SettingsView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(ZeusTheme.warning)
                 } else {
-                    Text("Enable the server to receive a 6-digit pairing code and open the player URL from any phone or tablet on your network.")
+                    Text("Turn this on to get a 6-digit code and an address to open on your phone or tablet.")
                         .font(.system(size: 11))
                         .foregroundStyle(ZeusTheme.textSecondary)
                 }
             }
 
-            settingsCard(title: "Session Movie Export", subtitle: "Render the latest session as a QuickTime .mov with replay cards, optional narration audio, and embedded instructions.") {
+            settingsCard(title: "Video of the last task", subtitle: "Saves what Zeus did as a film.") {
                 HStack(spacing: 8) {
-                    Button("Export Latest Session…") {
+                    Button("Save as a video…") {
                         Task { await controller.exportLatestSessionMovie() }
                     }
                     Spacer()
@@ -2123,7 +2128,7 @@ public struct SettingsView: View {
                         .foregroundStyle(ZeusTheme.textSecondary)
                         .textSelection(.enabled)
                 } else {
-                    Text("Movies are written to ~/Movies/Zeus. Use `zeus movie --audio <file>` from the CLI to attach a narration track.")
+                    Text("You find it in the Movies folder, under Zeus.")
                         .font(.system(size: 11))
                         .foregroundStyle(ZeusTheme.textSecondary)
                 }
@@ -2139,6 +2144,21 @@ public struct SettingsView: View {
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         SettingsCard(title: title, subtitle: subtitle, content: content)
+    }
+
+    private func advancedSection<Content: View>(isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content) -> some View {
+        let settings = content()
+        return DisclosureGroup(isExpanded: isExpanded) {
+            VStack(alignment: .leading, spacing: 14) { settings }.padding(.top, 10)
+        } label: {
+            Text("Advanced").font(.system(size: 13, weight: .semibold)).foregroundStyle(ZeusTheme.textPrimary)
+        }
+    }
+
+    /// The name people know, for example "Passwords" for com.apple.Passwords.
+    private func appName(_ bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+        return FileManager.default.displayName(atPath: url.path)
     }
 
     private func hotkeyRow(keys: String, title: String, detail: String) -> some View {

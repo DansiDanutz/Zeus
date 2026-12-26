@@ -93,7 +93,7 @@ public struct OnboardingView: View {
                 Text("Zeus Setup — Step \(uiState.step) of 4")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ZeusTheme.textPrimary)
-                Text("Skydive-grade desktop control, DeepSeek-first vision, and local privacy.")
+                Text("Tell Zeus what you want done on this Mac, and it does it.")
                     .font(.system(size: 13))
                     .foregroundStyle(ZeusTheme.textSecondary)
             }
@@ -400,7 +400,7 @@ public struct OnboardingView: View {
 
     private var step4Launch: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Ready for Safe Dry-Run & Skydive Overlays")
+            Text("Ready for a safe first try")
                 .font(.headline)
                 .foregroundStyle(ZeusTheme.textPrimary)
 

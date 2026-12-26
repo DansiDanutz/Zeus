@@ -2,7 +2,7 @@
 
 ## Zeus v2.7.33 Sees the whole window, and more commands without an AI
 
-**Zeus v2.7.33** adds PR #117: Zeus reads a window's controls for up to 250 ms instead of 20 ms and passes on 60 instead of 25 (System Settings: 31 controls instead of 0, Calculator 22 instead of 3, measured on one Mac); controls can be pressed by number; clicks, labels, tabs, folders, app switching and text selection run without an AI; and basic commands work in 66 more languages.
+**Zeus v2.8.0** adds PR #117: Zeus reads a window's controls for up to 250 ms instead of 20 ms and passes on 60 instead of 25 (System Settings: 31 controls instead of 0, Calculator 22 instead of 3, measured on one Mac); controls can be pressed by number; clicks, labels, tabs, folders, app switching and text selection run without an AI; and basic commands work in 66 more languages.
 
 ## Zeus v2.7.32 The Mail draft goes to the right person
 

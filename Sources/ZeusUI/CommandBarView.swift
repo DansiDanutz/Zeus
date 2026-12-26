@@ -149,6 +149,7 @@ public struct CommandBarView: View {
             }
         )
         .frame(width: controller.isShowingQuestionAnswerCard ? controller.questionHUDSize.width : controller.preferredPillWidth, alignment: .top)
+        .scaleEffect(controller.barScale.zoom, anchor: .top)
         .frame(maxHeight: .infinity, alignment: .top)
         .onHover { hovering in
             controller.setPillHovered(hovering)
@@ -300,8 +301,9 @@ public struct CommandBarView: View {
         HStack(spacing: 7) {
             zeusEmblemGrip
 
+            let hint = controller.pendingQuestion != nil ? "Reply to Zeus…" : "Talk or type…"
             TextField(
-                controller.pendingQuestion != nil ? "Reply to Zeus…" : "Talk or type…",
+                "",
                 text: $controller.inputText,
                 onEditingChanged: { editing in
                     controller.setPillFocused(editing)
@@ -310,7 +312,18 @@ public struct CommandBarView: View {
             .textFieldStyle(.plain)
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(ZeusTheme.textPrimary)
+            .accessibilityLabel(hint)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // The system's own hint is too dark on this glass.
+            .background(alignment: .leading) {
+                if controller.inputText.isEmpty {
+                    Text(hint)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ZeusTheme.textSecondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+            }
             .onSubmit {
                 controller.submitOrSteer()
             }
@@ -342,7 +355,7 @@ public struct CommandBarView: View {
                 let isGuide = controller.config.interactionMode == .guide
                 let isBG = !isGuide && controller.config.preferBackgroundAXClicks
                 let tint = isGuide ? ZeusTheme.guide : (isBG ? ZeusTheme.speakingCyan : ZeusTheme.electricGold)
-                let title = isGuide ? "Guide" : (isBG ? "BG" : "Drive")
+                let title = isGuide ? "Guide" : (isBG ? "Quiet" : "Act")
                 HStack(spacing: 3) {
                     Circle()
                         .fill(tint)
@@ -350,6 +363,7 @@ public struct CommandBarView: View {
                     Text(title)
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(tint)
+                        .fixedSize()
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -357,7 +371,7 @@ public struct CommandBarView: View {
                 .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
-            .help("Cycle mode: Drive / Background AX / Guide")
+            .help("Act uses your pointer. Quiet works without it when possible. Guide only shows you. Click to change.")
 
             if controller.lastAnswerCardText != nil {
                 Button {
@@ -389,7 +403,7 @@ public struct CommandBarView: View {
             .buttonStyle(.plain)
             .help("Toggle history & steps drawer")
 
-            roundMenu(icon: "cpu", help: "AI model: \(controller.config.provider.shortName) · \(controller.config.model)") {
+            roundMenu(icon: "cpu", help: "AI model: \(controller.modelSwitcher.name(of: controller.config.model, from: controller.config.provider)) · \(controller.config.provider.shortName)") {
                 ModelMenuItems(switcher: controller.modelSwitcher, onManage: onOpenModels)
             }
 
