@@ -388,14 +388,3 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         return values?.contentModificationDate ?? values?.creationDate ?? .distantPast
     }
 }
-
-extension SessionTranscript {
-    /// Whether nothing but refused answers happened between the last input and this step.
-    public func onlyRejections(after inputStep: Int?, before step: Int) -> Bool {
-        guard let inputStep, inputStep < step else { return false }
-        return ((inputStep + 1)..<step).allSatisfy { number in
-            let entries = steps.filter { $0.step == number }
-            return !entries.isEmpty && entries.allSatisfy { $0.verdict == "rejected" }
-        }
-    }
-}

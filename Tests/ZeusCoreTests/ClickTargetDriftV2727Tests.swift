@@ -273,18 +273,12 @@ struct ClickTargetDriftV2727Tests {
         #expect(outcome.presses == 0)
     }
 
-    @Test func onlyRejectionsKeepTheLastInputRecent() {
-        func entry(_ step: Int, _ verdict: String) -> TranscriptStep {
-            TranscriptStep(step: step, actionSummary: "x", risk: "low", verdict: verdict)
-        }
-        var transcript = SessionTranscript(sessionID: "s", goal: "g", provider: .demo, model: "m", interactionMode: .act, reviewMode: .safe)
-        transcript.steps = [entry(1, "executed"), entry(2, "rejected"), entry(3, "executed")]
-        #expect(transcript.onlyRejections(after: 1, before: 2))
-        #expect(transcript.onlyRejections(after: 1, before: 3))
-        #expect(!transcript.onlyRejections(after: 1, before: 4))
-        #expect(!transcript.onlyRejections(after: 1, before: 6))
-        #expect(!transcript.onlyRejections(after: nil, before: 2))
-        #expect(!transcript.onlyRejections(after: 2, before: 2))
+    /// Zeus looked at the finished draft first, which sends nothing either.
+    @Test func layoutThatMovedWhileZeusWasLookingIsLookedAtAgain() async throws {
+        let outcome = await run(labels: ["To", "Send"], turns: [[.hotkey(keys: ["cmd", "a"])], [.wait(seconds: 0.1)], [fieldClick]])
+        _ = try outcome.result.get()
+        #expect(outcome.operations.filter { !$0.hasPrefix("wait") } == ["hotkey(cmd+a)"])
+        #expect(outcome.presses == 0)
     }
 
     private func expectBlocked(_ outcome: Outcome, deferrals: Int = 0) {

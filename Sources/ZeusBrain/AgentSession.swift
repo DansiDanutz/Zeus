@@ -4001,7 +4001,7 @@ public actor AgentSession {
                             pendingMailClick: pendingMailClick,
                             allowMidBatchSameAppReobserve: actionIndex > 0 && sentInputInTurn && !awaitedConfirmationInAction,
                             lookAgainWhenFocusMoved: !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges,
-                            lookAgainWhenClickMoved: transcript.onlyRejections(after: evidence.lastInputStep, before: step) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                            lookAgainWhenClickMoved: evidence.lastInputStep != nil && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                                 && !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges
                         )
                         let emittedAnnotation = executionResult.annotation
@@ -5029,7 +5029,7 @@ public actor AgentSession {
                                 blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
                             }
                         } else if lookAgainWhenClickMoved, pendingMailClick == nil {
-                            // The window Zeus opened in an earlier turn was still settling. Also nothing sent.
+                            // A window Zeus worked in earlier was still settling, or was saved or resized since. Also nothing sent.
                             let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = InputNotSentError.targetChanged

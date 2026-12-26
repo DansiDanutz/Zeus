@@ -61,7 +61,7 @@ enum AnswerSummary {
     /// "Showed only the 3 exceptions", without any of them. "The displayed answer is Paris" does tell it.
     static func claimsToHaveShown(_ summary: String, goal: String) -> Bool {
         summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\b/)
-            && !summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\s+(?:\p{L}+\s+)?(?:is|are|was|were)\s+\S|:\s*\S/)
+            && !summary.lowercased().contains(/\b(?:showed|shown|listed|displayed|presented)\s+(?:\p{L}+\s+)?(?:is|are|was|were)\s+\S|:\s*(?!(?:\p{L}+\s+)?(?:showed|shown|listed|displayed|presented)\b)\S/)
             && !numbers(in: summary).subtracting(numbers(in: goal)).contains { $0.count(where: \.isNumber) >= 3 }
             && results(in: summary).isSubset(of: numbers(in: goal))
     }
