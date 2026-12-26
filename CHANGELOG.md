@@ -12,6 +12,7 @@ All notable changes to Zeus are documented in this file.
 - **Close Zeus with one click.** The new × in the bar hides or quits Zeus, and Settings has a Quit button.
 - **Every window changes size.** Drag the edges of the bar, Settings, History and the welcome window, and Zeus remembers the size. "Larger" and "Smaller" in the × menu also change the text and buttons.
 - **Settings in plain words.** Every page is rewritten, and switches that few people need are under "Advanced". The mode button in the bar now says Act, Quiet or Guide.
+- **A clearer closing sentence** when a quick check finds that a task is finished: "Done. The screen shows what you asked for."
 
 ## [2.7.33] — Sees the whole window, and more commands without an AI
 

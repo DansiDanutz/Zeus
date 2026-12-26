@@ -761,7 +761,7 @@ public actor AgentSession {
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
     }
 
-    private static let judgedDoneSummary = "Goal already satisfied (verified by Decision 2)."
+    private static let judgedDoneSummary = "Done. The screen shows what you asked for."
 
     /// Reads the display again after a moment, as the last key may still be taking effect.
     private func calculatorContradiction(of answer: String, context: WindowContextSnapshot) async -> String? {
