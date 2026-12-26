@@ -337,6 +337,8 @@ struct SecondAuditV280Tests {
         }
         let running = helper()
         try children.run(running)
+        // Until the shell has read its first line it still reacts to being asked.
+        Thread.sleep(forTimeInterval: 0.3)
         children.endAll()
         running.waitUntilExit()
         #expect(!running.isRunning)
