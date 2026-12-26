@@ -80,6 +80,39 @@ struct NumberedControlsTests {
         #expect(numbers.listSeen(now: now + .seconds(22)) == nil)
     }
 
+    @Test func theReadingTimeStartsWhenTheNumbersAppear() {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)]), start = ContinuousClock.now
+        _ = numbers.show(screen.snapshot, on: display, identify: { Thread.sleep(forTimeInterval: 0.3); return screen.hit($0) })
+        #expect(numbers.listSeen(now: start + .milliseconds(1200)) == [])
+        #expect(numbers.listSeen(now: .now + .seconds(2)) == numbers.currentList)
+    }
+
+    /// Another request can start before the used numbers are off the screen. It must not become a request to press a key called 2.
+    @Test func rightAfterAListWasUsedANumberStillMeansThatList() {
+        let numbers = NumberedControls()
+        _ = show(Screen(elements: [button("Save", x: 200)]), in: numbers)
+        _ = numbers.take(1, from: numbers.currentList)
+        #expect(numbers.listSeen() == [])
+        #expect(numbers.listSeen(now: .now + .seconds(5)) == nil)
+    }
+
+    @Test func numbersHiddenWhileTheyAreBeingMadeDoNotAppear() {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        let made = numbers.show(screen.snapshot, on: display, identify: { _ = numbers.hide(); return screen.hit($0) })
+        #expect(made.badges.isEmpty)
+        #expect(numbers.currentList == nil)
+    }
+
+    /// The person says something else before the first click: the planner's own click must not be measured against the old number.
+    @Test func aNumberDoesNotAffectLaterClicks() async throws {
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let result = try await run("click 2", numbers: numbers, steer: "Click Back instead", plannerClicksFirst: true) { screen }
+        #expect(result.plannerCalls == 2)
+        #expect(result.operations.contains { $0.hasPrefix("click") })
+        #expect(result.summary.contains("Done."))
+    }
+
     @Test func aWindowThatChangedMeanwhileGetsNoNumbers() {
         let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
         #expect(numbers.show(screen.snapshot, on: display, identify: screen.hit, isSameWindow: { false }).badges.isEmpty)
@@ -208,7 +241,7 @@ struct NumberedControlsTests {
     }
 
     /// The window changes before the n-th look at the control: right away, or while the person is asked.
-    @Test(arguments: [1, 2]) func aWindowThatChangesMeanwhileIsNotClicked(look: Int) async throws {
+    @Test(arguments: [1, 2, 3]) func aWindowThatChangesMeanwhileIsNotClicked(look: Int) async throws {
         let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
         _ = show(screen, in: numbers)
         let looks = LockedCount()
@@ -224,11 +257,28 @@ struct NumberedControlsTests {
 
     private final class Planner: VisionPlannerClient {
         let calls = LockedCount()
+        let clicksFirst: Bool
+        init(clicksFirst: Bool) { self.clicksFirst = clicksFirst }
         func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
             calls.add()
+            if clicksFirst, calls.value == 1 {
+                return PlannerResponse(toolCalls: [ToolCallPayload(name: "click", argumentsJSON: #"{"x":27.8,"y":124.4}"#)], assistantText: nil, modelUsed: "mock", latencyMs: 1)
+            }
             return PlannerResponse(toolCalls: [ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Done."}"#)], assistantText: nil, modelUsed: "mock", latencyMs: 1)
         }
         func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "mock", latencyMs: 1, message: "OK") }
+    }
+
+    /// Something can happen while Zeus looks at the screen for the first time.
+    private actor Capturer: ScreenCapturing {
+        private var action: (@Sendable () async -> Void)?
+        func beforeFirstCapture(_ action: @escaping @Sendable () async -> Void) { self.action = action }
+        func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+            let first = action
+            action = nil
+            await first?()
+            return try await SyntheticScreenCapture().capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+        }
     }
 
     private final class LockedCount: @unchecked Sendable {
@@ -239,6 +289,7 @@ struct NumberedControlsTests {
     }
 
     private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true, beforeStart: () -> Void = {},
+                     steer: String? = nil, plannerClicksFirst: Bool = false,
                      identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
         -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -250,9 +301,10 @@ struct NumberedControlsTests {
         config.maxSteps = 4
         config.includeAccessibilityContext = sharesNames
         let driver = DryRunInputDriver()
-        let planner = Planner()
+        let planner = Planner(clicksFirst: plannerClicksFirst)
+        let capturer = Capturer()
         let session = AgentSession(
-            goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
+            goal: goal, config: config, planner: planner, capturer: capturer, inputDriver: driver,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in read().snapshot }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             numberedControls: numbers,
@@ -260,6 +312,7 @@ struct NumberedControlsTests {
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
         beforeStart()
+        if let steer { await capturer.beforeFirstCapture { await session.steer(steer) } }
         async let outcome = session.run()
         var badges = 0, erased: Set<String> = [], clearedAll = false
         for await event in session.events {

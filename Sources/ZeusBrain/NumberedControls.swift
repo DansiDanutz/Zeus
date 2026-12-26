@@ -28,7 +28,15 @@ public final class NumberedControls: Sendable {
         let until: ContinuousClock.Instant
     }
 
-    private let shown = Mutex<Shown?>(nil)
+    private struct State {
+        /// `endedAt` is set when the list goes away before its time, through a choice, "hide numbers" or a cleared screen.
+        var list: Shown? { didSet { if list == nil, oldValue != nil { endedAt = .now } } }
+        var endedAt: ContinuousClock.Instant?
+        /// Counts how often numbers were taken off the screen on purpose. A list still being made then must not appear.
+        var hides = 0
+    }
+
+    private let state = Mutex(State())
 
     static func command(in goal: String) -> Command? {
         let words = goal.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?\n"))
@@ -60,9 +68,10 @@ public final class NumberedControls: Sendable {
 
     /// Remembers what the numbers stand for and returns the badges to draw, and those of the list they replace.
     /// A control gets a number only if it can be recognized again, which leaves out what is covered or off the screen.
-    func show(_ snapshot: AccessibilitySnapshot, on display: DisplayGeometry, now: ContinuousClock.Instant = .now,
+    func show(_ snapshot: AccessibilitySnapshot, on display: DisplayGeometry, now: ContinuousClock.Instant? = nil,
               identify: (CGPoint) -> AXClickTargetIdentity, isSameWindow: () -> Bool = { true }) -> (badges: [ScreenAnnotation], replaced: Set<ScreenAnnotation.ID>?) {
         let screen = CGRect(x: display.logicalOriginX, y: display.logicalOriginY, width: display.logicalWidth, height: display.logicalHeight)
+        let hidesBefore = state.withLock { $0.hides }
         let deadline = ContinuousClock.now + Self.identifyLimit
         let choices = Self.choose(from: snapshot.elements.filter { screen.contains($0.center) })
             .compactMap { control -> (UIElementSummary, AXClickTargetIdentity)? in
@@ -76,36 +85,39 @@ public final class NumberedControls: Sendable {
             ScreenAnnotation(id: Self.badgePrefix + UUID().uuidString, style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
                              ttlSeconds: Self.lifetime / .seconds(1))
         }
-        let list = badges.isEmpty ? nil : Shown(choices: choices, badgeIDs: Set(badges.map(\.id)), until: now + Self.lifetime)
-        let replaced = shown.withLock { current in
-            defer { current = list }
-            return current?.badgeIDs
+        return state.withLock { state in
+            guard state.hides == hidesBefore else { return ([], nil) }
+            defer {
+                // Finding the controls takes time. The person can read the numbers only from here on.
+                state.list = badges.isEmpty ? nil : Shown(choices: choices, badgeIDs: Set(badges.map(\.id)), until: (now ?? .now) + Self.lifetime)
+            }
+            return (badges, state.list?.badgeIDs)
         }
-        return (badges, replaced)
     }
 
     /// Returns the badges that no longer mean anything.
     func hide() -> Set<ScreenAnnotation.ID>? {
-        shown.withLock { list in
-            defer { list = nil }
-            return list?.badgeIDs
+        state.withLock { state in
+            defer { state.list = nil; state.hides += 1 }
+            return state.list?.badgeIDs
         }
     }
 
     /// Badges went off the screen, so their numbers no longer mean anything. Older badges do not affect a newer list.
     public func withdraw(_ badgeIDs: Set<ScreenAnnotation.ID>) {
-        shown.withLock { if $0?.badgeIDs.isDisjoint(with: badgeIDs) == false { $0 = nil } }
+        state.withLock { if $0.list?.badgeIDs.isDisjoint(with: badgeIDs) == false { $0.list = nil } }
     }
 
     /// Changes with every new list, so that a request can only choose from the list that was there when it was made.
-    var currentList: Set<ScreenAnnotation.ID>? { shown.withLock { $0?.badgeIDs } }
+    var currentList: Set<ScreenAnnotation.ID>? { state.withLock { $0.list?.badgeIDs } }
 
     /// The list a request made now can mean. Nil while no numbers are on the screen: then "press 2" can mean a key or a button called 2.
-    /// Empty, which matches no list, right after a new list came up: the person was still looking at the one before it.
+    /// Empty, which matches no list, right after a list came up or went away: the person was still looking at the one before it.
     func listSeen(now: ContinuousClock.Instant = .now) -> Set<ScreenAnnotation.ID>? {
-        shown.withLock { list in
+        state.withLock { state in
+            if state.list == nil, let ended = state.endedAt, now < ended + readingTime { return [] }
             // A badge can stay a little longer than its list.
-            guard let list, now < list.until + .seconds(1) else { return nil }
+            guard let list = state.list, now < list.until + .seconds(1) else { return nil }
             return now < list.until - Self.lifetime + readingTime ? [] : list.badgeIDs
         }
     }
@@ -118,9 +130,9 @@ public final class NumberedControls: Sendable {
     /// The control with this number. Each list is good for one choice.
     /// Nil, and nothing is used up, when another request has replaced the `seen` list: its numbers are not the ones the person saw.
     func take(_ number: Int, from seen: Set<ScreenAnnotation.ID>?, now: ContinuousClock.Instant = .now) -> Choice? {
-        let list = shown.withLock { list -> Shown? in
-            guard let current = list, current.badgeIDs == seen else { return nil }
-            list = nil
+        let list = state.withLock { state -> Shown? in
+            guard let current = state.list, current.badgeIDs == seen else { return nil }
+            state.list = nil
             return current
         }
         guard let list, now < list.until else { return nil }

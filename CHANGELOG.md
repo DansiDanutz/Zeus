@@ -12,7 +12,7 @@ All notable changes to Zeus are documented in this file.
 - **Open Zeus at login**, in Settings.
 - **An API key is not saved for the wrong company.** Zeus recognizes keys from Anthropic, OpenAI, OpenRouter and Gemini, and says which one to choose.
 - **Basic commands in 66 more languages.** Scrolling, the calculator and the browser, for example "Derulează în jos" or "向下滚动". The phrases come from Opensky (MIT License).
-- **Sees the whole window.** Zeus read an app's controls for at most 20 ms and passed on 25 of them. Apps answer slowly at first, so in System Settings it often saw none and had to guess positions from a picture. It now takes up to 250 ms and passes on 60.
+- **Sees the whole window.** Zeus read an app's controls for at most 20 ms and passed on 25 of them. Apps answer slowly at first, so in System Settings it often saw none and had to guess positions from a picture. It now takes up to 250 ms and passes on 60. If "include accessibility context" is on, those names and values go to your AI service, as before with 25; blocked and private windows stay out.
 
 ## [2.7.32] — The Mail draft goes to the right person
 

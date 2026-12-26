@@ -2568,6 +2568,8 @@ public actor AgentSession {
 
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
+            // The number is meant for the first click only. Later clicks have their own checks.
+            if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
             for directive in steeringNow where !directive.isEmpty {
                 guard !InteractionMode.allCases.contains(where: {
@@ -5339,10 +5341,6 @@ public actor AgentSession {
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     // The person may have been asked first, or have used the mouse meanwhile.
-                    if numberedChoice != nil, let point { try await driver.move(to: point) } // Hovering can change a window.
-                    if let numberedChoice, point.map({ numberedChoice.isReached(by: inspectIdentity($0)) }) != true {
-                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
-                    }
                     let finalHit = point.flatMap(hitTest)
                     // Recovered clicks must prove identity even when both label reads agree.
                     if finalHit != observedHit || pendingMailClick != nil {
@@ -5393,7 +5391,19 @@ public actor AgentSession {
                 default: break
                 }
                 try Task.checkCancellation()
+                // Last, as two controls can have the same name.
+                func requireChosenControl() throws {
+                    guard let numberedChoice else { return }
+                    guard let point, numberedChoice.isReached(by: inspectIdentity(point)) else {
+                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                    }
+                }
+                try requireChosenControl()
                 if backgroundAX?() == true { return .backgroundAX }
+                if numberedChoice != nil, let point {
+                    try await driver.move(to: point) // Hovering can change a window.
+                    try requireChosenControl()
+                }
                 let destination = focusEnsurer != nil && expected.frontmostPID > 0 ? expected.frontmostPID : nil
                 do { try await KeyDestination.$pid.withValue(destination, operation: operation) } catch InputExecutionError.spotlightUnavailable {
                     throw InputNotSentError.spotlightUnavailable
