@@ -28,7 +28,7 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let queue = DispatchQueue(label: "dev.danslab.zeus.gaze", qos: .utility)
     private let lock = NSLock()
     private var session: AVCaptureSession?
-    private var isStarting = false
+    private var starting: Task<Bool, Never>?
     private var looks: [LookRecord] = []
     private var lastSampleTime: TimeInterval = 0
     private var memory: StoredMemory?
@@ -83,14 +83,22 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     public func start() async -> Bool {
-        let shouldStart = lock.withLock { () -> Bool in
-            if session != nil || isStarting { return false }
-            isStarting = true
-            return true
+        // Whoever asks while the camera is starting gets the same answer.
+        let start = lock.withLock { () -> Task<Bool, Never>? in
+            if session != nil { return nil }
+            if let starting { return starting }
+            let task = Task {
+                let isOn = await self.startCamera()
+                self.lock.withLock { self.starting = nil }
+                return isOn
+            }
+            starting = task
+            return task
         }
-        guard shouldStart else { return isRunning }
-        defer { lock.withLock { isStarting = false } }
+        return await start?.value ?? true
+    }
 
+    private func startCamera() async -> Bool {
         let authorized = await AVCaptureDevice.requestAccess(for: .video)
         guard authorized else { return false }
         guard !isRunning else { return true }

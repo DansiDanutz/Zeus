@@ -24,11 +24,9 @@ fi
 
 echo "Installing ${PKG_SPEC} into ${VENV_DIR}..."
 "${VENV_DIR}/bin/pip" install --upgrade "${PKG_SPEC}"
-if [[ -n "${PARAKEET_MODEL_REVISION:-}" ]]; then
-  "${VENV_DIR}/bin/python" -c "import os; from huggingface_hub import snapshot_download; print(snapshot_download('${REPO_ID}', revision=os.environ['PARAKEET_MODEL_REVISION']))"
-else
-  "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; print(snapshot_download('${REPO_ID}'))"
-fi
+# Zeus reads this file, so that it uses exactly this copy and not an older one beside it.
+SNAPSHOT="$("${VENV_DIR}/bin/python" -c "import os; from huggingface_hub import snapshot_download; print(snapshot_download('${REPO_ID}', revision=os.environ.get('PARAKEET_MODEL_REVISION') or None))" | tail -n 1)"
+printf '%s\n' "${SNAPSHOT}" > "${VOICE_DIR}/parakeet-snapshot"
 
 cp "$(cd "$(dirname "$0")" && pwd)/zeus_parakeet_worker.py" "${VOICE_DIR}/zeus_parakeet_worker.py"
 chmod +x "${VOICE_DIR}/zeus_parakeet_worker.py"

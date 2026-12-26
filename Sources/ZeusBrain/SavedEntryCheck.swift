@@ -12,10 +12,12 @@ enum SavedEntryCheck {
     }
 
     /// `typed` is what Zeus typed into the app; `shown` are the entries the app shows.
-    static func check(request: String, corrections: [String], typed: [String], shown: [String], bundleID: String, now: Date = Date()) -> Result {
+    static func check(request: String, corrections: [String], typed: [String], shown: [String], bundleID: String, now: Date = Date(),
+                      heardAt: ((String) -> Date)? = nil) -> Result {
         guard !([request] + corrections).contains(where: removes) else { return .nothingToCompare }
         let titles = ([request] + corrections).flatMap(quoted)
-        let asked = corrections.reduce(details(of: request, now: now)) { $0.updated(by: details(of: $1, now: now)) }
+        let heard = heardAt ?? { _ in now }
+        let asked = corrections.reduce(details(of: request, now: heard(request))) { $0.updated(by: details(of: $1, now: heard($1)), saying: withoutNames($1)) }
         guard !asked.times.isEmpty || !asked.days.isEmpty else { return .nothingToCompare }
         let app = bundleID == "com.apple.iCal" ? "Calendar" : "Reminders"
         let named = shown.filter { line in titles.contains { line.localizedCaseInsensitiveContains($0) } }
@@ -53,11 +55,13 @@ enum SavedEntryCheck {
 
     /// A time in relation to another one, such as "30 minutes before my 15:00 meeting", is not the time to look for.
     private static func details(of text: String, now: Date) -> RequestedDetails {
-        let plain = text.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ")
+        let plain = withoutNames(text)
         var details = RequestedDetails(plain, now: now)
         if plain.lowercased().contains(/\b(?:before|after|earlier|later|every|until)\b/) { details.times = [] }
         return details
     }
+
+    private static func withoutNames(_ text: String) -> String { text.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ") }
 
     private static func removes(_ text: String) -> Bool { text.lowercased().contains(/\b(?:delete|remove|cancel|complete|mark)\b/) }
     private static func changesEntry(_ text: String) -> Bool {

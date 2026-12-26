@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 import ZeusCore
 
@@ -396,9 +397,22 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         }
         if !existing.contains("frame_file") {
             try execute("ALTER TABLE entries ADD COLUMN frame_file TEXT;")
-            // Read the saved sessions again, or their pictures would stay missing.
-            try execute("DELETE FROM files;")
         }
+    }
+
+    /// 1: the entries know their pictures.
+    private static let indexVersion: Int32 = 1
+
+    /// Fills an index from an earlier version again, once. It stays marked as old until that worked.
+    func updateIndex(from directory: URL) throws {
+        let isOld = try lock.withLock {
+            let stmt = try prepare("PRAGMA user_version;")
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) != SQLITE_ROW || sqlite3_column_int(stmt, 0) < Self.indexVersion
+        }
+        guard isOld || count() == 0 else { return }
+        _ = try reindex(from: directory, force: isOld)
+        try lock.withLock { try execute("PRAGMA user_version = \(Self.indexVersion);") }
     }
 
     // MARK: - SQL Helpers
@@ -494,8 +508,8 @@ public struct HistoryIndex: Sendable {
             guard let store else { return nil }
             if autoIndex && !didAutoIndex {
                 didAutoIndex = true
-                if store.count() == 0 {
-                    _ = try? store.reindex(from: transcriptDirectory)
+                do { try store.updateIndex(from: transcriptDirectory) } catch {
+                    Logger(subsystem: "dev.danslab.zeus", category: "history").error("History index not updated: \(error.localizedDescription)")
                 }
             }
             return store

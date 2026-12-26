@@ -57,7 +57,9 @@ public final class ModelSwitcher: ObservableObject {
 
     /// The one used last, otherwise the usual one if this account has it, otherwise the first that sees the screen.
     private func preferredModel(of provider: ProviderKind) -> String? {
-        let models = connections.first { $0.provider == provider }?.models ?? []
+        let connection = connections.first { $0.provider == provider }, models = connection?.models ?? []
+        // Without a list from the service itself, nothing says that the last one is gone.
+        if connection?.state != .connected, let last = controller.config.rememberedModels[provider.rawValue], !last.isEmpty { return last }
         let usable = models.filter(\.supportsVision)
         let wanted = [controller.config.rememberedModels[provider.rawValue], provider.defaultModel].compactMap { $0 }
         return wanted.first { id in models.contains { $0.id == id } } ?? (usable.first ?? models.first)?.id
@@ -131,9 +133,10 @@ public struct ModelMenuItems: View {
     @ObservedObject var switcher: ModelSwitcher
     /// Longer lists can be searched in the settings.
     private static let limit = 40
-    let onManage: () -> Void
+    /// Opens the settings. Nil in the settings themselves.
+    let onManage: (() -> Void)?
 
-    public init(switcher: ModelSwitcher, onManage: @escaping () -> Void) {
+    public init(switcher: ModelSwitcher, onManage: (() -> Void)?) {
         self.switcher = switcher
         self.onManage = onManage
     }
@@ -149,11 +152,15 @@ public struct ModelMenuItems: View {
                         if model.id == current.model, model.provider == current.provider { Label(model.displayName, systemImage: "checkmark") } else { Text(model.displayName) }
                     }
                 }
-                if connection.models.count > Self.limit { Button("Search all \(connection.models.count) models…", action: onManage) }
+                if connection.models.count > Self.limit {
+                    if let onManage { Button("Search all \(connection.models.count) models…", action: onManage) } else { Text("Find the others with the search field") }
+                }
             }
         }
         if switcher.choices.isEmpty { Text(switcher.isChecking ? "Looking for models…" : "No AI service is connected yet") }
-        Divider()
-        Button("Connect or manage models…", action: onManage)
+        if let onManage {
+            Divider()
+            Button("Connect or manage models…", action: onManage)
+        }
     }
 }

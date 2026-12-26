@@ -350,7 +350,8 @@ public actor LocalMLXVoiceBackend {
         }
 
         do {
-            try child.run()
+            // Known from the start, so that quitting ends it however early it comes.
+            try ChildProcesses.shared.run(child)
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
             throw LocalMLXVoiceError.synthesisFailed("Could not start worker: \(error.localizedDescription)")

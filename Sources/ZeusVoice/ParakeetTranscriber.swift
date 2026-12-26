@@ -1,6 +1,7 @@
 import AVFoundation
 import Darwin
 import Foundation
+import ZeusCore
 
 public struct ParakeetStatus: Sendable, Equatable {
     public let pythonPath: String?
@@ -117,8 +118,12 @@ public actor ParakeetTranscriber {
             snapshotsDirs.append("\(hfHome)/hub/\(modelDirName)/snapshots")
         }
         snapshotsDirs.append("\(home)/.cache/huggingface/hub/\(modelDirName)/snapshots")
-        var snapshot: String?
-        for dir in snapshotsDirs {
+        // The one the setup script fetched, which can be a chosen revision.
+        let chosen = [voiceHome ?? "", "\(home)/.local/share/zeus-voice"].filter { !$0.isEmpty }
+            .compactMap { try? String(contentsOfFile: "\($0)/parakeet-snapshot", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && fm.fileExists(atPath: $0) }
+        var snapshot = chosen
+        for dir in snapshotsDirs where snapshot == nil {
             if let entries = try? fm.contentsOfDirectory(atPath: dir),
                let first = entries.sorted().first(where: { !$0.hasPrefix(".") }) {
                 snapshot = "\(dir)/\(first)"
@@ -320,7 +325,8 @@ public actor ParakeetTranscriber {
         }
 
         do {
-            try proc.run()
+            // Known from the start, so that quitting ends it however early it comes.
+            try ChildProcesses.shared.run(proc)
             process = proc
             activeProcessLock.withLock { activeProcess = proc }
             stdinHandle = stdinPipe.fileHandleForWriting

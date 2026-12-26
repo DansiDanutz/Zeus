@@ -107,6 +107,7 @@ public actor AgentSession {
     private let savedEntryReader: @Sendable (String) -> [String]?
     private let windowTextReader: @Sendable (Int32) -> WindowText
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
+    private let windowBehindReader: @Sendable (Int32, CGPoint) -> WindowOwner?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
     private let windowsInSightReader: @Sendable () -> [WindowContextSnapshot]
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
@@ -166,6 +167,8 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var activeSteeringDirectives: [String] = []
+    private let createdAt = Date()
+    private var steeredAt: [String: Date] = [:]
     /// The goal with the corrections the person gave since.
     private var instructions: String { ([goal] + activeSteeringDirectives).joined(separator: ". ") }
     /// The answer card shown last, unless the task changed since.
@@ -210,6 +213,7 @@ public actor AgentSession {
         windowTextReader: @escaping @Sendable (Int32) -> WindowText = { AccessibilityInspector.windowText(pid: $0) },
         runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
+        windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         windowsInSightReader: (@Sendable () -> [WindowContextSnapshot])? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
@@ -307,6 +311,7 @@ public actor AgentSession {
         self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
+        self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
@@ -465,6 +470,7 @@ public actor AgentSession {
     public func steer(_ directive: String) {
         let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        steeredAt[trimmed] = Date()
         interruptionEpoch &+= 1
         inFlightPlannerCancel?()
 
@@ -836,6 +842,9 @@ public actor AgentSession {
         return typedIn.keys.sorted().first { !isHiddenApp($0) && unsavedEditReader($0, typedIn[$0]?.pid ?? 0) }
     }
 
+    /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
+    private func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+
     private func isHiddenApp(_ bundleID: String) -> Bool {
         config.privacyBlackoutBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
@@ -847,7 +856,7 @@ public actor AgentSession {
             func check() -> SavedEntryCheck.Result {
                 SavedEntryCheck.check(
                     request: goal, corrections: activeSteeringDirectives + pendingSteering, typed: typedIn[bundleID]?.texts ?? [],
-                    shown: savedEntryReader(bundleID) ?? [], bundleID: bundleID)
+                    shown: savedEntryReader(bundleID) ?? [], bundleID: bundleID, heardAt: heardAt)
             }
             let first = check()
             if first == .right || first == .nothingToCompare { continue }
@@ -897,7 +906,7 @@ public actor AgentSession {
 
     /// What the page shows instead of what was asked for, and what it does not show at all.
     private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String]) {
-        let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering)
+        let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
         // What the page says counts more than a form that is still filled in.
         let texts = page.texts + elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }
         let said = OrderCheck.findings(asked: request, shown: texts)
@@ -1043,7 +1052,8 @@ public actor AgentSession {
                 numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                 incognitoShieldEnabled: config.incognitoShieldEnabled)
             let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
-                windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+                // 0 stands for a window that could not be told.
+                controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
             }
             eraseNumbers(replaced)
             for badge in badges { eventContinuation.yield(.annotated(badge)) }
@@ -1337,6 +1347,7 @@ public actor AgentSession {
         private var askedTooEarly = false
         /// What a booking or order form held when it was last compared with the request, and when it was sent.
         var orderReviews = 0
+        var straysHeldBack = 0
         var reviewedFields: [String] = []
         var sentFields: [String] = []
         var remindedToShowEntry = false
@@ -2164,6 +2175,9 @@ public actor AgentSession {
         try await Task.sleep(for: OwnPages.newTabDelay)
     }
 
+    /// After that the point may be meant, however odd it looks.
+    private static let maxStraysHeldBack = 3
+
     private static func isPointerPress(_ action: DesktopAction) -> Bool {
         switch action {
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
@@ -2725,7 +2739,7 @@ public actor AgentSession {
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
                 hasPreviousFrame: previousFrame != nil,
-                content: Self.contentHash(of: axSnapshot)
+                content: axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot)
             )
 
             if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
@@ -4361,6 +4375,25 @@ public actor AgentSession {
                     ))
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not run — \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if step < totalSteps, evidence.straysHeldBack < Self.maxStraysHeldBack, reviewMode != .dryRun, Self.isPointerPress(action),
+                   !isMouseHeldInTurn, !isMouseHeldAcrossTurns, case .point? = action.primaryTarget, let point = resolution.primaryPoint,
+                   safetyContext.frontmostPID > 0, let other = windowBehindReader(safetyContext.frontmostPID, point),
+                   other.bundleID != safetyContext.frontmostBundleID {
+                    evidence.straysHeldBack += 1
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "aim again, that is a window of \(other.name): \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    let hint = PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: other.name)
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): Not clicked — \(hint)")
                     planInvalidated = true
                     break turnLoop
                 }

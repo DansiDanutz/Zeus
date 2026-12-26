@@ -797,7 +797,9 @@ public final class AppController: ObservableObject {
         barScale.save()
     }
 
-    public var preferredPillWidth: CGFloat { (naturalPillWidth * barScale.width).rounded() }
+    public var preferredPillWidth: CGFloat { min((naturalPillWidth * barScale.width).rounded(), widestBar()) }
+    /// What fits on the screen the bar is on.
+    var widestBar: () -> CGFloat = { .infinity }
 
     var naturalPillWidth: CGFloat {
         if isShowingQuestionAnswerCard { return CommandBarView.questionAnswerCardWidth }

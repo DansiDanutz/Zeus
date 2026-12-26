@@ -114,11 +114,13 @@ struct AuditFollowUpTests {
         #expect(run("ALTER TABLE entries DROP COLUMN frame_file") == 0)
         #expect(run("INSERT INTO files VALUES ('a.json', 's1', 1)") == 0)
         try SQLiteHistoryStore(url: url).close()
-        #expect(run("SELECT COUNT(*) FROM files") == 0)
-        // Only once: later starts keep what was read.
-        #expect(run("INSERT INTO files VALUES ('a.json', 's1', 1)") == 0)
-        try SQLiteHistoryStore(url: url).close()
-        #expect(run("SELECT COUNT(*) FROM files") == 1)
+        #expect(run("SELECT COUNT(frame_file) FROM entries") == 0)
+        #expect(run("PRAGMA user_version") == 0)
+        // What is missing is read again when the history is opened, and only once.
+        let store = try SQLiteHistoryStore(url: url)
+        try store.updateIndex(from: dir)
+        store.close()
+        #expect(run("PRAGMA user_version") == 1)
     }
 
     @Test("A protected app the person opens during a task pauses it; one Zeus opened stays blocked")

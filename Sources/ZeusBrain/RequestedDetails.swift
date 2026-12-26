@@ -28,12 +28,27 @@ struct RequestedDetails: Equatable {
         counts = Self.counts(in: text)
     }
 
-    func updated(by later: RequestedDetails) -> RequestedDetails {
+    /// `text` is what `later` was read from. "Move it one hour later" names no new time, but the old one no longer counts.
+    func updated(by later: RequestedDetails, saying text: String) -> RequestedDetails {
+        let text = text.lowercased()
         var next = self
-        if !later.times.isEmpty { next.times = later.times }
-        if !later.days.isEmpty { next.days = later.days }
+        if !later.times.isEmpty || text.contains(Self.movesTime) { next.times = later.times }
+        if !later.days.isEmpty || text.contains(Self.movesDay) { next.days = later.days }
+        if later.counts["people"] != nil { next.counts["adults"] = nil; next.counts["children"] = nil }
+        if later.counts["adults"] != nil { next.counts["people"] = nil }
         next.counts.merge(later.counts) { $1 }
         return next
+    }
+
+    private static var movesTime: Regex<Substring> { /\b(?:hours?|minutes?|mins?|noon|midday|midnight|morning|afternoon|evening|earlier|later|o'clock|half\s+past|quarter)\b|\b(?:at|to)\s+\d{1,2}(?=\s*(?:$|[\n,;.!?]|instead\b|please\b))/ }
+    private static var movesDay: Regex<Substring> { /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekend|weeks?|days?|months?|\d{1,2}(?:st|nd|rd|th))\b/ }
+
+    /// How many people come: named as such, or adults and children together.
+    var people: Set<Int> {
+        if let people = counts["people"] { return people }
+        let adults = counts["adults"] ?? [], children = counts["children"] ?? [0]
+        guard adults.count == 1, children.count == 1 else { return [] }
+        return [adults.first! + children.first!]
     }
 
     static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60, minutes % 60) }
@@ -41,10 +56,10 @@ struct RequestedDetails: Equatable {
     // MARK: - Reading
 
     /// A number that is a limit or an offer, such as "up to 8 people" or "open until 22:00", says nothing about this request.
-    private static var limits: Regex<Substring> { /(?:\b(?:up\s+to|max(?:imum)?(?:\s+of)?|min(?:imum)?(?:\s+of)?|at\s+(?:least|most)|over|more\s+than|less\s+than|fewer\s+than|open(?:s|ing)?(?:\s+(?:at|from|hours:?))?|clos(?:es|ing)(?:\s+at)?)\s*)$/ }
+    private static var limits: Regex<Substring> { /(?:\b(?:up\s+to|max(?:imum)?(?:\s+of)?|min(?:imum)?(?:\s+of)?|at\s+(?:least|most)|over|more\s+than|less\s+than|fewer\s+than|(?:open(?:s|ing)?(?:\s+(?:at|from|until|till|hours:?))?|clos(?:es|ing)(?:\s+at)?)(?:\s*\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?\s*(?:to|until|till|-|–))?)\s*)$/ }
 
     private static func isLimit(_ text: String, before index: String.Index) -> Bool {
-        text[..<index].suffix(24).contains(limits)
+        text[..<index].suffix(40).contains(limits)
     }
 
     private static func times(in text: String) -> [Int] {
@@ -99,11 +114,12 @@ struct RequestedDetails: Equatable {
         var found: [String: Set<Int>] = [:]
         func add(_ noun: Substring, _ number: Substring, at index: String.Index) {
             guard let value = Int(number) ?? numbers[String(number)], !isLimit(text, before: index) else { return }
-            let kind = noun.hasPrefix("night") ? "nights" : noun.hasPrefix("ticket") ? "tickets" : "people"
+            let kind = noun.hasPrefix("night") ? "nights" : noun.hasPrefix("ticket") ? "tickets"
+                : noun.hasPrefix("adult") ? "adults" : noun.hasPrefix("child") || noun.hasPrefix("kid") ? "children" : "people"
             found[kind, default: []].insert(value)
         }
-        let before = /\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(people|persons?|guests?|adults?|diners?|nights?|tickets?)\b/
-        let after = /\b(people|persons?|guests?|adults?|diners?|party\s+size|party\s+of|table\s+for|nights?|tickets?)(?:\s*:\s*|\s+)(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?=\s*(?:$|[\n,;)|·]|\.(?!\d)))/
+        let before = /\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(people|persons?|guests?|adults?|child(?:ren)?|kids?|diners?|nights?|tickets?)\b/
+        let after = /\b(people|persons?|guests?|adults?|children|kids|diners?|party\s+size|party\s+of|table\s+for|nights?|tickets?)(?:\s*:\s*|\s+)(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?=\s*(?:$|[\n,;)|·]|\.(?!\d)))/
         for match in text.matches(of: before) { add(match.2, match.1, at: match.range.lowerBound) }
         for match in text.matches(of: after) { add(match.1, match.2, at: match.range.lowerBound) }
         return found

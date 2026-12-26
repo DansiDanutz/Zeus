@@ -144,8 +144,8 @@ public final class OpenAIResponsesClient: VisionPlannerClient, @unchecked Sendab
             ["type": "input_text", "text": userText],
         ]
 
-        let hasPriorImage = previousResponseID != nil
-            || request.priorTurns.suffix(3).contains(where: { $0.frameJPEGData != nil })
+        // Earlier turns are not sent along, so the service only has an earlier picture if it keeps them itself.
+        let hasPriorImage = storeResponses && previousResponseID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let skipFrameImage = (!request.includeImage && request.zoomedCropImageData == nil)
             || (request.omitImageBecauseUnchanged
                 && hasPriorImage

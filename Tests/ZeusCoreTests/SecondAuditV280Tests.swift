@@ -72,11 +72,12 @@ struct SecondAuditV280Tests {
         #expect(evidence.confirmedMailAttach)
     }
 
+    /// Whether the folders exist on this Mac makes no difference here.
     @Test func filesInTheHomeFolderAreChecked() {
         let home = NSHomeDirectory()
-        #expect(AgentSession.goalOutputFilePaths(from: "Write the list to ~/Desktop/zeus-list.txt") == ["\(home)/Desktop/zeus-list.txt"])
-        #expect(AgentSession.goalOutputFilePaths(from: "Add the numbers and save it as zeus-sum.txt on my desktop") == ["\(home)/Desktop/zeus-sum.txt"])
-        #expect(AgentSession.goalOutputFilePaths(from: "Save zeus-sum.txt to Documents") == ["\(home)/Documents/zeus-sum.txt"])
+        #expect(AgentSession.withWholePaths("Write the list to ~/Desktop/zeus-list.txt") == "Write the list to \(home)/Desktop/zeus-list.txt")
+        #expect(AgentSession.withWholePaths("Add the numbers and save it as zeus-sum.txt on my desktop").contains("\"\(home)/Desktop/zeus-sum.txt\""))
+        #expect(AgentSession.withWholePaths("Save zeus-sum.txt to Documents").contains("\"\(home)/Documents/zeus-sum.txt\""))
         #expect(AgentSession.goalOutputFilePaths(from: "Move zeus-sum.txt to Downloads").isEmpty)
         #expect(AgentSession.goalOutputFilePaths(from: "Open ~/Desktop/zeus-list.txt").isEmpty)
     }
@@ -384,9 +385,15 @@ struct SecondAuditV280Tests {
     @Test(.timeLimit(.minutes(1))) func aCancelledStartEnds() async {
         let server = RemoteDesktopServer(configuration: RemoteDesktopConfiguration(enabled: true, port: 0, requirePairing: false, allowLAN: false))
         defer { server.stop() }
-        let start = Task { try await server.start() }
-        start.cancel()
-        _ = await start.result
+        // The moment of the cancel differs each time, before, during and after the start.
+        for round in 0..<300 {
+            let start = Task { try await server.start() }
+            for _ in 0..<(round % 60) { await Task.yield() }
+            if round.isMultiple(of: 2) { start.cancel() } else { server.stop() }
+            if round % 60 > 30 { try? await Task.sleep(for: .microseconds(round)) }
+            start.cancel()
+            _ = await start.result
+        }
         #expect(await (try? server.start()) != nil)
     }
 

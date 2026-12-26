@@ -17,7 +17,7 @@ struct StuckLoopDetector: Sendable {
     private(set) var baseline: ExecutedMutatingRecord?
     private(set) var consecutiveUnchangedCount = 0
     /// The last action of each of the latest steps, to notice the same one being done and taken back again.
-    private var recent: [ExecutedMutatingRecord] = []
+    private var recent: [(record: ExecutedMutatingRecord, content: Int?)] = []
 
     /// The same click again and again while something else on the screen keeps moving, such as a spinner or a video.
     static let repeatedClickThreshold = 4
@@ -25,16 +25,28 @@ struct StuckLoopDetector: Sendable {
     private var lastContent: Int?
 
     private var repeatsClick: Bool { (repeated?.count ?? 0) >= Self.repeatedClickThreshold }
-    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatsClick }
+    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatedPair != nil || repeatsClick }
     /// How often the action was done without any effect.
     var repeatCount: Int { max(consecutiveUnchangedCount, repeatsClick ? repeated?.count ?? 0 : 0) }
 
     /// An action that was taken back twice, such as a click that opens a menu and Escape. The screen changes
     /// each time, so counting unchanged steps does not see it.
     private var undoneAction: DesktopAction? {
+        let recent = recent.suffix(4).map(\.record)
         guard recent.count == 4, Self.takesBack(recent[1].action), Self.takesBack(recent[3].action),
               !Self.takesBack(recent[0].action), Self.areSimilarMutatingActions(recent[0], recent[2]) else { return nil }
         return recent[2].action
+    }
+
+    /// Two steps done in turn three times, such as opening an app and clicking beside it, while the screen looks the same
+    /// after one of them each time.
+    private var repeatedPair: (first: DesktopAction, second: DesktopAction)? {
+        guard recent.count == 6, Self.isClick(recent[4].record.action) || Self.isClick(recent[5].record.action),
+              !Self.areSimilarMutatingActions(recent[4].record, recent[5].record),
+              (2..<6).allSatisfy({ Self.areSimilarMutatingActions(recent[$0].record, recent[$0 - 2].record) }),
+              [0, 1].contains(where: { recent[$0].content != nil && recent[$0].content == recent[$0 + 2].content && recent[$0].content == recent[$0 + 4].content })
+        else { return nil }
+        return (recent[4].record.action, recent[5].record.action)
     }
 
     private static func takesBack(_ action: DesktopAction) -> Bool {
@@ -46,6 +58,7 @@ struct StuckLoopDetector: Sendable {
     var recoveryHint: String? {
         guard isStuck else { return nil }
         if let undoneAction { return PlannerPrompt.undoneLoopRecoveryHint(actionSummary: undoneAction.summary) }
+        if let repeatedPair { return PlannerPrompt.repeatedPairRecoveryHint(first: repeatedPair.first.summary, second: repeatedPair.second.summary) }
         return PlannerPrompt.stuckLoopRecoveryHint(
             repeatedActionSummary: (repeatsClick ? repeated?.record : baseline)?.action.summary ?? "previous action",
             repeatCount: repeatCount
@@ -57,13 +70,14 @@ struct StuckLoopDetector: Sendable {
     }
 
     /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
-    /// `content` stands for the names and values of the controls, which a moving picture does not change.
-    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int = 0) {
+    /// `content` stands for the names and values of the controls, which a moving picture does not change. Nil when they
+    /// cannot be read: then a changed picture may as well be the next page.
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
-        noteRepeat(of: executed, madeProgress: lastContent.map { $0 != content } ?? false)
+        noteRepeat(of: executed, madeProgress: content == nil ? frameChanged : lastContent.map { $0 != content } ?? false)
         lastContent = content
-        if let executed { recent = (recent + [executed]).suffix(4) }
+        if let executed { recent = (recent + [(executed, content)]).suffix(6) }
 
         if frameChanged {
             reset()

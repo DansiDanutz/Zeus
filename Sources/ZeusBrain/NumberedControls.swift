@@ -93,11 +93,17 @@ public final class NumberedControls: Sendable {
         let screen = CGRect(x: display.logicalOriginX, y: display.logicalOriginY, width: display.logicalWidth, height: display.logicalHeight)
         let hidesBefore = state.withLock { $0.hides }
         let deadline = ContinuousClock.now + Self.identifyLimit
+        // Every number has to be in the window that was read, also when another one comes to the front in between.
+        var first: AXClickTargetIdentity?
         let choices = Self.choose(from: snapshot.elements.filter { screen.contains($0.center) })
             .compactMap { control -> (UIElementSummary, AXClickTargetIdentity)? in
                 guard ContinuousClock.now < deadline else { return nil }
                 let identity = identify(control.center)
-                return identity.isSameElement(as: identity) && identity.belongs(to: control) ? (control, identity) : nil
+                guard identity.isSameElement(as: identity), identity.belongs(to: control) else { return nil }
+                if let first { return identity.isInSameWindow(as: first) ? (control, identity) : nil }
+                guard identity.pid == nil || snapshot.windowContext.frontmostPID == 0 || identity.pid == snapshot.windowContext.frontmostPID, isSameWindow() else { return nil }
+                first = identity
+                return (control, identity)
             }
             .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
         // Numbers for a window that is no longer in front would point into another one.

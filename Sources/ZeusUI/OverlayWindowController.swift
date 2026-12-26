@@ -292,6 +292,11 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
     public init(controller: AppController) {
         self.controller = controller
         super.init()
+        controller.widestBar = { [weak self] in self?.widestBar ?? .infinity }
+    }
+
+    private var widestBar: CGFloat {
+        max(Self.minHUDWidth, (safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main).width - 32) / controller.barScale.zoom)
     }
 
     deinit {
@@ -652,11 +657,10 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
 
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
         if controller.isShowingQuestionAnswerCard {
-            let visible = safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main)
-            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth * controller.barScale.width, (visible.width - 32) / controller.barScale.zoom, round(width)))
+            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth * controller.barScale.width, widestBar, round(width)))
         }
         let scale = controller.barScale.width
-        return min(Self.maxHUDWidth * max(1, scale), max(Self.minHUDWidth * min(1, scale), round(width)))
+        return min(Self.maxHUDWidth * max(1, scale), widestBar, max(Self.minHUDWidth * min(1, scale), round(width)))
     }
 
     private func defaultTopCenterOrigin(width: CGFloat, height: CGFloat, in visible: NSRect) -> NSPoint {

@@ -46,6 +46,36 @@ public struct WindowOwner: Sendable, Equatable {
         self.windowNumber = windowNumber
     }
 
+    /// The app a click would reach instead of the one in front. Nil when it reaches that one, one of its menus,
+    /// the Dock, the menu bar or a panel, or when that cannot be told.
+    public static func behind(front pid: Int32, at point: CGPoint) -> WindowOwner? {
+        guard let main = NSScreen.screens.first, let screen = NSScreen.screens.first(where: { flipped($0.frame, in: main).contains(point) }),
+              flipped(screen.visibleFrame, in: main).contains(point) else { return nil }
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let other = pidBehind(front: pid, at: point, rows: rows, screen: screen.frame.size),
+              let app = NSRunningApplication(processIdentifier: other), app.activationPolicy == .regular,
+              let bundleID = app.bundleIdentifier else { return nil }
+        return WindowOwner(bundleID: bundleID, name: app.localizedName ?? bundleID, windowNumber: 0)
+    }
+
+    static func pidBehind(front pid: Int32, at point: CGPoint, rows: [[String: Any]], screen: CGSize) -> Int32? {
+        for row in rows {
+            guard let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue, layer >= 0,
+                  (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  frame.contains(point), let owner = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
+            if layer == 0 { return owner == pid ? nil : owner }
+            // The Dock and drawing layers cover the whole screen and let clicks through. Menus and panels do not.
+            if frame.width < screen.width || frame.height < screen.height { return nil }
+        }
+        return nil
+    }
+
+    /// Windows and clicks count from the top, screens from the bottom.
+    private static func flipped(_ rect: CGRect, in main: NSScreen) -> CGRect {
+        CGRect(x: rect.minX, y: main.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+    }
+
     public static func at(_ point: CGPoint) -> WindowOwner? {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -87,13 +117,17 @@ public struct WindowOwner: Sendable, Equatable {
 
     /// App and title of every window that can be seen, at least in part.
     public static func windowsInSight() -> [WindowContextSnapshot] {
-        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        uncovered(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+    }
+
+    static func uncovered(_ rows: [[String: Any]]) -> [WindowContextSnapshot] {
         var inFront: [CGRect] = []
         return rows.compactMap { row in
             guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0,
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
                   !inFront.contains(where: { $0.contains(frame) }) else { return nil }
-            inFront.append(frame)
+            // What is behind a see-through window can still be read.
+            if (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 >= 1 { inFront.append(frame) }
             let app = (row[kCGWindowOwnerPID as String] as? NSNumber).flatMap { NSRunningApplication(processIdentifier: $0.int32Value) }
             return WindowContextSnapshot(frontmostAppName: row[kCGWindowOwnerName as String] as? String ?? "",
                                          frontmostBundleID: app?.bundleIdentifier ?? "", windowTitle: row[kCGWindowName as String] as? String ?? "")

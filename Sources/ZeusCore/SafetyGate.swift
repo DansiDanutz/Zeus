@@ -360,6 +360,12 @@ public enum SafetyGate {
         "com.microsoft.edgemac",
         "com.operasoftware.opera",
         "com.vivaldi.vivaldi",
+        "com.kagi.kagimacos",
+        "com.openai.atlas",
+        "ai.perplexity.comet",
+        "com.sigmaos.sigmaos.macos",
+        "org.mozilla.librewolf",
+        "net.waterfox.waterfox",
     ]
 
     private static let webMessagingBrandWords: Set<String> = [
@@ -701,13 +707,14 @@ public enum SafetyGate {
         if lowerBundle == "org.torproject.torbrowser" {
             return true
         }
-        // Only a browser has private windows. An unknown app counts as one.
-        guard lowerBundle.isEmpty || browserBundleIDs.contains(lowerBundle) || lowerBundle.contains("browser")
-            || ["firefox", "chrome", "chromium", "safari", "edge", "opera"].contains(where: lowerBundle.contains) else { return false }
+        // Only a browser has private windows. In an app that is not known as one, only its unmistakable marks count.
+        let isBrowser = lowerBundle.isEmpty || browserBundleIDs.contains(lowerBundle) || lowerBundle.contains("browser")
+            || ["firefox", "chrome", "chromium", "safari", "edge", "opera"].contains(where: lowerBundle.contains)
         return titleParts(windowTitle).contains { part in
             // "New Incognito tab", "Private Browsing" or "Mozilla Firefox Private Browsing", but not a page about them.
             let words = part.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { !windowWords.contains($0) }
-            return privateMarkers.contains(words.joined(separator: " "))
+            let mark = words.joined(separator: " ")
+            return privateMarkers.contains(mark) && (isBrowser || !["private", "tor"].contains(mark))
         }
     }
 

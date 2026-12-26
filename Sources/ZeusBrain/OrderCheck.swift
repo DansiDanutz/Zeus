@@ -43,11 +43,11 @@ enum OrderCheck {
     }
 
     /// Later instructions replace what they name again. Addresses and files hold numbers that are not details.
-    static func request(goal: String, corrections: [String], now: Date = Date()) -> RequestedDetails {
-        func details(_ text: String) -> RequestedDetails {
-            RequestedDetails(text.replacing(#/(?:https?:\/\/|file:\/\/|~\/|(?:^|\s)\/)\S+/#, with: " "), now: now)
+    static func request(goal: String, corrections: [String], heardAt: (String) -> Date = { _ in Date() }) -> RequestedDetails {
+        func plain(_ text: String) -> String { text.replacing(#/(?:https?:\/\/|file:\/\/|~\/|(?:^|\s)\/)\S+/#, with: " ") }
+        return corrections.reduce(RequestedDetails(plain(goal), now: heardAt(goal))) {
+            $0.updated(by: RequestedDetails(plain($1), now: heardAt($1)), saying: plain($1))
         }
-        return corrections.map(details).reduce(details(goal)) { $0.updated(by: $1) }
     }
 
     static func findings(asked: RequestedDetails, shown: [String], now: Date = Date()) -> [Finding] {
@@ -64,8 +64,13 @@ enum OrderCheck {
                 isShown: !Set(asked.times).isDisjoint(with: seen.times))
         compare("the date", asked: asked.days.map(\.text), shown: seen.days.map(\.text),
                 isShown: asked.days.contains { day in seen.days.contains { day.fits($0) } })
-        for (kind, numbers) in asked.counts.sorted(by: { $0.key < $1.key }) {
-            let others = seen.counts[kind] ?? []
+        // A page may show 4 people for 2 adults and 2 children, or the other way round.
+        let groups = ["adults", "children"]
+        let inGroups = !Set(asked.counts.keys).isDisjoint(with: groups) && !Set(seen.counts.keys).isDisjoint(with: groups)
+        var wanted = inGroups ? asked.counts : asked.counts.filter { !groups.contains($0.key) }
+        if !inGroups, !asked.people.isEmpty { wanted["people"] = asked.people }
+        for (kind, numbers) in wanted.sorted(by: { $0.key < $1.key }) {
+            let others = kind == "people" ? seen.people : seen.counts[kind] ?? []
             compare("the number of \(kind)", asked: numbers.sorted().map(String.init), shown: others.sorted().map(String.init),
                     isShown: !numbers.isDisjoint(with: others))
         }

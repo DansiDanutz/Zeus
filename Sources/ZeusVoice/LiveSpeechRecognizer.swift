@@ -23,6 +23,7 @@ public struct LiveSpeechEndpointTracker: Sendable {
     public let shortCommandHold: TimeInterval?
     private let completeHold: TimeInterval
     private let incompleteHold: TimeInterval
+    private var updatedAt: TimeInterval = 0
 
     public init(
         shortCommandHold: TimeInterval? = nil,
@@ -55,12 +56,14 @@ public struct LiveSpeechEndpointTracker: Sendable {
         } else {
             hold = completeHold
         }
+        updatedAt = now
         noteSpeech(at: now)
         return true
     }
 
+    /// Sound from before the latest words says nothing about a pause after them.
     public mutating func noteSpeech(at now: TimeInterval) {
-        if !partial.isEmpty { deadline = now + hold }
+        if !partial.isEmpty, now >= updatedAt { deadline = now + hold }
     }
 
     public func shouldFinalize(at now: TimeInterval) -> Bool {

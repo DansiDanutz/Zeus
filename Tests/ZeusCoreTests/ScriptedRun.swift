@@ -112,6 +112,7 @@ struct ScriptedRun {
     var title = "Window"
     var inSight: [WindowContextSnapshot] = []
     var focusedRole = ""
+    var behind: (@Sendable (CGPoint) -> WindowOwner?)?
     var judge: (any Decision2Judging)?
     var driver: (any DesktopInputDriver)?
     var hit: (@Sendable (CGPoint) -> String?)?
@@ -144,7 +145,7 @@ struct ScriptedRun {
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             mailDraftReader: { _ in draft }, unsavedEditReader: { _, _ in unsaved }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            windowBehindReader: { [behind] in behind?($1) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) }

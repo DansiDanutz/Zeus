@@ -84,6 +84,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     private var listener: NWListener?
     /// Not ready yet. Kept so that `stop()` can end the start, which would otherwise wait for ever.
     private var startingListener: NWListener?
+    private var startingGate: StartGate?
     private var boundPort: UInt16 = 0
     private var running = false
     private var lastError: String?
@@ -193,29 +194,30 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             self?.accept(connection)
         }
 
-        stateLock.withLock { startingListener = newListener }
-        defer { stateLock.withLock { if startingListener === newListener { startingListener = nil } } }
+        let gate = StartGate()
+        // A listener that is cancelled before it was started never reports back, so the gate answers in its place.
+        let replaced = stateLock.withLock { () -> StartGate? in
+            defer { (startingListener, startingGate) = (newListener, gate) }
+            return startingGate
+        }
+        replaced?.cancel()
+        defer { stateLock.withLock { if startingListener === newListener { (startingListener, startingGate) = (nil, nil) } } }
         return try await withTaskCancellationHandler {
-            try await waitUntilListening(newListener)
+            try await waitUntilListening(newListener, gate: gate)
         } onCancel: {
+            gate.cancel()
             newListener.cancel()
         }
     }
 
-    private func waitUntilListening(_ newListener: NWListener) async throws -> Endpoint {
+    private func waitUntilListening(_ newListener: NWListener, gate: StartGate) async throws -> Endpoint {
         try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            @Sendable func claimResume() -> Bool {
-                resumed.withLock { value in
-                    if value { return false }
-                    value = true
-                    return true
-                }
-            }
+            guard gate.begin(continuation) else { return newListener.cancel() }
             newListener.stateUpdateHandler = { [weak self] state in
                 switch Self.startupAction(for: state) {
                 case .ready:
-                    guard claimResume(), let self else { return }
+                    guard let continuation = gate.claim() else { return newListener.cancel() }
+                    guard let self else { return continuation.resume(throwing: CancellationError()) }
                     let actualPort = newListener.port?.rawValue ?? self.configuration.port
                     let isWanted = self.stateLock.withLock { () -> Bool in
                         guard self.startingListener === newListener else { return false }
@@ -238,7 +240,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                     )
                     continuation.resume(returning: resolved)
                 case let .failed(message):
-                    guard claimResume() else { return }
+                    guard let continuation = gate.claim() else { return }
                     if let self {
                         self.stateLock.withLock {
                             self.running = false
@@ -247,7 +249,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                     }
                     continuation.resume(throwing: RemoteDesktopServerError.listenerFailed(message))
                 case .cancelled:
-                    guard claimResume() else { return }
+                    guard let continuation = gate.claim() else { return }
                     if let self {
                         self.stateLock.withLock {
                             self.running = false
@@ -268,6 +270,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         let activeClients: [RemoteClient]
         let activeListeners = stateLock.withLock {
             running = false
+            startingGate?.cancel()
+            startingGate = nil
             defer { (listener, startingListener) = (nil, nil) }
             return [listener, startingListener].compactMap { $0 }
         }
@@ -1294,4 +1298,34 @@ final class RemoteClient: @unchecked Sendable {
             return true
         }
     }
+}
+
+/// Answers whoever waits for a start exactly once, also when it is cancelled before the listener could report anything.
+private final class StartGate: Sendable {
+    private struct State {
+        var isOver = false
+        var continuation: CheckedContinuation<RemoteDesktopServer.Endpoint, Error>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// False when the start was cancelled already; the waiting one has been told then.
+    func begin(_ continuation: CheckedContinuation<RemoteDesktopServer.Endpoint, Error>) -> Bool {
+        let isOver = state.withLock { state -> Bool in
+            if !state.isOver { state.continuation = continuation }
+            return state.isOver
+        }
+        if isOver { continuation.resume(throwing: CancellationError()) }
+        return !isOver
+    }
+
+    func claim() -> CheckedContinuation<RemoteDesktopServer.Endpoint, Error>? {
+        state.withLock { state in
+            state.isOver = true
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+    }
+
+    func cancel() { claim()?.resume(throwing: CancellationError()) }
 }

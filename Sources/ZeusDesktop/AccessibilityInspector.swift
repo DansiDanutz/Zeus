@@ -53,6 +53,12 @@ public struct AXClickTargetIdentity: Sendable {
         return native.press()
     }
 
+    /// False when the two hits are in different windows.
+    public func isInSameWindow(as other: Self) -> Bool {
+        if let native, let theirs = other.native { return native.matches(theirs, windowOnly: true) }
+        return pid == other.pid && windowTitle == other.windowTitle
+    }
+
     /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
     /// False when another control lies over it, also one of the same size.
     public func belongs(to control: UIElementSummary) -> Bool {
@@ -119,13 +125,13 @@ public struct AXClickTargetIdentity: Sendable {
             handles.withLock { CFEqual($0.element, element) && CFEqual($0.window, window) }
         }
 
-        func matches(_ other: NativeHit) -> Bool {
+        func matches(_ other: NativeHit, windowOnly: Bool = false) -> Bool {
             if self === other { return true }
             // Always acquire the two locks in the same order.
-            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self) }
+            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self, windowOnly: windowOnly) }
             return handles.withLock { a in
                 other.handles.withLock { b in
-                    CFEqual(a.element, b.element) && CFEqual(a.window, b.window)
+                    (windowOnly || CFEqual(a.element, b.element)) && CFEqual(a.window, b.window)
                 }
             }
         }
@@ -899,17 +905,28 @@ public enum AccessibilityInspector {
         }
         guard let body else { return nil }
         var found: [String] = [], isComplete = true
+        /// Nil when Mail did not answer, which does not mean that there is nothing.
+        func parts(of element: AXUIElement) -> [AXUIElement]? {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, "AXChildren" as CFString, &value)
+            return [.success, .noValue, .attributeUnsupported].contains(status) ? value as? [AXUIElement] ?? [] : nil
+        }
         func look(at element: AXUIElement, depth: Int) {
             guard depth < 12, ContinuousClock.now < deadline else { isComplete = false; return }
+            AXUIElementSetMessagingTimeout(element, 0.25)
             switch copyString(element, attribute: "AXRole") {
+            case nil: isComplete = false
             case "AXButton":
-                found.append(copyString(element, attribute: "AXDescription") ?? copyString(element, attribute: "AXTitle") ?? "")
+                guard let name = copyString(element, attribute: "AXDescription") ?? copyString(element, attribute: "AXTitle") else { isComplete = false; return }
+                found.append(name)
             case "AXImage":
                 // A picture is shown itself, and not always with its name.
                 let name = copyString(element, attribute: "AXDescription") ?? ""
                 if name.contains(".") { found.append(name) } else { isComplete = false }
             case "AXStaticText": break
-            default: (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1) }
+            default:
+                guard let parts = parts(of: element) else { isComplete = false; return }
+                parts.forEach { look(at: $0, depth: depth + 1) }
             }
         }
         look(at: body, depth: 0)

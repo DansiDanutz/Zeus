@@ -805,7 +805,7 @@ public actor WarmCodexAppServerPool {
             tempDir: tempDir
         )
 
-        let deadline = Date().addingTimeInterval(10.0)
+        let deadline = min(deadline, Date().addingTimeInterval(10.0))
         let initID = server.allocateID()
         guard writeJSON(Self.buildInitializePayload(id: initID), to: server.stdinHandle),
               let initResp = await awaitResponse(id: initID, on: server, deadline: deadline),

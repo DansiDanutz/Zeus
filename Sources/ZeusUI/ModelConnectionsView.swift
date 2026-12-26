@@ -20,7 +20,7 @@ struct ModelConnectionsView: View {
                 }
                 Spacer()
                 Button(controller.isPinging ? "Testing…" : "Test") { Task { await controller.testProviderPing() } }.disabled(controller.isPinging)
-                Menu("Switch model") { ModelMenuItems(switcher: switcher) {} }.fixedSize()
+                Menu("Switch model") { ModelMenuItems(switcher: switcher, onManage: nil) }.fixedSize()
             }
             if let result = controller.lastPingMessage {
                 note(result, color: result.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
