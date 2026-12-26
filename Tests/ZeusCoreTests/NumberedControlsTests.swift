@@ -3,17 +3,35 @@ import Testing
 @testable import ZeusBrain
 import ZeusCore
 import ZeusDesktop
+import ZeusUI
 
 @Suite("A control can be chosen by its number")
 struct NumberedControlsTests {
     private func button(_ title: String, x: Double, y: Double = 100) -> UIElementSummary {
         UIElementSummary(elementID: 0, role: "AXButton", title: title, frameX: x, frameY: y, frameWidth: 80, frameHeight: 24,
-                         normalizedCenterX: 500, normalizedCenterY: 500)
+                         normalizedCenterX: (x + 40) / display.logicalWidth * 1000, normalizedCenterY: (y + 12) / display.logicalHeight * 1000)
     }
 
-    private func window(_ elements: [UIElementSummary], number: UInt32 = 1) -> AccessibilitySnapshot {
-        AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "App", frontmostBundleID: "app", frontmostPID: 7, windowNumber: number),
-                              elements: elements)
+    /// What the window holds, and which live control a click would reach. `page` stands for the tab or window.
+    private struct Screen: Sendable {
+        var elements: [UIElementSummary]
+        var page = 1
+        var snapshot: AccessibilitySnapshot {
+            AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "App", frontmostBundleID: "app", frontmostPID: 7, windowNumber: 1),
+                                  elements: elements)
+        }
+
+        func hit(_ point: CGPoint) -> AXClickTargetIdentity {
+            guard let n = elements.firstIndex(where: { CGRect(x: $0.frameX, y: $0.frameY, width: $0.frameWidth, height: $0.frameHeight).contains(point) })
+            else { return AXClickTargetIdentity() }
+            return AXClickTargetIdentity(label: elements[n].title, role: "AXButton", pid: 7, elementIdentityHash: page * 1000 + n, matchesFocusedWindow: true)
+        }
+    }
+
+    private let display = DisplayGeometry(logicalWidth: 1440, logicalHeight: 900)
+
+    private func show(_ screen: Screen, in numbers: NumberedControls, now: ContinuousClock.Instant = .now) -> [ScreenAnnotation] {
+        numbers.show(screen.snapshot, on: display, now: now, identify: screen.hit)
     }
 
     @Test(arguments: [("show numbers", NumberedControls.Command.show), ("Hey Zeus, show numbers please.", .show), ("hide numbers", .hide),
@@ -34,29 +52,62 @@ struct NumberedControlsTests {
     }
 
     @Test func theNumberLeadsToItsControlOnce() {
-        let numbers = NumberedControls()
-        let screen = window([button("Back", x: 0), button("Save", x: 200)])
-        #expect(numbers.show(screen).map(\.stepNumber) == [1, 2])
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        #expect(show(screen, in: numbers).map(\.stepNumber) == [1, 2])
         #expect(numbers.areShown())
-        #expect(numbers.take(2, from: screen)?.control.title == "Save")
-        #expect(numbers.take(2, from: screen) == nil)
+        #expect(numbers.take(2)?.control.title == "Save")
+        #expect(numbers.take(2) == nil)
     }
 
-    @Test func aChangedScreenOrAnOldListPressesNothing() {
-        let now = ContinuousClock.now
-        let screen = window([button("Back", x: 0), button("Save", x: 200)])
-        func taken(_ number: Int, from later: AccessibilitySnapshot, after seconds: Int = 1) -> NumberedControls.Choice? {
+    @Test func aNumberIsOnlyGoodForItsListAndTime() {
+        let now = ContinuousClock.now, screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        func taken(_ number: Int, after seconds: Int = 1) -> NumberedControls.Choice? {
             let numbers = NumberedControls()
-            _ = numbers.show(screen, now: now)
-            return numbers.take(number, from: later, now: now + .seconds(seconds))
+            _ = show(screen, in: numbers, now: now)
+            return numbers.take(number, now: now + .seconds(seconds))
         }
-        #expect(taken(2, from: window([button("Back", x: 0), button("Save", x: 300)])) == nil)
-        #expect(taken(2, from: window([button("Back", x: 0), button("Delete", x: 200)])) == nil)
-        #expect(taken(2, from: window([button("Back", x: 0), button("Save", x: 200)], number: 2)) == nil)
-        #expect(taken(3, from: screen) == nil)
-        #expect(taken(0, from: screen) == nil)
-        #expect(taken(2, from: screen, after: 21) == nil)
-        #expect(taken(2, from: screen)?.control.title == "Save")
+        #expect(taken(3) == nil)
+        #expect(taken(0) == nil)
+        #expect(taken(2, after: 21) == nil)
+        #expect(taken(2) != nil)
+    }
+
+    @Test func onlyTheSameControlCountsEvenIfAnotherLooksTheSame() throws {
+        let numbers = NumberedControls(), point = CGPoint(x: 240, y: 112)
+        let screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let choice = try #require(numbers.take(2))
+        #expect(choice.isReached(by: screen.hit(point)))
+        #expect(!choice.isReached(by: Screen(elements: screen.elements, page: 2).hit(point)))
+        #expect(!choice.isReached(by: Screen(elements: [button("Back", x: 0), button("Delete", x: 200)]).hit(point)))
+        #expect(!choice.isReached(by: AXClickTargetIdentity(timedOut: true)))
+    }
+
+    @Test func coveredControlsAndThoseOffTheScreenGetNoNumber() {
+        let numbers = NumberedControls()
+        let screen = Screen(elements: [button("Save", x: 200), button("Far", x: 1600), button("Covered", x: 400)])
+        let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }
+        #expect(badges.map(\.logicalX) == [200])
+    }
+
+    @Test func numbersThatWentOffTheScreenMeanNothing() {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        let old = show(screen, in: numbers), new = show(screen, in: numbers)
+        numbers.withdraw(Set(old.map(\.id)))
+        #expect(numbers.areShown())
+        numbers.withdraw(Set(new.map(\.id)))
+        #expect(!numbers.areShown())
+    }
+
+    @Test @MainActor func clearingTheDrawingsInTheAppWithdrawsTheNumbers() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(configStore: ConfigStore(configURL: root.appendingPathComponent("config.json")),
+                                learningStore: SelfLearningStore(memoryURL: root.appendingPathComponent("memory.json")))
+        app.annotations = show(Screen(elements: [button("Save", x: 200)]), in: .shared)
+        #expect(NumberedControls.shared.areShown())
+        app.clearAnnotations()
+        #expect(!NumberedControls.shared.areShown())
     }
 
     @Test func everyNumberStaysVisibleAndDrawingsKeepTheirLimit() {
@@ -67,37 +118,31 @@ struct NumberedControlsTests {
         #expect(ScreenAnnotation.overflow(in: numbers + [ScreenAnnotation(style: .step, logicalX: 0, logicalY: 0, stepNumber: 1, label: "", ttlSeconds: 20)]) == [numbers[0].id])
     }
 
-    @Test func showingAndClickingNeedNoAI() async throws {
-        let numbers = NumberedControls()
-        let screen = window([button("Back", x: 0), button("Save", x: 200)])
-        let shown = try await run("show numbers", numbers: numbers, screen: screen)
+    @Test(arguments: [true, false]) func showingAndClickingNeedNoAI(sharesNames: Bool) async throws {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
+        let shown = try await run("show numbers", numbers: numbers) { screen }
         #expect(shown.badges == 2)
         #expect(shown.plannerCalls == 0)
         #expect(shown.operations.isEmpty)
-        let clicked = try await run("click 2", numbers: numbers, screen: screen)
+        let clicked = try await run("click 2", numbers: numbers, sharesNames: sharesNames) { screen }
         #expect(clicked.plannerCalls == 0)
-        #expect(clicked.summary == "Pressed number 2, “Save”.")
+        #expect(clicked.summary == (sharesNames ? "Pressed number 2, “Save”." : "Pressed number 2."))
         #expect(clicked.operations.count == 1)
         #expect(clicked.operations.first?.contains("click") == true)
     }
 
-    @Test func aNumberThatIsGoneIsExplainedAndNothingIsPressed() async throws {
-        let numbers = NumberedControls()
-        _ = numbers.show(window([button("Save", x: 200)]))
-        let result = try await run("click 1", numbers: numbers, screen: window([button("Delete", x: 200)]))
+    /// The window changes before the n-th look at the control: right away, or while the person is asked.
+    @Test(arguments: [1, 2]) func aWindowThatChangesMeanwhileIsNotClicked(look: Int) async throws {
+        let numbers = NumberedControls(), screen = Screen(elements: [button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let looks = LockedCount()
+        let result = try await run("click 1", numbers: numbers, identify: { point in
+            looks.add()
+            return (looks.value < look ? screen : Screen(elements: screen.elements, page: 2)).hit(point)
+        }) { screen }
+        #expect(looks.value == look)
         #expect(result.operations.isEmpty)
         #expect(result.plannerCalls == 0)
-        #expect(result.summary.contains("show numbers"))
-    }
-
-    @Test func aWindowThatChangesWhileZeusLooksIsNotClicked() async throws {
-        let numbers = NumberedControls()
-        let screen = window([button("Save", x: 200)]), changed = window([button("Delete", x: 200)])
-        _ = numbers.show(screen)
-        let calls = LockedCount()
-        let result = try await run("click 1", numbers: numbers) { calls.add(); return calls.value == 1 ? screen : changed }
-        #expect(calls.value > 1)
-        #expect(result.operations.isEmpty)
         #expect(result.summary.contains("show numbers"))
     }
 
@@ -117,12 +162,8 @@ struct NumberedControlsTests {
         func add() { lock.withLock { count += 1 } }
     }
 
-    private func run(_ goal: String, numbers: NumberedControls, screen: AccessibilitySnapshot) async throws
-        -> (summary: String, badges: Int, plannerCalls: Int, operations: [String]) {
-        try await run(goal, numbers: numbers) { screen }
-    }
-
-    private func run(_ goal: String, numbers: NumberedControls, read: @escaping @Sendable () -> AccessibilitySnapshot) async throws
+    private func run(_ goal: String, numbers: NumberedControls, sharesNames: Bool = true,
+                     identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
         -> (summary: String, badges: Int, plannerCalls: Int, operations: [String]) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -131,13 +172,15 @@ struct NumberedControlsTests {
         config.reviewMode = .never
         config.selfLearningEnabled = false
         config.maxSteps = 4
+        config.includeAccessibilityContext = sharesNames
         let driver = DryRunInputDriver()
         let planner = Planner()
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
-            contextProvider: { _ in read() }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            contextProvider: { _ in read().snapshot }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             numberedControls: numbers,
+            clickTargetIdentityInspector: identify ?? { read().hit($0) },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
         )
         async let outcome = session.run()

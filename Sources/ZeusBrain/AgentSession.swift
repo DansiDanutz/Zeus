@@ -110,6 +110,7 @@ public actor AgentSession {
     /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
     private let lastPressReader: @Sendable () -> Double
     private let numberedControls: NumberedControls
+    private let numbersAtStart: Set<ScreenAnnotation.ID>?
     private let numberableControlsReader: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
@@ -282,6 +283,7 @@ public actor AgentSession {
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.numberedControls = numberedControls ?? .shared
+        self.numbersAtStart = self.numberedControls.currentList
         // More controls than the planner is shown, as each one can get a number. An app that has just started answers slowly.
         self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
@@ -900,19 +902,17 @@ public actor AgentSession {
     /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
     private var numberedChoice: NumberedControls.Choice?
 
-    private func visibleControls() -> AccessibilitySnapshot {
-        AccessibilityInspector.privacyFilteredSnapshot(
-            numberableControlsReader(ScreenCaptureKitDriver.currentPrimaryGeometry()),
-            blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
-    }
-
     /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
     private func runNumberCommand() async -> String? {
         guard let command = NumberedControls.command(in: goal) else { return nil }
         switch command {
         case .show:
             eventContinuation.yield(.annotationsCleared)
-            let badges = numberedControls.show(visibleControls())
+            let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
+            let controls = AccessibilityInspector.privacyFilteredSnapshot(
+                numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled)
+            let badges = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector)
             for badge in badges { eventContinuation.yield(.annotated(badge)) }
             return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
                 : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
@@ -922,8 +922,10 @@ public actor AgentSession {
             return "The numbers are hidden."
         case let .pick(number):
             guard interactionMode == .act, numberedControls.areShown() else { return nil }
+            // Numbers that another request has just put up are not the ones the person saw.
+            guard numberedControls.currentList == numbersAtStart else { return NumberedControls.Choice.gone(number) }
+            numberedChoice = numberedControls.take(number)
             eventContinuation.yield(.annotationsCleared)
-            numberedChoice = numberedControls.take(number, from: visibleControls())
             return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
         }
     }
@@ -2752,8 +2754,8 @@ public actor AgentSession {
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
                 if let numberedChoice {
-                    // Taking the screenshot took time, so the window is read once more right before the click.
-                    guard let control = numberedChoice.current(in: visibleControls()) else {
+                    let control = numberedChoice.control
+                    guard numberedChoice.isReached(by: clickTargetIdentityInspector(control.center)) else {
                         let summary = NumberedControls.Choice.gone(numberedChoice.number)
                         completedExplicitly = true
                         usedFastPathOnly = true
@@ -4646,7 +4648,7 @@ public actor AgentSession {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
-                    ? numberedChoice.map(\.pressed) ?? "Fast-path: \(localStep.actionSummary)"
+                    ? numberedChoice?.pressed(naming: config.includeAccessibilityContext) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)
@@ -5270,6 +5272,7 @@ public actor AgentSession {
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
             let readContext = contextProvider
             let point = resolution.primaryPoint
+            let numberedChoice = numberedChoice
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 // Waits first, so every check below describes the screen as it is when input is sent.
@@ -5316,6 +5319,10 @@ public actor AgentSession {
                 }
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
+                    // The person may have been asked first, or have used the mouse meanwhile.
+                    if let numberedChoice, point.map({ numberedChoice.isReached(by: inspectIdentity($0)) }) != true {
+                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                    }
                     let finalHit = point.flatMap(hitTest)
                     // Recovered clicks must prove identity even when both label reads agree.
                     if finalHit != observedHit || pendingMailClick != nil {

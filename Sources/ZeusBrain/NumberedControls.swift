@@ -6,12 +6,11 @@ import ZeusDesktop
 /// "show numbers" puts a number on every named control of the window in front; "click 2" then presses that control.
 /// Both work without an AI, which helps with controls that are hard to name.
 public final class NumberedControls: Sendable {
-    static let shared = NumberedControls()
+    public static let shared = NumberedControls()
     static let limit = 48
     static let lifetime = Duration.seconds(20)
     private static let badge = CGSize(width: 30, height: 24)
-    /// A control that moved further than this is not the one that got the number.
-    private static let tolerance = 4.0
+    private static let identifyLimit = Duration.seconds(1)
 
     enum Command: Equatable {
         case show, hide
@@ -19,9 +18,8 @@ public final class NumberedControls: Sendable {
     }
 
     private struct Shown {
-        let controls: [UIElementSummary]
-        let bundleID: String
-        let windowNumber: UInt32
+        let choices: [Choice]
+        let badgeIDs: Set<ScreenAnnotation.ID>
         let until: ContinuousClock.Instant
     }
 
@@ -54,57 +52,73 @@ public final class NumberedControls: Sendable {
     }
 
     /// Remembers what the numbers stand for and returns the badges to draw.
-    func show(_ snapshot: AccessibilitySnapshot, now: ContinuousClock.Instant = .now) -> [ScreenAnnotation] {
-        let controls = Self.choose(from: snapshot.elements)
-        shown.withLock {
-            $0 = controls.isEmpty ? nil : Shown(controls: controls, bundleID: snapshot.windowContext.frontmostBundleID,
-                                                windowNumber: snapshot.windowContext.windowNumber, until: now + Self.lifetime)
-        }
-        return controls.enumerated().map { index, control in
-            ScreenAnnotation(style: .step, logicalX: control.frameX, logicalY: control.frameY, stepNumber: index + 1, label: "",
+    /// A control gets a number only if it can be recognized again, which leaves out what is covered or off the screen.
+    func show(_ snapshot: AccessibilitySnapshot, on display: DisplayGeometry, now: ContinuousClock.Instant = .now,
+              identify: (CGPoint) -> AXClickTargetIdentity) -> [ScreenAnnotation] {
+        let screen = CGRect(x: display.logicalOriginX, y: display.logicalOriginY, width: display.logicalWidth, height: display.logicalHeight)
+        let deadline = ContinuousClock.now + Self.identifyLimit
+        let choices = Self.choose(from: snapshot.elements.filter { screen.contains($0.center) })
+            .compactMap { control -> (UIElementSummary, AXClickTargetIdentity)? in
+                guard ContinuousClock.now < deadline else { return nil }
+                let identity = identify(control.center)
+                return identity.isSameElement(as: identity) ? (control, identity) : nil
+            }
+            .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
+        let badges = choices.map {
+            ScreenAnnotation(style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
                              ttlSeconds: Self.lifetime / .seconds(1))
         }
+        shown.withLock { $0 = badges.isEmpty ? nil : Shown(choices: choices, badgeIDs: Set(badges.map(\.id)), until: now + Self.lifetime) }
+        return badges
     }
 
     func hide() { shown.withLock { $0 = nil } }
+
+    /// Badges went off the screen, so their numbers no longer mean anything. Older badges do not affect a newer list.
+    public func withdraw(_ badgeIDs: Set<ScreenAnnotation.ID>) {
+        shown.withLock { if $0?.badgeIDs.isDisjoint(with: badgeIDs) == false { $0 = nil } }
+    }
+
+    /// Changes with every new list, so that a request can only choose from the list that was there when it was made.
+    var currentList: Set<ScreenAnnotation.ID>? { shown.withLock { $0?.badgeIDs } }
 
     /// While no numbers are on the screen, "press 2" can mean a key or a button called 2.
     func areShown(now: ContinuousClock.Instant = .now) -> Bool {
         shown.withLock { $0.map { now < $0.until } ?? false }
     }
 
-    /// The control with this number, if it is still exactly where it was. Each list is good for one choice.
-    func take(_ number: Int, from snapshot: AccessibilitySnapshot, now: ContinuousClock.Instant = .now) -> Choice? {
+    /// The control with this number. Each list is good for one choice.
+    func take(_ number: Int, now: ContinuousClock.Instant = .now) -> Choice? {
         let list = shown.withLock { list in
             defer { list = nil }
             return list
         }
-        guard let list, now < list.until, list.controls.indices.contains(number - 1) else { return nil }
-        let choice = Choice(number: number, control: list.controls[number - 1], bundleID: list.bundleID, windowNumber: list.windowNumber)
-        return choice.current(in: snapshot) == nil ? nil : choice
+        guard let list, now < list.until else { return nil }
+        return list.choices.first { $0.number == number }
     }
 
-    /// A chosen control and the window it is in.
+    /// A chosen control. It is the control itself that counts, as another tab can have a button that looks the same.
     struct Choice: Sendable {
         let number: Int
         let control: UIElementSummary
-        fileprivate let bundleID: String
-        fileprivate let windowNumber: UInt32
+        fileprivate let identity: AXClickTargetIdentity
 
-        /// The control as it is now, or nil when it or its window is no longer the same.
-        func current(in snapshot: AccessibilitySnapshot) -> UIElementSummary? {
-            guard bundleID == snapshot.windowContext.frontmostBundleID, windowNumber == snapshot.windowContext.windowNumber else { return nil }
-            return snapshot.elements.first { element in
-                element.role == control.role && element.title == control.title && element.label == control.label
-                    && zip([element.frameX, element.frameY, element.frameWidth, element.frameHeight],
-                           [control.frameX, control.frameY, control.frameWidth, control.frameHeight]).allSatisfy { abs($0 - $1) <= tolerance }
-            }
+        /// True when `hit`, what a click would reach now, is this control and it still says the same.
+        func isReached(by hit: AXClickTargetIdentity) -> Bool {
+            identity.isSameElement(as: hit) && identity.label == hit.label
         }
 
-        var pressed: String { "Pressed number \(number), “\(control.title.isEmpty ? control.label : control.title)”." }
+        /// `naming` is false when the person does not want names of controls to reach an AI: replies become part of the conversation.
+        func pressed(naming: Bool) -> String {
+            naming ? "Pressed number \(number), “\(control.title.isEmpty ? control.label : control.title)”." : "Pressed number \(number)."
+        }
 
         static func gone(_ number: Int) -> String {
             "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again."
         }
     }
+}
+
+extension UIElementSummary {
+    var center: CGPoint { CGPoint(x: logicalCenterX, y: logicalCenterY) }
 }

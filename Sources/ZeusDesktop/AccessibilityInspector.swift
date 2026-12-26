@@ -58,6 +58,17 @@ public struct AXClickTargetIdentity: Sendable {
         }
     }
 
+    /// The same live control in the same focused window. Unlike `isSameControl` it also works in windows without a title.
+    public func isSameElement(as other: Self) -> Bool {
+        guard !timedOut, !other.timedOut, matchesFocusedWindow, other.matchesFocusedWindow,
+              let elementIdentityHash, elementIdentityHash == other.elementIdentityHash, let pid, pid == other.pid else { return false }
+        switch (native, other.native) {
+        case let (lhs?, rhs?): return lhs.matches(rhs)
+        case (nil, nil): return true // Explicitly injected identities.
+        default: return false
+        }
+    }
+
     /// Keep non-Sendable AX references isolated and transient across the input lock.
     fileprivate final class NativeHit: Sendable {
         private let handles: Mutex<(element: AXUIElement, window: AXUIElement)>

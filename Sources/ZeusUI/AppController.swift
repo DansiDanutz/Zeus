@@ -234,6 +234,8 @@ public final class AppController: ObservableObject {
             // Every removal path (erase, expiry, eviction, clear) lands here.
             let retained = questionAnnotationIDs.intersection(annotations.map(\.id))
             if retained != questionAnnotationIDs { questionAnnotationIDs = retained }
+            let goneNumbers = Set(oldValue.filter(\.isControlNumber).map(\.id)).subtracting(annotations.map(\.id))
+            if !goneNumbers.isEmpty { NumberedControls.shared.withdraw(goneNumbers) }
         }
     }
     /// Annotations drawn as the 40pt answer card, fixed when each card is added.

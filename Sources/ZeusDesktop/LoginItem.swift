@@ -1,11 +1,16 @@
 import ServiceManagement
 
-/// Opens Zeus when the person logs in. macOS keeps the choice, so it also shows a change made in System Settings.
+/// Opens Zeus when the person logs in.
 public enum LoginItem {
-    public static var isOn: Bool { SMAppService.mainApp.status == .enabled }
+    public enum Status: Sendable { case off, needsApproval, on }
 
-    /// True when macOS waits for the person to allow it in System Settings.
-    public static var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+    public static var status: Status {
+        switch SMAppService.mainApp.status {
+        case .enabled: .on
+        case .requiresApproval: .needsApproval
+        default: .off
+        }
+    }
 
     public static func set(_ on: Bool) throws {
         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }

@@ -1,5 +1,7 @@
 import Testing
 @testable import ZeusCore
+import ZeusDesktop
+@testable import ZeusUI
 
 @Suite("Keys go to their owner, workflows take details")
 struct KeyOwnerAndWorkflowDetailTests {
@@ -24,5 +26,36 @@ struct KeyOwnerAndWorkflowDetailTests {
         let effective = SavedWorkflowMatcher.effectiveGoal(for: workflow, userGoal: goal)
         #expect(effective.hasPrefix(workflow.prompt))
         #expect(effective.contains(goal))
+    }
+}
+
+@MainActor
+@Suite("The login switch shows what macOS says")
+struct LoginItemStateTests {
+    private struct Refused: Error {}
+
+    @Test func aPendingApprovalIsShownAndGoesAwayOnceAllowed() {
+        var status = LoginItem.Status.needsApproval
+        let state = LoginItemState(read: { status }, write: { _ in })
+        #expect(state.isOn)
+        #expect(state.hint?.contains("Login Items") == true)
+        status = .on
+        state.refresh()
+        #expect(state.isOn)
+        #expect(state.hint == nil)
+        status = .off
+        state.refresh()
+        #expect(!state.isOn)
+    }
+
+    @Test func aFailureStaysUntilTheNextChange() {
+        var fails = true
+        let state = LoginItemState(read: { .off }, write: { _ in if fails { throw Refused() } })
+        state.change(to: true)
+        state.refresh()
+        #expect(state.hint?.contains("could not be changed") == true)
+        fails = false
+        state.change(to: false)
+        #expect(state.hint == nil)
     }
 }
