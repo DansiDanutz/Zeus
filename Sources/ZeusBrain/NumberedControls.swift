@@ -88,10 +88,12 @@ public final class NumberedControls: Sendable {
     }
 
     /// The control with this number. Each list is good for one choice.
-    func take(_ number: Int, now: ContinuousClock.Instant = .now) -> Choice? {
-        let list = shown.withLock { list in
-            defer { list = nil }
-            return list
+    /// Nil, and nothing is used up, when another request has replaced the `seen` list: its numbers are not the ones the person saw.
+    func take(_ number: Int, from seen: Set<ScreenAnnotation.ID>?, now: ContinuousClock.Instant = .now) -> Choice? {
+        let list = shown.withLock { list -> Shown? in
+            guard let current = list, current.badgeIDs == seen else { return nil }
+            list = nil
+            return current
         }
         guard let list, now < list.until else { return nil }
         return list.choices.first { $0.number == number }

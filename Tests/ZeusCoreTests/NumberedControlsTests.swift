@@ -56,8 +56,18 @@ struct NumberedControlsTests {
         let numbers = NumberedControls(), screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         #expect(show(screen, in: numbers).map(\.stepNumber) == [1, 2])
         #expect(numbers.areShown())
-        #expect(numbers.take(2)?.control.title == "Save")
-        #expect(numbers.take(2) == nil)
+        #expect(numbers.take(2, from: numbers.currentList)?.control.title == "Save")
+        #expect(numbers.take(2, from: numbers.currentList) == nil)
+    }
+
+    @Test func aListThatReplacedTheOneSeenIsNotUsed() {
+        let numbers = NumberedControls()
+        _ = show(Screen(elements: [button("Save", x: 200)]), in: numbers)
+        let seen = numbers.currentList
+        _ = show(Screen(elements: [button("Delete", x: 200)]), in: numbers)
+        #expect(numbers.take(1, from: seen) == nil)
+        #expect(numbers.take(1, from: numbers.currentList)?.control.title == "Delete")
+        #expect(numbers.take(1, from: nil) == nil)
     }
 
     @Test func aNumberIsOnlyGoodForItsListAndTime() {
@@ -65,7 +75,7 @@ struct NumberedControlsTests {
         func taken(_ number: Int, after seconds: Int = 1) -> NumberedControls.Choice? {
             let numbers = NumberedControls()
             _ = show(screen, in: numbers, now: now)
-            return numbers.take(number, now: now + .seconds(seconds))
+            return numbers.take(number, from: numbers.currentList, now: now + .seconds(seconds))
         }
         #expect(taken(3) == nil)
         #expect(taken(0) == nil)
@@ -77,7 +87,7 @@ struct NumberedControlsTests {
         let numbers = NumberedControls(), point = CGPoint(x: 240, y: 112)
         let screen = Screen(elements: [button("Back", x: 0), button("Save", x: 200)])
         _ = show(screen, in: numbers)
-        let choice = try #require(numbers.take(2))
+        let choice = try #require(numbers.take(2, from: numbers.currentList))
         #expect(choice.isReached(by: screen.hit(point)))
         #expect(!choice.isReached(by: Screen(elements: screen.elements, page: 2).hit(point)))
         #expect(!choice.isReached(by: Screen(elements: [button("Back", x: 0), button("Delete", x: 200)]).hit(point)))

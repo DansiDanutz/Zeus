@@ -932,10 +932,9 @@ public actor AgentSession {
             return "The numbers are hidden."
         case let .pick(number):
             guard interactionMode == .act, numberedControls.areShown() else { return nil }
-            // Numbers that another request has just put up are not the ones the person saw.
-            guard numberedControls.currentList == numbersAtStart else { return NumberedControls.Choice.gone(number) }
-            numberedChoice = numberedControls.take(number)
-            eventContinuation.yield(.annotationsCleared)
+            numberedChoice = numberedControls.take(number, from: numbersAtStart)
+            // Numbers that another request put up meanwhile stay on the screen.
+            if !numberedControls.areShown() { eventContinuation.yield(.annotationsCleared) }
             return numberedChoice == nil ? NumberedControls.Choice.gone(number) : nil
         }
     }
