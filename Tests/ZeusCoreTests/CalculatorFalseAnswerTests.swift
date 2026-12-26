@@ -76,10 +76,22 @@ struct CalculatorFalseAnswerTests {
     @Test(arguments: [
         ("The total is 1,102.", ["1,000 + 102", "1,102"]), ("It is −5", ["2 − 7", "-5"]), ("12.50 in total", ["10 + 2.5", "12.5"]),
         ("Both done: 102 and 91", ["13 × 7", "91"]), ("204", ["102 × 2", "204"]), ("102.0", ["37 + 65", "102"]),
+        ("The total is 1234", ["1.000 + 234", "1.234"]), ("1234.5", ["1 234,5"]), ("1 234", ["1234"]), ("0.5", ["0,5"]),
+        ("1234", ["1\u{202F}234"]), ("The total is 1.234,50", ["1,234.5"]), ("Both: 102 204", ["102"]),
         ("Done", ["500 + 200", "700"]), ("Anything 9", []), ("Anything 9", ["Error"]),
     ])
     func honestAnswersAreNotQuestioned(answer: String, display: [String]) {
         #expect(CalculatorCheck.contradiction(of: answer, goal: "Use Calculator to add up the invoices", display: display) == nil)
+    }
+
+    @Test(arguments: [("1235", "1.234"), ("12", "1,2"), ("1 235", "1 234")])
+    func localizedNumbersAreStillCompared(answer: String, display: String) {
+        #expect(CalculatorCheck.contradiction(of: answer, goal: goal, display: [display]) != nil)
+    }
+
+    @Test(arguments: ["3 + 4 * (5 + 6)", "(5 + 6) * 3 + 4", "3 + 4 times 11", "3 + 4 and double it", "3 + 4 ^ 2", "3 + 4 then add 70"])
+    func aSumThatIsOnlyPartOfTheTaskIsNotCompared(sum: String) {
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: "Use Calculator for \(sum)", display: ["77"]) == nil)
     }
 
     @Test func aBareDoneIsComparedWithTheSumThatWasAskedFor() {

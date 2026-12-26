@@ -27,11 +27,11 @@ public enum CalculatorCheck {
     /// Why an answer cannot be what Calculator worked out, or nil when it can be or cannot be told.
     /// An answer worked out in the head is not proof that the right keys were pressed.
     static func contradiction(of answer: String, goal: String, display: [String]) -> String? {
-        guard let line = display.last, let shown = numbers(in: line).first, line.contains(where: \.isNumber) else { return nil }
+        guard let line = display.last, let shown = shownNumber(in: line) else { return nil }
         let claimed = numbers(in: answer)
         if claimed.isEmpty {
-            guard let asked = askedResult(in: goal), asked != shown else { return nil }
-        } else if claimed.contains(shown) {
+            guard let asked = askedResult(in: goal), !shown.contains(asked) else { return nil }
+        } else if !claimed.isDisjoint(with: shown) {
             return nil
         }
         let sum = display.count > 1 ? "\(display[display.count - 2]) = " : ""
@@ -39,17 +39,41 @@ public enum CalculatorCheck {
             + "if a key was missed, clear it and enter the sum again, then answer with the number Calculator shows."
     }
 
-    /// Sizes only, so that the different minus signs do not matter: "−1,102.50" is 1102.5.
-    private static func numbers(in text: String) -> [Double] {
-        text.matches(of: /[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?/)
-            .compactMap { Double($0.output.filter { $0 != "," }) }
+    /// What the first number on the display can mean.
+    private static func shownNumber(in line: String) -> Set<Double>? {
+        line.filter { !$0.isWhitespace && !groupingMarks.contains($0) }
+            .firstMatch(of: /[0-9]+(?:[.,][0-9]+)*/).map { readings(of: String($0.output)) }
     }
 
-    /// The result of the only sum in the goal. "-" and "/" also occur in dates and paths, so they need spaces.
+    /// What the numbers in an answer can mean. Spaces may group digits or separate two numbers, so both count.
+    private static func numbers(in text: String) -> Set<Double> {
+        Set(text.matches(of: /[0-9]+(?:[.,'’\s][0-9]+)*/).flatMap { match in
+            let parts = match.output.split(whereSeparator: \.isWhitespace).map(String.init)
+            return (parts + [parts.joined()]).flatMap { readings(of: $0.filter { !groupingMarks.contains($0) }) }
+        })
+    }
+
+    private static let groupingMarks: Set<Character> = ["'", "’"]
+
+    /// "1.234" is 1234 in some regions and 1.234 in others; both count, so that a right answer is never rejected.
+    /// Sizes only, so that the different minus signs do not matter.
+    private static func readings(of number: String) -> Set<Double> {
+        let parts = number.split(whereSeparator: { ".,".contains($0) }).map(String.init)
+        guard parts.count > 1, let last = parts.last else { return Set([Double(number)].compactMap(\.self)) }
+        let decimal = Double(parts.dropLast().joined() + "." + last)
+        let grouped = parts.dropFirst().allSatisfy { $0.count == 3 } ? Double(parts.joined()) : nil
+        return Set([decimal, grouped].compactMap(\.self))
+    }
+
+    /// The result of the only sum in the goal, unless more is to be done with it.
+    /// "-" and "/" also occur in dates and paths, so they need spaces.
     private static func askedResult(in goal: String) -> Double? {
-        let sums = goal.replacing("×", with: "*").replacing("÷", with: " / ").replacing("−", with: "-")
-            .matches(of: /(?:^|\s)([0-9]+(?:\.[0-9]+)?(?:(?:\s*[+*]\s*|\s+[\-\/]\s+)[0-9]+(?:\.[0-9]+)?)+)(?=$|\s|[?!;]|[.,](?:\s|$))/)
+        let text = goal.replacing("×", with: "*").replacing("÷", with: " / ").replacing("−", with: "-")
+        let sums = text.matches(of: /(?:^|\s)([0-9]+(?:\.[0-9]+)?(?:(?:\s*[+*]\s*|\s+[\-\/]\s+)[0-9]+(?:\.[0-9]+)?)+)(?=$|\s|[?!;]|[.,](?:\s|$))/)
         guard sums.count == 1, let sum = sums.first else { return nil }
+        let before = text[..<sum.range.lowerBound], after = text[sum.range.upperBound...]
+        let more = /[+*()^%]|\s[\-\/]\s|\b(?:plus|minus|times|divide|multipl|doubl|tripl|hal[fv]|squar|percent|add|subtract)/.ignoresCase()
+        guard before.firstMatch(of: more) == nil, after.firstMatch(of: more) == nil else { return nil }
         return wholeResult(of: String(sum.output.1)).flatMap(Double.init).map(abs)
     }
 
