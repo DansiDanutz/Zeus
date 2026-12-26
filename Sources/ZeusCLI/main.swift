@@ -394,6 +394,7 @@ struct ZeusCLI {
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
+            escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
             matchedWorkflowID: matchedWorkflow?.id,
             matchedWorkflowName: matchedWorkflow?.name
         )

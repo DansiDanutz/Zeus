@@ -767,7 +767,8 @@ public final class MCPServer: @unchecked Sendable {
                     sessionsDirectory: historyStore.directory,
                     learningStore: learningStore,
                     confirmationHandler: taskConfirmation,
-                    screenLockChecker: screenLockChecker
+                    screenLockChecker: screenLockChecker,
+                    escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore)
                 )
                 let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {

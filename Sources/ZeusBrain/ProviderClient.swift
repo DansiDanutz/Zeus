@@ -1421,6 +1421,16 @@ public enum ProviderFactory {
         }
     }
 
+    /// What a session asks for a stronger model when it is stuck, or nil when the person switched that off.
+    /// The app, the command line and MCP all use this.
+    public static func escalation(
+        for config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> (@Sendable () -> (label: String, client: VisionPlannerClient)?)? {
+        guard config.escalateModelOnStuck, config.provider != .demo else { return nil }
+        return { buildEscalatedClient(from: config, keychain: keychain) }
+    }
+
     public static func buildEscalatedClient(
         from config: ZeusConfig,
         keychain: KeychainStore = KeychainStore()

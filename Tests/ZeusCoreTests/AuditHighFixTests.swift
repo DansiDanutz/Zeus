@@ -239,6 +239,24 @@ struct AuditHighFixTests {
         #expect(escalated?.label == "\(ProviderKind.freellmapi.displayName) · cloud-a")
     }
 
+    @Test("Every way to start a task offers a stronger model when stuck, unless it is switched off")
+    func everyEntryPointEscalates() throws {
+        let keychain = KeychainStore(service: "dev.danslab.zeus.tests-\(UUID().uuidString)")
+        var config = ZeusConfig()
+        config.provider = .claudeCodeCLI
+        config.model = "sonnet"
+        #expect(ProviderFactory.escalation(for: config, keychain: keychain)?()?.label == "Claude Opus (CLI)")
+        config.escalateModelOnStuck = false
+        #expect(ProviderFactory.escalation(for: config, keychain: keychain) == nil)
+
+        // `zeus run` and MCP once left it out, so they gave up where the app went on.
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        for file in ["ZeusUI/AppController.swift", "ZeusCLI/main.swift", "ZeusMCP/MCPServer.swift"] {
+            let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            #expect(code.contains("ProviderFactory.escalation(for:"), "\(file)")
+        }
+    }
+
     // MARK: - H9: arbiter lost wake-up
 
     @Test("A lane waiting for an app resumes when the owning lane moves to another app")

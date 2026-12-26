@@ -2003,9 +2003,7 @@ public final class AppController: ObservableObject {
         let laneID = "lane-\(UUID().uuidString.prefix(8))"
         let store = keychainStore
         let escalationConfig = runConfig
-        let escalationProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = runConfig.escalateModelOnStuck
-            ? { @Sendable in ProviderFactory.buildEscalatedClient(from: escalationConfig, keychain: store) }
-            : nil
+        let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
         let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
