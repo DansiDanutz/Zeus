@@ -1008,6 +1008,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if SafetyGate.isSafeSpotifyURI(trimmed) {
             return url
         }
+        if let folder = StandardFolder(link: trimmed) { return folder.url }
         guard let scheme = url.scheme?.lowercased(),
               (scheme == "https" || scheme == "http"),
               url.host != nil else {

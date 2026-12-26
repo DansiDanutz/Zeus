@@ -1,0 +1,85 @@
+/// Everyday commands in other languages, run on this Mac without an AI.
+/// The phrases come from Opensky (app/phrases.json), MIT License, Copyright (c) 2026 Saad Kamal and
+/// Opensky contributors; see NOTICES.md. Keys are written the way `FastCommandRouter` normalizes speech.
+enum TranslatedCommands {
+    static let scrollDown: [String] = [
+        "rollees af", "blaai af", "ወደ ታች ሸብልል", "مرر للأسفل", "مرر لأسفل", "مرر إلى الأسفل", "انزل للأسفل",
+        "aşağı sürüşdür", "превърти надолу", "নিচে স্ক্রল করো", "নিচে স্ক্রল করুন", "desplaça't cap avall",
+        "přejdi dolů", "posuň stránku dolů", "rul ned", "scrolle nach unten", "scroll nach unten",
+        "nach unten scrollen", "κάνε κύλιση προς τα κάτω", "κύλιση προς τα κάτω", "desplázate hacia abajo",
+        "desplázate abajo", "desplaza hacia abajo", "baja la página", "keri alla", "به پایین برو", "به پایین پیمایش کن",
+        "به پایین اسکرول کن", "vieritä alas", "mag-scroll pababa", "défile vers le bas", "fais défiler vers le bas",
+        "faites défiler vers le bas", "નીચે સ્ક્રોલ કરો", "gungura ƙasa", "gungura kasa", "גלול למטה",
+        "नीचे स्क्रॉल करो", "नीचे स्क्रॉल करें", "नीचे स्क्रोल करो", "pomakni se dolje", "görgess lefelé", "görgess le",
+        "gulir ke bawah", "gulir turun", "pịgharịa gaa na ala", "scorri in basso", "scorri verso il basso",
+        "scorri giù", "下にスクロール", "下にスクロールして", "下へスクロールして", "төмен айналдыр", "ಕೆಳಗೆ ಸ್ಕ್ರಾಲ್ ಮಾಡಿ", "아래로 스크롤",
+        "아래로 스크롤해 줘", "아래로 스크롤해줘", "slink žemyn", "ritini uz leju", "ahodino midina", "താഴേക്ക് സ്ക്രോൾ ചെയ്യൂ",
+        "खाली स्क्रोल करा", "tatal ke bawah", "rull ned", "bla ned", "तल स्क्रोल गर्नुहोस्", "scroll omlaag",
+        "scroll naar beneden", "ਹੇਠਾਂ ਸਕ੍ਰੋਲ ਕਰੋ", "przewiń w dół", "przewiń stronę w dół", "role para baixo",
+        "rola para baixo", "desloca para baixo", "derulează în jos", "прокрути вниз", "прокрути страницу вниз",
+        "листай вниз", "posuň stránku nadol", "pomakni se navzdol", "hoos u rog", "помери се надоле",
+        "pomeri se nadole", "rulla nedåt", "skrolla ner", "sogeza chini", "sogeza ukurasa chini", "கீழே உருட்டு",
+        "கீழே ஸ்க்ரோல் செய்", "కిందికి స్క్రోల్ చేయి", "เลื่อนลง", "เลื่อนหน้าลง", "aşağı kaydır", "aşağıya kaydır",
+        "прокрути сторінку вниз", "نیچے اسکرول کرو", "نیچے سکرول کریں", "pastga aylantir", "cuộn xuống",
+        "cuộn trang xuống", "skrolela ezantsi", "yi lọ sí ìsàlẹ̀", "yi lọ si isalẹ", "向下碌", "碌落去", "向下滚动", "往下滚动",
+        "往下滚", "下滑", "向下滾動", "往下滾動", "向下捲動", "往下捲動", "skrolela phansi",
+    ]
+
+    static let scrollUp: [String] = [
+        "rollees op", "blaai op", "ወደ ላይ ሸብልል", "مرر للأعلى", "مرر لأعلى", "مرر إلى الأعلى", "اصعد للأعلى",
+        "yuxarı sürüşdür", "превърти нагоре", "উপরে স্ক্রল করো", "উপরে স্ক্রল করুন", "desplaça't cap amunt",
+        "přejdi nahoru", "posuň stránku nahoru", "rul op", "scrolle nach oben", "scroll nach oben",
+        "nach oben scrollen", "κάνε κύλιση προς τα πάνω", "κύλιση προς τα πάνω", "desplázate hacia arriba",
+        "desplázate arriba", "desplaza hacia arriba", "sube la página", "keri üles", "به بالا برو", "به بالا پیمایش کن",
+        "به بالا اسکرول کن", "vieritä ylös", "mag-scroll pataas", "défile vers le haut", "fais défiler vers le haut",
+        "faites défiler vers le haut", "ઉપર સ્ક્રોલ કરો", "gungura sama", "גלול למעלה", "ऊपर स्क्रॉल करो",
+        "ऊपर स्क्रॉल करें", "ऊपर स्क्रोल करो", "pomakni se gore", "görgess felfelé", "görgess fel", "gulir ke atas",
+        "gulir naik", "pịgharịa gaa n'elu", "scorri in alto", "scorri verso l'alto", "scorri su", "上にスクロール",
+        "上にスクロールして", "上へスクロールして", "жоғары айналдыр", "ಮೇಲೆ ಸ್ಕ್ರಾಲ್ ಮಾಡಿ", "위로 스크롤", "위로 스크롤해 줘", "위로 스크롤해줘",
+        "slink aukštyn", "ritini uz augšu", "ahodino miakatra", "മുകളിലേക്ക് സ്ക്രോൾ ചെയ്യൂ", "वर स्क्रोल करा",
+        "tatal ke atas", "rull opp", "bla opp", "माथि स्क्रोल गर्नुहोस्", "scroll omhoog", "scroll naar boven",
+        "ਉੱਪਰ ਸਕ੍ਰੋਲ ਕਰੋ", "przewiń w górę", "przewiń stronę w górę", "role para cima", "rola para cima",
+        "desloca para cima", "derulează în sus", "прокрути вверх", "прокрути страницу вверх", "листай вверх",
+        "posuň stránku nahor", "pomakni se navzgor", "kor u rog", "помери се нагоре", "pomeri se nagore", "rulla uppåt",
+        "skrolla upp", "sogeza juu", "sogeza ukurasa juu", "மேலே உருட்டு", "மேலே ஸ்க்ரோல் செய்", "పైకి స్క్రోల్ చేయి",
+        "เลื่อนขึ้น", "เลื่อนหน้าขึ้น", "yukarı kaydır", "yukarıya kaydır", "прокрути вгору", "прокрути сторінку вгору",
+        "اوپر اسکرول کرو", "اوپر سکرول کریں", "yuqoriga aylantir", "cuộn lên", "cuộn trang lên", "skrolela phezulu",
+        "yi lọ sí òkè", "yi lọ si oke", "向上碌", "碌上去", "向上滚动", "往上滚动", "往上滚", "上滑", "向上滾動", "往上滾動", "向上捲動", "往上捲動",
+    ]
+
+    static let openCalculator: [String] = [
+        "maak die sakrekenaar oop", "ካልኩሌተር ክፈት", "افتح الآلة الحاسبة", "افتح الحاسبة", "افتح الالة الحاسبة",
+        "إفتح الآلة الحاسبة", "إفتح الحاسبة", "kalkulyatoru aç", "отвори калкулатора", "ক্যালকুলেটর খোলো",
+        "ক্যালকুলেটর খুলুন", "obre la calculadora", "otevři kalkulačku", "åbn lommeregneren",
+        "öffne den taschenrechner", "rechner öffnen", "άνοιξε την αριθμομηχανή", "abre la calculadora",
+        "ava kalkulaator", "ماشین حساب را باز کن", "ماشین‌حساب را باز کن", "avaa laskin", "buksan ang calculator",
+        "ouvre la calculatrice", "કેલ્ક્યુલેટર ખોલો", "buɗe kalkuleta", "bude kalkuleta", "פתח את המחשבון",
+        "कैलकुलेटर खोलो", "कैलकुलेटर खोलें", "कैलकुलेटर खोल दो", "otvori kalkulator", "nyisd meg a számológépet",
+        "buka kalkulator", "mepee kalkuleto", "apri la calcolatrice", "電卓を開いて", "電卓を開く", "電卓を開いてください",
+        "калькуляторды аш", "ಕ್ಯಾಲ್ಕುಲೇಟರ್ ತೆರೆಯಿರಿ", "계산기 열어 줘", "계산기 열어줘", "계산기를 열어줘", "atidaryk skaičiuotuvą",
+        "atver kalkulatoru", "sokafy ny milina fanaovana kajy", "കാൽക്കുലേറ്റർ തുറക്കൂ", "कॅल्क्युलेटर उघडा",
+        "åpne kalkulatoren", "क्याल्कुलेटर खोल्नुहोस्", "open de rekenmachine", "ਕੈਲਕੁਲੇਟਰ ਖੋਲ੍ਹੋ", "otwórz kalkulator",
+        "abra a calculadora", "abre a calculadora", "deschide calculatorul", "открой калькулятор", "otvor kalkulačku",
+        "odpri kalkulator", "fur xisaabiyaha", "отвори калкулатор", "öppna miniräknaren", "fungua kikokotoo",
+        "கணிப்பானைத் திற", "కాలిక్యులేటర్ తెరువు", "เปิดเครื่องคิดเลข", "hesap makinesini aç", "відкрий калькулятор",
+        "کیلکولیٹر کھولو", "kalkulyatorni och", "mở máy tính", "vula isixhobo sokubala", "ṣí ẹ̀rọ ìṣirò", "打開計數機",
+        "開計數機", "打开计算器", "打開計算器", "打開計算機", "開啟計算機", "vula isibali",
+    ]
+
+    static let openBrowser: [String] = [
+        "maak die blaaier oop", "አሳሹን ክፈት", "افتح المتصفح", "brauzeri aç", "отвори браузъра", "ব্রাউজার খোলো",
+        "ব্রাউজার খুলুন", "obre el navegador", "otevři prohlížeč", "åbn browseren", "öffne den browser",
+        "browser öffnen", "άνοιξε το πρόγραμμα περιήγησης", "abre el navegador", "ava brauser", "مرورگر را باز کن",
+        "avaa selain", "buksan ang browser", "ouvre le navigateur", "બ્રાઉઝર ખોલો", "buɗe burauza", "פתח את הדפדפן",
+        "ब्राउज़र खोलो", "ब्राउजर खोलो", "ब्राउज़र खोलें", "otvori preglednik", "nyisd meg a böngészőt",
+        "buka peramban", "buka browser", "mepee ihe nchọgharị", "apri il browser", "ブラウザを開いて", "ブラウザーを開いて",
+        "браузерді аш", "ಬ್ರೌಸರ್ ತೆರೆಯಿರಿ", "브라우저 열어 줘", "브라우저 열어줘", "atidaryk naršyklę", "atver pārlūku",
+        "sokafy ny navigateur", "ബ്രൗസർ തുറക്കൂ", "ब्राउझर उघडा", "buka pelayar", "åpne nettleseren",
+        "ब्राउजर खोल्नुहोस्", "open de browser", "ਬ੍ਰਾਊਜ਼ਰ ਖੋਲ੍ਹੋ", "otwórz przeglądarkę", "abra o navegador",
+        "abre o navegador", "deschide browserul", "открой браузер", "otvor prehliadač", "odpri brskalnik",
+        "fur biraawsarka", "отвори прегледач", "otvori pregledač", "öppna webbläsaren", "fungua kivinjari",
+        "உலாவியைத் திற", "బ్రౌజర్ తెరువు", "เปิดเบราว์เซอร์", "tarayıcıyı aç", "відкрий браузер", "براؤزر کھولو",
+        "brauzerni och", "mở trình duyệt", "vula ibhrawuza", "ṣí aṣàwákiri", "打開瀏覽器", "打开浏览器", "開啟瀏覽器",
+        "vula isiphequluli",
+    ]
+}

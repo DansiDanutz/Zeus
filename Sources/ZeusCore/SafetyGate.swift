@@ -195,7 +195,7 @@ public enum SafetyGate {
 
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isSafeSpotifyURI(trimmed) {
+            if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {
                 return .elevated
             }
             guard let parsed = URL(string: trimmed),

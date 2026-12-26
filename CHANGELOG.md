@@ -4,6 +4,9 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **More everyday commands run at once, without an AI.** "Hey Zeus, can you open Chrome, please?" now works like "open Chrome". New: open your own folders ("open downloads"), scroll by an amount ("scroll down 400", "scroll up a bit"), tabs by number, moving and selecting text, bold, italic and underline, and arrow keys.
+- **Basic commands in 66 more languages.** Scrolling, the calculator and the browser, for example "Derulează în jos" or "向下滚动". The phrases come from Opensky (MIT License).
+
 ## [2.7.32] — The Mail draft goes to the right person
 
 - **No more wrong recipient**: Mail could replace the address Zeus had just typed with a suggestion of its own, and Zeus then reported a draft to the right person. Zeus now gives Mail a moment to drop the old suggestion, and reads To, Cc and Subject from Mail itself to compare them with your request. If a wrong address or subject stays, the task is reported as not completed. If Mail shows only a name, the summary asks you to check it. One requested Cc address is compared; several Cc addresses and Bcc are not.
