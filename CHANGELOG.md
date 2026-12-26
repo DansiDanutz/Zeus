@@ -8,6 +8,7 @@ All notable changes to Zeus are documented in this file.
 
 - **No more wrong recipient**: Mail could replace the address Zeus had just typed with a suggestion of its own, and Zeus then reported a draft to the right person. Zeus now gives Mail a moment to drop the old suggestion, and reads To, Cc and Subject from Mail itself to compare them with your request. If a wrong address or subject stays, the task is reported as not completed. If Mail shows only a name, the summary asks you to check it. One requested Cc address is compared; several Cc addresses and Bcc are not.
 - **Finds the right field in Mail**: To, Cc and Subject looked the same to Zeus, so text could end up in the wrong one. They now have their names.
+- **Calendar events are really saved**: Zeus could report an event as added while its box in Calendar was still open, and the event was lost. It now closes the box first, and otherwise reports the task as not completed.
 - **Says which command was refused**: next to a suspicious document, Zeus could send the same refused Terminal command until it had to ask you. It is now told which program is not allowed and what to use instead.
 
 ## [2.7.31] — Answers stay in the closing summary

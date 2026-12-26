@@ -817,6 +817,19 @@ public enum AccessibilityInspector {
         return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
     }
 
+    /// True while Calendar shows an event in its box, where changes are not saved yet.
+    public static func calendarEventBoxIsOpen(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        func children(_ element: AXUIElement) -> [AXUIElement] { copyElementArray(element, attribute: "AXChildren") ?? [] }
+        return (copyElementArray(app, attribute: "AXWindows") ?? []).flatMap(children).contains { box in
+            // Only an event that can be changed has a choice of calendar.
+            copyString(box, attribute: "AXRole") == "AXPopover"
+                && children(box).contains { copyString($0, attribute: "AXIdentifier") == "calendar-button" }
+        }
+    }
+
     // MARK: - Private AX Helpers
 
     private static func traverseInteractiveElements(

@@ -103,6 +103,7 @@ public actor AgentSession {
     private let appExistsProvider: @Sendable (String) -> Bool
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
+    private let calendarBoxReader: @Sendable (Int32) -> Bool
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
@@ -183,6 +184,7 @@ public actor AgentSession {
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
+        calendarBoxReader: @escaping @Sendable (Int32) -> Bool = { AccessibilityInspector.calendarEventBoxIsOpen(pid: $0) },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -253,6 +255,7 @@ public actor AgentSession {
         self.appExistsProvider = appExistsProvider
         self.calculatorDisplayReader = calculatorDisplayReader
         self.mailDraftReader = mailDraftReader
+        self.calendarBoxReader = calendarBoxReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -707,6 +710,11 @@ public actor AgentSession {
         // While Spotlight is open, the app beneath it is not the one being used.
         guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
+        guard context.frontmostBundleID == CalendarEventCheck.bundleID else { return }
+        switch action {
+        case .typeText, .paste: typedInCalendar = true
+        default: break
+        }
     }
 
     private static let judgedDoneSummary = "Goal already satisfied (verified by Decision 2)."
@@ -728,13 +736,28 @@ public actor AgentSession {
         return check()
     }
 
-    /// What is wrong with the draft in front, compared with the request.
-    private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
-        // What is hidden from the planner is not read for it either.
-        let visible = AccessibilityInspector.privacyFilteredSnapshot(
+    /// What is hidden from the planner is not read for it either.
+    private func plannerVisible(_ context: WindowContextSnapshot) -> WindowContextSnapshot {
+        AccessibilityInspector.privacyFilteredSnapshot(
             AccessibilitySnapshot(windowContext: context, elements: []), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
             incognitoShieldEnabled: config.incognitoShieldEnabled
         ).windowContext
+    }
+
+    private var typedInCalendar = false
+
+    /// True when an event was added or changed, and Calendar will only keep it once its box is closed.
+    private func leavesCalendarEventUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
+        let visible = plannerVisible(context)
+        // Someone who only asked about an event may keep looking at it.
+        guard interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == CalendarEventCheck.bundleID,
+              typedInCalendar || !AnswerSummary.asksToBeTold(instructions) else { return false }
+        return calendarBoxReader(visible.frontmostPID)
+    }
+
+    /// What is wrong with the draft in front, compared with the request.
+    private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
+        let visible = plannerVisible(context)
         // A correction that just came in already counts.
         let corrections = activeSteeringDirectives + pendingSteering
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
@@ -3503,6 +3526,9 @@ public actor AgentSession {
                     if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
+                    }
+                    if !endedIncomplete, leavesCalendarEventUnsaved(in: doneSnapshot.windowContext, instructions: instructions) {
+                        madeUp = CalendarEventCheck.boxIsOpen
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
