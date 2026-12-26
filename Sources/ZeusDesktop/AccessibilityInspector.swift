@@ -29,11 +29,12 @@ public struct AXClickTargetIdentity: Sendable {
     public let timedOut: Bool
     public let elementIdentityHash: Int?
     public let matchesFocusedWindow: Bool
+    public let frame: CGRect?
     fileprivate var native: NativeHit?
 
     public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
                 pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
-                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false) {
+                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false, frame: CGRect? = nil) {
         self.label = label
         self.role = role
         self.subrole = subrole
@@ -42,6 +43,17 @@ public struct AXClickTargetIdentity: Sendable {
         self.timedOut = timedOut
         self.elementIdentityHash = elementIdentityHash
         self.matchesFocusedWindow = matchesFocusedWindow
+        self.frame = frame
+    }
+
+    /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
+    /// False when another control lies over it.
+    public func belongs(to control: UIElementSummary) -> Bool {
+        guard let frame else { return false }
+        let place = CGRect(x: control.frameX, y: control.frameY, width: control.frameWidth, height: control.frameHeight)
+        let isWithin = place.insetBy(dx: -2, dy: -2).contains(frame)
+        let isAsLarge = abs(place.width - frame.width) <= 2 && abs(place.height - frame.height) <= 2
+        return isWithin && (isAsLarge || !AccessibilityInspector.interactiveRoles.contains(role ?? ""))
     }
 
     /// The hash is a prefilter. Live hits also require equality of both AX objects.
@@ -128,7 +140,7 @@ public enum AccessibilityInspector {
         return snapshot
     }
 
-    private static let interactiveRoles: Set<String> = [
+    fileprivate static let interactiveRoles: Set<String> = [
         "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea",
         "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXTabButton",
         "AXPopUpButton", "AXComboBox", "AXSlider", "AXSwitch", "AXDisclosureTriangle",
@@ -295,7 +307,7 @@ public enum AccessibilityInspector {
         var identity = AXClickTargetIdentity(
             label: label, role: role.value, subrole: subrole.value, pid: pid,
             windowTitle: title.value, timedOut: title.status == .cannotComplete,
-            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true
+            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true, frame: copyFrame(element)
         )
         identity.native = AXClickTargetIdentity.NativeHit((element, hitWindow))
         return identity

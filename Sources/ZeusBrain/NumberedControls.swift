@@ -61,7 +61,7 @@ public final class NumberedControls: Sendable {
             .compactMap { control -> (UIElementSummary, AXClickTargetIdentity)? in
                 guard ContinuousClock.now < deadline else { return nil }
                 let identity = identify(control.center)
-                return identity.isSameElement(as: identity) ? (control, identity) : nil
+                return identity.isSameElement(as: identity) && identity.belongs(to: control) ? (control, identity) : nil
             }
             .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
         let badges = choices.map {

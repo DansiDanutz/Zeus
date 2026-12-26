@@ -24,7 +24,8 @@ struct NumberedControlsTests {
         func hit(_ point: CGPoint) -> AXClickTargetIdentity {
             guard let n = elements.firstIndex(where: { CGRect(x: $0.frameX, y: $0.frameY, width: $0.frameWidth, height: $0.frameHeight).contains(point) })
             else { return AXClickTargetIdentity() }
-            return AXClickTargetIdentity(label: elements[n].title, role: "AXButton", pid: 7, elementIdentityHash: page * 1000 + n, matchesFocusedWindow: true)
+            return AXClickTargetIdentity(label: elements[n].title, role: "AXButton", pid: 7, elementIdentityHash: page * 1000 + n, matchesFocusedWindow: true,
+                                         frame: CGRect(x: elements[n].frameX, y: elements[n].frameY, width: elements[n].frameWidth, height: elements[n].frameHeight))
         }
     }
 
@@ -88,6 +89,22 @@ struct NumberedControlsTests {
         let screen = Screen(elements: [button("Save", x: 200), button("Far", x: 1600), button("Covered", x: 400)])
         let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }
         #expect(badges.map(\.logicalX) == [200])
+    }
+
+    @Test func aControlUnderAnotherOneGetsNoNumber() {
+        let save = button("Save", x: 200)
+        let whole = CGRect(x: save.frameX, y: save.frameY, width: save.frameWidth, height: save.frameHeight)
+        func hit(_ role: String, _ frame: CGRect?) -> Bool { AXClickTargetIdentity(role: role, frame: frame).belongs(to: save) }
+        #expect(hit("AXButton", whole))
+        #expect(hit("AXStaticText", whole.insetBy(dx: 5, dy: 5)))
+        #expect(!hit("AXButton", whole.insetBy(dx: 5, dy: 5)))
+        #expect(!hit("AXButton", whole.offsetBy(dx: 10, dy: 0)))
+        #expect(!hit("AXButton", whole.insetBy(dx: -30, dy: -30)))
+        #expect(!hit("AXButton", nil))
+
+        let covering = button("Delete", x: 190)
+        let badges = NumberedControls().show(Screen(elements: [save]).snapshot, on: display) { Screen(elements: [covering]).hit($0) }
+        #expect(badges.isEmpty)
     }
 
     @Test func numbersThatWentOffTheScreenMeanNothing() {
