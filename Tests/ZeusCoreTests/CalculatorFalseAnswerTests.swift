@@ -82,6 +82,11 @@ struct CalculatorFalseAnswerTests {
         #expect { try late.get() } throws: { "\($0)".contains("Stopped in the test") }
     }
 
+    @Test func theSessionResultHoldsTheAnswerOnTheCard() async throws {
+        let (_, _, result) = try await run(HeadCalculatingPlanner(answers: ["Reported the sum."], card: "102"), display: ["37 + 65", "102"])
+        #expect(try result.get() == "Reported the sum. 102")
+    }
+
     @Test func aWrongCardIsNotShown() async throws {
         let planner = HeadCalculatingPlanner(answers: ["68"], card: "102")
         let (_, cards, _) = try await run(planner, display: ["3 + 65", "68"])

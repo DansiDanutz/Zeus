@@ -1,0 +1,24 @@
+import Testing
+@testable import ZeusBrain
+
+@Suite("The closing summary holds the answer")
+struct AnswerSummaryTests {
+    private let goal = "Check the invoice at /tmp/runs/2026-10/INV-1043.txt in TextEdit and report the vendor and total due"
+    private let card = "Vendor: Northwind Office Supplies; Total due: 318.50 EUR (INV-1043)"
+
+    @Test func aSummaryWithoutTheAnswerGetsTheCard() {
+        let summary = "Reported vendor and total due from INV-1043.txt without changes."
+        #expect(AnswerSummary.including(card: card, in: summary, goal: goal) == "\(summary) \(card)")
+        #expect(AnswerSummary.including(card: "102", in: "Goal already satisfied.", goal: "Work out 37+65") == "Goal already satisfied. 102")
+        #expect(AnswerSummary.including(card: "Paris", in: "Answered the question.", goal: "What is the capital of France?")
+            == "Answered the question. Paris")
+    }
+
+    @Test(arguments: [
+        ("Vendor Northwind, total due 318.50 EUR.", "Vendor: Northwind; Total due: 318.50 EUR"),
+        ("It is 102.", "37 + 65 = 102"), ("The capital is Paris.", "Paris"), ("Done.", nil), ("Done.", " "),
+    ])
+    func aSummaryWithTheAnswerStaysAsItIs(summary: String, card: String?) {
+        #expect(AnswerSummary.including(card: card, in: summary, goal: "Work out 37+65") == summary)
+    }
+}

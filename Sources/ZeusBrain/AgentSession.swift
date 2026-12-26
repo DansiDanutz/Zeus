@@ -143,6 +143,8 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var activeSteeringDirectives: [String] = []
+    /// The answer card shown last, unless the task changed since.
+    private var answerCard: String?
     private var history: [String] = []
     private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
@@ -540,6 +542,7 @@ public actor AgentSession {
         }
 
         activeSteeringDirectives.removeAll()
+        answerCard = nil
         completedExplicitly = false
         endedIncomplete = false
         endedByAskUser = false
@@ -2107,6 +2110,7 @@ public actor AgentSession {
                     directive == "Switched interaction mode to \($0.displayName)."
                 }) else { continue }
                 activeSteeringDirectives.append(directive)
+                answerCard = nil
             }
             if activeSteeringDirectives.count > 8 {
                 activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
@@ -3220,6 +3224,9 @@ public actor AgentSession {
                         }
                         endedIncomplete = true
                         effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
+                    }
+                    if !endedIncomplete, reviewMode != .dryRun {
+                        effectiveSummary = AnswerSummary.including(card: answerCard.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
                     }
                     completedExplicitly = !endedIncomplete
                     let traceTotalMs = stepStart.elapsedMilliseconds
@@ -4900,6 +4907,7 @@ public actor AgentSession {
                 straight: options?.straight ?? false
             )
             eventContinuation.yield(.annotated(annotation))
+            if style == .card { answerCard = label }
             return (annotation, sentInput)
         case let .eraseAnnotation(targetID):
             eventContinuation.yield(.annotationErased(id: targetID))

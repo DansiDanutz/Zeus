@@ -4,6 +4,8 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Answers are kept in the history**: when Zeus showed an answer on a card but closed the task with only "Reported the total", the saved session, and any program that had asked Zeus, now get the answer as well.
+
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
 
 - **No more answers Calculator does not show**: Zeus could miss a key, work the sum out in its head and report that result as done while Calculator showed another. It now compares its answer and on-screen card with the display, enters the sum again if they differ, and otherwise says the task was not completed.
