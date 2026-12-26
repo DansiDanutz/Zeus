@@ -1098,11 +1098,11 @@ public actor AgentSession {
             case .empty: return true
             case .pending: return false
             case .unknown:
-                // A second prompt sign could belong to a command that is waiting there.
+                // Only the standard zsh prompt, "me@mac folder %", shows where it ends. After any other
+                // one, or a second sign, the text could be a command that is waiting there.
                 let text = context.focusedValuePreview.trimmingCharacters(in: .whitespacesAndNewlines)
                 let line = text.split(whereSeparator: \.isNewline).last ?? ""
-                let signs = line.filter { "%$#❯".contains($0) }
-                return signs.count == 1 && line.last == signs.first
+                return line.wholeMatch(of: #/(?:\([\w.-]+\) )?[\w.-]+@[\w.-]+ [\w.~\/-]+ [%#]/#) != nil
             }
         }
 

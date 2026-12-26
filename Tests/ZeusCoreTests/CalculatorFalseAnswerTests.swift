@@ -87,6 +87,13 @@ struct CalculatorFalseAnswerTests {
         #expect(try result.get() == "Reported the sum. 102")
     }
 
+    @Test func aCardThatCalculatorNoLongerShowsIsLeftOutOfTheResult() async throws {
+        let (_, cards, result) = try await run(HeadCalculatingPlanner(answers: ["Reported the sum."], card: "102"), display: ["37 + 65", "102"],
+                                               goal: "Use Calculator to add up the invoices", displayAtTheEnd: ["1 + 67", "68"])
+        #expect(cards == ["102"])
+        #expect(try result.get() == "Reported the sum.")
+    }
+
     @Test func aWrongCardIsNotShown() async throws {
         let planner = HeadCalculatingPlanner(answers: ["68"], card: "102")
         let (_, cards, _) = try await run(planner, display: ["3 + 65", "68"])
@@ -160,7 +167,7 @@ struct CalculatorFalseAnswerTests {
     }
 
     private func run(_ planner: HeadCalculatingPlanner, display: [String], steering: String? = nil,
-                     goal: String = "Open calculator and work out 37+65", laterDisplay: [String]? = nil, stopsAtFirstWrongAnswer: Bool = false) async throws
+                     goal: String = "Open calculator and work out 37+65", laterDisplay: [String]? = nil, displayAtTheEnd: [String]? = nil, stopsAtFirstWrongAnswer: Bool = false) async throws
         -> (planner: HeadCalculatingPlanner, cards: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -182,6 +189,7 @@ struct CalculatorFalseAnswerTests {
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             calculatorDisplayReader: { _ in
                 if let session = toStop.withLock({ $0 }) { Task { await session.emergencyStop(reason: "Stopped in the test") } }
+                if let displayAtTheEnd, planner.requests.withLock({ $0.count }) > 2 { return displayAtTheEnd }
                 return reads.withLock { $0 += 1; return $0 } > 1 ? laterDisplay ?? display : display
             }, confirmationHandler: { _ in true },
             screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }

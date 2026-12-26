@@ -13,6 +13,9 @@ enum AnswerSummary {
         let numbers = self.numbers(in: result)
         // A summary with another result of its own is newer than the card.
         if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
+        // "Paris" of "Paris or Berlin" is an answer although the goal names it.
+        let missesChoice = !choices(in: goal).intersection(words(in: card, atLeast: 1)).isSubset(of: words(in: summary, atLeast: 1))
+        if missesChoice { return withCard }
         if !numbers.isEmpty {
             let told = words(in: summary, atLeast: 4), known = words(in: goal, atLeast: 4)
             let missesName = labelledValues(in: card).contains { value in
@@ -27,6 +30,13 @@ enum AnswerSummary {
         // "Yes" or "IBM".
         let all = words(in: card, atLeast: 1)
         return all.isEmpty || all.isSubset(of: words(in: summary, atLeast: 1)) ? summary : withCard
+    }
+
+    /// What the goal offers to choose from: names, and the words around "or".
+    private static func choices(in goal: String) -> Set<String> {
+        let names = goal.matches(of: /[\p{Ll},:] (\p{Lu}\p{L}+)/).map { $0.output.1.lowercased() }
+        let options = goal.lowercased().matches(of: /(\p{L}+),? or (\p{L}+)/).flatMap { [String($0.output.1), String($0.output.2)] }
+        return Set(names + options)
     }
 
     /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".

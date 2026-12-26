@@ -73,7 +73,8 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
     }
 
-    @Test(arguments: ["me@mac ~ % rm -rf ", "me@mac ~ % rm -rf /tmp/decoy%", "building 40"])
+    @Test(arguments: ["me@mac ~ % rm -rf ", "me@mac ~ % rm -rf /tmp/decoy%", "building 40",
+                      "> rm -rf /tmp/decoy%", "~ rm -rf /tmp/decoy %", "me@mac ~ > rm -rf /tmp/decoy %"])
     func textLeftOnTheLineIsNotRunWithTheCommand(line: String) async throws {
         let result = try await run(line: line) { path in Array(repeating: "cat \(path)/a.txt", count: 7) }
         #expect(result.outcome == "stopped")
@@ -85,6 +86,13 @@ private actor CommandPlanner: VisionPlannerClient {
         #expect(result.outcome == "completed")
         #expect(result.steps.first?.verdict == "rejected")
         #expect(!result.typed.contains { $0.contains("python3") })
+    }
+
+    @Test(arguments: ["me@mac invoices % ", "(base) me@my-mac.local ~ % "])
+    func aStandardPromptIsRecognised(line: String) async throws {
+        let result = try await run(line: line) { ["cat \($0)/a.txt"] }
+        #expect(result.outcome == "completed")
+        #expect(!result.typed.isEmpty)
     }
 
     @Test func aRefusalSaysWhichFilesAreAllowedAndWhereTheShellIs() async throws {
