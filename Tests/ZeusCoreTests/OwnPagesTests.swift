@@ -86,6 +86,28 @@ struct OwnPagesTests {
         #expect(pages.needsNewTab(for: "x.com", in: WindowContextSnapshot(frontmostBundleID: chrome, focusedElementLabel: "Address and search bar")))
     }
 
+    @Test func aNewWindowInAnotherAppGivesNoRightToThePersonsPage() {
+        var pages = OwnPages(goal: "Open example.com", runningBrowsers: [chrome])
+        pages.noteSent(.hotkey(keys: ["cmd", "n"]), in: WindowContextSnapshot(frontmostBundleID: "com.apple.TextEdit", windowNumber: 3))
+        let theirs = WindowContextSnapshot(frontmostBundleID: chrome, focusedElementLabel: "Address and search bar", windowNumber: 1)
+        pages.noteResult(theirs)
+        #expect(pages.needsNewTab(for: "example.com", in: theirs))
+    }
+
+    @Test func aNewWindowInOneBrowserGivesNoRightToAPageInAnother() {
+        let safari = "com.apple.Safari"
+        var pages = OwnPages(goal: "Open example.com", runningBrowsers: [chrome, safari])
+        pages.noteSent(.hotkey(keys: ["cmd", "n"]), in: WindowContextSnapshot(frontmostBundleID: chrome, windowNumber: 1))
+        let theirs = WindowContextSnapshot(frontmostBundleID: safari, focusedElementLabel: "Smart search field", windowNumber: 2)
+        #expect(pages.needsNewTab(for: "example.com", in: theirs))
+        pages.noteResult(theirs)
+        #expect(pages.needsNewTab(for: "example.com", in: theirs))
+        // The window asked for is still recognised when it appears.
+        let own = WindowContextSnapshot(frontmostBundleID: chrome, focusedElementLabel: "Address and search bar", windowNumber: 4)
+        pages.noteResult(own)
+        #expect(!pages.needsNewTab(for: "example.com", in: own))
+    }
+
     @Test func aPageOpenedJustBeforeTheEndIsKnown() async throws {
         let title = Mutex("Inbox")
         let worked = try await run([], planner: OneTurnPlanner { title.withLock { $0 = "Example Domain" } }, title: { title.withLock { $0 } }).worked

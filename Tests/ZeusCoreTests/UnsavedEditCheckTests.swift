@@ -76,6 +76,12 @@ struct UnsavedEditCheckTests {
         #expect(throws: Never.self) { try result.get() }
     }
 
+    @Test func textThatWasNeverSentIsNoEdit() async throws {
+        let (hints, _) = try await run("When is my dentist appointment?", keyboardReaches: false)
+        #expect(hints.count > 1)
+        #expect(!hints.contains { $0.contains("still open for editing") })
+    }
+
     @Test func otherAppsAndAHiddenCalendarAreNotRead() async throws {
         let (other, _) = try await run("Add a dentist appointment on 12 January", app: "com.apple.Notes")
         let (hidden, _) = try await run("Add a dentist appointment on 12 January", hidden: ["com.apple.iCal"])
@@ -83,7 +89,7 @@ struct UnsavedEditCheckTests {
     }
 
     private func run(_ goal: String, types: Bool = true, closesBox: Bool = true, app: String = "com.apple.iCal",
-                     hidden: [String] = []) async throws -> (hints: [String], result: Result<String, Error>) {
+                     hidden: [String] = [], keyboardReaches: Bool = true) async throws -> (hints: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -103,7 +109,7 @@ struct UnsavedEditCheckTests {
                     frontmostAppName: "App", frontmostBundleID: app, frontmostPID: 7), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             unsavedEditReader: { _, _ in planner.boxIsOpen.withLock { $0 } },
-            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
+            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in keyboardReaches }
         )
         async let outcome = session.run()
         for await event in session.events {

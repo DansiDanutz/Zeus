@@ -736,11 +736,6 @@ public actor AgentSession {
         // While Spotlight is open, the app beneath it is not the one being used.
         guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
-        guard UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) else { return }
-        switch action {
-        case .typeText, .paste: typedIn.insert(context.frontmostBundleID)
-        default: break
-        }
     }
 
     private static let judgedDoneSummary = "Goal already satisfied (verified by Decision 2)."
@@ -797,7 +792,9 @@ public actor AgentSession {
 
     private func noteTyping(_ action: DesktopAction, in context: WindowContextSnapshot) {
         switch action {
-        case .typeText, .paste: typedWindows.insert(context.windowNumber)
+        case .typeText, .paste:
+            typedWindows.insert(context.windowNumber)
+            if UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) { typedIn.insert(context.frontmostBundleID) }
         default: break
         }
     }
