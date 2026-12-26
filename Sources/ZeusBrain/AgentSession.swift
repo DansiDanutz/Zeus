@@ -3191,14 +3191,14 @@ public actor AgentSession {
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
-                    if wrongAnswer != nil {
-                        await waitIfPaused() // Checking took a moment, in which the person may have stepped in.
-                        if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
-                        if Task.isCancelled { return .failure(AgentSessionError.stopped("Stopped by user.")) }
-                        if interruptionEpoch != planEpoch {
-                            planInvalidated = true
-                            break turnLoop
-                        }
+                    // Checking can take a moment, in which the person may have stepped in.
+                    await waitIfPaused()
+                    if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
+                    if Task.isCancelled { return .failure(AgentSessionError.stopped("Stopped by user.")) }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused before the task was finished — observing the screen again.")
+                        planInvalidated = true
+                        break turnLoop
                     }
                     // Without a step left to look into it, a contradicted answer is not a success.
                     if let reason = verificationFailureReason ?? wrongAnswer ?? (endedIncomplete ? nil : lateNotes.first) {

@@ -30,7 +30,7 @@ public enum CalculatorCheck {
     static func contradiction(of answer: String, goal: String, display: [String]) -> String? {
         guard let line = display.last, var shown = shownNumber(in: line), var claimed = claimedResults(in: answer) else { return nil }
         // "The loss is 5" is right for -5.
-        let namesTheSign = /\b(?:minus|negative|loss|lost|owed?|debt|deficit|short|less|below|under|down|overdrawn)\b/.ignoresCase()
+        let namesTheSign = /\b(?:minus|negative|loss|lost|owed?|debt|deficit|short|less(?!\s+than)|(?:below|under)\s+zero|down|overdrawn)\b/.ignoresCase()
         if answer.firstMatch(of: namesTheSign) != nil {
             shown = Set(shown.map(abs))
             claimed = Set(claimed.map(abs))
@@ -58,21 +58,21 @@ public enum CalculatorCheck {
         let text = plain(answer)
         let withoutSums = strippingSums(from: text)
         if withoutSums.wholeMatch(of: /[^\w.,]*[.,]?[0-9][0-9.,'’\s]*[^\w]*/) != nil {
-            return text.firstMatch(of: scientific) == nil ? numbers(in: withoutSums) : nil
+            return withoutSums.firstMatch(of: scientific) == nil ? numbers(in: withoutSums) : nil
         }
         let claim = /(?:=|\b(?:is|was|equals|shows|displays|gives|reads)\b|\b(?:result|answer|total|sum|done):)[^\w.,\-]*(?=-?[.,]?[0-9])/.ignoresCase()
         guard let start = text.firstMatch(of: claim)?.range.upperBound else { return [] }
         // Everything from the first result on, because "It is 102 and 91" gives two; but not the 68 in "102, not 68".
         let rest = text[start...]
         let end = rest.firstMatch(of: /\b(?:not|instead|rather)\b/.ignoresCase())?.range.lowerBound ?? rest.endIndex
-        let results = String(rest[..<end])
+        let results = String(rest[..<end]).replacing(/\b(?:after|within|in)\s+[0-9]+\s+[a-z]+/.ignoresCase(), with: " ") // "after 3 steps"
         return results.firstMatch(of: scientific) == nil ? numbers(in: strippingSums(from: results)) : nil
     }
 
     private static var scientific: Regex<Substring> { /[0-9]\s*(?:e[+\-]?[0-9]|[×x*]\s*10\s*[\^⁰¹²³⁴-⁹⁻])/.ignoresCase() }
 
     private static func strippingSums(from text: String) -> String {
-        let number = /[.,]?[0-9]+(?:[.,'’][0-9]+)*/
+        let number = /[.,]?[0-9]+(?:[.,'’][0-9]+)*(?:e[+\-]?[0-9]+|\^[0-9]+|[⁰¹²³⁴-⁹]+)?/.ignoresCase()
         return text.replacing(Regex { number; OneOrMore { /\s*[+\-×x*÷\/]\s*/; number } }, with: " ")
     }
 
