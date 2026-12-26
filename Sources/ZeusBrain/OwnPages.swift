@@ -45,6 +45,7 @@ struct OwnPages {
 
     mutating func noteSent(_ action: DesktopAction, in context: WindowContextSnapshot) {
         let browser = context.frontmostBundleID
+        if case .of = awaited, awaited?.isShown(by: browser) == false, KeyboardHome.isWork(action) { awaited = nil }
         switch action {
         case .openURL:
             awaited = .inAnyBrowser

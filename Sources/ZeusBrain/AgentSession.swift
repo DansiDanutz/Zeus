@@ -107,6 +107,8 @@ public actor AgentSession {
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
+    /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
+    private let lastPressReader: @Sendable () -> Double
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
@@ -199,6 +201,7 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
+        lastPressReader: (@Sendable () -> Double)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -275,6 +278,7 @@ public actor AgentSession {
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
+        self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
@@ -897,6 +901,8 @@ public actor AgentSession {
             // Two new windows at once: one may be the person's, and nothing tells which.
             let unknown = appWindowsReader(context.frontmostPID).filter(isUnknown)
             if unknown.count > 1 { personsNewWindows.formUnion(unknown.union([number])) }
+            // A key or click after Zeus's own action can have opened it, even when Zeus's window never appears.
+            if let sentAt = awaitedResult?.sentAt, lastPressReader() < sentAt.duration(to: .now) / .seconds(1) { personsNewWindows.insert(number) }
         }
         guard !personsNewWindows.contains(number) else { return }
         guard awaitedResult?.isShown(in: context, takeoverEpoch: takeoverEpoch) == true else {

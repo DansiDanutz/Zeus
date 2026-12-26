@@ -66,6 +66,11 @@ public struct WindowOwner: Sendable, Equatable {
         return Set(rows.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
     }
 
+    public static func secondsSinceLastPress() -> Double {
+        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+            .map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
+    }
+
     /// The windows of one app that are on the screen, without tooltips and similar small helpers.
     public static func visibleWindows(of pid: Int32) -> Set<UInt32> {
         let smallestWindow = CGSize(width: 200, height: 150)

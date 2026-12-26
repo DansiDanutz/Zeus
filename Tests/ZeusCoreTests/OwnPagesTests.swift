@@ -108,6 +108,19 @@ struct OwnPagesTests {
         #expect(!pages.needsNewTab(for: "example.com", in: own))
     }
 
+    @Test func workInAnotherAppEndsTheWaitForANewWindow() {
+        let theirs = WindowContextSnapshot(frontmostBundleID: chrome, focusedElementLabel: "Address and search bar", windowNumber: 1)
+        let notes = WindowContextSnapshot(frontmostBundleID: "com.apple.Notes", windowNumber: 9)
+        func needsNewTab(after action: DesktopAction) -> Bool {
+            var pages = OwnPages(goal: "Open example.com", runningBrowsers: [chrome])
+            pages.noteSent(.hotkey(keys: ["cmd", "n"]), in: theirs)
+            pages.noteSent(action, in: notes)
+            return pages.needsNewTab(for: "example.com", in: theirs)
+        }
+        #expect(needsNewTab(after: .typeText(text: "Milk", submit: false)))
+        #expect(!needsNewTab(after: .wait(seconds: 1)), "Waiting is not work in another app")
+    }
+
     @Test func aPageOpenedJustBeforeTheEndIsKnown() async throws {
         let title = Mutex("Inbox")
         let worked = try await run([], planner: OneTurnPlanner { title.withLock { $0 = "Example Domain" } }, title: { title.withLock { $0 } }).worked
@@ -146,6 +159,17 @@ struct OwnPagesTests {
         #expect(try await worked(after: newWindow, visible: [1, 2]).contains(number: 2))
     }
 
+    /// The person's window comes first and Zeus's own never appears, so only one new window is there.
+    @Test(arguments: [(0.0, false), (3_600.0, true)])
+    func aSingleNewWindowIsNotClaimedWhenThePersonPressedSomething(secondsSincePress: Double, isClaimed: Bool) async throws {
+        let front = Mutex<UInt32>(1)
+        let newWindow = (name: "hotkey", arguments: #"{"keys":["cmd","n"]}"#)
+        let planner = ScriptedPlanner(calls: [newWindow]) { step in if step == 1 { front.withLock { $0 = 2 } } }
+        let worked = try await run([], planner: planner, title: { front.withLock { $0 == 1 ? "Example Domain" : "New window" } },
+                                   window: { front.withLock { $0 } }, visible: [1, 2], secondsSincePress: secondsSincePress).worked
+        #expect(worked.contains(number: 2) == isClaimed)
+    }
+
     @Test func aClickBelongsToTheAppItLandedOn() async throws {
         let click = (name: "left_click", arguments: #"{"x":100,"y":100}"#)
         let apps = try await run([click], owner: WindowOwner(bundleID: "com.apple.Preview", name: "Preview", windowNumber: 5)).closable
@@ -155,7 +179,7 @@ struct OwnPagesTests {
     private func run(_ calls: [(name: String, arguments: String)], goal: String = "Look up the price", running: Set<String> = ["com.google.Chrome"],
                      owner: WindowOwner? = nil, planner: (any VisionPlannerClient)? = nil,
                      title: @escaping @Sendable () -> String = { "Example Domain" },
-                     window: @escaping @Sendable () -> UInt32 = { 1 }, visible: Set<UInt32> = [1]) async throws -> (operations: [String], closable: Set<String>, worked: WorkedWindows) {
+                     window: @escaping @Sendable () -> UInt32 = { 1 }, visible: Set<UInt32> = [1], secondsSincePress: Double = .infinity) async throws -> (operations: [String], closable: Set<String>, worked: WorkedWindows) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -174,7 +198,7 @@ struct OwnPagesTests {
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "Google Chrome", frontmostBundleID: "com.google.Chrome", windowTitle: title(), frontmostPID: 7, windowNumber: window()), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            runningBrowsersReader: { running }, windowOwnerReader: { _ in owner }, openWindowsReader: { [1] }, appWindowsReader: { _ in visible },
+            runningBrowsersReader: { running }, windowOwnerReader: { _ in owner }, openWindowsReader: { [1] }, appWindowsReader: { _ in visible }, lastPressReader: { secondsSincePress },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             desktopCleanupManager: cleanup
         )
