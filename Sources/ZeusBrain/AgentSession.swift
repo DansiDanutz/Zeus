@@ -697,6 +697,25 @@ public actor AgentSession {
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
     }
 
+    private static let judgedDoneSummary = "Goal already satisfied (verified by Decision 2)."
+
+    /// Reads the display again after a moment, as the last key may still be taking effect.
+    private func calculatorContradiction(of answer: String, context: WindowContextSnapshot) async -> String? {
+        guard interactionMode == .act, reviewMode != .dryRun, context.frontmostBundleID == CalculatorCheck.bundleID,
+              // Nothing used yet: only a task about Calculator can be to read what it already shows.
+              keyboardHome.map({ $0.bundleID == CalculatorCheck.bundleID }) ?? goal.localizedCaseInsensitiveContains("calculator")
+        else { return nil }
+        let claim = answer == Self.judgedDoneSummary ? "" : answer
+        // Steering may have replaced the sum in the goal.
+        let sumSource = activeSteeringDirectives.isEmpty && pendingSteering.isEmpty ? goal : ""
+        func check() -> String? {
+            CalculatorCheck.contradiction(of: claim, goal: sumSource, display: calculatorDisplayReader(context.frontmostPID))
+        }
+        guard check() != nil else { return nil }
+        try? await Task.sleep(for: .milliseconds(300))
+        return check()
+    }
+
     private var lastSentAction: DesktopAction?
 
     private func noteAppEffect(of action: DesktopAction) {
@@ -2396,7 +2415,7 @@ public actor AgentSession {
                                 )
                             } else if verdict.targetAction == "step_complete",
                                       !Self.goalRequiresSubstantiveAnswer(goal) {
-                                mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
+                                mappedAction = .done(summary: Self.judgedDoneSummary)
                             } else {
                                 mappedAction = nil
                             }
@@ -2415,7 +2434,7 @@ public actor AgentSession {
                                   CalculatorCheck.resultIsShown(
                                       after: lastSentAction, context: axSnapshot.windowContext, display: calculatorDisplayReader
                                   ) {
-                            mappedAction = .done(summary: "Goal already satisfied (verified by Decision 2).")
+                            mappedAction = .done(summary: Self.judgedDoneSummary)
                         } else {
                             mappedAction = nil
                         }
@@ -3101,6 +3120,15 @@ public actor AgentSession {
                 if report != action { containsSecureInput = true }
                 eventContinuation.yield(.planned(step: step, action: report, thought: containsSecureInput ? "" : turnThought))
 
+                if case let .annotate(_, .card, label, _, _, _, _, _, _) = action,
+                   label.contains(where: \.isNumber),
+                   let reason = await calculatorContradiction(of: label, context: axSnapshot.windowContext) {
+                    pendingOverrideHint = "VERIFICATION FAILED: \(reason)"
+                    history.append("Step \(step): Did not show the card \"\(label)\" — \(reason)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 if case let .done(summary) = action {
                     // A check that finished while this answer was being written may contradict it.
                     lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
@@ -3161,8 +3189,19 @@ public actor AgentSession {
                     } else {
                         verificationFailureReason = nil
                     }
+                    let wrongAnswer = endedIncomplete ? nil
+                        : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
+                    // Checking can take a moment, in which the person may have stepped in.
+                    await waitIfPaused()
+                    if let reason = stopReason { return .failure(AgentSessionError.stopped(reason)) }
+                    if Task.isCancelled { return .failure(AgentSessionError.stopped("Stopped by user.")) }
+                    if interruptionEpoch != planEpoch {
+                        history.append("Step \(step): User steered or paused before the task was finished — observing the screen again.")
+                        planInvalidated = true
+                        break turnLoop
+                    }
                     // Without a step left to look into it, a contradicted answer is not a success.
-                    if let reason = verificationFailureReason ?? (endedIncomplete ? nil : lateNotes.first) {
+                    if let reason = verificationFailureReason ?? wrongAnswer ?? (endedIncomplete ? nil : lateNotes.first) {
                         evidence.unverifiedDoneRejections += 1
                         if evidence.unverifiedDoneRejections <= 2 && step < totalSteps {
                             let rejection = "rejected premature done: \(reason)"

@@ -4,8 +4,11 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
-## [2.7.30] — Really forgets a rule when asked & notices a silent AI service sooner
+## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner
 
+- **No more answers Calculator does not show**: Zeus could miss a key, work the sum out in its head and report that result as done while Calculator showed another. It now compares its answer and on-screen card with the display, enters the sum again if they differ, and otherwise says the task was not completed.
+- **"Now do it" works after a conversation**: once you leave Talk by saying "act mode", a short go-ahead such as "now do it" carries out what was just discussed. Before, Zeus took it for background talk and did nothing.
+- **Talk listens to the microphone you chose**: with echo cancellation on, Zeus kept using the Mac's default microphone whatever was picked in Settings, and moved its speaker side to the chosen device instead.
 - **Notices a silent AI service in 15 s instead of 60 s** in DeepSeek fast mode, so Zeus moves to a fallback, retries or stops with a clear message much sooner.
 - **"Forget that rule" now works**: without a description it removes the newest saved rule and says which one it was. Polite wording such as "Can you forget the rule about invoices?" removes the rule too; before, Zeus could answer that it was forgotten while it stayed saved.
 

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import os
 
 public struct AudioInputDevice: Identifiable, Codable, Sendable, Equatable, Hashable {
     public let id: UInt32
@@ -85,6 +86,11 @@ public enum AudioDeviceDiscovery {
         return inputDevices().first(where: { $0.uid == trimmed })?.id
     }
 
+    /// With echo cancellation the unit holds two devices: the speaker in 0 and the microphone in 1.
+    /// Setting 0 then succeeds, but moves the speaker and leaves the default microphone listening.
+    static func microphoneElement(voiceProcessing: Bool) -> AudioUnitElement { voiceProcessing ? 1 : 0 }
+
+    /// Call after `configureVoiceProcessing`, which changes where the microphone is held.
     public static func applyInputDevice(uid: String?, to engine: AVAudioEngine) {
         guard let uid = uid?.trimmingCharacters(in: .whitespacesAndNewlines),
               !uid.isEmpty,
@@ -92,14 +98,18 @@ public enum AudioDeviceDiscovery {
               let audioUnit = engine.inputNode.audioUnit else {
             return
         }
-        _ = AudioUnitSetProperty(
+        let status = AudioUnitSetProperty(
             audioUnit,
             kAudioOutputUnitProperty_CurrentDevice,
             kAudioUnitScope_Global,
-            0,
+            microphoneElement(voiceProcessing: engine.inputNode.isVoiceProcessingEnabled),
             &targetID,
             UInt32(MemoryLayout<AudioDeviceID>.size)
         )
+        if status != noErr {
+            Logger(subsystem: "com.danslab.zeus", category: "audio-devices")
+                .error("Could not use the chosen microphone (error \(status)); the default one is listening.")
+        }
     }
 
     /// Configures Apple hardware Voice Processing I/O (echo cancellation) on an `AVAudioEngine`

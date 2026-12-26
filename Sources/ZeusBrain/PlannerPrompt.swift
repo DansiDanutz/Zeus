@@ -409,6 +409,12 @@ public enum PlannerPrompt {
             }
         }
 
+        // Listing keys one by one, models leave digits out: the 7 of 37+65 was missing in 4 of 6 live runs.
+        if windowContext.frontmostBundleID == CalculatorCheck.bundleID {
+            lines.append("")
+            lines.append("[CALCULATOR] Enter a sum in one command by typing it, for example type \"12+34\" +enter (use + - * /). Do not click number keys one by one unless the user asked for clicks. Answer with the number on the display, never with your own calculation.")
+        }
+
         if !earlierSessionActions.isEmpty {
             lines.append("")
             lines.append("[EARLIER SESSION ACTIONS (YOUR OWN COMPLETED COMMANDS FROM EARLIER STEPS)]")
