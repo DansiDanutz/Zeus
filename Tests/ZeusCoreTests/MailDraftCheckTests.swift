@@ -66,6 +66,28 @@ struct MailDraftCheckTests {
         #expect(problem(["finance@example.test"], subject: "New", corrections: ["Make the subject New"]) == nil)
     }
 
+    @Test func anAddressInTheBodyIsNoRecipient() {
+        let goal = "Create a draft email to finance@example.test. In the body ask them to reply to me@example.test."
+        #expect(problem(["finance@example.test"], goal: goal) == nil)
+        #expect(problem(["me@example.test"], goal: goal)?.isCertain == true)
+        // Which of these are recipients cannot be told, so nothing is corrected.
+        #expect(problem(["x@y.test"], goal: "Draft email to a@x.test saying that b@x.test has left") == nil)
+        #expect(problem(["a@x.test", "Boss"], goal: "Read the note for a@x.test") == nil)
+    }
+
+    @Test func everyNamedRecipientCounts() {
+        let goal = "Create a draft email to Alice <alice@example.test> and Bob Pop <bob@example.test>"
+        #expect(problem(["alice@example.test", "bob@example.test"], goal: goal) == nil)
+        #expect(problem(["Alice", "Bob Pop"], goal: goal) == nil)
+        #expect(problem(["alice@example.test"], goal: goal)?.message.contains("bob@example.test") == true)
+        #expect(problem(["a@x.test"], cc: ["b@x.test"], goal: "Draft email to a@x.test, cc b@x.test") == nil)
+    }
+
+    @Test func aNameThatMayBeRightDoesNotHideAWrongSubject() {
+        #expect(problem(["David Ai"], subject: "WRONG")?.isCertain == true)
+        #expect(problem(["David Ai"], subject: "WRONG")?.message.contains("subject") == true)
+    }
+
     @Test func onlyWholeAddressesWaitForSuggestions() {
         #expect(MailDraftCheck.isAddress("finance@example.test"))
         #expect(!MailDraftCheck.isAddress("Write to finance@example.test"))

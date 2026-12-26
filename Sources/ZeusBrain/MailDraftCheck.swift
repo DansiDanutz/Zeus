@@ -44,26 +44,26 @@ enum MailDraftCheck {
             return Problem(message: "The Cc field of the Mail draft holds \"\(misplaced)\", which does not belong there. Click the Cc field, "
                 + "press cmd+a and Delete. The draft goes to \(to).", isCertain: true, note: "")
         }
+        var recipientProblem: Problem?
         if !strangers.isEmpty {
             let shown = strangers.joined(separator: ", ")
             // With as many names as missing addresses, the names may be those people's contact cards.
             let mayBeContacts = !strangers.contains(where: isAddress) && strangers.count == missing.count
-            return Problem(
+            recipientProblem = Problem(
                 message: "The To field of the Mail draft shows \"\(shown)\", but the person asked for \(to). "
                     + "Mail replaces typed text with its own suggestions. \(howToFix)",
                 isCertain: !mayBeContacts,
                 note: "Mail shows the recipient as \"\(shown)\"; check that this is \(to)."
             )
+        } else if isFinished, !missing.isEmpty, draft.to.count < wanted.to.count {
+            recipientProblem = Problem(message: "The Mail draft is not addressed to \(missing.joined(separator: ", ")). \(howToFix)", isCertain: true, note: "")
         }
-        guard isFinished else { return nil }
-        if !missing.isEmpty, draft.to.count < wanted.to.count {
-            return Problem(message: "The Mail draft is not addressed to \(missing.joined(separator: ", ")). \(howToFix)", isCertain: true, note: "")
-        }
-        if let subject = wanted.subject, plain(draft.subject) != plain(subject) {
+        // A name that may be right must not hide a subject that is certainly wrong.
+        if isFinished, recipientProblem?.isCertain != true, let subject = wanted.subject, plain(draft.subject) != plain(subject) {
             return Problem(message: "The subject of the Mail draft is \"\(draft.subject)\", but the person asked for \"\(subject)\". Correct it.",
                            isCertain: true, note: "")
         }
-        return nil
+        return recipientProblem
     }
 
     private static func wanted(goal: String, corrections: [String]) -> Wanted? {
@@ -80,12 +80,22 @@ enum MailDraftCheck {
         )
     }
 
-    /// The addresses in "draft an email to a@b.c and d@e.f". An address elsewhere, such as in a rule, is not a recipient.
+    /// The addresses in "draft an email to a@b.c and Bob <d@e.f>". An address elsewhere, such as one the mail
+    /// should mention, is not a recipient. Empty when the list cannot be read completely.
     private static func recipients(in text: String) -> [String] {
-        let list = /\b(?:to|for):?\s+(?:[^\s@.,;]+\s+){0,3}[<(]?((?:[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+)(?:(?:\s*[,;&]\s*|\s+and\s+)(?:[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+))*)/.ignoresCase()
-        return text.matches(of: list).flatMap { match in
-            match.output.1.matches(of: /[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/).map { String($0.output).lowercased() }
-        }
+        let start = /\b(?:e-?mail|mail|draft|message|send|write|address)(?:[^.!?\n]|\.(?=\S))*?\b(?:to|for):?\s+(?=(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@)/.ignoresCase()
+        guard let opening = text.firstMatch(of: start) else { return [] }
+        let rest = text[opening.range.upperBound...]
+        let sentence = rest[..<(rest.firstMatch(of: /[.!?](?:\s|$)|\n/)?.range.lowerBound ?? rest.endIndex)]
+        let list = /^(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+[>)]?(?:(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+[>)]?)*/.ignoresCase()
+        guard let named = sentence.firstMatch(of: list) else { return [] }
+        let found = addresses(in: String(named.output))
+        let copied = sentence[named.range.upperBound...].firstMatch(of: /\b(?:b?cc|copy)\b/.ignoresCase()) != nil
+        return copied || found.count == addresses(in: String(sentence)).count ? found : []
+    }
+
+    private static func addresses(in text: String) -> [String] {
+        text.matches(of: /[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/).map { String($0.output).lowercased() }
     }
 
     private static func plain(_ text: String) -> String {
