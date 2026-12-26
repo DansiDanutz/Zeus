@@ -66,7 +66,8 @@ import Testing
     @Test(arguments: [
         ("cat > /Users/me/Work/october/out/result.csv <<'EOF'", "closing EOF"), ("echo \"rows $(wc -l x)\"", "$(wc"),
         ("awk 'END{print NR}' x", "awk END"), ("echo a & b", "&"), ("printf 'x", "unclosed '"),
-        ("cat <<'EOF'\nx\nEOF\nrm y", "rm y"), ("printf 'a\nb'\nrm y", "rm y"),
+        ("cat <<'EOF'\nx\nEOF\nrm y", "rm y"),
+        ("awk -F, '$7!=\"MATCHED\"' x", "awk, a program"), ("cat <<'EOF'\nfind !\nEOF", "!"), ("printf 'a\nb'\nrm y", "rm y"),
     ])
     func theRefusedPartIsNamed(_ command: String, part: String) {
         #expect(check.check(command).refused?.contains(part) == true)

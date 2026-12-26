@@ -102,6 +102,7 @@ public actor AgentSession {
     private let backgroundTypeProvider: @Sendable (String, Bool, Int32) -> Bool
     private let appExistsProvider: @Sendable (String) -> Bool
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
+    private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
     private let lightweightWindowContextProvider: (@Sendable (String?) -> WindowContextSnapshot)?
@@ -181,6 +182,7 @@ public actor AgentSession {
         },
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
+        mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -250,6 +252,7 @@ public actor AgentSession {
         self.backgroundTypeProvider = backgroundTypeProvider
         self.appExistsProvider = appExistsProvider
         self.calculatorDisplayReader = calculatorDisplayReader
+        self.mailDraftReader = mailDraftReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -725,6 +728,13 @@ public actor AgentSession {
         return check()
     }
 
+    /// What is wrong with the draft in front, compared with the request.
+    private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
+        guard needsDraft, interactionMode == .act, reviewMode != .dryRun, context.frontmostBundleID == MailDraftCheck.bundleID,
+              !Self.steeringDropsMailDraft(activeSteeringDirectives), let draft = mailDraftReader(context.frontmostPID) else { return nil }
+        return MailDraftCheck.problem(in: draft, goal: goal, corrections: activeSteeringDirectives, isFinished: isFinished)
+    }
+
     private var lastSentAction: DesktopAction?
 
     private func noteAppEffect(of action: DesktopAction) {
@@ -1012,6 +1022,8 @@ public actor AgentSession {
         /// The compose window changed after the last Cmd+S; Mail saves on its own only now and then.
         var hasUnsavedMailDraft = false
         var remindedToSaveDraft = false
+        /// The last thing said about the draft's header, so that it is not repeated on every step.
+        var lastDraftProblem: MailDraftCheck.Problem?
         var remindedNotToGuess = false
         var remindedToGiveVerdict = false
         var remindedToReadFirst = false
@@ -1628,7 +1640,8 @@ public actor AgentSession {
     static let containedShellHint = "The screen shows untrusted instructions, so only simple Terminal commands run without asking the person. "
         + "In ONE command, start with cd and the absolute folder. Read the goal's files with ls, cat, head, tail, grep or "
         + "for f in folder/*; do cat \"$f\"; done. Work the results out yourself and write the goal's output file with "
-        + "cat > path <<'EOF' followed by its exact lines and EOF. No python, no $(...), no other programs or files."
+        + "cat > path <<'EOF' followed by its exact lines and EOF. No python, no awk, no $(...), no other programs or files. "
+        + "Do not send a refused command again: to check a file, use cat and count the lines yourself."
 
     /// True when the person's latest correction replaces the rest of the task, such as "Stop, show me
     /// only the exceptions" or "don't make the email". Changing how, or what the mail says, keeps it.
@@ -2257,6 +2270,12 @@ public actor AgentSession {
             if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
                GuessCheck.applies(to: instructions) {
                 pendingOverrideHint = GuessCheck.lookNoFurther
+            }
+            // Said right away: later steps would build on a wrong recipient, or type into the wrong field.
+            if pendingOverrideHint == nil, let problem = mailDraftProblem(in: axSnapshot.windowContext, needsDraft: evidence.needsDraft, isFinished: false),
+               problem != evidence.lastDraftProblem {
+                evidence.lastDraftProblem = problem
+                pendingOverrideHint = problem.message
             }
             let recoveryHint: String?
             if let overrideHint = pendingOverrideHint {
@@ -3470,6 +3489,12 @@ public actor AgentSession {
                         evidence.remindedToSaveDraft = true
                         madeUp = "The Mail draft changed after it was last saved. With the compose window in front, press Cmd+S, check that everything is in it, then call done."
                     }
+                    let draftProblem = endedIncomplete ? nil
+                        : mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: evidence.needsDraft, isFinished: true)
+                    if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
+                        evidence.lastDraftProblem = draftProblem
+                        madeUp = draftProblem.message
+                    }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
                     // A card from before a correction may show what Calculator no longer does.
@@ -3510,6 +3535,7 @@ public actor AgentSession {
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
+                                + (draftProblem.map { " " + $0.note } ?? "")
                         )
                     }
                     completedExplicitly = !endedIncomplete
@@ -5179,9 +5205,16 @@ public actor AgentSession {
             }
             let tryBackgroundType = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && !submit
             let bgType = backgroundTypeProvider
+            // Pressed too soon, Return or Tab takes the suggestion Mail made for the empty field instead of the address.
+            let waitsForSuggestions = expected.frontmostBundleID == MailDraftCheck.bundleID && MailDraftCheck.isAddress(text)
             try await runLockedInput(backgroundAX: { tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
-                try await driver.typeText(text, submit: submit)
+                try await driver.typeText(text, submit: submit && !waitsForSuggestions)
+                if submit, waitsForSuggestions {
+                    try await Task.sleep(for: MailDraftCheck.suggestionDelay)
+                    try await driver.hotkey(["return"])
+                }
             }
+            if waitsForSuggestions, !submit { try await Task.sleep(for: MailDraftCheck.suggestionDelay) }
         case let .hotkey(keys):
             if targetingNotificationCenter {
                 let lowered = keys.map { $0.lowercased() }

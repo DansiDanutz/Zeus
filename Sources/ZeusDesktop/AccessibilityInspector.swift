@@ -781,6 +781,34 @@ public enum AccessibilityInspector {
         return texts(window, depth: 0, inside: false)
     }
 
+    private static let mailFieldNames = [
+        "Mail.toField": "To", "Mail.ccField": "Cc", "Mail.bccField": "Bcc", "Mail.subjectField": "Subject",
+    ]
+
+    /// The header of the Mail draft in front, or nil when no compose window is.
+    public static func mailDraftFields(pid: Int32) -> MailDraftFields? {
+        guard canInspect(pid: pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = copyElement(app, attribute: "AXFocusedWindow") else { return nil }
+        var fields: [String: AXUIElement] = [:]
+        for element in copyElementArray(window, attribute: "AXChildren") ?? [] {
+            guard let name = copyString(element, attribute: "AXIdentifier").flatMap({ mailFieldNames[$0] }) else { continue }
+            fields[name] = element
+        }
+        guard let to = fields["To"] else { return nil }
+        // Each finished recipient is a field of its own; the outer text holds only a placeholder for it.
+        func recipients(_ field: AXUIElement) -> [String] {
+            let finished = (copyElementArray(field, attribute: "AXChildren") ?? []).compactMap { copyString($0, attribute: "AXValue") }
+            let typed = (copyString(field, attribute: "AXValue") ?? "").split { $0 == "\u{FFFC}" || $0 == "," }.map(String.init)
+            return (finished + typed).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        return MailDraftFields(
+            to: recipients(to), cc: fields["Cc"].map(recipients) ?? [],
+            subject: fields["Subject"].flatMap { copyString($0, attribute: "AXValue") } ?? ""
+        )
+    }
+
     // MARK: - Private AX Helpers
 
     private static func traverseInteractiveElements(
@@ -817,7 +845,11 @@ public enum AccessibilityInspector {
                    let frame = copyFrame(current),
                    frame.width >= 4, frame.height >= 4 {
                     let title = copyString(current, attribute: "AXTitle") ?? ""
-                    let label = copyString(current, attribute: "AXDescription") ?? ""
+                    var label = copyString(current, attribute: "AXDescription") ?? ""
+                    // Mail names these fields only in separate texts, so To, Cc and Subject would all look the same.
+                    if mailWindow != nil, title.isEmpty, label.isEmpty {
+                        label = copyString(current, attribute: "AXIdentifier").flatMap { mailFieldNames[$0] } ?? ""
+                    }
                     let reportedRole = secureAwareRole(role: role, subrole: subrole)
                     let value = copyValueState(current, role: reportedRole)
 
@@ -1119,5 +1151,18 @@ public enum WindowGeometryContext {
             return "Open windows (front-to-back, screen \(screenStr)): (none)"
         }
         return "Open windows (front-to-back, screen \(screenStr)):\n" + rows.joined(separator: "\n")
+    }
+}
+
+/// Who a Mail draft is addressed to and what it is about, as Mail itself has it.
+public struct MailDraftFields: Sendable, Equatable {
+    public let to: [String]
+    public let cc: [String]
+    public let subject: String
+
+    public init(to: [String], cc: [String] = [], subject: String) {
+        self.to = to
+        self.cc = cc
+        self.subject = subject
     }
 }
