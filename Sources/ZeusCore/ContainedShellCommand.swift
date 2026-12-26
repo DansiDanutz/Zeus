@@ -78,7 +78,7 @@ public struct ContainedShellCommand: Sendable {
     /// Letters and digits each command may take as options. None of them writes a file or runs a program.
     private static let readers: [String: String] = [
         "ls": "lahtrS1", "cat": "nb", "head": "nc0123456789", "tail": "nc0123456789", "wc": "lwcm",
-        "sort": "rnuk0123456789,", "od": "cbxd", "pwd": "", "cut": "dfc0123456789,", "grep": "ncivEFlhHwo", "diff": "qubwi", "cmp": "sl",
+        "sort": "rnuk0123456789,", "od": "cbxd", "pwd": "", "cut": "dfc0123456789,", "grep": "ncivEFlhHwo", "diff": "qubwi", "cmp": "sl", "file": "bI",
     ]
     private static let printers: [String: Set<String>] = ["echo": ["-n"], "print": ["-l", "-r", "-rl", "-n", "--"], "printf": []]
     /// Names that mean nothing to the shell; `path`, for one, would change where programs are found.
@@ -204,7 +204,8 @@ public struct ContainedShellCommand: Sendable {
             }
             if let options = Self.printers[name] {
                 return words.allSatisfy { word in
-                    let isRule = name == "echo" && word.text.count > 2 && word.text.allSatisfy { $0 == "-" }
+                    // To echo, only "-n", "-e" and "-E" are options; "---" and "--- name" are printed.
+                    let isRule = name == "echo" && word.text.wholeMatch(of: #/-[neE]*/#) == nil
                     return (word.usesVariable || word.literal) && (!word.text.hasPrefix("-") || options.contains(word.text) || isRule)
                 }
             }

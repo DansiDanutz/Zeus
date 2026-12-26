@@ -15,6 +15,9 @@ All notable changes to Zeus are documented in this file.
 - **Keeps going when the window changes just before typing**: Zeus looks again when a window was still opening, and pauses when you switched to another app. Before, either could end the task.
 - **A garbled click no longer ends the task**: Zeus now understands a mix of formats that DeepSeek sometimes writes.
 - **"Don't guess" is enforced**: told not to guess, Zeus could still pick one of two quotes and write down that amount. It now stops once before it writes or reports a result, and asks you when nothing says which choice applies.
+- **"Showed the exceptions" twice is not an answer either**: Zeus is now told again, and otherwise says the task was not completed.
+- **Saves the Mail draft itself** after the last change, instead of leaving that to Mail.
+- **File names are typed cleanly**: macOS could add the end of its own suggestion to the name in a Save window, which left a second, misnamed file.
 - **Approvals are recorded** in the audit log.
 
 ## [2.7.30] — No answers Calculator does not show, really forgets a rule & notices a silent AI service sooner

@@ -749,7 +749,17 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     public func typeText(_ text: String, submit: Bool) async throws {
         guard spotlightHasKeys else {
             let destination = KeyDestination.current()
-            return try await typeText(text, submit: submit, check: { try Self.requireFront(destination) })
+            let check: @Sendable () throws -> Void = { try Self.requireFront(destination) }
+            guard !text.contains(where: \.isNewline) else { return try await typeText(text, submit: submit, check: check) }
+            let generation = stateLock.withLock { typingGeneration }
+            try await typeText(text, submit: false, check: check)
+            try await Task.sleep(for: .milliseconds(25))
+            guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
+            if SaveNameField.selectWrongName(typed: text, pid: destination) {
+                try await typeText(text, submit: false, check: check)
+            }
+            guard stateLock.withLock({ typingGeneration == generation }) else { throw CancellationError() }
+            return submit ? try await typeText("", submit: true, check: check) : ()
         }
         // Spotlight takes one line, and its first Return opens the result. Further lines would have nowhere
         // to go, so such a text is refused before any of it is sent.

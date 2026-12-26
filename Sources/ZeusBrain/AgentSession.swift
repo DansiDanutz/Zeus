@@ -970,7 +970,10 @@ public actor AgentSession {
         var writeTargets = Set<String>()
         var unverifiedDoneRejections = 0
         /// Only asked once: a short answer without figures can be complete.
-        var remindedToShowAnswer = false
+        var showAnswerReminders = 0
+        /// The compose window changed after the last Cmd+S; Mail saves on its own only now and then.
+        var hasUnsavedMailDraft = false
+        var remindedToSaveDraft = false
         var remindedNotToGuess = false
         /// Files and folders the goal says to read.
         let namedInputs: [String]
@@ -1248,15 +1251,20 @@ public actor AgentSession {
             if mail {
                 let sheetOpen = Self.mailAttachSheetIsOpen(in: context, elements: elements)
                 switch action {
-                case .typeText, .paste, .rightClick:
+                case .typeText, .paste:
+                    performedMailComposeAction = true
+                    hasUnsavedMailDraft = true
+                case .rightClick:
                     performedMailComposeAction = true
                 case let .hotkey(keys):
                     performedMailComposeAction = true
                     let lowerKeys = Set(keys.map { $0.lowercased() })
+                    if lowerKeys == ["cmd", "s"] || lowerKeys == ["command", "s"] { hasUnsavedMailDraft = false }
                     if lowerKeys.contains("a"), lowerKeys.contains("shift"), !lowerKeys.isDisjoint(with: ["cmd", "command"]) {
                         performedMailAttachAction = true
                     } else if sheetOpen && !lowerKeys.isDisjoint(with: ["return", "enter"]) {
                         performedMailAttachAction = true
+                        hasUnsavedMailDraft = true
                     } else if sheetOpen && !confirmedMailAttach && !lowerKeys.isDisjoint(with: ["esc", "escape"]) {
                         performedMailAttachAction = false
                     }
@@ -1270,6 +1278,7 @@ public actor AgentSession {
                     )
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                     if labels.contains(where: { $0.contains("choose file") }) {
+                        hasUnsavedMailDraft = true
                         performedMailAttachAction = true
                         confirmedMailAttach = true
                     } else if labels.contains(where: { $0.contains("attach") }) {
@@ -3360,10 +3369,17 @@ public actor AgentSession {
                         evidence.remindedNotToGuess = true
                         madeUp = GuessCheck.reminder
                     }
-                    if madeUp == nil, canRemind, answerCards.isEmpty, !evidence.remindedToShowAnswer,
+                    if madeUp == nil, canRemind || evidence.showAnswerReminders == 2, !endedIncomplete, answerCards.isEmpty,
                        AnswerSummary.claimsToHaveShown(rawEffectiveSummary, goal: goal) {
-                        evidence.remindedToShowAnswer = true
-                        madeUp = "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
+                        evidence.showAnswerReminders += 1
+                        madeUp = evidence.showAnswerReminders == 1
+                            ? "Nothing was shown to the person yet. Put the answer itself, with its names and amounts, in the summary."
+                            : "Nothing was shown to the person: they see only the text of the `done` summary. Do not write that something was shown. Call `done` with the items themselves, one after another, each with its name, number and amount."
+                    }
+                    if madeUp == nil, verificationFailureReason == nil, canRemind, evidence.needsDraft, evidence.hasUnsavedMailDraft, !evidence.remindedToSaveDraft,
+                       !Self.steeringDropsMailDraft(activeSteeringDirectives) {
+                        evidence.remindedToSaveDraft = true
+                        madeUp = "The Mail draft changed after it was last saved. With the compose window in front, press Cmd+S, check that everything is in it, then call done."
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)

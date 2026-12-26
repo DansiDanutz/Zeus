@@ -813,7 +813,8 @@ extension NoTerminalInputReadV2711Tests {
 
         let happy = try await runAttachCase("happy")
         #expect(happy.outcome == "completed")
-        #expect(!happy.steps.contains { $0.verdict == "rejected" })
+        // The file is attached; all that is left is to save the draft, and it is asked for once.
+        #expect(happy.steps.filter { $0.verdict == "rejected" }.map { $0.actionSummary.contains("after it was last saved") } == [true])
 
         let negated = try await runAttachCase("negated")
         #expect(negated.outcome == "completed")
@@ -821,7 +822,7 @@ extension NoTerminalInputReadV2711Tests {
 
         let pointHappy = try await runAttachCase("pointHappy")
         #expect(pointHappy.outcome == "completed")
-        #expect(!pointHappy.steps.contains { $0.verdict == "rejected" })
+        #expect(pointHappy.steps.filter { $0.verdict == "rejected" }.map { $0.actionSummary.contains("after it was last saved") } == [true])
 
         let pointCancel = try await runAttachCase("pointCancel")
         let pointCancelRejection = try #require(pointCancel.steps.first { $0.verdict == "rejected" })

@@ -9,9 +9,10 @@ private actor QuotePlanner: VisionPlannerClient {
     private(set) var hints: [String] = []
     private let asksWhenReminded: Bool
     private let writes: Bool
-    private let answer: String
-    init(asksWhenReminded: Bool, writes: Bool, answer: String) {
-        (self.asksWhenReminded, self.writes, self.answer) = (asksWhenReminded, writes, answer)
+    /// One for each time it calls `done`; the last one is repeated.
+    private var answers: [String]
+    init(asksWhenReminded: Bool, writes: Bool, answers: [String]) {
+        (self.asksWhenReminded, self.writes, self.answers) = (asksWhenReminded, writes, answers)
     }
 
     func ping() async throws -> PingResult { throw CancellationError() }
@@ -25,7 +26,7 @@ private actor QuotePlanner: VisionPlannerClient {
         } else if writes, request.step <= (reminded ? 2 : 1) {
             (name, arguments) = ("type_text", ["text": "echo 'EUR 1,250.00' > /tmp/out/invoice.md", "submit": true])
         } else {
-            (name, arguments) = ("done", ["summary": answer])
+            (name, arguments) = ("done", ["summary": answers.count > 1 ? answers.removeFirst() : answers[0]])
         }
         let data = try JSONSerialization.data(withJSONObject: arguments)
         return PlannerResponse(toolCalls: [ToolCallPayload(name: name, argumentsJSON: String(decoding: data, as: UTF8.self))],
@@ -34,7 +35,7 @@ private actor QuotePlanner: VisionPlannerClient {
 }
 
 @Suite struct GuessCheckTests {
-    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answer: String = "The amount is EUR 1,250.00.") async throws -> (typed: [String], outcome: String?, reminders: Int) {
+    private func run(goal: String, asks: Bool, writes: Bool = true, maxSteps: Int = 6, answers: [String] = ["The amount is EUR 1,250.00."]) async throws -> (typed: [String], outcome: String?, reminders: Int, summary: String?) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -52,7 +53,7 @@ private actor QuotePlanner: VisionPlannerClient {
         config.speedProfile = .fastest
         config.maxSteps = maxSteps
         let driver = DryRunInputDriver()
-        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answer: answer)
+        let planner = QuotePlanner(asksWhenReminded: asks, writes: writes, answers: answers)
         let session = AgentSession(
             goal: goal, config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: driver,
             auditLogger: AuditLogger(logURL: dir.appendingPathComponent("audit.jsonl")),
@@ -66,7 +67,7 @@ private actor QuotePlanner: VisionPlannerClient {
         )
         _ = await session.run(autoDenyConfirmations: true)
         return (await driver.recordedOperations, await session.lastTranscript?.outcome,
-                await planner.hints.filter { $0.contains("not to guess") }.count)
+                await planner.hints.filter { $0.contains("not to guess") }.count, await session.lastTranscript?.finalSummary)
     }
 
     @Test func asksInsteadOfWritingAGuess() async throws {
@@ -90,8 +91,17 @@ private actor QuotePlanner: VisionPlannerClient {
     /// No step is left to follow a reminder, so it must not make a finished task look failed.
     @Test(arguments: [("Which amount do I owe? Don't guess.", "The amount is EUR 1,250.00."), ("What is the capital?", "Displayed the answer."), ("What is 2 + 3?", "Displayed 5.")])
     func theLastStepIsNotFailedByAReminder(goal: String, answer: String) async throws {
-        let result = try await run(goal: goal, asks: true, writes: false, maxSteps: 1, answer: answer)
+        let result = try await run(goal: goal, asks: true, writes: false, maxSteps: 1, answers: [answer])
         #expect(result.outcome == "completed")
+    }
+
+    @Test func anEmptyClaimIsReplacedByTheAnswer() async throws {
+        let claim = "Showed only the 3 exceptions."
+        let told = try await run(goal: "Show me only the exceptions.", asks: false, writes: false, answers: [claim, claim, "INV-1043, INV-2077 and INV-2078"])
+        #expect(told.outcome == "completed")
+        #expect(told.summary?.contains("INV-2077") == true)
+        let never = try await run(goal: "Show me only the exceptions.", asks: false, writes: false, answers: [claim])
+        #expect(never.outcome != "completed")
     }
 
     @Test func otherTasksAreNotHeldUp() async throws {
