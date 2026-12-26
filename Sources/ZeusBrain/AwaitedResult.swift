@@ -17,11 +17,12 @@ struct AwaitedResult {
         self.mayOpenWindow = mayOpenWindow
     }
 
-    /// Typing in a browser changes a page or opens one in the same window.
+    /// In a browser, typing and clicking change a page or open one in the same window. A link can open a window of its
+    /// own, but nothing tells that from one the person opens, so it is left open.
     static func mayOpenWindow(_ action: DesktopAction, in bundleID: String) -> Bool {
         guard WebPageControls.isBrowser(bundleID) else { return true }
         switch action {
-        case .typeText, .paste, .scroll: return false
+        case .typeText, .paste, .scroll, .click, .doubleClick, .tripleClick, .rightClick, .drag: return false
         case let .hotkey(keys):
             let chord = Set(keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
             return !chord.isSubset(of: ["cmd", "command", "meta", "l", "t", "tab", "return", "enter"])

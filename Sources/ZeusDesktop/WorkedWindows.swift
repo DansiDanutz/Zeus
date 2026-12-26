@@ -66,6 +66,20 @@ public struct WindowOwner: Sendable, Equatable {
         return Set(rows.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
     }
 
+    /// The windows of one app that are on the screen, without tooltips and similar small helpers.
+    public static func visibleWindows(of pid: Int32) -> Set<UInt32> {
+        let smallestWindow = CGSize(width: 200, height: 150)
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(rows.compactMap { row -> UInt32? in
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  frame.width >= smallestWindow.width, frame.height >= smallestWindow.height else { return nil }
+            return (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+        })
+    }
+
     public static func runningBrowsers() -> Set<String> {
         Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(DesktopCleanupPlan.browserBundleIDs)
     }

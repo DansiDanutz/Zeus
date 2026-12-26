@@ -106,6 +106,7 @@ public actor AgentSession {
     private let unsavedEditReader: @Sendable (String, Int32) -> Bool
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
+    private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
@@ -197,6 +198,7 @@ public actor AgentSession {
         runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
+        appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -272,6 +274,7 @@ public actor AgentSession {
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
+        self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
@@ -875,7 +878,8 @@ public actor AgentSession {
     /// and what they open there must not be tidied away.
     private func observeInput(_ context: WindowContextSnapshot, clicked: WindowOwner?) {
         guard let clicked else { return observeApp(context) }
-        if !personsNewWindows.contains(clicked.windowNumber) { workedWindows.note(number: clicked.windowNumber) }
+        // A new window behind the front one was never seen as the result of an action.
+        if windowsBefore.contains(clicked.windowNumber) { workedWindows.note(number: clicked.windowNumber) }
         if clicked.bundleID == context.frontmostBundleID { noteWorked(context) }
         observeApp(id: clicked.bundleID, name: clicked.name)
     }
@@ -889,8 +893,17 @@ public actor AgentSession {
     /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.
     private func noteResultWindow(_ context: WindowContextSnapshot, isRecent: Bool = true) {
         let number = context.windowNumber
+        func isUnknown(_ number: UInt32) -> Bool {
+            number > 0 && !windowsBefore.contains(number) && !workedWindows.contains(number: number) && !personsNewWindows.contains(number)
+        }
+        if isUnknown(number) {
+            // Two new windows at once: one may be the person's, and nothing tells which.
+            let unknown = appWindowsReader(context.frontmostPID).filter(isUnknown)
+            if unknown.count > 1 { personsNewWindows.formUnion(unknown.union([number])) }
+        }
+        guard !personsNewWindows.contains(number) else { return }
         guard awaitedResult?.isShown(in: context, takeoverEpoch: takeoverEpoch) == true else {
-            if number > 0, !windowsBefore.contains(number), !workedWindows.contains(number: number) { personsNewWindows.insert(number) }
+            if isUnknown(number) { personsNewWindows.insert(number) }
             return
         }
         ownPages.noteResult(context)
@@ -2454,6 +2467,9 @@ public actor AgentSession {
             }
 
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
+                // Before the launch checks: they must know which windows are the person's.
+                lastLookStep = step
+                noteResultWindow(axSnapshot.windowContext, isRecent: step - lastSentInputStep <= Self.stepsToShowResult)
                 if let expected = expectedLaunchedAppName,
                    Self.matchesLaunch(expected, context: axSnapshot.windowContext) {
                     observeApp(axSnapshot.windowContext)
@@ -2464,8 +2480,6 @@ public actor AgentSession {
                     observeApp(axSnapshot.windowContext)
                     pendingOpenedApp = nil
                 }
-                lastLookStep = step
-                noteResultWindow(axSnapshot.windowContext, isRecent: step - lastSentInputStep <= Self.stepsToShowResult)
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
                 lastObservedAppName = axSnapshot.windowContext.frontmostAppName
             }
