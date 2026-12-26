@@ -22,6 +22,19 @@ private final class DraftingPlanner: VisionPlannerClient {
     }
 }
 
+private struct MailWindows: DesktopCleanupManaging {
+    let numbers: [UInt32]
+
+    func captureSnapshot() -> DesktopWorkspaceSnapshot {
+        .init(captureAvailable: true, runningApps: [],
+              windows: numbers.map { .init(windowNumber: $0, ownerPID: 7, title: "", bundleID: "com.apple.mail") })
+    }
+
+    func performCleanup(before: DesktopWorkspaceSnapshot, observedBundleIDs: Set<String>, observedAppNames: Set<String>,
+                        launchedAppNames: Set<String>, preserveBundleIDs: Set<String>, openedURL: Bool,
+                        worked: WorkedWindows) -> DesktopCleanupReport { .init() }
+}
+
 @Suite("The Mail draft goes to the person who was asked for")
 struct MailDraftCheckTests {
     private static let goal = #"Create a draft email to finance@example.test with subject "October exceptions". List the exceptions."#
@@ -134,7 +147,12 @@ struct MailDraftCheckTests {
         #expect(!hints.contains { $0.contains("other@example.test") })
     }
 
-    private func run(_ draft: MailDraftFields, hidden: [String] = []) async throws -> (hints: [String], result: Result<String, Error>) {
+    @Test func aDraftThatWasAlreadyOpenIsNotJudged() async throws {
+        let (hints, _) = try await run(MailDraftFields(to: ["other@example.test"], subject: "October exceptions"), openBefore: [9])
+        #expect(!hints.contains { $0.contains("other@example.test") })
+    }
+
+    private func run(_ draft: MailDraftFields, hidden: [String] = [], openBefore: [UInt32] = []) async throws -> (hints: [String], result: Result<String, Error>) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -143,7 +161,6 @@ struct MailDraftCheckTests {
         config.selfLearningEnabled = false
         config.maxSteps = 8
         config.privacyBlackoutBundleIDs = hidden
-        config.autoCleanupOpenedWindows = false
         let planner = DraftingPlanner()
         let session = AgentSession(
             goal: Self.goal, config: config, planner: planner,
@@ -151,9 +168,10 @@ struct MailDraftCheckTests {
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail", frontmostPID: 7), elements: [])
+                    frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail", frontmostPID: 7, windowNumber: 9), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            mailDraftReader: { _ in draft }, confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
+            mailDraftReader: { _ in draft }, confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            desktopCleanupManager: MailWindows(numbers: openBefore)
         )
         async let outcome = session.run()
         for await event in session.events {

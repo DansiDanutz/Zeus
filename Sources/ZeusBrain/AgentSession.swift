@@ -722,6 +722,10 @@ public actor AgentSession {
         // While Spotlight is open, the app beneath it is not the one being used.
         guard !context.frontmostBundleID.isEmpty, KeyboardHome.isWork(action), !inputDriver.spotlightHasKeys, spotlightQuery == nil else { return }
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
+        switch action {
+        case .typeText, .paste: typedWindows.insert(context.windowNumber)
+        default: break
+        }
         guard UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) else { return }
         switch action {
         case .typeText, .paste: typedIn.insert(context.frontmostBundleID)
@@ -758,6 +762,7 @@ public actor AgentSession {
 
     /// Apps in which Zeus typed something that is only kept once the entry is left.
     private var typedIn: Set<String> = []
+    private var typedWindows: Set<UInt32> = []
 
     /// True when an event or reminder was added or changed, and its app will only keep it once the entry is left.
     private func leavesEditUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
@@ -774,8 +779,13 @@ public actor AgentSession {
         // A correction that just came in already counts.
         let corrections = activeSteeringDirectives + pendingSteering
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
-              !Self.steeringDropsMailDraft(corrections), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
+              !Self.steeringDropsMailDraft(corrections), !isPersonsWindow(visible.windowNumber), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
+    }
+
+    /// Open since before the task and never typed in, such as a draft the person was writing.
+    private func isPersonsWindow(_ number: UInt32) -> Bool {
+        number > 0 && !typedWindows.contains(number) && workspaceBefore?.windows.contains { $0.windowNumber == number } == true
     }
 
     private var lastSentAction: DesktopAction?
