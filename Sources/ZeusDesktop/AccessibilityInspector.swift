@@ -885,7 +885,95 @@ public enum AccessibilityInspector {
         }
         guard let toNames = recipients(to), let subject = fields["Subject"].map(text) ?? "" else { return nil }
         guard let ccNames = fields["Cc"].map(recipients) ?? [] else { return nil }
-        return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
+        return MailDraftFields(to: toNames, cc: ccNames, subject: subject, attachments: mailAttachments(in: window))
+    }
+
+    /// What is attached to the draft, such as "report.csv, 2 KB". Nil when that cannot be told.
+    private static func mailAttachments(in window: AXUIElement) -> [String]? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        var level = [window], body: AXUIElement?
+        for _ in 0..<6 where body == nil {
+            level = level.flatMap { copyElementArray($0, attribute: "AXChildren") ?? [] }
+                .filter { ["AXGroup", "AXScrollArea", "AXWebArea"].contains(copyString($0, attribute: "AXRole") ?? "") }
+            body = level.first { copyString($0, attribute: "AXRole") == "AXWebArea" }
+        }
+        guard let body else { return nil }
+        var found: [String] = [], isComplete = true
+        func look(at element: AXUIElement, depth: Int) {
+            guard depth < 12, ContinuousClock.now < deadline else { isComplete = false; return }
+            switch copyString(element, attribute: "AXRole") {
+            case "AXButton":
+                found.append(copyString(element, attribute: "AXDescription") ?? copyString(element, attribute: "AXTitle") ?? "")
+            case "AXImage":
+                // A picture is shown itself, and not always with its name.
+                let name = copyString(element, attribute: "AXDescription") ?? ""
+                if name.contains(".") { found.append(name) } else { isComplete = false }
+            case "AXStaticText": break
+            default: (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1) }
+            }
+        }
+        look(at: body, depth: 0)
+        return isComplete ? found : nil
+    }
+
+    /// The events or reminders that Calendar or Reminders shows, each with its date and time. Nil when it cannot be read.
+    public static func shownEntries(bundleID: String) -> [String]? {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+              canInspect(pid: pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let entryRole = bundleID == "com.apple.iCal" ? "AXStaticText" : "AXCell"
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
+        var found: [String] = []
+        func look(at element: AXUIElement, depth: Int) {
+            guard depth < 10, ContinuousClock.now < deadline else { return }
+            if copyString(element, attribute: "AXRole") == entryRole {
+                // Reminders lists its lists in cells too; only entries have a date or a state in front.
+                if let text = copyString(element, attribute: "AXDescription"), !text.isEmpty { found.append(text) }
+                return
+            }
+            (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1) }
+        }
+        (copyElementArray(app, attribute: "AXWindows") ?? []).forEach { look(at: $0, depth: 0) }
+        return found
+    }
+
+    /// The text of the front window and its fields as "name: value", as a page with a form or its confirmation shows them.
+    public static func windowText(pid: Int32) -> WindowText {
+        guard canInspect(pid: pid) else { return WindowText() }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = copyElement(app, attribute: "AXFocusedWindow") else { return WindowText() }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
+        var result = WindowText(), texts: [String] = []
+        func look(at element: AXUIElement, depth: Int, onPage: Bool) {
+            guard depth < 40, ContinuousClock.now < deadline, texts.count < 600 else { return }
+            let role = copyString(element, attribute: "AXRole") ?? ""
+            let isPage = onPage || role == "AXWebArea"
+            switch role {
+            case "AXStaticText":
+                if let text = copyString(element, attribute: "AXValue") ?? copyString(element, attribute: "AXDescription"), !text.isEmpty { texts.append(text) }
+                return
+            case secureTextFieldRole, "AXMenuBar", "AXToolbar": return
+            // The address bar is not part of a form.
+            case "AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXDateTimeArea", "AXIncrementor":
+                guard isPage, copyString(element, attribute: "AXSubrole") != secureTextFieldRole else { return }
+                let name = [copyString(element, attribute: "AXTitle"), copyString(element, attribute: "AXDescription"),
+                            copyElement(element, attribute: "AXTitleUIElement").flatMap { copyString($0, attribute: "AXValue") }]
+                    .compactMap { $0 }.first { !$0.isEmpty } ?? "field without a name"
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &value)
+                var shown = value.map { "\($0)" } ?? ""
+                if ["AXCheckBox", "AXRadioButton"].contains(role) { shown = shown == "1" ? "on" : "off" }
+                result.fields.append("\(name.prefix(maxNameLength)): \(shown.isEmpty ? "empty" : String(shown.prefix(120)))")
+                return
+            default:
+                (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1, onPage: isPage) }
+            }
+        }
+        look(at: window, depth: 0, onPage: false)
+        result.texts = texts
+        return result
     }
 
     /// True while an event or reminder is open for editing, and its app has not saved the change yet.
@@ -1340,14 +1428,28 @@ public enum WindowGeometryContext {
 }
 
 /// Who a Mail draft is addressed to and what it is about, as Mail itself has it.
+public struct WindowText: Sendable, Equatable {
+    public var texts: [String]
+    /// The fields of a form on a page, each as "name: value".
+    public var fields: [String]
+
+    public init(texts: [String] = [], fields: [String] = []) {
+        self.texts = texts
+        self.fields = fields
+    }
+}
+
 public struct MailDraftFields: Sendable, Equatable {
     public let to: [String]
     public let cc: [String]
     public let subject: String
+    /// Such as "report.csv, 2 KB". Nil when they could not be read, which does not mean that there are none.
+    public let attachments: [String]?
 
-    public init(to: [String], cc: [String] = [], subject: String) {
+    public init(to: [String], cc: [String] = [], subject: String, attachments: [String]? = nil) {
         self.to = to
         self.cc = cc
         self.subject = subject
+        self.attachments = attachments
     }
 }

@@ -134,9 +134,6 @@ public struct CommandBarView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(pillSurfaceBackground(cornerRadius: cornerRadius))
-        .overlay(pillEdgeBorder(cornerRadius: cornerRadius))
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .background(
             GeometryReader { proxy in
                 Color.clear
@@ -148,6 +145,11 @@ public struct CommandBarView: View {
                     }
             }
         )
+        // The height the person pulled the open bar to, also when its content needs less.
+        .frame(minHeight: hasSheet ? controller.barScale.openHeight : nil, alignment: .top)
+        .background(pillSurfaceBackground(cornerRadius: cornerRadius))
+        .overlay(pillEdgeBorder(cornerRadius: cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .frame(width: controller.isShowingQuestionAnswerCard ? controller.questionHUDSize.width : controller.preferredPillWidth, alignment: .top)
         .scaleEffect(controller.barScale.zoom, anchor: .top)
         .frame(maxHeight: .infinity, alignment: .top)

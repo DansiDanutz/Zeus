@@ -157,7 +157,7 @@ struct NumberedControlsTests {
         let numbers = NumberedControls(readingTime: .zero)
         let screen = Screen(elements: [button("Save", x: 200), button("Far", x: 1600), button("Covered", x: 400)])
         let badges = numbers.show(screen.snapshot, on: display) { $0.x > 400 && $0.x < 500 ? AXClickTargetIdentity() : screen.hit($0) }.badges
-        #expect(badges.map(\.logicalX) == [200])
+        #expect(badges.map(\.stepNumber) == [1] && badges.map(\.logicalX) == [212])
     }
 
     @Test func aControlUnderAnotherOneGetsNoNumber() {
@@ -264,6 +264,21 @@ struct NumberedControlsTests {
         #expect(presses.value == 0)
         #expect(result.operations.contains { $0.hasPrefix("click") })
         #expect(result.summary == "Pressed number 1, “Save”.")
+        #expect(result.succeeded && result.ending == "completed")
+    }
+
+    /// "Nothing was pressed" is no success, neither for the person nor for a program that asked.
+    @Test func aNumberThatIsGoneIsNoSuccess() async throws {
+        let numbers = NumberedControls(readingTime: .zero), screen = Screen(elements: [button("Save", x: 200)])
+        _ = show(screen, in: numbers)
+        let missing = try await run("click 7", numbers: numbers) { screen }
+        #expect(missing.summary.contains("Nothing was pressed"))
+        #expect(!missing.succeeded && missing.ending == "stopped")
+        _ = show(screen, in: numbers)
+        let changed = try await run("click 1", numbers: numbers) { Screen(elements: [button("Delete", x: 200)]) }
+        #expect(changed.summary.contains("Nothing was pressed"))
+        #expect(!changed.succeeded && changed.ending == "stopped")
+        #expect(!(missing.operations + changed.operations).contains { $0.hasPrefix("click") })
     }
 
     /// While Zeus asks for approval, the person pauses and goes on without saying anything new: the bare number must not reach the AI.
@@ -274,6 +289,7 @@ struct NumberedControlsTests {
         #expect(result.plannerCalls == 0)
         #expect(!result.operations.contains { $0.hasPrefix("click") })
         #expect(result.summary.contains("show numbers"))
+        #expect(!result.succeeded)
     }
 
     private final class Planner: VisionPlannerClient {
@@ -323,7 +339,7 @@ struct NumberedControlsTests {
                      steer: String? = nil, pausesWhenAsked: Bool = false, plannerClicksFirst: Bool = false,
                      pressAtPoint: (@Sendable (CGPoint, String?) -> Bool)? = nil,
                      identify: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil, read: @escaping @Sendable () -> Screen) async throws
-        -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String]) {
+        -> (summary: String, badges: Int, erased: Set<String>, clearedAll: Bool, plannerCalls: Int, operations: [String], succeeded: Bool, ending: String) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -350,19 +366,21 @@ struct NumberedControlsTests {
         if pausesWhenAsked { await pauser.set { await session.pause(); await session.resume() } }
         if let steer { await capturer.beforeFirstCapture { await session.steer(steer) } }
         async let outcome = session.run()
-        var badges = 0, erased: Set<String> = [], clearedAll = false
+        var badges = 0, erased: Set<String> = [], clearedAll = false, ending = ""
         for await event in session.events {
             switch event {
             case .annotated: badges += 1
             case let .annotationErased(id): erased.insert(id)
             case .annotationsCleared: clearedAll = true
+            case .completed: ending = "completed"
+            case .stopped: ending = "stopped"
             default: break
             }
         }
-        let summary = switch await outcome {
-        case let .success(text): text
-        case let .failure(error): error.localizedDescription
+        let (summary, succeeded) = switch await outcome {
+        case let .success(text): (text, true)
+        case let .failure(error): (error.localizedDescription, false)
         }
-        return (summary, badges, erased, clearedAll, planner.calls.value, await driver.recordedOperations)
+        return (summary, badges, erased, clearedAll, planner.calls.value, await driver.recordedOperations, succeeded, ending)
     }
 }

@@ -14,6 +14,8 @@ public struct ModelConnection: Sendable, Equatable, Identifiable {
         case notInstalled
         /// The service did not answer. The key may be fine.
         case noAnswer
+        /// Something answered, but not with a list of models, so neither the address nor the key is proven.
+        case unconfirmed
     }
 
     public let provider: ProviderKind
@@ -27,8 +29,8 @@ public struct ModelConnection: Sendable, Equatable, Identifiable {
     }
 
     public var id: ProviderKind { provider }
-    /// A service that did not answer once can still be chosen.
-    public var isUsable: Bool { state == .connected || state == .noAnswer }
+    /// A service that did not answer once, or that does not list its models, can still be chosen.
+    public var isUsable: Bool { [.connected, .noAnswer, .unconfirmed].contains(state) }
 }
 
 /// Finds out which AI services are ready on this Mac and which models they offer to this person.
@@ -94,13 +96,14 @@ public struct ModelConnectionFinder: Sendable {
         }
         switch status {
         case 200..<300:
+            guard Self.isModelList(data) else { return ModelConnection(provider: provider, state: .unconfirmed, models: runsHere ? [] : builtIn(provider)) }
             let live = Self.models(in: data, from: provider)
             // The gateway's own "auto:" choices are not all in its list.
             let extra = provider == .freellmapi ? builtIn(provider).filter { known in !live.contains { $0.id == known.id } } : []
-            return ModelConnection(provider: provider, state: .connected, models: live.isEmpty && !provider.isLocalOnly ? builtIn(provider) : extra + live)
+            return ModelConnection(provider: provider, state: .connected, models: extra + live)
         case 401, 403: return ModelConnection(provider: provider, state: .keyRefused)
-        // Not every service lists its models. The address answered, so the known ones are offered.
-        case 404, 405: return ModelConnection(provider: provider, state: .connected, models: builtIn(provider))
+        // Not every service lists its models, but a wrong address answers like this too.
+        case 404, 405: return ModelConnection(provider: provider, state: .unconfirmed, models: builtIn(provider))
         default: return ModelConnection(provider: provider, state: .noAnswer, models: builtIn(provider))
         }
     }
@@ -116,6 +119,8 @@ public struct ModelConnectionFinder: Sendable {
         guard let url = URL(string: (base.hasSuffix("/") ? String(base.dropLast()) : base) + "/models"), url.host != nil else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         guard let key, !key.isEmpty, !provider.isLocalOnly else { return request }
+        // A key must never cross a network in the clear.
+        guard (try? HTTPTransportHelper.validateEndpointURL(url, hasCredentials: true, isLocalOnly: false)) != nil else { return nil }
         if provider == .anthropic {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -128,6 +133,12 @@ public struct ModelConnectionFinder: Sendable {
     /// Kinds of models that cannot plan a task: they make sound or pictures, or only compare texts.
     private static let otherKinds = ["embed", "whisper", "tts", "transcri", "moderation", "dall-e", "image", "imagen", "veo", "sora",
                                      "audio", "realtime", "rerank", "guard", "lyria", "aqa", "native-audio", "video"]
+
+    /// A list may be empty; Ollama without any model sends null.
+    static func isModelList(_ data: Data) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = json["data"] else { return false }
+        return rows is [[String: Any]] || rows is NSNull
+    }
 
     static func models(in data: Data, from provider: ProviderKind) -> [ModelDescriptor] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = json["data"] as? [[String: Any]] else { return [] }

@@ -743,8 +743,8 @@ public final class MCPServer: @unchecked Sendable {
                             "isError": true,
                         ]
                     }
-                    config.provider = prov
-                    config.model = prov.defaultModel
+                    // Never the address entered for another service: the key would go there.
+                    config = config.using(prov)
                 }
                 if let model = args["model"] as? String, !model.isEmpty {
                     config.model = model

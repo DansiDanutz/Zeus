@@ -19,7 +19,15 @@ struct StuckLoopDetector: Sendable {
     /// The last action of each of the latest steps, to notice the same one being done and taken back again.
     private var recent: [ExecutedMutatingRecord] = []
 
-    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil }
+    /// The same click again and again while something else on the screen keeps moving, such as a spinner or a video.
+    static let repeatedClickThreshold = 4
+    private var repeated: (record: ExecutedMutatingRecord, count: Int)?
+    private var lastContent: Int?
+
+    private var repeatsClick: Bool { (repeated?.count ?? 0) >= Self.repeatedClickThreshold }
+    var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatsClick }
+    /// How often the action was done without any effect.
+    var repeatCount: Int { max(consecutiveUnchangedCount, repeatsClick ? repeated?.count ?? 0 : 0) }
 
     /// An action that was taken back twice, such as a click that opens a menu and Escape. The screen changes
     /// each time, so counting unchanged steps does not see it.
@@ -39,8 +47,8 @@ struct StuckLoopDetector: Sendable {
         guard isStuck else { return nil }
         if let undoneAction { return PlannerPrompt.undoneLoopRecoveryHint(actionSummary: undoneAction.summary) }
         return PlannerPrompt.stuckLoopRecoveryHint(
-            repeatedActionSummary: baseline?.action.summary ?? "previous action",
-            repeatCount: consecutiveUnchangedCount
+            repeatedActionSummary: (repeatsClick ? repeated?.record : baseline)?.action.summary ?? "previous action",
+            repeatCount: repeatCount
         )
     }
 
@@ -49,9 +57,12 @@ struct StuckLoopDetector: Sendable {
     }
 
     /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
-    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool) {
+    /// `content` stands for the names and values of the controls, which a moving picture does not change.
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int = 0) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
+        noteRepeat(of: executed, madeProgress: lastContent.map { $0 != content } ?? false)
+        lastContent = content
         if let executed { recent = (recent + [executed]).suffix(4) }
 
         if frameChanged {
@@ -65,6 +76,25 @@ struct StuckLoopDetector: Sendable {
             }
         } else if hasPreviousFrame {
             reset()
+        }
+    }
+
+    /// Waiting between two clicks does not make them different ones.
+    private mutating func noteRepeat(of executed: ExecutedMutatingRecord?, madeProgress: Bool) {
+        if madeProgress { repeated = nil }
+        guard let executed else { return }
+        guard Self.isClick(executed.action), !madeProgress else { repeated = nil; return }
+        if let repeated, Self.areSimilarMutatingActions(executed, repeated.record) {
+            self.repeated = (repeated.record, repeated.count + 1)
+        } else {
+            repeated = (executed, 1)
+        }
+    }
+
+    private static func isClick(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .doubleClick, .tripleClick, .rightClick: true
+        default: false
         }
     }
 

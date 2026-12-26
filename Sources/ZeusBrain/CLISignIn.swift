@@ -30,12 +30,12 @@ public enum CLISignIn {
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return }
+        guard (try? ChildProcesses.shared.run(process)) != nil else { return }
+        defer { ChildProcesses.shared.end(process) }
         let deadline = ContinuousClock.now + limit
         while process.isRunning, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(300))
         }
-        if process.isRunning { process.terminate() }
         try? input.fileHandleForWriting.close()
     }
 }

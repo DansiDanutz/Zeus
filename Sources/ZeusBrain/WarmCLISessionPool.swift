@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import ZeusCore
 
 /// Shared shutdown entrypoint for warm persistent CLI subprocess pools.
@@ -29,6 +30,12 @@ public enum CLISubscriptionPools {
             _ = lock.withLock {
                 entries.removeValue(forKey: ObjectIdentifier(process))
             }
+        }
+
+        /// The process stays known until it is gone, so that quitting still reaches one that does not react.
+        func end(_ process: Process) {
+            nonisolated(unsafe) let process = process
+            ChildProcesses.end(process) { [self] in unregister(process) }
         }
 
         func terminateAllSync() {
@@ -111,11 +118,8 @@ public actor WarmClaudeSessionPool {
         }
 
         func terminateAndClean() {
-            CLISubscriptionPools.Registry.shared.unregister(process)
             try? stdinHandle.close()
-            if process.isRunning {
-                process.terminate()
-            }
+            CLISubscriptionPools.Registry.shared.end(process)
             try? FileManager.default.removeItem(at: tempDir)
         }
     }
@@ -539,11 +543,8 @@ public actor WarmCodexAppServerPool {
         }
 
         func terminateAndClean() {
-            CLISubscriptionPools.Registry.shared.unregister(process)
             try? stdinHandle.close()
-            if process.isRunning {
-                process.terminate()
-            }
+            CLISubscriptionPools.Registry.shared.end(process)
             try? FileManager.default.removeItem(at: tempDir)
         }
     }
@@ -615,12 +616,12 @@ public actor WarmCodexAppServerPool {
         guard await acquireTurnLease() else { return nil }
         defer { releaseTurnLease() }
         if Task.isCancelled { return nil }
-        guard let server = await acquireOrSpawn(binaryPath: binaryPath) else {
-            return nil
-        }
-
+        // Starting the helper counts too: it must not keep the next request waiting for longer than this one may take.
         let start = ContinuousClock.now
         let deadline = Date().addingTimeInterval(max(1.0, timeoutSeconds))
+        guard let server = await acquireOrSpawn(binaryPath: binaryPath, deadline: deadline) else {
+            return nil
+        }
 
         let threadReqID = server.allocateID()
         let threadPayload = Self.buildThreadStartPayload(
@@ -745,14 +746,14 @@ public actor WarmCodexAppServerPool {
         invalidateCurrent()
     }
 
-    private func acquireOrSpawn(binaryPath: String) async -> WarmServer? {
+    private func acquireOrSpawn(binaryPath: String, deadline: Date) async -> WarmServer? {
         if let existing = active, existing.binaryPath == binaryPath, existing.isReusable() {
             return existing
         }
         invalidateCurrent()
 
         guard CLISubscriptionHelpers.isSafeExecutable(binaryPath) else { return nil }
-        guard let lockdownArgs = Self.computeLockdownArgs(binaryPath: binaryPath) else {
+        guard let lockdownArgs = await Self.computeLockdownArgs(binaryPath: binaryPath, deadline: deadline) else {
             return nil
         }
 
@@ -900,15 +901,15 @@ public actor WarmCodexAppServerPool {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    private static func computeLockdownArgs(binaryPath: String) -> [String]? {
-        guard let rawFeatures = runSync(binaryPath, ["features", "list"]) else { return nil }
+    private static func computeLockdownArgs(binaryPath: String, deadline: Date) async -> [String]? {
+        guard let rawFeatures = await run(binaryPath, ["features", "list"], until: deadline) else { return nil }
         let listed = parseFeatures(rawFeatures)
         guard listed["shell_tool"] != nil else { return nil }
 
         let disableFlags = listed.keys.sorted().flatMap { ["--disable", $0] }
-        guard let rawAfter = runSync(binaryPath, disableFlags + ["features", "list"]) else { return nil }
+        guard let rawAfter = await run(binaryPath, disableFlags + ["features", "list"], until: deadline) else { return nil }
         let after = parseFeatures(rawAfter)
-        let version = (runSync(binaryPath, ["--version"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = (await run(binaryPath, ["--version"], until: deadline) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let allowUnifiedExecQuirk = version.hasPrefix("codex-cli 0.178.") || version.hasPrefix("codex-cli 0.179.")
 
         let stillOn = after.filter { name, isOn in
@@ -919,7 +920,7 @@ public actor WarmCodexAppServerPool {
         }
 
         var mcpNames: [String] = []
-        if let mcpListRaw = runSync(binaryPath, disableFlags + ["mcp", "list", "--json"]),
+        if let mcpListRaw = await run(binaryPath, disableFlags + ["mcp", "list", "--json"], until: deadline),
            let servers = try? JSONSerialization.jsonObject(with: Data(mcpListRaw.utf8)) as? [[String: Any]] {
             let safeChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
             for server in servers {
@@ -954,7 +955,8 @@ public actor WarmCodexAppServerPool {
         return found
     }
 
-    private static func runSync(_ binaryPath: String, _ arguments: [String]) -> String? {
+    /// Nil when the program fails, does not end in time or the request is cancelled. It is ended then.
+    static func run(_ binaryPath: String, _ arguments: [String], until deadline: Date) async -> String? {
         let proc = Process()
         let out = Pipe()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
@@ -962,10 +964,22 @@ public actor WarmCodexAppServerPool {
         proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
+        guard !Task.isCancelled, Date() < deadline, (try? ChildProcesses.shared.run(proc)) != nil else { return nil }
+        defer { ChildProcesses.shared.end(proc) }
+        let output = Mutex<Data?>(nil)
+        let reader = out.fileHandleForReading
+        // Reading ends when the program does, so it must not hold up this pool.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = reader.readDataToEndOfFile()
+            output.withLock { $0 = data }
+        }
+        while proc.isRunning || output.withLock({ $0 == nil }) {
+            guard Date() < deadline, !Task.isCancelled else {
+                return nil
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
         guard proc.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+        return output.withLock { $0 }.flatMap { String(data: $0, encoding: .utf8) }
     }
 }

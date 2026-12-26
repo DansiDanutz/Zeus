@@ -276,8 +276,6 @@ public final class AppController: ObservableObject {
     @Published public var lastVoiceTestMessage: String?
     @Published public var lastAnswerCardText: String?
     @Published public var availableAudioInputs: [AudioInputDevice] = []
-    @Published public var dexterStatusMessage: String?
-    @Published public var isTestingDexter: Bool = false
     @Published public var updateStatus: UpdateCheckStatus = .idle
     @Published public var lastUpdateErrorMessage: String?
     @Published public var isConfirmationAllowArmed: Bool = false
@@ -399,7 +397,9 @@ public final class AppController: ObservableObject {
             for: sessions,
             holdWhile: { [weak self] in
                 guard let self else { return false }
-                return !self.inputText.isEmpty || (self.showingParallelPrompt && !self.parallelPrompt.isEmpty)
+                if !self.inputText.isEmpty || (self.showingParallelPrompt && !self.parallelPrompt.isEmpty) { return true }
+                // Reading a password or a private message is not a break.
+                return await self.protectedWindowIsInFront(self.config)
             },
             onQuiet: { [weak self] ready in
                 guard let self else { return }
@@ -1064,9 +1064,25 @@ public final class AppController: ObservableObject {
         }()
         appendLog("Auto-scroll \(direction) (\(lowerSpeed)) — Esc or \"stop scrolling\" to stop")
         let driver = CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
-        beginGlideScroll {
+        beginGlideScroll { [weak self] in
+            guard let self, await !self.inputIsBlocked() else { self?.stopGlideScroll(); return }
             try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
         }
+    }
+
+    /// True while a protected app is in front or the screen is locked: then Zeus sends no input at all.
+    private func inputIsBlocked() async -> Bool {
+        if ScreenLockInspector.isScreenLocked() { return true }
+        return await protectedWindowIsInFront(config)
+    }
+
+    /// Reads the window in front away from the main thread, as a busy app can take long to answer.
+    var protectedWindowIsInFront: @Sendable (ZeusConfig) async -> Bool = { config in
+        await Task.detached {
+            SafetyGate.isProtectedWindow(
+                AccessibilityInspector.captureSnapshot(geometry: ScreenCaptureKitDriver.currentPrimaryGeometry(), maxElements: 0).windowContext,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+        }.value
     }
 
     func beginGlideScroll(step: @escaping @MainActor () async -> Void) {
@@ -1083,6 +1099,8 @@ public final class AppController: ObservableObject {
             self?.appendLog("Auto-scroll stopped after the 2-minute safety limit")
         }
     }
+
+    var isGlideScrolling: Bool { glideScrollTask != nil }
 
     public func stopGlideScroll() {
         glideScrollTask?.cancel()
@@ -1530,19 +1548,6 @@ public final class AppController: ObservableObject {
         statusLabel = "Answer copied"
     }
 
-    public func probeDexterServer() async {
-        isTestingDexter = true
-        dexterStatusMessage = nil
-        defer { isTestingDexter = false }
-        let res = await DexterMotorClient.probe(rawURL: config.dexterServerURL)
-        switch res {
-        case let .success(msg):
-            dexterStatusMessage = "✓ \(msg)"
-        case let .failure(err):
-            dexterStatusMessage = "Error: \(err.localizedDescription)"
-        }
-    }
-
     public func interruptSpeaking() {
         voiceSpeaker.stop()
         voiceSessionManager.fishRealtimeClient?.interruptOutput()
@@ -1905,7 +1910,8 @@ public final class AppController: ObservableObject {
             : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
 
         // Exact half-delta / full-delta RelativeScrollMemory fast path (0 AI calls, 0 capture).
-        if activeLanes.isEmpty && !useFakeDemo && runConfig.fastCommandRoutingEnabled,
+        // With "ask before every step" the request takes the usual way, which asks.
+        if activeLanes.isEmpty && !useFakeDemo && runConfig.fastCommandRoutingEnabled && runConfig.reviewMode != .always,
            let followUp = relativeScrollMemory.matchFollowUp(goal, now: Date().timeIntervalSince1970),
            case let .scroll(_, dx, dy) = followUp {
             stopGlideScroll()
@@ -1914,13 +1920,14 @@ public final class AppController: ObservableObject {
             liveActionVerb = label
             appendLog("Fast scroll follow-up: dx=\(Int(dx)) dy=\(Int(dy))")
             Task {
-                try? await driver.scroll(at: nil, deltaX: dx, deltaY: dy)
-                await MainActor.run {
-                    if self.activeLanes.isEmpty {
-                        self.isRunning = false
-                        self.liveActionVerb = ""
-                        self.statusLabel = self.isLiveVoiceMode ? "Live Voice…" : "Done"
-                    }
+                let isBlocked = runConfig.reviewMode == .dryRun ? false : await self.inputIsBlocked()
+                if !isBlocked { try? await driver.scroll(at: nil, deltaX: dx, deltaY: dy) }
+                await AuditLogger().append(sessionID: "scroll", step: 1, action: followUp.summary, risk: .low, verdict: isBlocked ? "blocked" : "executed", durationMs: 0)
+                if isBlocked { self.appendLog("Did not scroll: a protected app is in front") }
+                if self.activeLanes.isEmpty {
+                    self.isRunning = false
+                    self.liveActionVerb = ""
+                    self.statusLabel = self.isLiveVoiceMode ? "Live Voice…" : (isBlocked ? "Protected app" : "Done")
                 }
             }
             return

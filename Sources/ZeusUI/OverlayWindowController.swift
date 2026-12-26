@@ -48,7 +48,7 @@ private final class DraggableHostingView<Content: View>: NSHostingView<Content> 
 }
 
 /// Translucent `.hudWindow` container with a clean capsule / continuous rounded-rect mask.
-private final class HUDVisualEffectContainerView: NSVisualEffectView {
+final class HUDVisualEffectContainerView: NSVisualEffectView {
     private var currentCornerRadius: CGFloat = 26.0
 
     override init(frame frameRect: NSRect) {
@@ -72,7 +72,7 @@ private final class HUDVisualEffectContainerView: NSVisualEffectView {
     }
 
     func applyCornerRadius(_ radius: CGFloat) {
-        let clamped = max(16.0, min(26.0, radius))
+        let clamped = max(16.0, min(26.0 * BarScale.zoomRange.upperBound, radius))
         if abs(currentCornerRadius - clamped) < 0.5 && (layer?.cornerRadius ?? 0) > 0 {
             return
         }
@@ -337,8 +337,9 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
         }
 
         if hudPanel == nil {
-            let initialWidth = clampedHUDWidth(controller.preferredPillWidth)
-            let initialHeight = Self.minHUDHeight
+            let zoom = controller.barScale.zoom
+            let initialWidth = (clampedHUDWidth(controller.preferredPillWidth) * zoom).rounded()
+            let initialHeight = (Self.minHUDHeight * zoom).rounded(.up)
             let initialOrigin = restoredHUDOrigin(width: initialWidth, height: initialHeight)
             anchoredCenterX = initialOrigin.x + initialWidth / 2.0
             anchoredTopY = initialOrigin.y + initialHeight
@@ -483,10 +484,13 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
         let zoom = controller.barScale.zoom
         // The content is laid out at its usual text size and then enlarged.
         let content = CGSize(width: frameSize.width / zoom, height: frameSize.height / zoom)
-        let height = controller.hasExpandedSheet ? content.height / (isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) : controller.barScale.height
+        var scale = controller.barScale
+        scale.width = content.width / controller.naturalPillWidth
         // The height follows the content, so only a real change of the edge counts.
-        let changesHeight = abs(frameSize.height - sender.frame.height) > 1
-        controller.setBarScale(BarScale(width: content.width / controller.naturalPillWidth, height: changesHeight ? height : controller.barScale.height, zoom: zoom))
+        if controller.hasExpandedSheet, abs(frameSize.height - sender.frame.height) > 1 {
+            scale = scale.pulled(to: content.height, content: lastMeasuredSwiftUIHeight, limit: isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight)
+        }
+        controller.setBarScale(scale)
         let width = clampedHUDWidth(controller.preferredPillWidth)
         if isQA { controller.questionHUDSize = CGSize(width: width, height: content.height) }
         return NSSize(width: (width * zoom).rounded(), height: (controller.hasExpandedSheet ? max(Self.minHUDHeight, content.height) : Self.minHUDHeight) * zoom)
@@ -548,7 +552,8 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
         let isQA = controller.isShowingQuestionAnswerCard
         let zoom = controller.barScale.zoom
-        let heightLimit = min((isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) * controller.barScale.height, (visible.height - 48) / zoom)
+        let openHeight = controller.barScale.openHeight ?? 0
+        let heightLimit = min(max(openHeight, (isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) * controller.barScale.height), (visible.height - 48) / zoom)
         let contentWidth = clampedHUDWidth(controller.preferredPillWidth)
         let desiredWidth = (contentWidth * zoom).rounded()
         let bounds = CGSize(width: contentWidth, height: heightLimit)
@@ -557,7 +562,7 @@ public final class OverlayWindowController: NSObject, NSWindowDelegate {
         if controller.hasExpandedSheet {
             hosting.layoutSubtreeIfNeeded()
             let fitting = ceil(hosting.fittingSize.height)
-            let measured = max(fitting, lastMeasuredSwiftUIHeight)
+            let measured = max(fitting, lastMeasuredSwiftUIHeight, openHeight)
             contentHeight = min(heightLimit, max(Self.minHUDHeight, measured))
         } else {
             lastMeasuredSwiftUIHeight = Self.minHUDHeight

@@ -2229,6 +2229,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         return entered.isEmpty ? nil : entered
     }
 
+    /// Where this service is reached: the address the person entered for it, or its own.
+    public func resolvedBaseURL(for provider: ProviderKind) -> String {
+        (provider == self.provider ? self : using(provider)).resolvedBaseURL()
+    }
+
     public func resolvedBaseURL() -> String {
         let trimmed = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {

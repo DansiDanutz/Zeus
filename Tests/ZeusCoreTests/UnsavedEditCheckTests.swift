@@ -108,7 +108,7 @@ struct UnsavedEditCheckTests {
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "App", frontmostBundleID: app, frontmostPID: 7), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            unsavedEditReader: { _, _ in planner.boxIsOpen.withLock { $0 } },
+            unsavedEditReader: { bundleID, _ in bundleID == app && planner.boxIsOpen.withLock { $0 } }, savedEntryReader: { _ in nil },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in keyboardReaches }
         )
         async let outcome = session.run()

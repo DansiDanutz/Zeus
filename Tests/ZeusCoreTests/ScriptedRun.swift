@@ -1,0 +1,162 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+import Testing
+@testable import ZeusBrain
+@testable import ZeusCore
+@testable import ZeusDesktop
+
+indirect enum ScriptedCall {
+    case done(String), click, rightClick, type(String), keys([String]), wait, annotate, nothing
+    /// Several commands in one answer.
+    case turn([ScriptedCall])
+    case write(String), scroll
+
+    var payload: ToolCallPayload {
+        switch self {
+        case let .done(text): ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"\(text)\"}")
+        case .click: ToolCallPayload(name: "left_click", argumentsJSON: #"{"element_id":1}"#)
+        case .rightClick: ToolCallPayload(name: "right_click", argumentsJSON: #"{"x":300,"y":300}"#)
+        case let .type(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":false}")
+        case let .keys(keys): ToolCallPayload(name: "hotkey", argumentsJSON: "{\"keys\":[\(keys.map { "\"\($0)\"" }.joined(separator: ","))]}")
+        case .wait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.05}"#)
+        case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
+        case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
+        case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
+        case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
+        }
+    }
+
+    var payloads: [ToolCallPayload] {
+        if case .nothing = self { return [] }
+        if case let .turn(calls) = self { return calls.map(\.payload) }
+        return [payload]
+    }
+}
+
+private final class ScriptedPlanner: VisionPlannerClient {
+    let calls: [ScriptedCall]
+    let index = Mutex(0)
+    let hints = Mutex([String]())
+    let onHint: @Sendable (String) -> Void
+    init(_ calls: [ScriptedCall], onHint: @escaping @Sendable (String) -> Void) { self.calls = calls; self.onHint = onHint }
+
+    /// The last call is repeated.
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        hints.withLock { $0.append(request.recoveryHint ?? "") }
+        onHint(request.recoveryHint ?? "")
+        let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
+        return PlannerResponse(toolCalls: call.payloads, assistantText: nil, modelUsed: "mock", latencyMs: 1)
+    }
+
+    func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "mock", latencyMs: 1, message: "OK") }
+}
+
+struct CompletingJudge: Decision2Judging {
+    private var usage: Decision2Usage { Decision2Usage(inputTokens: 1, outputTokens: 1, costUSD: 0) }
+    func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot, previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
+        Decision2StepVerdict(targetAction: "step_complete", confidence: 1, isDestructiveOrExternal: 0, promptInjectionDetected: 0,
+                             previousStepSucceeded: 1, clarityScore: 2, usage: usage, latencyMs: 1)
+    }
+    func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict { throw CancellationError() }
+}
+
+/// Something on the screen changes while the pointer is on its way.
+actor SlowDriver: DesktopInputDriver {
+    private let base = DryRunInputDriver()
+    private let onTheWay: @Sendable () -> Void
+    private(set) var pressed = 0
+    init(_ onTheWay: @escaping @Sendable () -> Void) { self.onTheWay = onTheWay }
+    func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {
+        onTheWay()
+        try ClickCheck.run()
+        pressed += 1
+    }
+    func move(to point: CGPoint) async throws { try await base.move(to: point) }
+    func holdMouse(button: MouseButton) async throws { try await base.holdMouse(button: button) }
+    func releaseMouse(button: MouseButton) async throws { try await base.releaseMouse(button: button) }
+    func drag(from start: CGPoint, to end: CGPoint) async throws { try await base.drag(from: start, to: end) }
+    func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws { try await base.scroll(at: point, deltaX: deltaX, deltaY: deltaY) }
+    func typeText(_ text: String, submit: Bool) async throws { try await base.typeText(text, submit: submit) }
+    func hotkey(_ keys: [String]) async throws { try await base.hotkey(keys) }
+    func openApp(_ name: String) async throws { try await base.openApp(name) }
+    func openURL(_ urlString: String) async throws { try await base.openURL(urlString) }
+    func spotlight(_ query: String) async throws { try await base.spotlight(query) }
+    func pasteText(_ text: String) async throws { try await base.pasteText(text) }
+}
+
+/// Each picture differs, as with a spinner or a video.
+private actor MovingScreen: ScreenCapturing {
+    private var count = 0
+    func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame {
+        count += 1
+        let frame = try await SyntheticScreenCapture().capture(maxDimension: maxDimension, blackoutBundleIDs: blackoutBundleIDs)
+        return CapturedFrame(geometry: frame.geometry, imageData: frame.imageData, mimeType: frame.mimeType, cgImage: frame.cgImage,
+                             thumbnail16x16: [UInt8](repeating: count.isMultiple(of: 2) ? 0 : 255, count: frame.thumbnail16x16.count))
+    }
+}
+
+struct ScriptedRun {
+    var goal: String
+    var app = "com.example.browser"
+    var appAtStep: (@Sendable (Int) -> String)?
+    var elements: [UIElementSummary] = []
+    var page: @Sendable (Int) -> WindowText = { _ in WindowText() }
+    var entries: [String]?
+    var unsaved = false
+    var draft: MailDraftFields?
+    var steer: String?
+    var movingScreen = false
+    var escalates = false
+    var usesShortcuts = false
+    var title = "Window"
+    var inSight: [WindowContextSnapshot] = []
+    var focusedRole = ""
+    var judge: (any Decision2Judging)?
+    var driver: (any DesktopInputDriver)?
+    var hit: (@Sendable (CGPoint) -> String?)?
+    var onHint: @Sendable (String) -> Void = { _ in }
+
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let clicks: Int; let escalations: Int; let operations: [String] }
+
+    func start(_ calls: [ScriptedCall]) async throws -> Outcome {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.selfLearningEnabled = false
+        config.maxSteps = 9
+        config.autoCleanupOpenedWindows = false
+        config.preferBackgroundAXClicks = false
+        config.fastCommandRoutingEnabled = usesShortcuts
+        config.escalateModelOnStuck = escalates
+        let planner = ScriptedPlanner(calls, onHint: onHint), dry = DryRunInputDriver()
+        let escalations = Mutex(0)
+        let session = AgentSession(
+            goal: goal, config: config, planner: planner,
+            capturer: movingScreen ? MovingScreen() as any ScreenCapturing : SyntheticScreenCapture(), inputDriver: driver ?? dry,
+            auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
+            contextProvider: { [self] _ in
+                let step = planner.index.withLock { $0 }
+                return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: title, focusedRole: focusedRole, frontmostPID: 7, windowNumber: 9), elements: elements)
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            mailDraftReader: { _ in draft }, unsavedEditReader: { _, _ in unsaved }, savedEntryReader: { _ in entries },
+            windowTextReader: { _ in page(planner.index.withLock { $0 }) },
+            openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            closeButtonInspector: hit ?? { _ in elements.first?.title },
+            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) }
+        )
+        if let steer { await session.steer(steer) }
+        async let outcome = session.run()
+        for await event in session.events { if case .paused = event { await session.resume() } }
+        let (summary, succeeded) = switch await outcome {
+        case let .success(text): (text, true)
+        case let .failure(error): (error.localizedDescription, false)
+        }
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 },
+                       clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
+    }
+}

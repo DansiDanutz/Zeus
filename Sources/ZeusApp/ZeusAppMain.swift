@@ -302,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.shutdownVoice()
         GazeTracker.shared.stop()
         CLISubscriptionPools.shutdownAll()
+        ChildProcesses.shared.endAll()
         ParakeetTranscriber.shutdownSync()
         VoiceTranscriber.shutdownServerSync()
         takeoverGuard.stop()

@@ -49,7 +49,7 @@ struct AgentSessionAppLaunchGraceTests {
         config.historyBackend = .sqlite
         config.selfLearningEnabled = false
         let session = AgentSession(
-            sessionID: root.lastPathComponent, goal: "Prepare a draft with the reconciliation report",
+            sessionID: root.lastPathComponent, goal: "Show the reconciliation report",
             config: config, planner: planner, capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in

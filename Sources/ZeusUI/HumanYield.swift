@@ -41,7 +41,7 @@ final class HumanYield {
     /// Calls `onQuiet` once with every waiting session. Adding sessions restarts the quiet period.
     func wait(
         for added: [AgentSession],
-        holdWhile isHeld: @escaping @MainActor () -> Bool,
+        holdWhile isHeld: @escaping @MainActor () async -> Bool,
         onQuiet: @escaping @MainActor ([AgentSession]) -> Void
     ) {
         let added = added.filter { new in !held.contains { $0 === new } }
@@ -50,8 +50,12 @@ final class HumanYield {
         waiting?.cancel()
         waiting = Task { [weak self, environment] in
             var waited = 0.0
-            while waited < Self.quietSeconds || environment.idleSeconds() < Self.quietSeconds
-                || environment.isUnavailable() || isHeld() {
+            @MainActor func isInUse() -> Bool {
+                waited < Self.quietSeconds || environment.idleSeconds() < Self.quietSeconds || environment.isUnavailable()
+            }
+            // Looking takes a moment, in which the person may have come back.
+            while true {
+                if !isInUse(), await !isHeld(), !isInUse() { break }
                 do { try await environment.sleep(Self.pollSeconds) } catch { return }
                 waited += Self.pollSeconds
             }

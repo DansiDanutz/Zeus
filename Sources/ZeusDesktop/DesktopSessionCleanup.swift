@@ -267,6 +267,7 @@ public extension DesktopCleanupPlan {
         var tabs = [DesktopBrowserTabSnapshot]()
         var skipped = [String]()
         var touched = [RunningAppSnapshot]()
+        var kept = Set<Int32>()
         for app in after.runningApps where !protected.contains(app.bundleID) {
             let observed = observedBundleIDs.contains(app.bundleID) || names.contains(app.appName.lowercased())
             let browser = browserBundleIDs.contains(app.bundleID)
@@ -283,8 +284,10 @@ public extension DesktopCleanupPlan {
                 let number = window.windowNumber
                 guard number > 0 else { continue }
                 guard byPID[app.pid]?.contains(number) == true || byBundle[app.bundleID]?.contains(number) == true else {
-                    if isNewApp {
-                        windows.append(window)
+                    if isNewApp, !worked.contains(window) {
+                        // The person can open a window in an app that was not running before, too.
+                        skipped.append("\(app.bundleID) #\(number) was not opened by Zeus")
+                        kept.insert(app.pid)
                     } else if worked.contains(window) {
                         if isAmbiguous { skipped.append("\(app.bundleID) #\(number) may be the person's window") } else { windows.append(window) }
                     }
@@ -325,7 +328,7 @@ public extension DesktopCleanupPlan {
         }
         let launched = Set(launchedAppNames.map { $0.lowercased() })
         let apps = touched.filter {
-            $0.bundleID != "com.apple.finder"
+            $0.bundleID != "com.apple.finder" && !kept.contains($0.pid)
                 && !pids.contains($0.pid)
                 && !bundles.contains($0.bundleID)
                 && (launched.contains($0.appName.lowercased()) || launched.contains($0.bundleID.lowercased()))

@@ -108,7 +108,8 @@ private actor SlowSteerableStreamPlannerP8: VisionPlannerClient {
                         cont.finish(throwing: error)
                     }
                 } else {
-                    cont.yield(.action(.click(target: .point(PointSpec(x: 80, y: 80, unit: .grid1000)), button: .left, clicks: 1)))
+                    // The first `done` came before the click could be seen, so it is asked for again.
+                    if idx == 1 { cont.yield(.action(.click(target: .point(PointSpec(x: 80, y: 80, unit: .grid1000)), button: .left, clicks: 1))) }
                     cont.yield(.action(.done(summary: "Steered stream done")))
                     cont.yield(.completed(modelUsed: "slow-stream-p8", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
                     cont.finish()
@@ -148,10 +149,8 @@ private actor SlowSteerableNonStreamPlannerP8: VisionPlannerClient {
             )
         }
         return PlannerResponse(
-            toolCalls: [
-                ToolCallPayload(name: "click", argumentsJSON: "{\"x\":80,\"y\":80}"),
-                ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Steered nonstream done\"}"),
-            ],
+            toolCalls: (idx == 1 ? [ToolCallPayload(name: "click", argumentsJSON: "{\"x\":80,\"y\":80}")] : [])
+                + [ToolCallPayload(name: "done", argumentsJSON: "{\"summary\":\"Steered nonstream done\"}")],
             assistantText: nil,
             modelUsed: "slow-nonstream-p8",
             latencyMs: 1
@@ -215,7 +214,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = streamRes {
             Issue.record("Streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(await streamPlanner.callCount == 2)
+        #expect(await streamPlanner.callCount == 3)
         #expect(await streamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
 
         // 2. Non-streaming cancellation
@@ -244,7 +243,7 @@ struct SkydivePhase8Tests {
         if case .failure(let err) = nonStreamRes {
             Issue.record("Non-streaming session should complete after steer cancel, got \(err)")
         }
-        #expect(await nonStreamPlanner.callCount == 2)
+        #expect(await nonStreamPlanner.callCount == 3)
         #expect(await nonStreamDriver.recordedOperations.contains { $0.contains("click(80, 80") })
     }
 

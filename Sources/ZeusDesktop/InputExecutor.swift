@@ -478,6 +478,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
             let clickState = Int64(clickIndex)
             down.setIntegerValueField(.mouseEventClickState, value: clickState)
+            if clickIndex == 1 { try ClickCheck.run() }
             try await whileButtonDown(
                 button,
                 clickState: clickState,

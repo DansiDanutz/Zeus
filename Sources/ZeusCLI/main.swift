@@ -138,8 +138,7 @@ struct ZeusCLI {
         let configStore = ConfigStore()
         var config = configStore.load()
         if let provStr = flagValue("--provider", in: args), let prov = ProviderKind(rawValue: provStr) {
-            config.provider = prov
-            config.model = prov.defaultModel
+            config = config.using(prov)
         }
         if let modelStr = flagValue("--model", in: args) {
             config.model = modelStr
@@ -357,8 +356,7 @@ struct ZeusCLI {
 
         var config = ConfigStore().load()
         if let provStr = flagValue("--provider", in: args), let prov = ProviderKind(rawValue: provStr) {
-            config.provider = prov
-            config.model = prov.defaultModel
+            config = config.using(prov)
         }
         if let modelStr = flagValue("--model", in: args) {
             config.model = modelStr

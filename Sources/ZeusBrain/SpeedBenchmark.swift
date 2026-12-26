@@ -300,8 +300,7 @@ public enum SpeedBenchmark {
         let options = SpeedBenchmarkOptions.parse(args)
         var config = options.live ? ConfigStore().load() : ZeusConfig()
         if let provider = options.provider {
-            config.provider = provider
-            config.model = provider.defaultModel
+            config = config.using(provider)
         }
         if let model = options.model {
             config.model = model

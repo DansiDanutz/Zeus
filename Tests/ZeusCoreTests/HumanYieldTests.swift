@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 @testable import ZeusCore
@@ -35,6 +36,7 @@ struct HumanYieldTests {
                 try await Task.sleep(for: .milliseconds(1))
             }
         )
+        controller.protectedWindowIsInFront = { _ in false }
         controller.installActiveLaneForTesting(id: "lane", session: session)
         return controller
     }
@@ -119,6 +121,21 @@ struct HumanYieldTests {
             #expect(isPaused(controller))
 
             controller.parallelPrompt = ""
+            while isPaused(controller) { try await Task.sleep(for: .milliseconds(1)) }
+        }
+    }
+
+    @Test("Zeus waits as long as a protected app is in front, however quiet it is", .timeLimit(.minutes(1)))
+    func aProtectedAppIsLeftAlone() async throws {
+        try await withController { controller, person, session in
+            let isProtected = Mutex(true)
+            controller.protectedWindowIsInFront = { _ in isProtected.withLock { $0 } }
+            person.isActive = false
+            controller.handle(event: .paused(reason: "A protected app is in front; paused for safety."), from: session)
+            controller.handleHumanTakeover()
+            try await letTimePass(30, person)
+            #expect(isPaused(controller))
+            isProtected.withLock { $0 = false }
             while isPaused(controller) { try await Task.sleep(for: .milliseconds(1)) }
         }
     }

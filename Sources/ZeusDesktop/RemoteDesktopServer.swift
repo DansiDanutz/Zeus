@@ -82,6 +82,8 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     private let now: @Sendable () -> Date
     private var clients: [UUID: RemoteClient] = [:]
     private var listener: NWListener?
+    /// Not ready yet. Kept so that `stop()` can end the start, which would otherwise wait for ever.
+    private var startingListener: NWListener?
     private var boundPort: UInt16 = 0
     private var running = false
     private var lastError: String?
@@ -191,7 +193,17 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             self?.accept(connection)
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        stateLock.withLock { startingListener = newListener }
+        defer { stateLock.withLock { if startingListener === newListener { startingListener = nil } } }
+        return try await withTaskCancellationHandler {
+            try await waitUntilListening(newListener)
+        } onCancel: {
+            newListener.cancel()
+        }
+    }
+
+    private func waitUntilListening(_ newListener: NWListener) async throws -> Endpoint {
+        try await withCheckedThrowingContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
             @Sendable func claimResume() -> Bool {
                 resumed.withLock { value in
@@ -205,12 +217,19 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 case .ready:
                     guard claimResume(), let self else { return }
                     let actualPort = newListener.port?.rawValue ?? self.configuration.port
-                    self.stateLock.withLock {
+                    let isWanted = self.stateLock.withLock { () -> Bool in
+                        guard self.startingListener === newListener else { return false }
                         self.listener = newListener
                         self.boundPort = actualPort
                         self.running = true
                         self.lastError = nil
                         self.codeIssuedAt = self.now()
+                        return true
+                    }
+                    guard isWanted else {
+                        newListener.cancel()
+                        continuation.resume(throwing: RemoteDesktopServerError.listenerFailed("Stopped before it was ready"))
+                        return
                     }
                     let resolved = Endpoint(
                         port: actualPort,
@@ -240,24 +259,24 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 }
             }
             newListener.start(queue: self.queue)
+            // Cancelled before it was started, which reports nothing.
+            if Task.isCancelled || self.stateLock.withLock({ self.startingListener !== newListener }) { newListener.cancel() }
         }
     }
 
     public func stop() {
-        let activeListener: NWListener?
         let activeClients: [RemoteClient]
-        activeListener = stateLock.withLock {
+        let activeListeners = stateLock.withLock {
             running = false
-            let current = listener
-            listener = nil
-            return current
+            defer { (listener, startingListener) = (nil, nil) }
+            return [listener, startingListener].compactMap { $0 }
         }
         activeClients = clientsLock.withLock {
             let values = Array(clients.values)
             clients.removeAll()
             return values
         }
-        activeListener?.cancel()
+        activeListeners.forEach { $0.cancel() }
         for client in activeClients {
             client.close()
         }
@@ -1171,7 +1190,7 @@ struct RemoteVideoFlow {
     mutating func finish() { inFlight = max(0, inFlight - 1) }
 }
 
-private final class RemoteClient: @unchecked Sendable {
+final class RemoteClient: @unchecked Sendable {
     let id = UUID()
     let connection: NWConnection
     let remoteHost: String
@@ -1186,6 +1205,7 @@ private final class RemoteClient: @unchecked Sendable {
     private var queuedInputCount = 0
     private var _authenticated = false
     private var _closed = false
+    private var _dropsInput = false
     private var _failedAuthAttempts = 0
     private var _videoFlow = RemoteVideoFlow()
 
@@ -1247,8 +1267,12 @@ private final class RemoteClient: @unchecked Sendable {
     }
 
     func close() {
+        stateLock.withLock { _dropsInput = true }
         connection.cancel()
     }
+
+    /// Clicks and keys that still wait must not reach this Mac once the connection is over.
+    private var takesInput: Bool { stateLock.withLock { !_dropsInput && !_closed } }
 
     /// Runs remote input events strictly in arrival order with a bounded queue cap.
     @discardableResult
@@ -1264,6 +1288,7 @@ private final class RemoteClient: @unchecked Sendable {
                         if let self, self.queuedInputCount > 0 { self.queuedInputCount -= 1 }
                     }
                 }
+                guard self?.takesInput == true else { return }
                 await work()
             }
             return true

@@ -970,12 +970,6 @@ public struct SettingsView: View {
                         .onChange(of: controller.config.fishAudioVoiceID) { _, _ in controller.saveConfig() }
                 }
 
-                TextField("Conversation ID (filled in by “Set up Talk”)", text: $controller.config.fishAgentID)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .onSubmit { controller.saveConfig() }
-                    .onChange(of: controller.config.fishAgentID) { _, _ in controller.saveConfig() }
-
                 HStack(spacing: 10) {
                     Button {
                         Task { await controller.setupFishLive3Agent() }
@@ -1275,33 +1269,6 @@ public struct SettingsView: View {
             settingsCard(title: "Text-only models", subtitle: "They cannot see the screen, so Zeus works less reliably with them.") {
                 Toggle("Offer models that cannot see the screen", isOn: $controller.config.showNonVisionModels)
                     .onChange(of: controller.config.showNonVisionModels) { _, _ in controller.saveConfig() }
-            }
-
-            settingsCard(title: "Dexter pointer (optional)", subtitle: "Smoother pointer movement, if you run a separate Dexter server.") {
-                HStack(spacing: 8) {
-                    TextField("ws://127.0.0.1:8765/ws", text: $controller.config.dexterServerURL)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { controller.saveConfig() }
-                        .onChange(of: controller.config.dexterServerURL) { _, _ in controller.saveConfig() }
-
-                    Button {
-                        Task { await controller.probeDexterServer() }
-                    } label: {
-                        if controller.isTestingDexter {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Test Dexter")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(controller.isTestingDexter || controller.config.dexterServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if let dexterMsg = controller.dexterStatusMessage {
-                    Text(dexterMsg)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(dexterMsg.hasPrefix("Error:") ? ZeusTheme.warning : ZeusTheme.guide)
-                }
             }
 
             settingsCard(title: "Speed and checking", subtitle: "How Zeus saves time and checks its own steps.") {

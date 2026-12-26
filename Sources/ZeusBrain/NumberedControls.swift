@@ -14,7 +14,16 @@ public final class NumberedControls: Sendable {
     init(readingTime: Duration = .seconds(1)) { self.readingTime = readingTime }
     static let limit = 48
     static let lifetime = Duration.seconds(20)
-    private static let badge = CGSize(width: 30, height: 24)
+    /// The badge is drawn as a circle of this size around its point.
+    public static let badgeSize: CGFloat = 24
+
+    /// Inside the control, so that the badge does not cover the one beside it.
+    static func badgeCenter(of control: UIElementSummary) -> CGPoint {
+        CGPoint(x: control.frameX + min(badgeSize, control.frameWidth) / 2, y: control.frameY + min(badgeSize, control.frameHeight) / 2)
+    }
+
+    public static func isBadge(_ annotation: ScreenAnnotation) -> Bool { annotation.id.hasPrefix(badgePrefix) }
+
     private static let identifyLimit = Duration.seconds(1)
 
     enum Command: Equatable {
@@ -44,12 +53,22 @@ public final class NumberedControls: Sendable {
             .replacing(/,? please$/, with: "")
         if ["show numbers", "show the numbers", "number the buttons"].contains(words) { return .show }
         if ["hide numbers", "hide the numbers"].contains(words) { return .hide }
-        guard let match = words.wholeMatch(of: /(?:click|press|tap)(?: on)?(?: number| button)? ([a-z]+|\d{1,2})/) else { return nil }
-        let number = Int(match.1) ?? spoken.firstIndex(of: String(match.1)).map { $0 + 1 }
-        return number.map(Command.pick)
+        guard let match = words.wholeMatch(of: /(?:click|press|tap)(?: on)?(?: number| button)? ([a-z]+(?:[ -][a-z]+)?|\d{1,2})/) else { return nil }
+        return (Int(match.1) ?? number(spoken: String(match.1))).map(Command.pick)
     }
 
-    private static let spoken = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    /// "seven", "nineteen", "forty" and "forty-eight".
+    private static func number(spoken text: String) -> Int? {
+        let words = text.split(whereSeparator: { " -".contains($0) }).map(String.init)
+        guard let first = words.first else { return nil }
+        guard words.count > 1 else { return (small.firstIndex(of: first) ?? nil).map { $0 + 1 } ?? tens.firstIndex(of: first).map { ($0 + 2) * 10 } }
+        guard let ten = tens.firstIndex(of: first), let one = small.prefix(9).firstIndex(of: words[1]) else { return nil }
+        return (ten + 2) * 10 + one + 1
+    }
+
+    private static let small = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+                                "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+    private static let tens = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
 
     private static let badgePrefix = "control-number-"
 
@@ -58,7 +77,8 @@ public final class NumberedControls: Sendable {
         var badges: [CGRect] = []
         var chosen: [UIElementSummary] = []
         for element in elements where chosen.count < limit && !(element.title.isEmpty && element.label.isEmpty) {
-            let place = CGRect(origin: CGPoint(x: element.frameX, y: element.frameY), size: badge)
+            let center = badgeCenter(of: element)
+            let place = CGRect(x: center.x - badgeSize / 2, y: center.y - badgeSize / 2, width: badgeSize, height: badgeSize)
             guard !badges.contains(where: place.intersects) else { continue }
             badges.append(place)
             chosen.append(element)
@@ -82,7 +102,7 @@ public final class NumberedControls: Sendable {
             .enumerated().map { Choice(number: $0 + 1, control: $1.0, identity: $1.1) }
         // Numbers for a window that is no longer in front would point into another one.
         let badges = !isSameWindow() ? [] : choices.map {
-            ScreenAnnotation(id: Self.badgePrefix + UUID().uuidString, style: .step, logicalX: $0.control.frameX, logicalY: $0.control.frameY, stepNumber: $0.number, label: "",
+            ScreenAnnotation(id: Self.badgePrefix + UUID().uuidString, style: .step, logicalX: Self.badgeCenter(of: $0.control).x, logicalY: Self.badgeCenter(of: $0.control).y, stepNumber: $0.number, label: "",
                              ttlSeconds: Self.lifetime / .seconds(1))
         }
         return state.withLock { state in
@@ -124,7 +144,7 @@ public final class NumberedControls: Sendable {
 
     /// True for a badge that arrives after its list was used or replaced. It must not be drawn any more.
     public func isOutdated(_ annotation: ScreenAnnotation) -> Bool {
-        annotation.id.hasPrefix(Self.badgePrefix) && currentList?.contains(annotation.id) != true
+        Self.isBadge(annotation) && currentList?.contains(annotation.id) != true
     }
 
     /// The control with this number. Each list is good for one choice.

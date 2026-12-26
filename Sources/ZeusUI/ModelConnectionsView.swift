@@ -165,7 +165,7 @@ struct ModelConnectionsView: View {
     private func color(_ state: ModelConnection.State) -> Color {
         switch state {
         case .connected: ZeusTheme.guide
-        case .keyRefused, .noAnswer: ZeusTheme.dryRun
+        case .keyRefused, .noAnswer, .unconfirmed: ZeusTheme.dryRun
         default: ZeusTheme.textMuted
         }
     }
@@ -180,6 +180,7 @@ struct ModelConnectionsView: View {
         case .notRunning: "Not running on this Mac"
         case .notInstalled: "Not installed on this Mac"
         case .noAnswer: "No answer just now"
+        case .unconfirmed: "Answered, but did not list its models. Check the address, or try it"
         }
     }
 }

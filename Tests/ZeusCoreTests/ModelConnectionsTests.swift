@@ -31,9 +31,20 @@ struct ModelConnectionsTests {
         #expect(models.contains { $0.displayName == "Seer" })
     }
 
-    @Test(arguments: [(ProviderKind.openai, 401, ModelConnection.State.keyRefused), (.openai, 500, .noAnswer), (.openai, 404, .connected), (.ollama, 200, .connected)])
+    @Test(arguments: [(ProviderKind.openai, 401, ModelConnection.State.keyRefused), (.openai, 500, .noAnswer), (.openai, 404, .unconfirmed), (.custom, 405, .unconfirmed)])
     func theAnswerDecidesTheState(provider: ProviderKind, status: Int, state: ModelConnection.State) async {
         #expect(await finder(status: status).connection(to: provider, key: "k").state == state)
+    }
+
+    /// Only a list of models proves that the address and the key are right.
+    @Test(arguments: [("<html>Sign in to the Wi-Fi</html>", ModelConnection.State.unconfirmed), ("{}", .unconfirmed), ("{\"data\":[", .unconfirmed),
+                      (#"{"data":"no"}"#, .unconfirmed), (#"{"data":[]}"#, .connected), (#"{"data":[{"id":"gpt-5"}]}"#, .connected)])
+    func onlyAListOfModelsIsAConnection(body: String, state: ModelConnection.State) async {
+        let found = await finder(body: body).connection(to: .openai, key: "k")
+        #expect(found.state == state)
+        // The known models stay on offer when nothing is proven, but a list that is empty offers none.
+        #expect(found.models.isEmpty == (body == #"{"data":[]}"#))
+        #expect(found.isUsable)
     }
 
     @Test func withoutAnswerOrKey() async {
@@ -90,8 +101,11 @@ struct ModelConnectionsTests {
 
     @Test func theSignInProgramIsStoppedInTheEnd() async {
         let start = ContinuousClock.now
-        await CLISignIn.run(program: "/bin/sleep", arguments: ["30"], limit: .milliseconds(200))
+        // A length nobody else uses, so that this very program can be looked for.
+        let length = "30.\(Int.random(in: 100_000...999_999))"
+        await CLISignIn.run(program: "/bin/sleep", arguments: [length], limit: .milliseconds(200))
         #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(await ProcessList.waitUntilGone(length))
         #expect(CLISignIn.command(for: .deepseek) == nil)
     }
 

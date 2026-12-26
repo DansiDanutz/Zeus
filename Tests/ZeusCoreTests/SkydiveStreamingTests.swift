@@ -16,16 +16,23 @@ private struct SSEScript: Sendable {
 private final class SSERegistry: @unchecked Sendable {
     static let shared = SSERegistry()
     private let lock = NSLock()
-    private var scripts: [String: SSEScript] = [:]
+    private var scripts: [String: [SSEScript]] = [:]
     private var bodies: [String: Data] = [:]
 
-    func register(_ script: SSEScript) -> String {
+    /// The last script answers every further request.
+    func register(_ script: SSEScript...) -> String {
         let host = "sse-\(UUID().uuidString.lowercased()).invalid"
         lock.withLock { scripts[host] = script }
         return host
     }
 
-    func script(for host: String) -> SSEScript? { lock.withLock { scripts[host] } }
+    func script(for host: String) -> SSEScript? {
+        lock.withLock {
+            guard let next = scripts[host]?.first else { return nil }
+            if scripts[host]!.count > 1 { scripts[host]!.removeFirst() }
+            return next
+        }
+    }
     func record(_ body: Data, for host: String) { lock.withLock { bodies[host] = body } }
 
     func body(for baseURL: String) throws -> [String: Any] {
@@ -90,9 +97,9 @@ private func openAIDelta(_ text: String, finish: String? = nil) -> String {
 }
 
 private func openAIClient(
-    chunks: [String], status: Int = 200, provider: ProviderKind = .deepseek, model: String = "flash"
+    chunks: [String], later: [String]? = nil, status: Int = 200, provider: ProviderKind = .deepseek, model: String = "flash"
 ) -> (client: OpenAICompatibleClient, baseURL: String) {
-    let baseURL = "https://" + SSERegistry.shared.register(SSEScript(status: status, chunks: chunks))
+    let baseURL = "https://" + SSERegistry.shared.register(SSEScript(status: status, chunks: chunks), SSEScript(status: status, chunks: later ?? chunks))
     let client = OpenAICompatibleClient(provider: provider, baseURL: baseURL, model: model,
                                         apiKey: "mock", session: mockSession(), maxRetries: 0)
     return (client, baseURL)
@@ -591,6 +598,7 @@ struct SkydiveStreamingSessionTests {
         let driver = DryRunInputDriver()
         let planner = ScriptedStreamPlanner(driver: driver, turns: [
             .init(actions: [click(500, 500), .done(summary: "Streamed")], requiresExecutionBetweenActions: true),
+            .init(actions: [.done(summary: "Streamed")]),
         ])
         let outcome = try await runSession(planner: planner, driver: driver)
         #expect(outcome.summary == "Streamed")
@@ -671,7 +679,8 @@ struct SkydiveStreamingSessionTests {
     }
 
     @Test func nativeSSEDrivesTheSession() async throws {
-        let mock = openAIClient(chunks: [openAIDelta("press cmd+l\ndone \"Focused\"\n", finish: "stop")])
+        let mock = openAIClient(chunks: [openAIDelta("press cmd+l\ndone \"Focused\"\n", finish: "stop")],
+                                later: [openAIDelta("done \"Focused\"\n", finish: "stop")])
         let outcome = try await runSession(planner: mock.client)
         #expect(outcome.summary == "Focused")
         #expect(outcome.operations == ["hotkey(cmd+l)"])

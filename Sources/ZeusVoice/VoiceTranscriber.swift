@@ -230,12 +230,13 @@ public enum VoiceTranscriber {
         return filename.contains(".en.") ? "en" : "auto"
     }
 
-    private static func runWhisperCLI(
+    static func runWhisperCLI(
         executablePath: String,
         modelPath: String,
         audioPath: String
     ) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        // A detached task does not notice that the request was cancelled, so it is told.
+        let work = Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executablePath)
             // Fixed argument vector — never pass shell-interpolated strings.
@@ -279,29 +280,13 @@ public enum VoiceTranscriber {
                 stderr.fileHandleForReading.readabilityHandler = nil
             }
 
-            try process.run()
+            try ChildProcesses.shared.run(process)
+            defer { ChildProcesses.shared.end(process) }
             let deadline = Date().addingTimeInterval(30.0)
             while process.isRunning && Date() < deadline {
-                if Task.isCancelled {
-                    process.terminate()
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-                        if process.isRunning, process.processIdentifier > 0 {
-                            kill(process.processIdentifier, SIGKILL)
-                        }
-                    }
-                    throw CancellationError()
-                }
                 try await Task.sleep(for: .milliseconds(50))
             }
             if process.isRunning {
-                process.terminate()
-                let killDeadline = Date().addingTimeInterval(0.5)
-                while process.isRunning && Date() < killDeadline {
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
-                if process.isRunning, process.processIdentifier > 0 {
-                    kill(process.processIdentifier, SIGKILL)
-                }
                 throw VoiceTranscriptionError.transcriptionFailed("whisper-cli timed out after 30s")
             }
 
@@ -317,7 +302,8 @@ public enum VoiceTranscriber {
             }
             let raw = String(data: outData, encoding: .utf8) ?? ""
             return Self.cleanWhisperOutput(raw)
-        }.value
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     /// Ends one recognition exactly once: with a result, an error, after a timeout or when cancelled.
@@ -423,9 +409,7 @@ private actor WhisperServerPool {
             current = nil
             return old
         }
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
+        if let proc { ChildProcesses.shared.end(proc) }
         return proc
     }
 
@@ -465,7 +449,8 @@ private actor WhisperServerPool {
         }
 
         do {
-            try proc.run()
+            // Known from the start, so that quitting right now ends it too.
+            try ChildProcesses.shared.run(proc)
         } catch {
             return nil
         }
@@ -481,6 +466,8 @@ private actor WhisperServerPool {
 
         let deadline = Date().addingTimeInterval(6.0)
         while proc.isRunning && Date() < deadline {
+            // The server goes on loading for the next request.
+            if Task.isCancelled { return nil }
             var req = URLRequest(url: healthURL)
             req.httpMethod = "GET"
             req.timeoutInterval = 0.5

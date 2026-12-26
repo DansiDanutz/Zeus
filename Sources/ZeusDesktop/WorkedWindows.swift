@@ -85,6 +85,21 @@ public struct WindowOwner: Sendable, Equatable {
         })
     }
 
+    /// App and title of every window that can be seen, at least in part.
+    public static func windowsInSight() -> [WindowContextSnapshot] {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var inFront: [CGRect] = []
+        return rows.compactMap { row in
+            guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  !inFront.contains(where: { $0.contains(frame) }) else { return nil }
+            inFront.append(frame)
+            let app = (row[kCGWindowOwnerPID as String] as? NSNumber).flatMap { NSRunningApplication(processIdentifier: $0.int32Value) }
+            return WindowContextSnapshot(frontmostAppName: row[kCGWindowOwnerName as String] as? String ?? "",
+                                         frontmostBundleID: app?.bundleIdentifier ?? "", windowTitle: row[kCGWindowName as String] as? String ?? "")
+        }
+    }
+
     public static func runningBrowsers() -> Set<String> {
         Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).intersection(DesktopCleanupPlan.browserBundleIDs)
     }

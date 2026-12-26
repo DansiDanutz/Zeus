@@ -75,6 +75,7 @@ final class RemoteDesktopManager {
 
     private let dependencies: Dependencies
     private var remoteDesktopSession: (any ManagedRemoteDesktopSession)?
+    private var startingSession: (any ManagedRemoteDesktopSession)?
     private var remoteDesktopConfigSignature: Settings?
     private var remoteDesktopGeneration: UInt64 = 0
     private var terminationObserver: AnyCancellable?
@@ -122,6 +123,8 @@ final class RemoteDesktopManager {
                     self.log("Remote desktop pairing code rotated")
                 }
             }
+            self.startingSession = session
+            defer { if self.startingSession === session { self.startingSession = nil } }
             do {
                 let info = try await session.start()
                 guard self.remoteDesktopGeneration == generation else {
@@ -144,6 +147,8 @@ final class RemoteDesktopManager {
 
     func stop() {
         remoteDesktopGeneration &+= 1
+        startingSession?.stop()
+        startingSession = nil
         remoteDesktopSession?.stop()
         remoteDesktopSession = nil
         remoteDesktopConfigSignature = nil

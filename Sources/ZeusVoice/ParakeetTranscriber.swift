@@ -189,13 +189,17 @@ public actor ParakeetTranscriber {
         guard process != nil else { return false }
         let waiterID = UUID()
         let timeout = max(0, timeoutSeconds)
-        return await withCheckedContinuation { continuation in
-            readyWaiters[waiterID] = continuation
-            readyWaiterTimeouts[waiterID] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled else { return }
-                await self?.resolveReadyWaiter(waiterID, value: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                readyWaiters[waiterID] = continuation
+                readyWaiterTimeouts[waiterID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    guard !Task.isCancelled else { return }
+                    await self?.resolveReadyWaiter(waiterID, value: false)
+                }
             }
+        } onCancel: {
+            Task { await self.resolveReadyWaiter(waiterID, value: false) }
         }
     }
 
@@ -336,14 +340,18 @@ public actor ParakeetTranscriber {
         let reqID = nextID
         let frame = Self.packFrame(id: reqID, samples: samples)
         let timeout = max(0, timeoutSeconds)
-        return await withCheckedContinuation { continuation in
-            pending[reqID] = continuation
-            pendingTimeouts[reqID] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled else { return }
-                await self?.requestTimedOut(reqID)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending[reqID] = continuation
+                pendingTimeouts[reqID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    guard !Task.isCancelled else { return }
+                    await self?.requestTimedOut(reqID)
+                }
+                writeFrame(frame, to: stdinHandle, failureRequestID: reqID)
             }
-            writeFrame(frame, to: stdinHandle, failureRequestID: reqID)
+        } onCancel: {
+            Task { await self.completePending(reqID, text: nil) }
         }
     }
 
