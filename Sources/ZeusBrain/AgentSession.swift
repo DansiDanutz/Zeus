@@ -111,6 +111,7 @@ public actor AgentSession {
     /// A page can take a few looks to load.
     private static let stepsToShowResult = 3
     private var lastSentInputStep = -10
+    private var awaitedResult: AwaitedResult?
     private var lastLookStep = 0
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
     private let clickTargetIdentityInspector: @Sendable (CGPoint) -> AXClickTargetIdentity
@@ -576,8 +577,10 @@ public actor AgentSession {
         launchedAppNames = []
         openedURLInSession = false
         workedWindows = WorkedWindows()
+        awaitedResult = nil
         workspaceBefore = nil
         windowsBefore = openWindowsReader()
+        personsNewWindows = []
         typedWindows = []
         didRunDesktopCleanup = false
         pendingOpenedApp = nil
@@ -645,10 +648,11 @@ public actor AgentSession {
             WebPageControls.beginUse()
             result = await runSessionLoop(transcript: &transcript, autoDenyConfirmations: autoDenyConfirmations)
             await releaseHeldInput()
-            WebPageControls.endUse()
             if case let .failure(error) = result, error is AgentSessionError {
                 await cleanupDesktop(transcript: &transcript, needsDraft: CompletionEvidence(goal: goal).needsDraft)
             }
+            // Tidying up can look at the browser once more.
+            WebPageControls.endUse()
         }
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
         transcript.pauses = pauseLog
@@ -767,6 +771,7 @@ public actor AgentSession {
     private var typedIn: Set<String> = []
     private var typedWindows: Set<UInt32> = []
     private var windowsBefore: Set<UInt32> = []
+    private var personsNewWindows: Set<UInt32> = []
 
     /// True when an event or reminder was added or changed, and its app will only keep it once the entry is left.
     private func leavesEditUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
@@ -857,7 +862,7 @@ public actor AgentSession {
     }
 
     private func observeApp(_ context: WindowContextSnapshot) {
-        workedWindows.note(context)
+        noteWorked(context)
         observeApp(id: context.frontmostBundleID, name: context.frontmostAppName)
     }
 
@@ -870,16 +875,29 @@ public actor AgentSession {
     /// and what they open there must not be tidied away.
     private func observeInput(_ context: WindowContextSnapshot, clicked: WindowOwner?) {
         guard let clicked else { return observeApp(context) }
-        workedWindows.note(number: clicked.windowNumber)
-        if clicked.bundleID == context.frontmostBundleID { workedWindows.note(context) }
+        if !personsNewWindows.contains(clicked.windowNumber) { workedWindows.note(number: clicked.windowNumber) }
+        if clicked.bundleID == context.frontmostBundleID { noteWorked(context) }
         observeApp(id: clicked.bundleID, name: clicked.name)
     }
 
-    /// The window that shows what Zeus just did there, such as the page it opened.
-    private func noteResultWindow(_ context: WindowContextSnapshot) {
-        let id = context.frontmostBundleID
-        guard observedApps.contains(where: { $0.id == id }) || (openedURLInSession && WebPageControls.isBrowser(id)) else { return }
+    /// Working in a window the person opened meanwhile does not make it Zeus's to close.
+    private func noteWorked(_ context: WindowContextSnapshot) {
+        guard !personsNewWindows.contains(context.windowNumber) else { return }
         workedWindows.note(context)
+    }
+
+    /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.
+    private func noteResultWindow(_ context: WindowContextSnapshot, isRecent: Bool = true) {
+        let number = context.windowNumber
+        guard awaitedResult?.isShown(in: context, takeoverEpoch: takeoverEpoch) == true else {
+            if number > 0, !windowsBefore.contains(number), !workedWindows.contains(number: number) { personsNewWindows.insert(number) }
+            return
+        }
+        ownPages.noteResult(context)
+        let id = context.frontmostBundleID
+        guard isRecent else { return }
+        guard observedApps.contains(where: { $0.id == id }) || (openedURLInSession && WebPageControls.isBrowser(id)) else { return }
+        noteWorked(context)
     }
 
     private var lastObservedBundleID: String = ""
@@ -1843,9 +1861,9 @@ public actor AgentSession {
 
     /// A new tab puts the cursor in its empty address field, where the address goes next.
     /// Noted at once: if typing is interrupted, the next try must not open another one.
-    private func openTab(with driver: any DesktopInputDriver, in browser: String) async throws {
+    private func openTab(with driver: any DesktopInputDriver, in window: UInt32) async throws {
         try await driver.hotkey(["cmd", "t"])
-        ownPages.noteNewTab(in: browser)
+        ownPages.noteNewTab(in: window)
         try await Task.sleep(for: OwnPages.newTabDelay)
     }
 
@@ -2349,6 +2367,10 @@ public actor AgentSession {
                    let valueHit = SafetyGate.detectPromptInjection(in: axSnapshot.windowContext.focusedValuePreview) {
                     return valueHit
                 }
+                // Nor does it receive what a field holds beside its name.
+                for element in axSnapshot.elements where !element.value.isEmpty {
+                    if let hit = SafetyGate.detectPromptInjection(in: element.value) { return hit }
+                }
                 guard decision2Judge == nil else { return nil }
                 if let titleHit = SafetyGate.detectPromptInjection(in: axSnapshot.windowContext.windowTitle) {
                     return titleHit
@@ -2443,7 +2465,7 @@ public actor AgentSession {
                     pendingOpenedApp = nil
                 }
                 lastLookStep = step
-                if step - lastSentInputStep <= Self.stepsToShowResult { noteResultWindow(axSnapshot.windowContext) }
+                noteResultWindow(axSnapshot.windowContext, isRecent: step - lastSentInputStep <= Self.stepsToShowResult)
                 lastObservedBundleID = axSnapshot.windowContext.frontmostBundleID
                 lastObservedAppName = axSnapshot.windowContext.frontmostAppName
             }
@@ -4457,7 +4479,11 @@ public actor AgentSession {
                     default: observeInput(axSnapshot.windowContext, clicked: clickedOwner)
                     }
                     sentInputInTurn = true
+                    // The actions of one turn are looked at together.
+                    let mayOpenWindow = AwaitedResult.mayOpenWindow(action, in: axSnapshot.windowContext.frontmostBundleID)
+                        || (lastSentInputStep == step && awaitedResult?.mayOpenWindow == true)
                     lastSentInputStep = step
+                    awaitedResult = AwaitedResult(before: axSnapshot.windowContext, takeoverEpoch: takeoverEpoch, mayOpenWindow: mayOpenWindow)
                     switch action {
                     case let .typeText(text, submit) where submit:
                         let terminal = SafetyGate.isTerminalApp(axSnapshot.windowContext.frontmostBundleID)
@@ -5281,6 +5307,8 @@ public actor AgentSession {
                 }
                 return try await dispatch()
             }
+            // Read before sending: Spotlight may be gone afterwards, and the window beneath it got no text.
+            let typesIntoWindow = !inputDriver.spotlightHasKeys && spotlightQuery == nil
             noteAppInUse(by: action, in: expected)
             activeInput = task
             defer { activeInput = nil }
@@ -5289,15 +5317,15 @@ public actor AgentSession {
                 route = try await withTaskCancellationHandler {
                     try await task.value
                 } onCancel: { task.cancel() }
-                noteTyping(action, in: expected)
+                if typesIntoWindow { noteTyping(action, in: expected) }
             } catch {
                 // Input that was cut short may have changed the draft; input that was never sent has not.
-                if !(error is InputNotSentError) { noteTyping(action, in: expected) }
+                if typesIntoWindow, !(error is InputNotSentError) { noteTyping(action, in: expected) }
                 throw error
             }
             sentInput = true
             noteAppEffect(of: action)
-            ownPages.noteSent(action, in: expected.frontmostBundleID)
+            ownPages.noteSent(action, in: expected)
             // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
             guard route == .driver else { return }
             switch action {
@@ -5359,7 +5387,7 @@ public actor AgentSession {
             let waitsForSuggestions = expected.frontmostBundleID == MailDraftCheck.bundleID && MailDraftCheck.isAddress(text)
             let opensTab = ownPages.needsNewTab(for: text, in: expected)
             try await runLockedInput(backgroundAX: { !opensTab && tryBackgroundType && !driver.spotlightHasKeys && bgType(text, submit, expected.frontmostPID) }) {
-                if opensTab { try await self.openTab(with: driver, in: expected.frontmostBundleID) }
+                if opensTab { try await self.openTab(with: driver, in: expected.windowNumber) }
                 try await driver.typeText(text, submit: submit && !waitsForSuggestions)
                 if submit, waitsForSuggestions {
                     try await Task.sleep(for: MailDraftCheck.suggestionDelay)
@@ -5409,7 +5437,7 @@ public actor AgentSession {
             }
             let opensTab = ownPages.needsNewTab(for: text, in: expected)
             try await runLockedInput {
-                if opensTab { try await self.openTab(with: driver, in: expected.frontmostBundleID) }
+                if opensTab { try await self.openTab(with: driver, in: expected.windowNumber) }
                 try await driver.pasteText(text)
             }
         case .releaseAll:

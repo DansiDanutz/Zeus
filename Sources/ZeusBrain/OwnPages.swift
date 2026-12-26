@@ -10,7 +10,10 @@ struct OwnPages {
 
     /// Browsers that ran before the task, so their front tab is the person's.
     private let personsBrowsers: Set<String>
-    private var hasOwnTab: Set<String> = []
+    /// Windows in which Zeus opened a tab. In any other window the front tab is the person's.
+    private var ownTabWindows: Set<UInt32> = []
+    /// A page or window was opened, and the next look tells in which window it is.
+    private var awaitsWindow = false
     private var addressFieldChosenIn: String?
 
     init(goal: String, runningBrowsers: Set<String>) {
@@ -22,21 +25,25 @@ struct OwnPages {
     /// True when `text` would replace the page in the person's own tab.
     func needsNewTab(for text: String, in context: WindowContextSnapshot) -> Bool {
         let browser = context.frontmostBundleID
-        guard personsBrowsers.contains(browser), !hasOwnTab.contains(browser) else { return false }
+        guard personsBrowsers.contains(browser), !awaitsWindow, !ownTabWindows.contains(context.windowNumber) else { return false }
         return addressFieldChosenIn == browser
             || context.focusedElementLabel.contains(/address and search|smart search|address bar|search or enter address/.ignoresCase())
     }
 
-    mutating func noteSent(_ action: DesktopAction, in browser: String) {
+    mutating func noteSent(_ action: DesktopAction, in context: WindowContextSnapshot) {
+        let browser = context.frontmostBundleID
         switch action {
         case .openURL:
-            hasOwnTab.formUnion(personsBrowsers)
+            awaitsWindow = true
         case let .hotkey(keys):
             let chord = Set(keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
                 .map { ["command", "meta"].contains($0) ? "cmd" : $0 }
             switch Set(chord) {
             case ["cmd", "l"]: addressFieldChosenIn = browser
-            case ["cmd", "t"], ["cmd", "n"], ["cmd", "shift", "n"]: noteNewTab(in: browser)
+            case ["cmd", "t"]: noteNewTab(in: context.windowNumber)
+            case ["cmd", "n"], ["cmd", "shift", "n"]:
+                awaitsWindow = true
+                addressFieldChosenIn = nil
             default: addressFieldChosenIn = nil
             }
         case .wait, .inspect, .zoomInspect, .annotate, .say: break
@@ -44,8 +51,15 @@ struct OwnPages {
         }
     }
 
-    mutating func noteNewTab(in browser: String) {
-        hasOwnTab.insert(browser)
+    mutating func noteNewTab(in window: UInt32) {
+        ownTabWindows.insert(window)
         addressFieldChosenIn = nil
+    }
+
+    /// `context` shows what Zeus's last action did.
+    mutating func noteResult(_ context: WindowContextSnapshot) {
+        guard awaitsWindow, WebPageControls.isBrowser(context.frontmostBundleID) else { return }
+        awaitsWindow = false
+        ownTabWindows.insert(context.windowNumber)
     }
 }

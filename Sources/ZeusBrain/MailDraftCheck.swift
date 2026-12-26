@@ -70,17 +70,19 @@ enum MailDraftCheck {
             return Problem(message: "The subject of the Mail draft is \"\(draft.subject)\", but the person asked for \"\(subject)\". Correct it.",
                            isCertain: true, note: "")
         }
-        if recipientProblem == nil, isFinished, let wantedCopies = wanted.cc {
-            // As many names as missing addresses may be those people's contact cards.
-            let names = copied.filter { !isAddress($0) }
-            if names.count > wantedCopies.filter({ !addressed.contains($0) }).count {
-                let shown = names.joined(separator: ", ")
-                return Problem(message: "The Cc field of the Mail draft also shows \"\(shown)\". Remove it if it came from a suggestion "
-                               + "while typing. Leave it if Mail put it there itself, as it can do with a copy to the sender.",
-                               isCertain: false, note: "Mail also shows a copy to \"\(shown)\"; check that this is wanted.")
-            }
-        }
-        return recipientProblem
+        guard recipientProblem?.isCertain != true, isFinished, let wantedCopies = wanted.cc else { return recipientProblem }
+        // As many names as missing addresses may be those people's contact cards.
+        let names = copied.filter { !isAddress($0) }
+        guard names.count > wantedCopies.filter({ !addressed.contains($0) }).count else { return recipientProblem }
+        let shown = names.joined(separator: ", ")
+        let copyProblem = Problem(
+            message: "The Cc field of the Mail draft also shows \"\(shown)\". Remove it if it came from a suggestion "
+                + "while typing. Leave it if Mail put it there itself, as it can do with a copy to the sender.",
+            isCertain: false, note: "Mail also shows a copy to \"\(shown)\"; check that this is wanted."
+        )
+        guard let recipientProblem else { return copyProblem }
+        return Problem(message: recipientProblem.message + " " + copyProblem.message, isCertain: false,
+                       note: recipientProblem.note + " " + copyProblem.note)
     }
 
     private static func wanted(goal: String, corrections: [String]) -> Wanted? {
@@ -96,7 +98,7 @@ enum MailDraftCheck {
 
     /// "Put reply@example.test in the body" leaves the recipients as they were.
     private static func concernsOnlyTheBody(_ correction: String) -> Bool {
-        correction.contains(/\b(?:in|into|to)\s+the\s+(?:body|text|signature|message\s+text)\b/.ignoresCase())
+        correction.contains(/\b(?:in|into|to)\s+the\s+(?:(?:message|e-?mail|mail)\s+)?(?:body|text|signature)\b/.ignoresCase())
             && !correction.contains(/\b(?:b?cc|copy|recipients?|send|address(?:ed)?\s+it|instead|(?:to|for)\s+[\w.+\-]+@)/.ignoresCase())
     }
 
@@ -104,13 +106,16 @@ enum MailDraftCheck {
     /// such as one the mail should mention, is not a recipient. Nil when the list cannot be read completely.
     private static func recipientList(in text: String) -> String? {
         let start = /\b(?:e-?mail|mail|draft|message|send|write|address)(?:[^.!?\n]|\.(?=\S))*?\b(?:to|for):?\s+(?=(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@)/.ignoresCase()
-        guard let opening = text.firstMatch(of: start) else { return nil }
-        let rest = text[opening.range.upperBound...]
+        // "Email a@b.c" at the start of a sentence, but not "with the text: email a@b.c".
+        let direct = /(?:^|[.!?]\s+|\n\s*)(?:(?:please|then|now)\s+)?e-?mail\s+(?=[<(]?[\w.+\-]+@)/.ignoresCase()
+        let openings = [text.firstMatch(of: direct)?.range, text.firstMatch(of: start)?.range].compactMap { $0 }
+        guard let opening = openings.min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        let rest = text[opening.upperBound...]
         let sentence = rest[..<(rest.firstMatch(of: /[.!?](?:\s|$)|\n/)?.range.lowerBound ?? rest.endIndex)]
         let list = /^(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+[>)]?(?:(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)(?!b?cc\b|copy\b)(?:[^\s@.,;]+\s+){0,3}[<(]?[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+[>)]?)*/.ignoresCase()
         guard let named = sentence.firstMatch(of: list) else { return nil }
         // "a@b.c and Bob" goes on with a person that Mail may show under any name.
-        let goesOn = /^\s*(?:$|[,;(]?\s*(?:and\s+)?(?:b?cc|copy|with|about|saying|containing|titled|that|asking|regarding|from|using|attach|list|include|save|put|leave|keep|do|don't)\b)/.ignoresCase()
+        let goesOn = /^\s*(?:$|[,;(]?\s*(?:and\s+)?(?:b?cc|copy|subject|with|about|saying|containing|titled|that|asking|regarding|from|using|attach|list|include|save|put|leave|keep|do|don't)\b)/.ignoresCase()
         guard sentence[named.range.upperBound...].firstMatch(of: goesOn) != nil else { return nil }
         return String(named.output)
     }

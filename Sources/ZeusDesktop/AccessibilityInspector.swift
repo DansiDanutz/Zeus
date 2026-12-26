@@ -535,7 +535,7 @@ public enum AccessibilityInspector {
         let root = focusedWindow ?? appElement
         let page: [UIElementSummary]
         if WebPageControls.isBrowser(bundleID), let focusedWindow {
-            if sharesWebPages { WebPageControls.wake(appElement, pid: targetApp.processIdentifier, bundleID: bundleID) }
+            if sharesWebPages { WebPageControls.wake(pid: targetApp.processIdentifier, bundleID: bundleID) }
             page = WebPageControls.visible(in: focusedWindow, geometry: geometry)
         } else {
             page = []

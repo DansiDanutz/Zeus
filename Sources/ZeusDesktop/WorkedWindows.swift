@@ -6,14 +6,16 @@ import ZeusCore
 /// the person can open windows and tabs there at the same time.
 public struct WorkedWindows: Sendable, Equatable {
     private var numbers: Set<UInt32> = []
-    private var titles: Set<String> = []
+    /// Tabs have no number of their own, so they are told apart by title within a window.
+    private var pages: [UInt32: Set<String>] = [:]
 
     public init() {}
 
     public mutating func note(_ context: WindowContextSnapshot) {
+        guard context.windowNumber > 0 else { return }
         note(number: context.windowNumber)
         guard !context.windowTitle.isEmpty else { return }
-        titles.insert(context.windowTitle)
+        pages[context.windowNumber, default: []].insert(context.windowTitle)
     }
 
     public mutating func note(number: UInt32) {
@@ -21,16 +23,14 @@ public struct WorkedWindows: Sendable, Equatable {
         numbers.insert(number)
     }
 
-    func contains(_ window: DesktopWindowSnapshot) -> Bool {
-        numbers.contains(window.windowNumber) || hasTitle(window.title)
-    }
+    public func contains(number: UInt32) -> Bool { numbers.contains(number) }
+
+    /// Another window can have the same title, such as "Untitled", so only the number counts.
+    func contains(_ window: DesktopWindowSnapshot) -> Bool { numbers.contains(window.windowNumber) }
 
     func contains(_ tab: DesktopBrowserTabSnapshot) -> Bool {
-        hasTitle(DesktopBrowserTabSnapshot.normalizeTitle(tab.title))
-    }
-
-    private func hasTitle(_ title: String) -> Bool {
-        titles.contains { DesktopCleanupPlan.windowTitlesMatch(cgName: title, axTitle: $0) }
+        let title = DesktopBrowserTabSnapshot.normalizeTitle(tab.title)
+        return pages[tab.windowNumber, default: []].contains { DesktopCleanupPlan.windowTitlesMatch(cgName: title, axTitle: $0) }
     }
 }
 

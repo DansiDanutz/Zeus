@@ -14,9 +14,9 @@ struct DesktopSessionCleanupV2712Tests {
         })
     }
 
-    private func worked(titles: [String], numbers: [UInt32] = []) -> WorkedWindows {
+    private func worked(titles: [String], in window: UInt32 = 1, numbers: [UInt32] = []) -> WorkedWindows {
         var windows = WorkedWindows()
-        for title in titles { windows.note(WindowContextSnapshot(windowTitle: title)) }
+        for title in titles { windows.note(WindowContextSnapshot(windowTitle: title, windowNumber: window)) }
         for number in numbers { windows.note(number: number) }
         return windows
     }
@@ -119,7 +119,7 @@ struct DesktopSessionCleanupV2712Tests {
         let plan = DesktopCleanupPlan.build(before: snapshot(Array(apps.prefix(3)), [1]),
             after: snapshot(apps, [1, 2]), observedBundleIDs: Set(apps.dropFirst(5).map(\.bundleID)),
             observedAppNames: ["terminal", "TEXTEDIT", "Safari", "Music"], launchedAppNames: ["preview"],
-            preserveBundleIDs: ["com.apple.mail"], worked: worked(titles: ["Same title"]))
+            preserveBundleIDs: ["com.apple.mail"], worked: worked(titles: [], numbers: [12, 22, 32]))
         #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 52, 61, 62])
         // Music was started after baseline and observed, but NOT launched by Zeus -> never terminated.
         #expect(plan.appsToTerminate == [apps[3]])

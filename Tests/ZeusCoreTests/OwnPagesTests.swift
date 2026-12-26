@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 import ZeusCore
@@ -7,8 +8,10 @@ import ZeusCore
 
 private struct ScriptedPlanner: VisionPlannerClient {
     let calls: [(name: String, arguments: String)]
+    var onPlan: @Sendable (Int) -> Void = { _ in }
 
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        onPlan(request.step)
         let call = request.step <= calls.count ? calls[request.step - 1] : (name: "done", arguments: #"{"summary":"Finished."}"#)
         return PlannerResponse(toolCalls: [ToolCallPayload(name: call.name, argumentsJSON: call.arguments)],
                                assistantText: nil, modelUsed: "mock", latencyMs: 1)
@@ -20,8 +23,11 @@ private struct ScriptedPlanner: VisionPlannerClient {
 }
 
 private struct OneTurnPlanner: VisionPlannerClient {
+    let onPlan: @Sendable () -> Void
+
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        PlannerResponse(toolCalls: [
+        onPlan()
+        return PlannerResponse(toolCalls: [
             ToolCallPayload(name: "open_url", argumentsJSON: #"{"url":"https://example.com"}"#),
             ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Finished."}"#),
         ], assistantText: nil, modelUsed: "mock", latencyMs: 1)
@@ -81,8 +87,22 @@ struct OwnPagesTests {
     }
 
     @Test func aPageOpenedJustBeforeTheEndIsKnown() async throws {
-        let worked = try await run([], planner: OneTurnPlanner()).worked
+        let title = Mutex("Inbox")
+        let worked = try await run([], planner: OneTurnPlanner { title.withLock { $0 = "Example Domain" } }, title: { title.withLock { $0 } }).worked
         #expect(worked.contains(DesktopBrowserTabSnapshot(windowNumber: 1, ownerPID: 7, bundleID: chrome, index: 0, title: "Example Domain")))
+    }
+
+    @Test func aWindowThePersonOpensMeanwhileStaysTheirs() async throws {
+        let front = Mutex<UInt32>(1)
+        let planner = ScriptedPlanner(calls: [chooseAddress, address, chooseAddress, address]) { step in
+            // After the first address was typed, the person's new window comes to the front.
+            if step == 3 { front.withLock { $0 = 2 } }
+        }
+        let result = try await run([], planner: planner, title: { front.withLock { $0 == 1 ? "Example Domain" : "Their page" } },
+                                   window: { front.withLock { $0 } })
+        #expect(result.operations.count { $0 == "hotkey(cmd+t)" } == 2, "Their page must not be typed over")
+        #expect(result.worked.contains(number: 1))
+        #expect(!result.worked.contains(number: 2))
     }
 
     @Test func aClickBelongsToTheAppItLandedOn() async throws {
@@ -92,7 +112,9 @@ struct OwnPagesTests {
     }
 
     private func run(_ calls: [(name: String, arguments: String)], goal: String = "Look up the price", running: Set<String> = ["com.google.Chrome"],
-                     owner: WindowOwner? = nil, planner: (any VisionPlannerClient)? = nil) async throws -> (operations: [String], closable: Set<String>, worked: WorkedWindows) {
+                     owner: WindowOwner? = nil, planner: (any VisionPlannerClient)? = nil,
+                     title: @escaping @Sendable () -> String = { "Example Domain" },
+                     window: @escaping @Sendable () -> UInt32 = { 1 }) async throws -> (operations: [String], closable: Set<String>, worked: WorkedWindows) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
@@ -109,9 +131,9 @@ struct OwnPagesTests {
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { _ in
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "Google Chrome", frontmostBundleID: "com.google.Chrome", windowTitle: "Example Domain", frontmostPID: 7), elements: [])
+                    frontmostAppName: "Google Chrome", frontmostBundleID: "com.google.Chrome", windowTitle: title(), frontmostPID: 7, windowNumber: window()), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            runningBrowsersReader: { running }, windowOwnerReader: { _ in owner },
+            runningBrowsersReader: { running }, windowOwnerReader: { _ in owner }, openWindowsReader: { [1] },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             desktopCleanupManager: cleanup
         )

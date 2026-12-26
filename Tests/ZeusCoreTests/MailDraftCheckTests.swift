@@ -70,8 +70,22 @@ struct MailDraftCheckTests {
         #expect(problem(["boss@example.test"], corrections: ["Make the draft for boss@example.test with a greeting in the body."]) == nil)
         #expect(problem(["finance@example.test"], cc: ["Audit Team"])?.note.contains("Audit Team") == true)
         #expect(problem(["finance@example.test"], cc: ["Audit Team"])?.isCertain == false)
+        let both = problem(["David Ai"], cc: ["Audit Team"])
+        #expect(both?.isCertain == false && both?.note.contains("David Ai") == true && both?.note.contains("Audit Team") == true)
+        #expect(problem(["finance@example.test"], corrections: ["Put reply@example.test in the message body."]) == nil)
+        #expect(problem(["other@example.test"], corrections: ["Put reply@example.test in the message body."])?.isCertain == true)
         #expect(problem(["finance@example.test"], subject: "New", corrections: [#"Make the subject "New""#]) == nil)
         #expect(problem(["finance@example.test"], corrections: [#"Make the subject "New""#])?.message.contains("\"New\"") == true)
+    }
+
+    @Test func anAddressRightAfterEmailIsTheRecipient() {
+        let goal = "Email anna@example.test, subject Hi"
+        #expect(problem(["anna@example.test"], subject: "Hi", goal: goal) == nil)
+        #expect(problem(["other@example.test"], subject: "Hi", goal: goal)?.isCertain == true)
+        #expect(problem(["other@example.test"], goal: "Read the note. Then email anna@example.test about it.")?.isCertain == true)
+        #expect(problem(["anna@example.test"], goal: "Email anna@example.test about the letter to b@x.test") == nil)
+        #expect(problem(["boss@example.test"], goal: "Create a draft with the text: email reply@example.test.") == nil)
+        #expect(problem(["a@x.test"], goal: "Email the report to a@x.test") == nil)
     }
 
     @Test func anAddressInTheBodyIsNoRecipient() {
