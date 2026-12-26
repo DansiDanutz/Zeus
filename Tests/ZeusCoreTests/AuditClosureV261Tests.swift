@@ -92,10 +92,13 @@ struct AuditClosureV261Tests {
 
     @Test("M-02: runBounded returns fallback credential on timeout and keychain-timeout when absent")
     func boundedKeychainTimeoutPreservesFallback() async {
+        let keychainMayAnswer = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<2 { keychainMayAnswer.signal() } }
         let withFallback = await KeychainStore.runBounded(
             timeoutSeconds: 0.05,
             operation: {
-                Thread.sleep(forTimeInterval: 0.25)
+                // Answers only after the timeout has been reported, however slow the machine is.
+                _ = keychainMayAnswer.wait(timeout: .now() + 30)
                 return ResolvedCredential(apiKey: "late-key", source: "keychain")
             },
             fallback: {
@@ -108,7 +111,8 @@ struct AuditClosureV261Tests {
         let noFallback = await KeychainStore.runBounded(
             timeoutSeconds: 0.05,
             operation: {
-                Thread.sleep(forTimeInterval: 0.25)
+                // Answers only after the timeout has been reported, however slow the machine is.
+                _ = keychainMayAnswer.wait(timeout: .now() + 30)
                 return ResolvedCredential(apiKey: "late-key", source: "keychain")
             },
             fallback: {
