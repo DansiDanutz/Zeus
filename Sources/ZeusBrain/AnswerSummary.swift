@@ -13,13 +13,27 @@ enum AnswerSummary {
         let numbers = self.numbers(in: result)
         // A summary with another result of its own is newer than the card.
         if numbers.isDisjoint(with: said), !results(in: summary).subtracting(asked).subtracting(self.numbers(in: card)).isEmpty { return summary }
-        if !numbers.isEmpty { return numbers.isSubset(of: said) ? summary : withCard }
+        if !numbers.isEmpty {
+            let told = words(in: summary, atLeast: 4), known = words(in: goal, atLeast: 4)
+            let missesName = labelledValues(in: card).contains { value in
+                let names = words(in: value, atLeast: 4).subtracting(known)
+                return !names.isEmpty && names.isDisjoint(with: told)
+            }
+            return numbers.isSubset(of: said) && !missesName ? summary : withCard
+        }
         // Words such as "file" also occur in a summary without the answer, so only a complete miss counts.
         let longWords = words(in: card, atLeast: 4).subtracting(words(in: goal, atLeast: 4))
         if !longWords.isEmpty { return longWords.isDisjoint(with: words(in: summary, atLeast: 4)) ? withCard : summary }
         // "Yes" or "IBM".
         let all = words(in: card, atLeast: 1)
         return all.isEmpty || all.isSubset(of: words(in: summary, atLeast: 1)) ? summary : withCard
+    }
+
+    /// "Northwind" and "318.50 EUR" in "Vendor: Northwind; Total: 318.50 EUR".
+    private static func labelledValues(in card: String) -> [String] {
+        card.split(separator: /[;\n]|,\s/).compactMap { part in
+            part.firstIndex(of: ":").map { String(part[part.index(after: $0)...]) }
+        }
     }
 
     static func adding(_ card: String, to cards: [String]) -> [String] {
