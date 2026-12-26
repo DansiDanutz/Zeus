@@ -104,17 +104,22 @@ struct NumberedControlsTests {
     @Test func aControlUnderAnotherOneGetsNoNumber() {
         let save = button("Save", x: 200)
         let whole = CGRect(x: save.frameX, y: save.frameY, width: save.frameWidth, height: save.frameHeight)
-        func hit(_ role: String, _ frame: CGRect?) -> Bool { AXClickTargetIdentity(role: role, frame: frame).belongs(to: save) }
+        func hit(_ role: String, _ frame: CGRect?, _ label: String = "Save") -> Bool {
+            AXClickTargetIdentity(label: label, role: role, frame: frame).belongs(to: save)
+        }
         #expect(hit("AXButton", whole))
         #expect(hit("AXStaticText", whole.insetBy(dx: 5, dy: 5)))
         #expect(!hit("AXButton", whole.insetBy(dx: 5, dy: 5)))
         #expect(!hit("AXButton", whole.offsetBy(dx: 10, dy: 0)))
         #expect(!hit("AXButton", whole.insetBy(dx: -30, dy: -30)))
         #expect(!hit("AXButton", nil))
+        #expect(!hit("AXButton", whole, "Delete"))
+        #expect(!hit("AXCheckBox", whole))
 
-        let covering = button("Delete", x: 190)
-        let badges = NumberedControls().show(Screen(elements: [save]).snapshot, on: display) { Screen(elements: [covering]).hit($0) }
-        #expect(badges.isEmpty)
+        for x in [190.0, 200] {
+            let covering = Screen(elements: [button("Delete", x: x)])
+            #expect(NumberedControls().show(Screen(elements: [save]).snapshot, on: display) { covering.hit($0) }.isEmpty)
+        }
     }
 
     @Test func numbersThatWentOffTheScreenMeanNothing() {

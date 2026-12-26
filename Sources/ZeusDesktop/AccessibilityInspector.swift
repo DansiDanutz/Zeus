@@ -47,13 +47,22 @@ public struct AXClickTargetIdentity: Sendable {
     }
 
     /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
-    /// False when another control lies over it.
+    /// False when another control lies over it, also one of the same size.
     public func belongs(to control: UIElementSummary) -> Bool {
         guard let frame else { return false }
         let place = CGRect(x: control.frameX, y: control.frameY, width: control.frameWidth, height: control.frameHeight)
-        let isWithin = place.insetBy(dx: -2, dy: -2).contains(frame)
-        let isAsLarge = abs(place.width - frame.width) <= 2 && abs(place.height - frame.height) <= 2
-        return isWithin && (isAsLarge || !AccessibilityInspector.interactiveRoles.contains(role ?? ""))
+        guard place.insetBy(dx: -2, dy: -2).contains(frame) else { return false }
+        guard let role, AccessibilityInspector.interactiveRoles.contains(role) else { return true }
+        return abs(place.width - frame.width) <= 2 && abs(place.height - frame.height) <= 2
+            && AccessibilityInspector.secureAwareRole(role: role, subrole: subrole ?? "") == control.role
+            && hasName(of: control)
+    }
+
+    private func hasName(of control: UIElementSummary) -> Bool {
+        let name = control.title.isEmpty ? control.label : control.title
+        if label == name.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
+        // Switches and fields can be named by a text beside them, which a hit does not know.
+        return control.title.isEmpty && (RowLabel.roles.contains(control.role) || control.role.hasPrefix("AXText"))
     }
 
     /// The hash is a prefilter. Live hits also require equality of both AX objects.
