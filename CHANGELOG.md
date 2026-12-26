@@ -4,6 +4,8 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **No more answers Calculator does not show**: Zeus could miss a key, work the sum out in its head and report that result as done while Calculator showed another. It now compares its answer and on-screen card with the display, enters the sum again if they differ, and otherwise says the task was not completed.
+
 ## [2.7.30] — Really forgets a rule when asked & notices a silent AI service sooner
 
 - **Notices a silent AI service in 15 s instead of 60 s** in DeepSeek fast mode, so Zeus moves to a fallback, retries or stops with a clear message much sooner.

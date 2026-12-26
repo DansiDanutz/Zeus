@@ -1,0 +1,110 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import ZeusBrain
+import ZeusCore
+import ZeusDesktop
+
+/// Clicks a key, may show a card, then says it is finished with the same answer every time.
+private final class HeadCalculatingPlanner: VisionPlannerClient {
+    let answers: [String]
+    let card: String?
+    let requests = Mutex([PlannerRequest]())
+    private let finished = Mutex(0)
+
+    init(answers: [String], card: String? = nil) { self.answers = answers; self.card = card }
+
+    func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+        requests.withLock { $0.append(request) }
+        let call: ToolCallPayload
+        if request.step == 1 {
+            call = ToolCallPayload(name: "click", argumentsJSON: #"{"point":{"x":500,"y":500}}"#)
+        } else if request.step == 2, let card {
+            call = ToolCallPayload(name: "annotate", argumentsJSON: #"{"point":{"x":500,"y":260},"style":"card","label":"\#(card)"}"#)
+        } else {
+            let index = finished.withLock { $0 += 1; return $0 - 1 }
+            call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"\#(answers[min(index, answers.count - 1)])"}"#)
+        }
+        return PlannerResponse(toolCalls: [call], assistantText: nil, modelUsed: "mock", latencyMs: 1)
+    }
+
+    func ping() async throws -> PingResult {
+        PingResult(ok: true, provider: .deepseek, model: "mock", latencyMs: 1, message: "OK")
+    }
+}
+
+@Suite("An answer Calculator does not show")
+struct CalculatorFalseAnswerTests {
+    private let goal = "Open calculator and work out 37+65"
+
+    @Test func anAnswerWorkedOutInTheHeadIsNotSuccess() async throws {
+        let (planner, _, result) = try await run(HeadCalculatingPlanner(answers: ["37+65=102"]), display: ["3 + 65", "68"])
+        #expect { try result.get() } throws: { "\($0)".contains("Calculator shows 3 + 65 = 68") }
+        #expect(planner.requests.withLock { $0.last?.history.contains { $0.contains("Calculator shows 3 + 65 = 68") } } == true)
+    }
+
+    @Test func aCorrectedAnswerIsAccepted() async throws {
+        let (_, _, result) = try await run(HeadCalculatingPlanner(answers: ["It is 102", "Calculator shows 68"]), display: ["3 + 65", "68"])
+        #expect(try result.get() == "Calculator shows 68")
+    }
+
+    @Test func aWrongCardIsNotShown() async throws {
+        let planner = HeadCalculatingPlanner(answers: ["68"], card: "102")
+        let (_, cards, _) = try await run(planner, display: ["3 + 65", "68"])
+        #expect(cards.isEmpty)
+    }
+
+    @Test func theRightAnswerFinishesAtOnce() async throws {
+        let planner = HeadCalculatingPlanner(answers: ["37 + 65 = 102"], card: "102")
+        let (_, cards, result) = try await run(planner, display: ["37 + 65", "102"])
+        #expect(throws: Never.self) { try result.get() }
+        #expect(cards == ["102"])
+        #expect(planner.requests.withLock { $0.count } == 3)
+    }
+
+    @Test(arguments: [
+        ("The total is 1,102.", ["1,000 + 102", "1,102"]), ("It is −5", ["2 − 7", "-5"]), ("12.50 in total", ["10 + 2.5", "12.5"]),
+        ("Both done: 102 and 91", ["13 × 7", "91"]), ("204", ["102 × 2", "204"]), ("102.0", ["37 + 65", "102"]),
+        ("Done", ["500 + 200", "700"]), ("Anything 9", []), ("Anything 9", ["Error"]),
+    ])
+    func honestAnswersAreNotQuestioned(answer: String, display: [String]) {
+        #expect(CalculatorCheck.contradiction(of: answer, goal: "Use Calculator to add up the invoices", display: display) == nil)
+    }
+
+    @Test func aBareDoneIsComparedWithTheSumThatWasAskedFor() {
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["3 + 65", "68"]) != nil)
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: goal, display: ["37 + 65", "102"]) == nil)
+        #expect(CalculatorCheck.contradiction(of: "Done", goal: "In runs/2026-10 use Calculator for (3+4)*5 and 5% of 1,200+300",
+                                              display: ["1", "35"]) == nil)
+    }
+
+    private func run(_ planner: HeadCalculatingPlanner, display: [String]) async throws
+        -> (planner: HeadCalculatingPlanner, cards: [String], result: Result<String, Error>) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        config.selfLearningEnabled = false
+        config.maxSteps = 8
+        config.autoCleanupOpenedWindows = false
+        let session = AgentSession(
+            goal: goal, config: config, planner: planner,
+            capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+            auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
+            contextProvider: { _ in
+                AccessibilitySnapshot(windowContext: WindowContextSnapshot(
+                    frontmostAppName: "Calculator", frontmostBundleID: CalculatorCheck.bundleID, frontmostPID: 7), elements: [])
+            }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            calculatorDisplayReader: { _ in display }, confirmationHandler: { _ in true },
+            screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true }
+        )
+        async let outcome = session.run()
+        var cards: [String] = []
+        for await event in session.events {
+            if case .paused = event { await session.resume() }
+            if case let .annotated(annotation) = event { cards.append(annotation.label) }
+        }
+        return (planner, cards, await outcome.mapError { $0 as Error })
+    }
+}

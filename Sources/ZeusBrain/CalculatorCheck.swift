@@ -24,6 +24,35 @@ public enum CalculatorCheck {
         return display(context.frontmostPID).last.flatMap(digits(of:)) == expected
     }
 
+    /// Why an answer cannot be what Calculator worked out, or nil when it can be or cannot be told.
+    /// An answer worked out in the head is not proof that the right keys were pressed.
+    static func contradiction(of answer: String, goal: String, display: [String]) -> String? {
+        guard let line = display.last, let shown = numbers(in: line).first, line.contains(where: \.isNumber) else { return nil }
+        let claimed = numbers(in: answer)
+        if claimed.isEmpty {
+            guard let asked = askedResult(in: goal), asked != shown else { return nil }
+        } else if claimed.contains(shown) {
+            return nil
+        }
+        let sum = display.count > 1 ? "\(display[display.count - 2]) = " : ""
+        return "Calculator shows \(sum)\(line), which is not the answer given. Compare the sum it shows with the task: "
+            + "if a key was missed, clear it and enter the sum again, then answer with the number Calculator shows."
+    }
+
+    /// Sizes only, so that the different minus signs do not matter: "−1,102.50" is 1102.5.
+    private static func numbers(in text: String) -> [Double] {
+        text.matches(of: /[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?/)
+            .compactMap { Double($0.output.filter { $0 != "," }) }
+    }
+
+    /// The result of the only sum in the goal. "-" and "/" also occur in dates and paths, so they need spaces.
+    private static func askedResult(in goal: String) -> Double? {
+        let sums = goal.replacing("×", with: "*").replacing("÷", with: " / ").replacing("−", with: "-")
+            .matches(of: /(?:^|\s)([0-9]+(?:\.[0-9]+)?(?:(?:\s*[+*]\s*|\s+[\-\/]\s+)[0-9]+(?:\.[0-9]+)?)+)(?=$|\s|[?!;]|[.,](?:\s|$))/)
+        guard sums.count == 1, let sum = sums.first else { return nil }
+        return wholeResult(of: String(sum.output.1)).flatMap(Double.init)
+    }
+
     /// The result as Calculator's digits, only for plain sums with a whole result.
     static func wholeResult(of text: String) -> String? {
         let sum = text.filter { !$0.isWhitespace && $0 != "=" }
