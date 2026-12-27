@@ -584,6 +584,9 @@ public enum FastCommandRouter {
                     head = String(head.dropLast(trailing.count))
                 }
             }
+            // The name may still go on or be taken back: "open TextEdit" can become "open TextEdit, no, open Notes".
+            let rest = afterPrefix.dropFirst(head.count)
+            guard rest.contains(/\w/), !rest.contains(/\b(?:no|not|nope|sorry|wait|actually|rather|instead|scratch|cancel|never|stop|i\s+mean|make\s+(?:it|that))\b/.ignoresCase()) else { return nil }
             head = head.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
             let words = head.split(whereSeparator: \.isWhitespace)
             guard (1...2).contains(words.count) else { return nil }

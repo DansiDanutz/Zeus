@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import ZeusBrain
+@testable import ZeusCore
 @testable import ZeusDesktop
 @testable import ZeusVoice
 
@@ -83,5 +84,26 @@ struct KnownIssuesV282Tests {
         #expect(problem("Draft email to a@x.test", bcc: ["z@x.test"])?.contains("Bcc field") == true)
         #expect(problem("Draft email to a@x.test", bcc: ["Me"]) == nil, "Mail can add the sender")
         for unclear in ["Draft email to a@x.test, cc my boss", "Draft email to a@x.test, cc b@x.test and Bob"] { #expect(problem(unclear, cc: ["b@x.test", "Bob"]) == nil, "\(unclear)") }
+    }
+
+    @Test func aDraftThatCannotBeReadIsMentioned() async throws {
+        func run(_ draft: MailDraftFields?) async throws -> String {
+            let new = UIElementSummary(elementID: 1, role: "AXButton", title: "New Message", label: "", value: "", frameX: 300, frameY: 300,
+                                       frameWidth: 100, frameHeight: 20, normalizedCenterX: 300, normalizedCenterY: 300)
+            return try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test", app: "com.apple.mail", elements: [new], draft: draft)
+                .start([.click, .done("The draft is ready.")]).summary
+        }
+        let unread = try await run(nil), read = try await run(MailDraftFields(to: ["ana@example.test"], subject: "Hello"))
+        #expect(unread.contains(MailDraftCheck.unreadNote) && !read.contains(MailDraftCheck.unreadNote))
+    }
+
+    // MARK: - A name that is not finished yet
+
+    @Test func anAppOpensEarlyOnlyWhenItsNameIsFinished() {
+        func early(_ text: String) -> String? { FastCommandRouter.extractEarlyAppLaunch(fromPartialTranscript: text) { ["TextEdit", "Notes", "Safari"].contains($0) } }
+        #expect(early("open Safari and search") == "Safari" && early("open TextEdit, write hello") == "TextEdit" && early("open Safari then") == "Safari")
+        for unfinished in ["open TextEdit", "open notepad", "open TextEdit,", "open TextEdit, no", "open TextEdit, no, open Notes", "open Safari, I mean Notes", "open TextEdit, sorry, Notes"] {
+            #expect(early(unfinished) == nil, "\(unfinished)")
+        }
     }
 }

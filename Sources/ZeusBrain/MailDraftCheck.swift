@@ -8,6 +8,10 @@ enum MailDraftCheck {
     /// How long Mail may still offer the suggestion that belonged to the empty field.
     static let suggestionDelay: Duration = .milliseconds(600)
 
+    /// Mail can be busy for a moment, for example while it saves.
+    static let secondReadDelay: Duration = .milliseconds(500)
+    static let unreadNote = "Mail did not let me read the draft, so please check its recipients and subject."
+
     struct Problem: Equatable {
         let message: String
         /// False when Mail may only be showing the right person's name instead of the address.

@@ -24,6 +24,8 @@ All notable changes to Zeus are documented in this file.
 - **A clock in the window title is no progress.** Zeus notices repeated clicks without effect beside it.
 - **Copies in Mail are compared**, also several Cc addresses and Bcc.
 - **You wait once, not twice.** When ChatGPT or Claude does not answer through its app, the second try no longer gets the whole time again.
+- **No app opens while you are still correcting yourself.** "Open TextEdit, no, open Notes" opened both. By voice, Zeus now waits until the name is finished.
+- **Says when Mail did not let it read the draft**, instead of calling it done without a word.
 - **The camera stays off when you switch it off**, also while it is still starting, and stopping a voice request works while macOS asks for permission.
 - **Asks before pasting into a password field**, with ⌘V too, as it already did for typing.
 - **No screenshots of protected windows on any route.** The remote view, live voice and other AI apps now follow the same rule as Zeus itself.

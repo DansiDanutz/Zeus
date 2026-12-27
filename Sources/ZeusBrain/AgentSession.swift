@@ -1058,6 +1058,9 @@ public actor AgentSession {
         return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
     }
 
+    /// Mail does not always answer, and then no draft of this task could be compared with the request.
+    private var hasReadMailDraft = false
+
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
         let visible = plannerVisible(context)
@@ -1065,6 +1068,7 @@ public actor AgentSession {
         let corrections = activeSteeringDirectives + pendingSteering
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
               !Self.steeringDropsMailDraft(corrections), !isPersonsWindow(visible.windowNumber), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
+        hasReadMailDraft = true
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
@@ -1074,6 +1078,7 @@ public actor AgentSession {
         let visible = plannerVisible(context)
         guard visible.frontmostBundleID == MailDraftCheck.bundleID, !isPersonsWindow(visible.windowNumber), mailDraftReader(visible.frontmostPID) != nil else { return }
         evidence.performedMailComposeAction = true
+        hasReadMailDraft = true
     }
 
     /// Nil when no draft of this task is in front, or when its files cannot be read.
@@ -4269,9 +4274,13 @@ public actor AgentSession {
                         evidence.remindedToUndo = lastSentInputStep
                         madeUp = "Your own summary says that something was changed which the person did not ask for. Put that part back as it was, save again if needed, look that everything else is right, and then call done."
                     }
-                    let draftProblem = endedIncomplete ? nil
-                        : mailDraftProblem(
-                            in: doneSnapshot.windowContext, needsDraft: evidence.needsDraft && evidence.performedMailComposeAction, isFinished: true)
+                    let hasDraft = evidence.needsDraft && evidence.performedMailComposeAction && !Self.steeringDropsMailDraft(activeSteeringDirectives)
+                    var draftProblem = endedIncomplete ? nil : mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: hasDraft, isFinished: true)
+                    let isMailInFront = interactionMode == .act && reviewMode != .dryRun && plannerVisible(doneSnapshot.windowContext).frontmostBundleID == MailDraftCheck.bundleID
+                    if !endedIncomplete, hasDraft, isMailInFront, !hasReadMailDraft {
+                        try? await Task.sleep(for: MailDraftCheck.secondReadDelay)
+                        draftProblem = mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: hasDraft, isFinished: true)
+                    }
                     if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
@@ -4357,6 +4366,7 @@ public actor AgentSession {
                         endedIncomplete = true
                         effectiveSummary = unverified
                     }
+                    if hasDraft, isMailInFront, !hasReadMailDraft, uncheckedNote == nil { uncheckedNote = MailDraftCheck.unreadNote }
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
