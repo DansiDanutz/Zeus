@@ -43,12 +43,14 @@ private final class ScriptedPlanner: VisionPlannerClient {
     let index = Mutex(0)
     let hints = Mutex([String]())
     let pictureNotes = Mutex([String]())
+    let fileTexts = Mutex([String?]())
     let onHint: @Sendable (String) -> Void
     init(_ calls: [ScriptedCall], onHint: @escaping @Sendable (String) -> Void) { self.calls = calls; self.onHint = onHint }
 
     /// The last call is repeated.
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         hints.withLock { $0.append(request.recoveryHint ?? "") }
+        fileTexts.withLock { $0.append(request.namedFileText) }
         if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
         let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
@@ -116,6 +118,9 @@ struct ScriptedRun {
     var escalates = false
     var usesShortcuts = false
     var title = "Window"
+    /// What the field with the keyboard shows, such as the last lines of a Terminal.
+    var preview = ""
+    var windowNow: (@Sendable () -> UInt32)?
     var inSight: [WindowContextSnapshot] = []
     var focusedRole = ""
     var behind: (@Sendable (CGPoint) -> WindowOwner?)?
@@ -133,7 +138,7 @@ struct ScriptedRun {
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -156,7 +161,7 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, frontmostPID: 7, windowNumber: 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
@@ -174,7 +179,7 @@ struct ScriptedRun {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 },
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 },
                        clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
     }
 }

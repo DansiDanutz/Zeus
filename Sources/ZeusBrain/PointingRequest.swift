@@ -28,6 +28,23 @@ enum PointingRequest {
             + "open an empty document there. Then mark the control with an arrow or a circle and a short label, and finish. Do not click the control itself."
     }
 
+    static let reminder = "The person only wants to be shown the place and presses the control themselves. As soon as it is in view, "
+        + "mark it with an arrow or a circle and a short label, and finish. Never click it, not even to check."
+
+    static func leftToThePerson(_ label: String) -> String {
+        "\"\(label)\" was not clicked: it seems to be the control that the person asked about and wants to press themselves. Mark it now with an arrow or a circle and finish. "
+            + "Only if it is a step on the way and not the control itself, click it again."
+    }
+
+    /// Whether the name of a control has a word of the request in it: "Insert Shape" for "where do I click to add a shape".
+    static func mayBeAskedFor(_ label: String, in goal: String) -> Bool {
+        let common: Set<String> = ["button", "menu", "click", "press", "show", "where", "screen", "point", "want", "have", "with", "from", "this", "that", "open", "window", "file"]
+        func words(_ text: String) -> Set<String> {
+            Set(text.lowercased().split { !$0.isLetter }.filter { $0.count >= 4 }.map { $0.hasSuffix("s") ? String($0.dropLast()) : String($0) }).subtracting(common)
+        }
+        return !words(label).isDisjoint(with: words(goal))
+    }
+
     static let nothingMarked = "The person asked to be shown the place, and nothing is marked on the screen yet. "
         + "Bring the app into view, mark the control with an arrow or a circle and a short label, and then call done. Do not click it."
 }

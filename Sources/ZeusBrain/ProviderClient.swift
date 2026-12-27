@@ -157,6 +157,7 @@ public struct PlannerRequest: Sendable {
     public let windowGeometryText: String?
     public let gazeHintGridPoint: PointSpec?
     public let ocrContextLines: [String]
+    public let namedFileText: String?
 
     public init(
         goal: String,
@@ -188,7 +189,8 @@ public struct PlannerRequest: Sendable {
         includeImage: Bool = true,
         windowGeometryText: String? = nil,
         gazeHintGridPoint: PointSpec? = nil,
-        ocrContextLines: [String] = []
+        ocrContextLines: [String] = [],
+        namedFileText: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -220,6 +222,7 @@ public struct PlannerRequest: Sendable {
         self.windowGeometryText = windowGeometryText
         self.gazeHintGridPoint = gazeHintGridPoint
         self.ocrContextLines = ocrContextLines
+        self.namedFileText = namedFileText
     }
 
     public func formattedUserText() -> String {
@@ -620,6 +623,7 @@ func frameText(for request: PlannerRequest) -> String {
         reviewMode: request.reviewMode,
         conversationContext: request.conversationContext
     )
+    if let files = request.namedFileText { userMessage += "\n\n\(files)" }
     if let windowGeo = request.windowGeometryText, !windowGeo.isEmpty {
         userMessage += "\n\n\(windowGeo)"
     }

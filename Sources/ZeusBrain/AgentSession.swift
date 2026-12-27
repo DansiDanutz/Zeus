@@ -882,16 +882,22 @@ public actor AgentSession {
     }
 
     /// The stills of the video that the person asks about, while that video is in front.
-    private func videoStills(in context: WindowContextSnapshot) async -> CoordinateGridOverlay.ZoomedCropResult? {
+    private func videoStills(in context: WindowContextSnapshot, elements: [UIElementSummary]) async -> CoordinateGridOverlay.ZoomedCropResult? {
+        // A stronger AI that takes over has not seen them yet.
+        if didEscalateModel, !shownStillsAfterEscalation { (shownStillsAfterEscalation, videoStillsShown) = (true, 0) }
         guard videoStillsShown < VideoMoment.maxShown, VideoMoment.applies(to: instructions), let file = VideoMoment.file(in: instructions),
               VideoMoment.isInFront(file, title: plannerVisible(context).windowTitle) else { return nil }
-        if videoStillsShown == 0 { madeVideoStills = await videoStillsMaker(file) }
+        if !triedVideoStills { (triedVideoStills, madeVideoStills) = (true, await videoStillsMaker(file)) }
         videoStillsShown += 1
         guard let stills = madeVideoStills else { return nil }
-        return CoordinateGridOverlay.ZoomedCropResult(jpegData: stills.jpegData, cropSummary: VideoMoment.note(stills, name: file.lastPathComponent))
+        return CoordinateGridOverlay.ZoomedCropResult(jpegData: stills.jpegData, cropSummary: VideoMoment.note(stills, name: file.lastPathComponent, elements: elements))
     }
 
     private var videoStillsShown = 0
+    private var triedVideoStills = false
+    private var shownStillsAfterEscalation = false
+    /// Controls that a pointing request may be about, and that were left alone once.
+    private var controlsLeftAlone: Set<String> = []
     private var madeVideoStills: VideoStills?
 
     /// The AI thinks for seconds, and a window may open meanwhile. A mark drawn then would be around nothing.
@@ -1542,7 +1548,9 @@ public actor AgentSession {
         mutating func forgetShell() {
             shellFolder = nil
             shellLine = .unknown
+            terminal.forget()
         }
+        var terminal = TerminalWindow()
 
         /// Typing can be cut short, so until it is known to have finished or never begun, part of it may be on the line.
         mutating func expectShellInput(_ action: DesktopAction, in context: WindowContextSnapshot) {
@@ -1714,14 +1722,14 @@ public actor AgentSession {
             case .empty: return true
             case .pending: return false
             case .unknown:
-                // Only the standard zsh prompt, "me@mac folder %", shows where it ends. After any other
-                // one, or a second sign, the text could be a command that is waiting there.
-                let line = context.focusedValuePreview.components(separatedBy: WindowContextSnapshot.previewLineBreak).last ?? ""
-                return line.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/(?:\([\w.-]+\) )?[\w.-]+@[\w.-]+ [\w.~\/-]+ [%#]/#) != nil
+                // Only a standard prompt shows where it ends. After any other one, or a second sign,
+                // the text could be a command that is waiting there.
+                return TerminalWindow.showsEmptyPrompt(context)
             }
         }
 
         mutating func recordShell(_ action: DesktopAction, in context: WindowContextSnapshot, check: ContainedShellCommand) {
+            terminal.recordOpening(action, in: context)
             guard SafetyGate.canSubmitToShell(context) else {
                 if case .openApp = action {
                     shellFolder = nil
@@ -2411,6 +2419,9 @@ public actor AgentSession {
             writable: evidence.forbidsTerminal ? [] : evidence.outputs.map(\.path),
             readsOutputs: !Self.goalForbidsReading(goal)
         )
+        // The person said to read these, so their text can go along right away.
+        var namedFiles = NamedFileText(paths: interactionMode == .act && reviewMode != .dryRun && !Self.goalForbidsReading(goal) ? evidence.namedInputs : [])
+        if !namedFiles.paths.isEmpty, namedFiles.paths == evidence.namedInputs { evidence.firstOpeningStep = 0 }
         var containedShellHints = 0
         var targetChanges = 0
         var lastUnsentReason: (step: Int, reason: String)?
@@ -2902,6 +2913,8 @@ public actor AgentSession {
                 windowContext: axSnapshot.windowContext
             ) {
                 otherHint = missingHint
+            } else if step > 1, interactionMode == .act, reviewMode != .dryRun, activeAnnotations.isEmpty, PointingRequest.applies(to: instructions) {
+                otherHint = PointingRequest.reminder
             } else {
                 otherHint = nil
             }
@@ -2974,6 +2987,8 @@ public actor AgentSession {
                 }) else { continue }
                 activeSteeringDirectives.append(directive)
                 containedShell = containedShell.after(correction: directive)
+                // "Use the other file" and "do not read that" end what the first request allowed.
+                if ContainedShellCommand(readable: namedFiles.paths, writable: []).after(correction: directive).isEmpty { namedFiles = NamedFileText(paths: []) }
                 answerCards = []
             }
             if activeSteeringDirectives.count > 8 {
@@ -3031,7 +3046,7 @@ public actor AgentSession {
             let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
                 ? Array(appendOnlyTurns.suffix(3))
                 : []
-            if pendingZoomCrop == nil { pendingZoomCrop = await videoStills(in: axSnapshot.windowContext) }
+            if pendingZoomCrop == nil { pendingZoomCrop = await videoStills(in: axSnapshot.windowContext, elements: axSnapshot.elements) }
             let stepUsedZoomCrop = (pendingZoomCrop != nil)
             let omitImageBecauseUnchanged = step >= 2
                 && config.deepSeekFastMode
@@ -3108,7 +3123,8 @@ public actor AgentSession {
                     includeImage: includeImageForStep,
                     windowGeometryText: windowGeometryText,
                     gazeHintGridPoint: gazeHintPoint,
-                    ocrContextLines: ocrLines
+                    ocrContextLines: ocrLines,
+                    namedFileText: namedFiles.section
                 )
             }
 
@@ -4769,6 +4785,32 @@ public actor AgentSession {
                         let app = PrivacyPrompt.isAsking(bundleID: safetyContext.frontmostBundleID) ? "" : safetyContext.frontmostAppName
                         pendingOverrideHint = PlannerPrompt.privacyPromptHint(app: app)
                         history.append("Step \(step): Not done — \(PlannerPrompt.privacyPromptHint(app: app))")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                    var leftAlone: (record: String, hint: String)?
+                    // A new Terminal window takes a moment to come up.
+                    if evidence.terminal.openedFrom == liveWindowContext.windowNumber, TerminalWindow.isInput(judgedAction) {
+                        try? await Task.sleep(for: .milliseconds(600))
+                    }
+                    if interactionMode == .act, reviewMode != .dryRun {
+                        if TerminalWindow.isInput(judgedAction), SafetyGate.isTerminalApp(liveWindowContext.frontmostBundleID), !TerminalWindow.isMeant(by: instructions),
+                           !evidence.terminal.accepts(windowContextReader(frame.geometry)) {
+                            leftAlone = ("not typed, another program may be running in this Terminal window", TerminalWindow.hint)
+                        } else if Self.isPointerPress(action), PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
+                                  PointingRequest.mayBeAskedFor(label, in: instructions), controlsLeftAlone.insert(label).inserted {
+                            leftAlone = ("left to the person, who wants to press it", PointingRequest.leftToThePerson(SessionTranscript.sanitize(label)))
+                        }
+                    }
+                    if let leftAlone {
+                        let duration = elapsedMs(since: stepStart), rejection = "\(leftAlone.record): \(safeSummary)"
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                        ))
+                        pendingOverrideHint = leftAlone.hint
+                        history.append("Step \(step): Not done — \(leftAlone.hint)")
                         planInvalidated = true
                         break turnLoop
                     }

@@ -55,7 +55,7 @@ struct AgentSessionAppLaunchGraceTests {
             contextProvider: { _ in
                 let name = planner.switched.withLock { $0 ? destination : source }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: name, frontmostBundleID: "com.apple.\(name)"), elements: [])
+                    frontmostAppName: name, frontmostBundleID: "com.apple.\(name)", focusedValuePreview: name == "Terminal" ? "me@mac ~ %" : ""), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             backgroundPressProvider: { _, _ in false }, backgroundTypeProvider: { _, _, _ in false },
             confirmationHandler: { _ in true }, screenLockChecker: { false }

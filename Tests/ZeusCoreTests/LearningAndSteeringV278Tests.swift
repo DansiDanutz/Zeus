@@ -250,7 +250,7 @@ struct LearningAndSteeringV278Tests {
             contextProvider: { _ in
                 if case .terminal = planner.script {
                     return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                        frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal"), elements: [])
+                        frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", focusedValuePreview: "me@mac ~ %"), elements: [])
                 }
                 let context = planner.mailOpen.withLock { $0 }
                     ? WindowContextSnapshot(frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail")

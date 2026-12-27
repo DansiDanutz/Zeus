@@ -9,6 +9,10 @@ All notable changes to Zeus are documented in this file.
 - **A mark is only drawn on what you see now.** When a window opens while the AI is still thinking, Zeus looks again first. Before, the mark could be around something that was already gone.
 - **Finds a scene in a video.** Name the file, and Zeus looks at up to 36 stills of the whole video at once instead of clicking around on the timeline. In a long video a very short scene can still lie between two stills.
 - **Questions of macOS are yours.** Zeus never clicks Allow or Don't Allow when macOS asks about your location, camera or files. It goes on beside the question, or stops and tells you that it is waiting.
+- **Stays out of your running programs.** Zeus typed a command into a Terminal window where another AI was at work. It now types only at an empty prompt, and opens a Terminal window of its own otherwise. "Type yes in this terminal" still goes where you mean.
+- **Reads the files you name.** The text of up to three short text files goes along with each step, so Zeus needs no window to read them and does not guess what they say.
+- **Subscription models see the second picture too.** ChatGPT and Claude through their apps never got zoomed parts of the screen or the stills of a video. For a video, Zeus also works out where on the timeline each still is.
+- **"Only point at it" leaves the click to you.** Zeus no longer presses a control with the name you asked about, and marks it instead.
 
 ## [2.8.1] — Fewer wrong clicks, and results stay on the screen
 
