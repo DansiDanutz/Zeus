@@ -5,27 +5,59 @@ import Foundation
 enum HiddenText {
     static let marker = "[REDACTED"
 
+    /// The requests go from the oldest to the newest: the last thing said about a marker counts.
     static func isAskedFor(_ text: String, in requests: [String]) -> Bool {
-        // In an address it always stands for a part that was hidden.
-        if text.contains(/(?:\w:\/\/|www\.|\w\.\w)\S*\[REDACTED/) { return false }
-        let markers = text.matches(of: /\[REDACTED[^\]\s]*\]?/).map { String($0.output) }
-        return !markers.isEmpty && markers.allSatisfy { isAskedFor(marker: $0, in: requests) }
-    }
-
-    /// Exactly this marker, not a similar one such as "[REDACTED_KEY]".
-    private static func isAskedFor(marker: String, in requests: [String]) -> Bool {
-        requests.contains { request in
-            request.split(whereSeparator: { ".!?\n".contains($0) }).contains { sentence in
-                sentence.matches(of: /\[REDACTED[^\]\s]*\]?/).contains { $0.output == marker && isWanted(after: sentence[..<$0.range.lowerBound]) }
-                    && !sentence.contains(/^\W*(?:why|what|how|when|where|who|did|does|is|was)\b/.ignoresCase())
-            }
+        let wanted = markers(in: text)
+        return !wanted.isEmpty && wanted.allSatisfy { marker in
+            requests.flatMap(sentences).flatMap { sentence in
+                markers(in: sentence).filter { $0 == marker }.compactMap { isWanted($0, in: sentence) }
+            }.last ?? false
         }
     }
 
-    /// The last thing said before the marker is to write it, and not to leave it out: "use [A], not [B]".
-    private static func isWanted(after words: Substring) -> Bool {
-        guard let verb = words.matches(of: /\b(?:use|write|type|insert|enter|put|paste|replace|mark|add|fill)\b/.ignoresCase()).last else { return false }
-        let clauseStart = words[..<verb.range.lowerBound].lastIndex { ",;:".contains($0) } ?? words.startIndex
-        return !words[clauseStart...].contains(/\b(?:not|never|no|without|avoid|except|instead of|rather than|don['\u2019]t)\b/.ignoresCase())
+    /// A dot inside an address ends no sentence.
+    private static func sentences(_ request: String) -> [Substring] {
+        request.split(separator: /[.!?]+["'\u201D\u2019)]*(?=\s|$)|\n/)
+    }
+
+    /// Exactly this marker, not a similar one such as "[REDACTED_KEY]". In an address it always stands for a part
+    /// that was hidden, so there the whole address counts.
+    private static func markers(in text: some StringProtocol) -> [Substring] {
+        Substring(text).matches(of: /[^\s"'\u201C\u201D\u2018\u2019<>(),;]*\[REDACTED[^\s"'\u201C\u201D\u2018\u2019<>(),;]*/).flatMap { word in
+            if word.output.contains(/(?:\w:\/\/|www\.|\w\.\w)\S*\[REDACTED/) {
+                let end = word.output.lastIndex { !".!?:".contains($0) } ?? word.output.startIndex
+                return [word.output[...end]]
+            }
+            return word.output.matches(of: /\[REDACTED[^\]\s]*\]?/).map(\.output)
+        }
+    }
+
+    /// Whether the last thing said before the marker is to write it, or to leave it out: "use [A], not [B]".
+    /// Nil for a question or a mere mention.
+    private static func isWanted(_ marker: Substring, in sentence: Substring) -> Bool? {
+        let words = sentence[..<marker.startIndex]
+        let verb = words.matches(of: /\b(?:use|write|type|insert|enter|put|paste|replace|mark|add|fill)\b/.ignoresCase()).last
+        let start = clauseStart(in: words, before: verb?.range.lowerBound ?? words.endIndex)
+        let clause = words[start...]
+        if clause.contains(/^\W*(?:why|what|how|who|did|does|is|are|was|were|(?:when|where)\s+(?:did|do|does|is|are|was|were|will|would|can|could|should)|(?:do|can|could|may|must|shall|should)\s+(?:i|we)|do\s+you)\b/.ignoresCase()) { return nil }
+        if clause.contains(/\b(?:not|never|no|without|avoid|except|stop|remove|omit|skip|leave\s+out|instead of|rather than|don['\u2019]t)\b/.ignoresCase()) { return false }
+        guard let verb, !sentence[marker.endIndex...].contains(/^["'\u201D\u2019)]*\s+(?:is|are|was|were|means|stands)\b/.ignoresCase()) else { return nil }
+        // "Use [A] as the marker; [B] is a key" asks for A only, "replace names with [A] and keys with [B]" for both.
+        guard let earlier = markers(in: words[verb.range.upperBound...]).last else { return true }
+        let between = words[earlier.endIndex...]
+        let isListed = between.contains(/\b(?:and|or|then)\b/.ignoresCase()) && !between.contains { ";:".contains($0) }
+        return isListed || !between.contains(where: \.isLetter) ? true : nil
+    }
+
+    /// In "do not write, paste, or use" the three verbs belong together; "do not type the name, use" has two clauses.
+    private static func clauseStart(in words: Substring, before end: Substring.Index) -> Substring.Index {
+        var parts = words[..<end].split(omittingEmptySubsequences: false) { ",;:".contains($0) }
+        guard var part = parts.popLast() else { return words.startIndex }
+        guard part.contains(/\b(?:or|nor)\b/.ignoresCase()) else { return part.startIndex }
+        while let earlier = parts.popLast() {
+            part = earlier
+            guard part.contains(/^\W*\w+\W*$/) else { break }
+        }
+        return part.startIndex
     }
 }
