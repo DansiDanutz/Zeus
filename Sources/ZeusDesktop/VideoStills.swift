@@ -37,12 +37,11 @@ public struct VideoStills: Sendable {
     /// Nil when the file is no readable video, or reading it takes too long.
     public static func make(from file: URL) async -> VideoStills? {
         let asset = AVURLAsset(url: file)
-        // Cancelling from another task is what this class is made for.
-        nonisolated(unsafe) let generator = AVAssetImageGenerator(asset: asset)
+        let generator = AVAssetImageGenerator(asset: asset)
+        let reading = Reading(asset: asset, generator: generator)
         let limit = Task {
             try await Task.sleep(for: timeLimit)
-            asset.cancelLoading()
-            generator.cancelAllCGImageGeneration()
+            reading.cancel()
         }
         defer { limit.cancel() }
         guard let length = try? await asset.load(.duration).seconds else { return nil }
@@ -63,6 +62,17 @@ public struct VideoStills: Sendable {
         guard stills.count == times.count, let sheet = draw(times.compactMap { time in stills[time].map { (time, $0) } }),
               let data = try? ScreenCaptureUtilities.encodeJPEG(sheet, compressionQuality: 0.8) else { return nil }
         return VideoStills(jpegData: data, length: length, spacing: length / Double(times.count))
+    }
+
+    /// Cancelling from another task is what these classes are made for.
+    private struct Reading: @unchecked Sendable {
+        let asset: AVURLAsset
+        let generator: AVAssetImageGenerator
+
+        func cancel() {
+            asset.cancelLoading()
+            generator.cancelAllCGImageGeneration()
+        }
     }
 
     private static func draw(_ stills: [(time: Double, image: CGImage)]) -> CGImage? {
