@@ -75,6 +75,8 @@ struct SkydiveUsesTests {
         #expect(!marked.hints.contains { $0.contains("nothing is marked") })
         let cleared = try await ScriptedRun(goal: Self.pointing).start([.ink("circle 300 300 20"), .ink("clear"), .done("Marked.")])
         #expect(cleared.hints.contains { $0.contains("nothing is marked") })
+        let removed = try await ScriptedRun(goal: Self.pointing).start([.ink("circle 300 300 20"), .clearMarks, .done("Marked.")])
+        #expect(removed.hints.contains { $0.contains("nothing is marked") })
     }
 
     @Test(arguments: [("Point at the Save button", true), ("Where do I click to print?", true), ("Please point to the menu", true), (pointing, true),
@@ -171,8 +173,11 @@ struct SkydiveUsesTests {
         run.typesInSearch = false
         #expect(try await run.start([.type("Review"), .done("It is not."), .done("It is not.")]).hints.contains { $0.contains("calendar \"") })
         for goal in ["Add lunch to my Work calendar", "Please find the mail and add it to my Work calendar", "Schedule lunch in my Work calendar",
-                     "Don’t forget to add lunch to my Work calendar", "Add lunch to my Work calendar, but do not invite anyone"] { #expect(NamedCalendar.addsEvent(goal)) }
-        for goal in ["Look into my Work calendar for the Review event", "Go to my Work calendar and open the Review", "Switch to my Work calendar",
+                     "Don’t forget to add lunch to my Work calendar", "Add lunch to my Work calendar, but do not invite anyone",
+                     "Do not invite anyone, but add Review to my Work calendar", "Open Calendar and schedule Review in my Work calendar",
+                     "Please open Calendar, then add lunch to my Work calendar", "Go to Calendar. Create lunch in my Work calendar"] { #expect(NamedCalendar.addsEvent(goal)) }
+        for goal in ["Open Calendar and find Review in my Work calendar", "Open Calendar and don't add anything to my Work calendar",
+                     "Do not add it, but do not delete it from my Work calendar", "Look into my Work calendar for the Review event", "Go to my Work calendar and open the Review", "Switch to my Work calendar",
                      "Find the Review event, but do not add a copy to my Work calendar", "Find the Review event, but do not add, copy, or move it to my Work calendar", "Find the Review without moving it to my Work calendar"] { #expect(!NamedCalendar.addsEvent(goal)) }
     }
 
@@ -194,6 +199,9 @@ struct SkydiveUsesTests {
         #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("https://example.com/reset/" + String(repeating: "abcdefghij", count: 5)) == "https://example.com/reset/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("https://example.com/?code=abcDEF123/ghiJKL456+mnoPQR789/stuVWX012==") == "https://example.com/?code=[REDACTED]")
+        let server = "https://" + String(repeating: "abcdefghij", count: 4) + ".example.com/docs"
+        #expect(SelfLearningStore.redactSecrets(server) == server)
+        #expect(SelfLearningStore.redactSecrets("https://\(id)@example.com/docs") == "https://[REDACTED]@example.com/docs")
         for text in ["key \(id)", "abcDEF123/ghiJKL456+mnoPQR789/stuVWX012=="] { #expect(!SelfLearningStore.redactSecrets(text).contains("123/") && SelfLearningStore.redactSecrets(text).contains("[REDACTED]")) }
     }
 
@@ -206,6 +214,12 @@ struct SkydiveUsesTests {
         #expect(try await earlier.start([.type("[REDACTED]"), .done("Done."), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
         earlier.conversation = [ConversationTurn(role: .assistant, text: "I saw [REDACTED]")]
         #expect(try await !earlier.start([.type("[REDACTED]"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
+        earlier.goal = "Open the page again"
+        for text in ["Why does this link contain [REDACTED]?", "Use [REDACTED] as the marker"] {
+            earlier.conversation = [ConversationTurn(role: .user, text: text)]
+            #expect(try await !earlier.start([.paste("https://example.com/[REDACTED]/edit"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
+        }
+        #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["Why does this link contain [REDACTED]?", "Why did you write [REDACTED]?"]))
         let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
         #expect(asked.operations.contains { $0.contains("REDACTED") })
     }

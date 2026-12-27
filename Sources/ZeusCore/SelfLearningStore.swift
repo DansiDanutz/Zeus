@@ -928,8 +928,13 @@ public final class SelfLearningStore: @unchecked Sendable {
             let isAddress = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\/)/#) != nil
             // A value after "?" or "#" is no path.
             let isPath = isAddress && !text[start..<match.range.lowerBound].contains { "?#".contains($0) }
-            let kept = isPath ? match.output.split(separator: "/", omittingEmptySubsequences: false)
-                .map { $0.count >= shortestKeyInAddress ? "[REDACTED]" : String($0) }.joined(separator: "/") : "[REDACTED]"
+            // The name of the server stays. A key can only be there before an "@".
+            let nameStart = text[start...].firstRange(of: "://")?.upperBound ?? start
+            let name = text[nameStart...].prefix { !"/?#".contains($0) && !$0.isWhitespace }
+            let kept = isPath ? text[match.range].split(separator: "/", omittingEmptySubsequences: false).map { part in
+                let isInName = part.startIndex >= name.startIndex && part.startIndex < name.endIndex && !name.contains("@")
+                return part.count >= shortestKeyInAddress && !isInName ? "[REDACTED]" : String(part)
+            }.joined(separator: "/") : "[REDACTED]"
             result.replaceSubrange(match.range, with: kept)
         }
         return result
