@@ -3051,9 +3051,7 @@ public actor AgentSession {
                 if ContainedShellCommand(readable: namedFiles.paths, writable: []).after(correction: directive).isEmpty { namedFiles = NamedFileText(paths: []) }
                 answerCards = []
             }
-            if activeSteeringDirectives.count > 8 {
-                activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
-            }
+            activeSteeringDirectives = HiddenText.latest(8, of: activeSteeringDirectives)
 
             let retrievedGuidance: MemoryGuidance?
             let guidanceSection: String?
