@@ -10,7 +10,7 @@ indirect enum ScriptedCall {
     case done(String), click, rightClick, type(String), keys([String]), wait, annotate, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
-    case write(String), scroll
+    case write(String), scroll, open(String), paste(String)
 
     var payload: ToolCallPayload {
         switch self {
@@ -23,6 +23,8 @@ indirect enum ScriptedCall {
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
+        case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
+        case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
         }
     }
@@ -113,6 +115,9 @@ struct ScriptedRun {
     var inSight: [WindowContextSnapshot] = []
     var focusedRole = ""
     var behind: (@Sendable (CGPoint) -> WindowOwner?)?
+    var offScreen: (@Sendable (CGPoint) -> Bool)?
+    var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
+    var installed: Set<String> = []
     var judge: (any Decision2Judging)?
     var driver: (any DesktopInputDriver)?
     var hit: (@Sendable (CGPoint) -> String?)?
@@ -143,9 +148,10 @@ struct ScriptedRun {
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: title, focusedRole: focusedRole, frontmostPID: 7, windowNumber: 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            mailDraftReader: { _ in draft }, unsavedEditReader: { _, _ in unsaved }, savedEntryReader: { _ in entries },
+            appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { _, _ in unsaved }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen,
+            eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) }

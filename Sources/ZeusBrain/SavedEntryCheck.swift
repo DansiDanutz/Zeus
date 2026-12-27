@@ -72,7 +72,7 @@ enum SavedEntryCheck {
         text.matches(of: #/"([^"\n]+)"|“([^”\n]+)”/#).compactMap { ($0.1 ?? $0.2).map(String.init) }
     }
 
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 

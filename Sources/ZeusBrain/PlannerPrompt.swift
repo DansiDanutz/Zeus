@@ -123,6 +123,16 @@ public enum PlannerPrompt {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
 
+    static let hiddenTextHint = "The text contains [REDACTED], which stands for a part that was hidden from you, so it would be wrong. Nothing was typed. "
+        + "For a page that is already open, go to its tab or press Cmd+[ to go back instead of typing its address."
+
+    /// `distance`: how far the control is below the middle of the screen, in points.
+    static func outOfViewHint(action: String, front: String, distance: Double) -> String {
+        "(\(action)) is not in view: the list in \(front) goes on beyond its window, so nothing was clicked. "
+            + "Move the pointer over that list and scroll \(distance < 0 ? "up" : "down") by about \(Int(abs(distance).rounded())) "
+            + "(scroll X Y 0 \(Int(-distance.rounded()))), then use the number of the control from the new list."
+    }
+
     static func strayClickHint(action: String, front: String, other: String?) -> String {
         "(\(action)) misses \(front): at that point is a window of \(other ?? "another app"), so nothing was clicked. Use the `element_id` of the control from the list, or read its place in the screenshot again (0..1000 from top to bottom as well as from left to right)." + (other.map { " If you do want \($0), bring it to the front with `open_app` first." } ?? "")
     }

@@ -108,6 +108,8 @@ public actor AgentSession {
     private let windowTextReader: @Sendable (Int32) -> WindowText
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
     private let windowBehindReader: @Sendable (Int32, CGPoint) -> WindowOwner?
+    private let offScreenReader: @Sendable (CGPoint) -> Bool
+    private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
     private let windowsInSightReader: @Sendable () -> [WindowContextSnapshot]
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
@@ -214,6 +216,8 @@ public actor AgentSession {
         runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
+        offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         windowsInSightReader: (@Sendable () -> [WindowContextSnapshot])? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
@@ -312,6 +316,8 @@ public actor AgentSession {
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
+        self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
+        self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
@@ -842,6 +848,52 @@ public actor AgentSession {
         return typedIn.keys.sorted().first { !isHiddenApp($0) && unsavedEditReader($0, typedIn[$0]?.pid ?? 0) }
     }
 
+    /// Said right away: the event is still open then, and later steps would leave it unsaved or in the wrong calendar.
+    private func entryHint(in context: WindowContextSnapshot) -> String? {
+        guard interactionMode == .act, reviewMode != .dryRun else { return nil }
+        let front = plannerVisible(context).frontmostBundleID
+        if let app = typedIn.keys.sorted().first(where: { $0 != front && !isHiddenApp($0) && !remindedOfLeaving.contains($0) }),
+           unsavedEditReader(app, typedIn[app]?.pid ?? 0) {
+            remindedOfLeaving.insert(app)
+            return UnsavedEditCheck.left(bundleID: app)
+        }
+        guard front == Self.calendarID, let problem = wrongCalendar(), problem != lastCalendarProblem else { return nil }
+        lastCalendarProblem = problem
+        return problem
+    }
+
+    /// Before the first step, for what costs many steps to find out.
+    private func startHint(in context: WindowContextSnapshot) -> String? {
+        guard interactionMode == .act, reviewMode != .dryRun else { return nil }
+        guard PointingRequest.applies(to: instructions) else { return NewWebDocument.hint(for: instructions) }
+        return PointingRequest.app(in: goal, exists: appExistsProvider)
+            .flatMap { isAppInFront($0, context: context) ? nil : PointingRequest.openFirst($0) }
+    }
+
+    private static let calendarID = "com.apple.iCal"
+    private var remindedOfLeaving: Set<String> = []
+    private var lastCalendarProblem: String?
+    /// The new event and its calendar, as last seen in its box.
+    private var seenEvent: CalendarEventBox?
+
+    /// The calendar the person named for an event that Zeus typed.
+    private var askedCalendar: String? {
+        guard interactionMode == .act, reviewMode != .dryRun, typedIn[Self.calendarID] != nil, !isHiddenApp(Self.calendarID) else { return nil }
+        return NamedCalendar.name(in: [goal] + activeSteeringDirectives + pendingSteering)
+    }
+
+    private func wrongCalendar() -> String? {
+        guard let asked = askedCalendar else { return nil }
+        if let box = eventBoxReader(), !box.calendar.isEmpty {
+            let title = SavedEntryCheck.words(box.title)
+            let own = Set(([goal] + activeSteeringDirectives + (typedIn[Self.calendarID]?.texts ?? [])).flatMap(SavedEntryCheck.words))
+            // Another event may be selected as well.
+            if !title.isEmpty, own.isSuperset(of: title) { seenEvent = box }
+        }
+        guard let seenEvent, seenEvent.calendar.caseInsensitiveCompare(asked) != .orderedSame else { return nil }
+        return NamedCalendar.wrong(event: seenEvent.title, calendar: seenEvent.calendar, asked: asked)
+    }
+
     /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
     private func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
 
@@ -1347,7 +1399,8 @@ public actor AgentSession {
         private var askedTooEarly = false
         /// What a booking or order form held when it was last compared with the request, and when it was sent.
         var orderReviews = 0
-        var straysHeldBack = 0
+        var remindedToMark = false
+        var remindedOfCalendar = false
         var reviewedFields: [String] = []
         var sentFields: [String] = []
         var remindedToShowEntry = false
@@ -2176,7 +2229,13 @@ public actor AgentSession {
     }
 
     /// After that the point may be meant, however odd it looks.
-    private static let maxStraysHeldBack = 3
+
+    private static func textToEnter(_ action: DesktopAction) -> String? {
+        switch action {
+        case let .typeText(text, _), let .paste(text), let .openURL(text), let .spotlight(text): text
+        default: nil
+        }
+    }
 
     private static func isPointerPress(_ action: DesktopAction) -> Bool {
         switch action {
@@ -2193,7 +2252,7 @@ public actor AgentSession {
     /// "Leave the result showing", "keep it open", "don't close Calculator": tidying up would undo the task.
     static func asksToLeaveWindowOpen(_ goal: String) -> Bool {
         let text = goal.lowercased().replacingOccurrences(of: "’", with: "'")
-        let keep = #/\b(?:leave|leaving|keep|keeping)\b(?! (?:nothing|no )\b)[^.;!?\n]{0,80}?\b(?:showing|shown|visible|displayed|open|up|on (?:the |my |your )?(?:screen|display))\b/#
+        let keep = #/\b(?:leave|leaving|keep|keeping)\b(?! (?:nothing|no )\b)[^.;!?\n]{0,80}?\b(?:showing|paused|playing|running|shown|visible|displayed|open|up|on (?:the |my |your )?(?:screen|display))\b/#
         let refusal = #/\b(?:don't|do not|never|without)\s*$/#
         if text.contains(#/\b(?:(?:don't|do not|never) close|without closing)\b/#) { return true }
         return text.matches(of: keep).contains { !text[..<$0.range.lowerBound].contains(refusal) }
@@ -2217,7 +2276,8 @@ public actor AgentSession {
         let start = Date()
         let manager = desktopCleanupManager
         // Only what is listed here can be closed, so an explicit "leave it showing" lists nothing.
-        let leavesOpen = Self.asksToLeaveWindowOpen(goal)
+        // A marked control and a drawing are only of use while they can be seen.
+        let leavesOpen = Self.asksToLeaveWindowOpen(goal) || PointingRequest.applies(to: goal) || goal.lowercased().contains(/\b(?:draw|sketch)\b/)
         let observedIDs = leavesOpen ? [] : Set(observedApps.map(\.id))
         let observedNames = leavesOpen ? [] : Set(observedApps.map(\.name))
         let launchedNames = leavesOpen ? [] : launchedAppNames
@@ -2753,6 +2813,8 @@ public actor AgentSession {
                 evidence.lastDraftProblem = problem
                 pendingOverrideHint = problem.message
             }
+            if pendingOverrideHint == nil { pendingOverrideHint = entryHint(in: axSnapshot.windowContext) }
+            if pendingOverrideHint == nil, step == 1 { pendingOverrideHint = startHint(in: axSnapshot.windowContext) }
             // Another hint does not change that Zeus is stuck, so both are said.
             let stuckHint = reviewMode == .dryRun ? nil : stuckLoop.recoveryHint
             let otherHint: String?
@@ -3979,6 +4041,12 @@ public actor AgentSession {
                         evidence.remindedNotToGuess = true
                         madeUp = GuessCheck.reminder
                     }
+                    // Also when Zeus gives up: the app may only have to be opened.
+                    if madeUp == nil, interactionMode == .act, reviewMode != .dryRun, step < totalSteps, evidence.unverifiedDoneRejections < 2,
+                       !evidence.remindedToMark, activeAnnotations.isEmpty, PointingRequest.applies(to: instructions) {
+                        evidence.remindedToMark = true
+                        madeUp = PointingRequest.nothingMarked
+                    }
                     // Only when the person asked to be told something is a claim without it a failure.
                     let owesAnswer = evidence.showAnswerReminders == 2 && !evidence.namedInputs.isEmpty && AnswerSummary.asksToBeTold(instructions)
                     if madeUp == nil, canRemind || owesAnswer, !endedIncomplete, answerCards.isEmpty,
@@ -4021,7 +4089,13 @@ public actor AgentSession {
                     var uncheckedNote: String?
                     if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
                         madeUp = UnsavedEditCheck.message(bundleID: app)
+                    } else if madeUp == nil, !endedIncomplete, let problem = wrongCalendar() {
+                        madeUp = problem
+                    } else if madeUp == nil, canRemind, let asked = askedCalendar, seenEvent == nil, !evidence.remindedOfCalendar {
+                        evidence.remindedOfCalendar = true
+                        madeUp = NamedCalendar.unseen(asked: asked)
                     } else if madeUp == nil, !endedIncomplete {
+                        if let asked = askedCalendar, seenEvent == nil { uncheckedNote = NamedCalendar.note(asked: asked) }
                         switch await savedEntryResult() {
                         case .right, .nothingToCompare: break
                         case let .wrong(text): madeUp = SavedEntryCheck.message(wrong: text)
@@ -4379,22 +4453,41 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if step < totalSteps, evidence.straysHeldBack < Self.maxStraysHeldBack, reviewMode != .dryRun, Self.isPointerPress(action),
-                   !isMouseHeldInTurn, !isMouseHeldAcrossTurns, case .point? = action.primaryTarget, let point = resolution.primaryPoint,
-                   safetyContext.frontmostPID > 0, let other = windowBehindReader(safetyContext.frontmostPID, point),
-                   other.bundleID != safetyContext.frontmostBundleID {
-                    evidence.straysHeldBack += 1
+                if step < totalSteps, let text = Self.textToEnter(action), text.contains("[REDACTED"), !instructions.contains("[REDACTED") {
                     let duration = elapsedMs(since: stepStart)
-                    // A protected or hidden app is not named, as this goes to the AI and into the log.
-                    let isUnnamed = isHiddenApp(other.bundleID) || SafetyGate.isVaultWindow(windowTitle: "", appName: other.name, bundleID: other.bundleID)
-                    let name = isUnnamed ? nil : other.name
-                    let rejection = "aim again, that is a window of \(name ?? "another app"): \(safeSummary)"
+                    let rejection = "not typed, as a part is hidden: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    let hint = PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: name)
+                    pendingOverrideHint = PlannerPrompt.hiddenTextHint
+                    history.append("Step \(step): Not typed — \(PlannerPrompt.hiddenTextHint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                let isAimedPress = step < totalSteps && reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
+                let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
+                    ? resolution.primaryPoint.flatMap { windowBehindReader(safetyContext.frontmostPID, $0) } : nil
+                if isOffScreen || (strayOwner.map { $0.bundleID != safetyContext.frontmostBundleID } ?? false), let point = resolution.primaryPoint {
+                    let duration = elapsedMs(since: stepStart)
+                    // A protected or hidden app is not named, as this goes to the AI and into the log.
+                    let name = strayOwner.flatMap { other in
+                        isHiddenApp(other.bundleID) || SafetyGate.isVaultWindow(windowTitle: "", appName: other.name, bundleID: other.bundleID) ? nil : other.name
+                    }
+                    let isListed = if case .elementID? = action.primaryTarget { true } else { false }
+                    let rejection = isOffScreen ? "scroll there first, that is not on the screen: \(safeSummary)"
+                        : "aim again, that is a window of \(name ?? "another app"): \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    let hint = isListed || isOffScreen
+                        ? PlannerPrompt.outOfViewHint(action: safeSummary, front: safetyContext.frontmostAppName, distance: point.y - CGFloat(frame.geometry.logicalOriginY + frame.geometry.logicalHeight / 2))
+                        : PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: name)
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not clicked — \(hint)")
                     planInvalidated = true

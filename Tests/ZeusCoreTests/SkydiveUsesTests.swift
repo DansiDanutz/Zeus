@@ -1,0 +1,149 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import ZeusBrain
+@testable import ZeusCore
+@testable import ZeusDesktop
+
+/// What went wrong in the ten things people use Skydive for.
+@Suite("Skydive uses")
+struct SkydiveUsesTests {
+    // MARK: - Clicks beside the window
+
+    private static func row(y: Double) -> UIElementSummary {
+        UIElementSummary(elementID: 1, role: "AXButton", title: "Screen Recording", label: "", value: "", frameX: 300, frameY: y, frameWidth: 100,
+                         frameHeight: 20, normalizedCenterX: 300, normalizedCenterY: 900)
+    }
+
+    @Test func aListedControlBelowItsWindowIsNotClickedHoweverOftenItIsTried() async throws {
+        var run = ScriptedRun(goal: "Find the setting", elements: [Self.row(y: 873)])
+        run.behind = { _ in WindowOwner(bundleID: "com.example.other", name: "Other", windowNumber: 0) }
+        let held = try await run.start([.click, .click, .click, .click, .click, .done("Done.")])
+        #expect(held.clicks == 0)
+        #expect(held.hints.contains { $0.contains("not in view") && $0.contains("scroll down") })
+    }
+
+    @Test func aControlOutsideTheScreenIsNotClicked() async throws {
+        var run = ScriptedRun(goal: "Find the setting", elements: [Self.row(y: 5000)])
+        run.offScreen = { $0.y > 4000 }
+        let held = try await run.start([.click, .done("Done.")])
+        #expect(held.clicks == 0 && held.hints.contains { $0.contains("scroll down") })
+        run.elements = [Self.row(y: 300)]
+        #expect(try await run.start([.click, .done("Done."), .done("Done.")]).clicks == 1)
+    }
+
+    @Test func theHintSaysWhichWayAndHowFar() {
+        #expect(PlannerPrompt.outOfViewHint(action: "click #4", front: "Settings", distance: 343).contains("scroll down by about 343 (scroll X Y 0 -343)"))
+        #expect(PlannerPrompt.outOfViewHint(action: "click #4", front: "Settings", distance: -200).contains("scroll up by about 200 (scroll X Y 0 200)"))
+    }
+
+    // MARK: - Leaving things open
+
+    @Test(arguments: ["Find the green circle and leave the video paused there.", "Start the song and leave it playing", "Keep the timer running"])
+    func whatShouldStayAsItIsStaysOpen(goal: String) { #expect(AgentSession.asksToLeaveWindowOpen(goal)) }
+
+    @Test(arguments: ["Leave files with different contents where they are", "Stop the video, don't leave it playing"])
+    func otherRequestsAreStillTidiedUp(goal: String) { #expect(!AgentSession.asksToLeaveWindowOpen(goal)) }
+
+    // MARK: - Pointing
+
+    static let pointing = "I am new to Freeform. Show me where on the screen I have to click to add a shape. Only point at it, I want to click it myself."
+
+    @Test func theNamedAppIsOpenedBeforeAnythingIsMarked() async throws {
+        var run = ScriptedRun(goal: Self.pointing)
+        run.installed = ["Freeform"]
+        let result = try await run.start([.done("Freeform is not visible. Open it first."), .annotate, .done("Marked.")])
+        #expect(result.hints.first?.contains("Open Freeform first") == true)
+        #expect(result.hints.contains { $0.contains("nothing is marked on the screen yet") })
+        #expect(result.succeeded)
+    }
+
+    @Test func aMarkedControlNeedsNoReminder() async throws {
+        let result = try await ScriptedRun(goal: Self.pointing).start([.annotate, .done("Marked.")])
+        #expect(!result.hints.contains { $0.contains("nothing is marked") || $0.contains("is not in front") })
+    }
+
+    @Test(arguments: [("Point at the Save button", true), ("Where do I click to print?", true), ("Please point to the menu", true), (pointing, true),
+                      ("Open the file, at that point to be renamed", false), ("Show me the total", false), ("Click where the arrow is", false)])
+    func pointingIsRecognised(goal: String, expected: Bool) { #expect(PointingRequest.applies(to: goal) == expected) }
+
+    @Test func theLongestInstalledNameIsTheApp() {
+        let apps: Set = ["Final", "Final Cut Pro"]
+        #expect(PointingRequest.app(in: "Show me where to cut in Final Cut Pro.", exists: apps.contains) == "Final Cut Pro")
+        #expect(PointingRequest.app(in: "Show me where to cut.", exists: apps.contains) == nil)
+        #expect(PointingRequest.app(in: "", exists: apps.contains) == nil)
+    }
+
+    // MARK: - The right calendar
+
+    private static let meeting = #"Put the review on 14 January 2027 at 14:00 in my "Zeus Test" calendar"#
+    private static let shown = ["Review. Starts on 14 January 2027 at 14:00 and ends at 15:00."]
+
+    private static func calendarRun(_ box: @escaping @Sendable (Int) -> CalendarEventBox?) -> ScriptedRun {
+        var run = ScriptedRun(goal: meeting, app: "com.apple.iCal", entries: shown)
+        run.eventBox = box
+        return run
+    }
+
+    @Test func theWrongCalendarIsNoticedWhileTheEventIsOpen() async throws {
+        let run = Self.calendarRun { CalendarEventBox(title: "Review", calendar: $0 < 2 ? "Home" : "zeus test") }
+        let result = try await run.start([.type("Review"), .wait, .done("Added.")])
+        #expect(result.hints[1].contains(#"is in the calendar "Home", but the person asked for "Zeus Test""#))
+        #expect(result.succeeded)
+    }
+
+    @Test func anEventLeftInTheWrongCalendarIsNotDone() async throws {
+        let result = try await Self.calendarRun { _ in CalendarEventBox(title: "Review", calendar: "Home") }.start([.type("Review"), .done("Added.")])
+        #expect(!result.succeeded && result.summary.contains("Home"))
+    }
+
+    @Test func anUnseenCalendarIsAskedForOnceAndThenSaid() async throws {
+        // Another event says nothing about the new one.
+        let result = try await Self.calendarRun { _ in CalendarEventBox(title: "Lunch with Ana", calendar: "Home") }.start([.type("Review"), .done("Added.")])
+        #expect(result.hints.count { $0.contains("look that its box shows") } == 1)
+        #expect(result.succeeded && result.summary.contains("could not see whether the event is in the calendar"))
+    }
+
+    @Test func goingToAnotherAppBeforeSavingIsSaidAtOnce() async throws {
+        var run = Self.calendarRun { _ in nil }
+        run.appAtStep = { $0 < 2 ? "com.apple.iCal" : "com.apple.reminders" }
+        run.unsaved = true
+        let result = try await run.start([.type("Review"), .wait, .wait, .wait, .done("Added.")])
+        #expect(result.hints.count { $0.contains("You left Calendar") } == 1)
+    }
+
+    @Test(arguments: [(#"Put it in my "Zeus Test" calendar"#, "Zeus Test"), ("Add lunch to the calendar called “Private”", "Private"), ("Add it to my Work calendar", "Work"),
+                      ("Add lunch to my calendar", nil), ("Open Calendar and add lunch", nil), ("Add it to my Google calendar", nil),
+                      ("Copy it from my Work calendar to my Home calendar", nil)] as [(String, String?)])
+    func theCalendarIsReadFromTheRequest(goal: String, expected: String?) { #expect(NamedCalendar.name(in: [goal]) == expected) }
+
+    @Test func aCorrectionNamesTheCalendar() {
+        #expect(NamedCalendar.name(in: ["Add it to my Work calendar", "No, my Home calendar"]) == "Home")
+    }
+
+    // MARK: - Web addresses and new files
+
+    @Test func aWebAddressStaysReadableWithoutItsKey() {
+        let id = "1p9IUk3FFylXasRnNDQ3AcaYbh1UvsQ9RdcjXy7osOs4"
+        #expect(SelfLearningStore.redactSecrets("https://docs.google.com/presentation/d/\(id)/edit") == "https://docs.google.com/presentation/d/[REDACTED]/edit")
+        #expect(SelfLearningStore.redactSecrets("docs.google.com/presentation/d/\(id)/edit") == "docs.google.com/presentation/d/[REDACTED]/edit")
+        #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
+        for text in ["key \(id)", "abcDEF123/ghiJKL456+mnoPQR789/stuVWX012=="] { #expect(!SelfLearningStore.redactSecrets(text).contains("123/") && SelfLearningStore.redactSecrets(text).contains("[REDACTED]")) }
+    }
+
+    @Test func aHiddenPartIsNeverTyped() async throws {
+        let result = try await ScriptedRun(goal: "Open the page again").start([.paste("https://docs.google.[REDACTED]"), .write("[REDACTED_KEY]"), .done("Done.")])
+        #expect(!result.operations.contains { $0.contains("REDACTED") })
+        #expect(result.hints.contains { $0.contains("hidden from you") })
+        let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
+        #expect(asked.operations.contains { $0.contains("REDACTED") })
+    }
+
+    @Test func aNewSlidesFileIsMadeWithItsName() async throws {
+        let result = try await ScriptedRun(goal: #"Make a new presentation in Google Slides called "Sales""#).start([.done("Done.")])
+        #expect(result.hints.first?.contains("docs.google.com/presentation/create?title=NAME") == true)
+        #expect(NewWebDocument.hint(for: "Create a Google Docs file")?.contains("/document/create") == true)
+        #expect(NewWebDocument.hint(for: "Read my Google Docs file") == nil)
+        #expect(NewWebDocument.hint(for: "Create a file in Pages") == nil)
+    }
+}

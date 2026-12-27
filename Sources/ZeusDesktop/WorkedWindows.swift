@@ -58,6 +58,12 @@ public struct WindowOwner: Sendable, Equatable {
         return WindowOwner(bundleID: bundleID, name: app.localizedName ?? bundleID, windowNumber: 0)
     }
 
+    /// A list goes on below its window, so a control in it can be where no screen is.
+    public static func isOffScreen(_ point: CGPoint) -> Bool {
+        guard let main = NSScreen.screens.first else { return false }
+        return !NSScreen.screens.contains { flipped($0.frame, in: main).contains(point) }
+    }
+
     static func pidBehind(front pid: Int32, at point: CGPoint, rows: [[String: Any]], screen: CGSize) -> Int32? {
         for row in rows {
             guard let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue, layer >= 0,

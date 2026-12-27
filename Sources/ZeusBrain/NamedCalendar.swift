@@ -1,0 +1,36 @@
+import Foundation
+
+/// A new event goes into the default calendar, also when the person named another one.
+enum NamedCalendar {
+    /// The calendar that the request names. Nil when it names none, or more than one.
+    static func name(in texts: [String]) -> String? {
+        // A later correction counts more.
+        for text in texts.reversed() {
+            let names = Set(self.names(in: text))
+            if !names.isEmpty { return names.count == 1 ? names.first : nil }
+        }
+        return nil
+    }
+
+    static func wrong(event: String, calendar: String, asked: String) -> String {
+        "The event \"\(event)\" is in the calendar \"\(calendar)\", but the person asked for \"\(asked)\". Open the event, press the pop-up button that shows "
+            + "\"\(calendar)\", choose \"\(asked)\", then click an empty part of the Calendar window so that it is saved."
+    }
+
+    static func unseen(asked: String) -> String {
+        "The person asked for the calendar \"\(asked)\". Click the new event and look that its box shows \"\(asked)\", then call done."
+    }
+
+    static func note(asked: String) -> String { "I could not see whether the event is in the calendar \"\(asked)\", so please check that." }
+
+    /// Services and descriptions, not the name of one calendar.
+    private static let general: Set<String> = ["google", "apple", "outlook", "icloud", "exchange", "mac"]
+
+    private static func names(in text: String) -> [String] {
+        let quoted = text.matches(of: #/["“]([^"”\n]+)["”] calendar\b|\bcalendar (?:called |named )?["“]([^"”\n]+)["”]/#.ignoresCase())
+            .compactMap { ($0.1 ?? $0.2).map(String.init) }
+        let plain = text.matches(of: #/\b(?:[Mm]y|[Tt]he|[Oo]ur) ((?:\p{Lu}[\p{L}\p{N}&-]* ){1,3})calendar\b/#)
+            .map { $0.1.trimmingCharacters(in: .whitespaces) }.filter { !general.contains($0.lowercased()) }
+        return quoted + plain
+    }
+}
