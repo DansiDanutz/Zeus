@@ -4519,8 +4519,8 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if let text = Self.textToEnter(action), text.contains("[REDACTED"),
-                   !([instructions] + conversationContext.filter { $0.role == .user }.map(\.text)).contains(where: { $0.contains("[REDACTED") }) {
+                if let text = Self.textToEnter(action), text.contains(HiddenText.marker),
+                   !HiddenText.isAskedFor(text, in: [instructions] + conversationContext.filter { $0.role == .user }.map(\.text)) {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not typed, as a part is hidden: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
@@ -4918,6 +4918,7 @@ public actor AgentSession {
                         switch action {
                         case .clearAnnotations:
                             activeAnnotations.removeAll()
+                            _ = drawn.apply(.clear)
                         case let .eraseAnnotation(targetID):
                             activeAnnotations.removeAll { $0.annotationID == targetID || $0.id == targetID }
                         case .annotate:

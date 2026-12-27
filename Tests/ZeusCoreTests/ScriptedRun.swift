@@ -10,7 +10,7 @@ indirect enum ScriptedCall {
     case done(String), click, rightClick, type(String), keys([String]), wait, annotate, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
-    case write(String), scroll, open(String), paste(String), ink(String)
+    case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
         switch self {
@@ -26,6 +26,7 @@ indirect enum ScriptedCall {
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
         case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
+        case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
         }
     }
