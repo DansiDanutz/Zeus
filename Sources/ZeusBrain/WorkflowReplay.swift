@@ -41,8 +41,9 @@ struct WorkflowReplay {
         guard place.app == now.app else {
             return index == 0 ? .giveUp("another app is in front") : waitOr("another app is in front")
         }
-        guard place.hasTitle == now.hasTitle else { return waitOr("another window is in front") }
-        if case .click = step {} else if place.focusedRole != now.focusedRole { return waitOr("the keyboard is somewhere else") }
+        let isExact = place.isSettled != false || !Self.worksAnywhereInApp(step)
+        guard !isExact || place.hasTitle == now.hasTitle else { return waitOr("another window is in front") }
+        if case .click = step {} else if isExact, place.focusedRole != now.focusedRole { return waitOr("the keyboard is somewhere else") }
         switch step {
         case .open: return .finished
         case let .keys(keys): return send(.hotkey(keys: keys))
@@ -56,6 +57,20 @@ struct WorkflowReplay {
             return send(.typeText(text: text, submit: submit))
         }
     }
+
+    /// A shortcut, a menu command, or text, which has its own check for a field. A bare key such as Return
+    /// does something else in each window.
+    private static func worksAnywhereInApp(_ step: LearnedWorkflow.Step) -> Bool {
+        switch step {
+        case let .keys(keys):
+            keys.map(ShortcutNormalizer.normalizeKeyName).contains("cmd") && Set(keys.map(ShortcutNormalizer.normalizeKeyName)).isDisjoint(with: dependsOnWindow)
+        case .menu, .type(_, submit: false): true
+        case .open, .click, .type: false
+        }
+    }
+
+    /// With Command, these close, delete, send or dismiss what is in front.
+    private static let dependsOnWindow: Set<String> = ["w", "q", "d", "backspace", "delete", "return", "enter"]
 
     private mutating func send(_ action: DesktopAction) -> Next {
         index += 1

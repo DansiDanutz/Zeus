@@ -408,8 +408,8 @@ public final class SelfLearningStore: @unchecked Sendable {
     public func provenWorkflow(for goal: String) -> LearnedWorkflow? {
         let ways = lock.withLock { loadUnlocked() }.playbooks.flatMap(\.workflows).filter { $0.fits(goal) }
         guard ways.map(\.successCount).reduce(0, +) >= LearnedWorkflow.successesNeeded else { return nil }
-        // The way that worked most often, and of those the shortest.
-        return ways.min { ($1.successCount, $0.steps.count) < ($0.successCount, $1.steps.count) }
+        // The way that worked most often. Of those the longest: a short one may have found something open already.
+        return ways.max { ($0.successCount, $0.steps.count) < ($1.successCount, $1.steps.count) }
     }
 
     /// Finds the highest-confidence remembered UI anchor matching `query` within `appBundleID`.

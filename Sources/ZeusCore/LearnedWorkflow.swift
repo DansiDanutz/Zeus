@@ -25,8 +25,11 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         public let focusedRole: String
         /// Panels and questions often have no title.
         public let hasTitle: Bool
+        /// False when the step came right after another one, while the window was still changing. Then only the app is certain.
+        public let isSettled: Bool?
 
-        public init(_ context: WindowContextSnapshot) {
+        public init(_ context: WindowContextSnapshot, isSettled: Bool = true) {
+            self.isSettled = isSettled
             app = context.frontmostBundleID.lowercased()
             focusedRole = context.focusedRole
             hasTitle = !context.windowTitle.isEmpty
@@ -68,11 +71,13 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
             let current = done[index]
             index += 1
             if case let .keys(keys) = current.step, Set(keys.map(ShortcutNormalizer.normalizeKeyName)) == ["cmd", "space"], index < done.count,
-               case let .type(_, submit) = done[index].step {
+               case let .type(query, submit) = done[index].step {
                 var after = index + 1
                 if !submit, after < done.count, case let .keys(next) = done[after].step, next.map(ShortcutNormalizer.normalizeKeyName) == ["return"] { after += 1 }
                 if submit || after > index + 1, after < done.count, done[after].place.app != current.place.app,
-                   let name = appNames.last(where: { $0.id.lowercased() == done[after].place.app })?.name {
+                   let name = appNames.last(where: { $0.id.lowercased() == done[after].place.app })?.name,
+                   // "Budget" opened a document in this app, and only the search says which one.
+                   isShort(query, for: name) {
                     tidy.append((.open(name), current.place))
                     index = after
                     continue
@@ -88,9 +93,27 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         return tidy
     }
 
+    private static func isShort(_ query: String, for app: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), app = app.lowercased()
+        return !query.isEmpty && (app.hasPrefix(query) || app.split(separator: " ").contains { $0.hasPrefix(query) })
+    }
+
+    /// Without its own new page or field, text goes into whatever is open next time, such as a document of the person.
+    static func preparesItsPlace(_ done: [Done]) -> Bool {
+        guard let first = done.firstIndex(where: { if case .type = $0 { true } else { false } }) else { return true }
+        return done[..<first].contains { step in
+            switch step {
+            case let .keys(keys): !Set(keys.map(ShortcutNormalizer.normalizeKeyName)).isDisjoint(with: ["cmd", "ctrl"])
+            case .menu: true
+            case let .click(_, name): !name.isEmpty
+            case .open, .type, .onlyByPlanning: false
+            }
+        }
+    }
+
     /// Nil when a step needs the AI, or the request means something else on another day.
     public static func learn(from done: [(step: Done, place: Place)], goal: String) -> LearnedWorkflow? {
-        guard (2...maxSteps).contains(done.count), !changesByDay(goal) else { return nil }
+        guard (2...maxSteps).contains(done.count), !changesByDay(goal), preparesItsPlace(done.map(\.step)) else { return nil }
         let request = Request(goal)
         let typed = typedTexts(in: done.map(\.step))
         var steps: [Step] = []

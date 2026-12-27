@@ -76,7 +76,7 @@ struct LearnedWorkflowTests {
     }
 
     @Test func aLongerQuoteNeverMovesTheTextOfAnotherStep() throws {
-        let steps: [LearnedWorkflow.Done] = [.type("milk", submit: false), .type("Groceries", submit: false)]
+        let steps: [LearnedWorkflow.Done] = [.keys(["cmd", "n"]), .type("milk", submit: false), .type("Groceries", submit: false)]
         let workflow = try #require(Self.learn(steps, "Add \"milk\" and title it Groceries"))
         #expect(workflow.fits("Add \"milk\" and title it Groceries"))
         #expect(!workflow.fits("Add \"bread and eggs\" and title it Groceries"))
@@ -92,6 +92,24 @@ struct LearnedWorkflowTests {
         #expect(next("com.apple.mail", "Inbox", "AXTextField") == .giveUp("another app is in front"))
         #expect(next("com.example.editor", "", "AXTextField") == .wait)
         #expect(next("com.example.editor", "Window", "AXButton") == .wait)
+    }
+
+    @Test func aStepOfABurstNeedsOnlyTheRightApp() {
+        func place(_ isSettled: Bool) -> LearnedWorkflow.Place {
+            LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: "com.example.editor"), isSettled: isSettled)
+        }
+        func next(_ step: LearnedWorkflow.Step, _ isSettled: Bool, app: String = "com.example.editor") -> WorkflowReplay.Next {
+            let workflow = LearnedWorkflow(key: "k", steps: [step], places: [place(isSettled)])
+            var replay = WorkflowReplay(workflow: workflow, goal: Self.goal)
+            return replay.next(elements: [], context: WindowContextSnapshot(frontmostBundleID: app, windowTitle: "Untitled", focusedRole: "AXTextArea")) { _ in false }
+        }
+        #expect(next(.keys(["cmd", "n"]), false) == .act(.hotkey(keys: ["cmd", "n"])))
+        #expect(next(.type(.quote(0), submit: false), false) == .act(.typeText(text: "Plan", submit: false)))
+        #expect(next(.type(.quote(0), submit: true), false) == .wait)
+        #expect(next(.keys(["cmd", "w"]), false) == .wait)
+        #expect(next(.keys(["cmd", "n"]), true) == .wait)
+        #expect(next(.keys(["return"]), false) == .wait)
+        #expect(next(.keys(["cmd", "n"]), false, app: "com.apple.mail") == .giveUp("another app is in front"))
     }
 
     @Test func aRememberedStepThatDeletesHereIsLeftToTheAI() async throws {
@@ -154,10 +172,10 @@ struct LearnedWorkflowTests {
         record(long)
         #expect(memory.provenWorkflow(for: Self.goal) == nil)
         record(short)
-        // The shorter of two ways that worked equally often.
-        #expect(memory.provenWorkflow(for: Self.goal)?.steps == short.steps)
-        record(long)
+        // The longer of two ways that worked equally often: the short one may have found a page open already.
         #expect(memory.provenWorkflow(for: Self.goal)?.steps == long.steps)
+        record(short)
+        #expect(memory.provenWorkflow(for: Self.goal)?.steps == short.steps)
         // A way that did not lead there again is dropped, the other one stays known.
         record(short, replayed: long)
         #expect(memory.provenWorkflow(for: Self.goal)?.steps == short.steps)
@@ -165,7 +183,10 @@ struct LearnedWorkflowTests {
     }
 
     @Test func theOnlyPageOfAnEditorNeedsNoName() {
-        #expect(Self.learn([.open("Editor"), .click(role: "AXTextArea", name: ""), .type("Plan", submit: false)]) != nil)
+        #expect(Self.learn([.open("Editor"), .click(role: "AXButton", name: "New"), .click(role: "AXTextArea", name: ""), .type("Plan", submit: false)]) != nil)
+        // Next time another document may be open there.
+        #expect(Self.learn([.open("Editor"), .click(role: "AXTextArea", name: ""), .type("Plan", submit: false)]) == nil)
+        #expect(Self.learn([.open("Editor"), .type("Plan", submit: false)]) == nil)
         #expect(Self.learn([.open("Editor"), .click(role: "AXButton", name: ""), .type("Plan", submit: false)]) == nil)
         let place = LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: "com.example.editor"))
         let page = LearnedWorkflow.Done.click(role: "AXTextArea", name: ""), next = LearnedWorkflow.Done.click(role: "AXButton", name: "Next")
@@ -185,6 +206,7 @@ struct LearnedWorkflowTests {
         #expect(try await !typed("Make a new page and turn on Wrap to Page", talk))
         #expect(try await typed("Make a new page and turn on Wrap to Page", []))
         #expect(try await typed("Do the same in Notes", talk))
+        for goal in ["Use Notes", "Once more, please", "Retry", "Now open Notes and type the text"] { #expect(try await typed(goal, talk), "\(goal)") }
         #expect(try await typed("Write blue river into the page", talk))
         #expect(try await typed("In Notes, please", [talk[0], ConversationTurn(role: .assistant, text: "Where should I write?")]))
     }
@@ -226,6 +248,9 @@ struct LearnedWorkflowTests {
         #expect(CoreGraphicsInputDriver.closestAppName(to: "Studio", among: apps + ["Android Studio", "Studio One"]) == nil)
         #expect(CoreGraphicsInputDriver.closestAppName(to: "Mail", among: apps) == nil)
         #expect(CoreGraphicsInputDriver.closestAppName(to: "", among: apps) == nil)
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "App", among: ["App Store"]) == nil)
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Paintbox", among: ["Uninstall Paintbox"]) == nil)
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Uninstall Paintbox", among: ["Uninstall Paintbox Pro"]) == "Uninstall Paintbox Pro")
     }
 
     @Test func memoryFromAnOlderVersionStillLoads() throws {
@@ -277,6 +302,16 @@ struct LearnedWorkflowTests {
         #expect(memory.provenWorkflow(for: "In Editor make a new page and write \"Budget\" in it") != nil)
     }
 
+    @Test func whatItMeansMustStandInTheRequest() async throws {
+        let memory = store(), goal = "In Editor open the settings and turn it off"
+        for _ in 1...2 {
+            var run = editorRun(goal, memory)
+            run.conversation = [ConversationTurn(role: .user, text: "Is Bluetooth on?"), ConversationTurn(role: .assistant, text: "It is on.")]
+            _ = try await run.start([.keys(["cmd", "n"]), .keys(["cmd", "j"]), .done("It is off now.")])
+        }
+        #expect(memory.provenWorkflow(for: goal) == nil)
+    }
+
     @Test func openingAnAppTwiceOrThroughSpotlightIsOpeningIt() {
         func place(_ app: String) -> LearnedWorkflow.Place { LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: app)) }
         let finder = place("com.apple.finder"), editor = place("com.example.Editor"), names = [(id: "com.example.Editor", name: "Editor")]
@@ -285,6 +320,7 @@ struct LearnedWorkflowTests {
         }
         #expect(tidy([(.open("Editor"), finder), (.open("Editor"), finder), (.keys(["cmd", "n"]), editor)]) == [.open("Editor"), .keys(["cmd", "n"])])
         #expect(tidy([(.keys(["cmd", "space"]), finder), (.type("Edi", submit: false), finder), (.keys(["enter"]), finder), (.keys(["cmd", "j"]), editor)]) == [.open("Editor"), .keys(["cmd", "j"])])
+        #expect(tidy([(.keys(["cmd", "space"]), finder), (.type("Budget", submit: true), finder), (.keys(["cmd", "j"]), editor)]).count == 3)
         // Looking something up without opening an app stays as it was.
         let search: [(LearnedWorkflow.Done, LearnedWorkflow.Place)] = [(.keys(["cmd", "space"]), finder), (.type("2+2", submit: false), finder), (.keys(["cmd", "c"]), finder)]
         #expect(tidy(search).count == 3)

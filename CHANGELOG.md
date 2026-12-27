@@ -4,9 +4,14 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
+
 - **The more you use it, the faster it gets.** After a task has worked twice in the same way, Zeus does those steps again without asking the AI at each one, and asks only once at the end to check the result. A request with another text in quotes uses the same steps. Each step is looked up on the live screen; when something is not as before, the AI goes on from there and the old way is forgotten. Sending, deleting and paying are always decided anew. What you typed is not saved.
 - **Uses the menus of any app.** Zeus reads the menu commands and shortcuts of the app in front, also in programs it was never prepared for, and can run one by name: `menu "File > Export"`. A greyed-out or missing command is explained instead of tried.
 - **Learns also when the AI varies its steps.** Two successes with the same request are enough, even when they went different ways. Zeus takes the way that worked most often, and drops one that did not lead there again.
+- **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first.
+- **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
+- **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
 - **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.
 - **Short app names are enough.** "Antigravity" opens Antigravity IDE when no other app fits. A name that no app has no longer ends the task.
 - **Knows the tools for coding and video.** Short guides for T3 Code, Claude, ChatGPT and Codex, Claude Code, Codex, Gemini, opencode and Antigravity in a terminal, VS Code and editors built on it, ZCode, Xcode, Final Cut Pro, iMovie, DaVinci Resolve, Premiere Pro, After Effects, CapCut, Blender and ffmpeg. Each is only sent while its tool is in use. Zeus lets running agents work and does not press Escape in them, as that stops them.

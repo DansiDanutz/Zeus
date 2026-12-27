@@ -1316,13 +1316,22 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     /// "Antigravity" for "Antigravity IDE", "Chrome" for "Google Chrome": the one name that begins or ends with these words.
     static func closestAppName(to name: String, among apps: [String]) -> String? {
         let wanted = name.lowercased().split(whereSeparator: \.isWhitespace)
-        guard !wanted.isEmpty else { return nil }
+        guard name.count >= shortestAppName else { return nil }
         if let same = apps.first(where: { $0.lowercased().split(whereSeparator: \.isWhitespace) == wanted }) { return same }
         let fitting = Set(apps.filter {
             let words = $0.lowercased().split(whereSeparator: \.isWhitespace)
+            // "Foo" is never "Uninstall Foo".
+            guard let first = words.first, !["install", "uninstall", "uninstaller", "installer"].contains(first) || wanted.first == first else { return false }
             return words.starts(with: wanted) || words.reversed().starts(with: wanted.reversed())
         })
         return fitting.count == 1 ? fitting.first : nil
+    }
+
+    /// "App" or "IDE" could be anything.
+    private static let shortestAppName = 4
+
+    public static func bundleID(ofShortAppName name: String) -> String? {
+        closestInstalledApp(to: name.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { locateApplicationURL(named: $0) }.flatMap { Bundle(url: $0)?.bundleIdentifier }
     }
 
     private static func closestInstalledApp(to name: String) -> String? {

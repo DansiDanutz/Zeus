@@ -679,6 +679,7 @@ public actor AgentSession {
         lastSentAction = nil
         hadStuckLoopRecovery = false
         doneSteps = []
+        lastDoneInStep = nil
         typedTexts = []
         replay = nil
         replayedWorkflow = nil
@@ -815,6 +816,7 @@ public actor AgentSession {
     private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
     /// What was carried out, in words that still mean the same on another day.
     private var doneSteps: [(step: LearnedWorkflow.Done, place: LearnedWorkflow.Place)] = []
+    private var lastDoneInStep: Int?
     /// The place of a control, unless its name holds something that was typed in this task.
     private func rememberPlace(appBundleID: String, label: String, normalizedX: Double, normalizedY: Double, strategy: String, succeeded: Bool) {
         guard !LearnedWorkflow.repeats(typedTexts, in: label) else { return }
@@ -854,7 +856,12 @@ public actor AgentSession {
     }
 
     /// A workflow is only for a request that says everything itself. What "it" and "that" mean is judged by the workflow.
-    private var goalStandsAlone: Bool { conversationContext.isEmpty || !goal.contains(/\b(?:again|same|too|also|as before)\b/.ignoresCase()) }
+    private var goalStandsAlone: Bool {
+        guard !conversationContext.isEmpty else { return true }
+        // "Make a new page and write in it" says what "it" is, "open Settings and turn it off" does not.
+        let isExplained = !goal.contains(/\b(?:it|them)\b/.ignoresCase()) || goal.contains(/\b(?:a|an|new)\s+\w+.*\b(?:it|them)\b/.ignoresCase())
+        return isExplained && !goal.contains(/\b(?:again|same|too|also|as before)\b/.ignoresCase())
+    }
 
     /// The next remembered step, or nil when the AI is to plan. `isClear` is false when anything unusual was noticed.
     private func nextReplayAction(step: Int, snapshot: AccessibilitySnapshot, lastVerdict: String?, isClear: Bool) -> (action: DesktopAction?, note: String?) {
@@ -891,7 +898,7 @@ public actor AgentSession {
     private var spotlightQuery: String?
 
     private func home(named name: String) -> KeyboardHome? {
-        appBundleResolver(name).map { KeyboardHome(bundleID: $0, name: name) }
+        (appBundleResolver(name) ?? CoreGraphicsInputDriver.bundleID(ofShortAppName: name)).map { KeyboardHome(bundleID: $0, name: name) }
     }
 
     /// Noted before sending: an interrupted action was still using this app.
@@ -2492,6 +2499,14 @@ public actor AgentSession {
     }
 
     /// After that the point may be meant, however odd it looks.
+
+    /// Text that stays where it was typed. After Return or for an address, the text says nothing about the effect.
+    private static func textLeftInField(_ action: DesktopAction) -> String? {
+        switch action {
+        case let .typeText(text, false), let .paste(text): text
+        default: nil
+        }
+    }
 
     private static func textToEnter(_ action: DesktopAction) -> String? {
         switch action {
@@ -4899,6 +4914,7 @@ public actor AgentSession {
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
+                    refusedOrBlockedActionsInStep += 1
                     pendingOverrideHint = PlannerPrompt.earlierTextHint
                     history.append("Step \(step): Not typed — \(PlannerPrompt.earlierTextHint)")
                     planInvalidated = true
@@ -5700,7 +5716,8 @@ public actor AgentSession {
                 }
                 if stepVerdict == "executed", reviewMode != .dryRun,
                    let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
-                    doneSteps.append((done, LearnedWorkflow.Place(safetyContext)))
+                    doneSteps.append((done, LearnedWorkflow.Place(safetyContext, isSettled: lastDoneInStep != step)))
+                    lastDoneInStep = step
                     // A number such as #17 is another control next time; the name is not.
                     if case let .click(_, found) = done, case let name = found.isEmpty ? "text area" : found, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
                         recordedClickLabelsByTranscriptIndex[transcript.steps.count] = name
@@ -5821,7 +5838,7 @@ public actor AgentSession {
                     openedApp: openedAppInTurn,
                     lastMutatingOpenedApp: lastMutatingOpenedApp,
                     openedAppName: openedAppName,
-                    openedAppBundleID: openedAppName.flatMap(appBundleResolver),
+                    openedAppBundleID: openedAppName.flatMap { appBundleResolver($0) ?? CoreGraphicsInputDriver.bundleID(ofShortAppName: $0) },
                     typedText: typedTextInStep,
                     movedOnly: !nonMoveMutatingInStep,
                     captureMaxDimension: captureDim
@@ -5843,7 +5860,7 @@ public actor AgentSession {
                 )
                 if case let .unclear(context) = effect {
                     let verification = LateVerification(
-                        step: step, shown: displayed, typed: lastSentAction.flatMap(Self.textToEnter).flatMap { fieldText.contains($0) ? nil : $0 }
+                        step: step, shown: displayed, typed: lastSentAction.flatMap(Self.textLeftInField).flatMap { fieldText.contains($0) ? nil : $0 }
                     ) { await settler.judge(context) }
                     await verification.waitBriefly()
                     lateVerifications.append((verification, planEpoch))
