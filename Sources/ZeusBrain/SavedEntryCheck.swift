@@ -1,4 +1,5 @@
 import Foundation
+import RegexBuilder
 
 /// Compares the event or reminder that Calendar or Reminders now shows with what the person asked for.
 enum SavedEntryCheck {
@@ -31,7 +32,9 @@ enum SavedEntryCheck {
         // A change without a clear "to" may name what it was as well.
         let isUnclear = moves.isEmpty && ([request] + corrections).contains(where: changesEntry)
         // An event from 15:00 to 16:00 that did not move shows 16:00 too, so then the start counts.
-        let start = moves.contains(where: \.movesStart) ? asked.times.first : nil
+        // So does a new one from 15:00 to 16:00 that was to start at 16:00.
+        let start = moves.contains(where: \.movesStart) ? asked.times.first
+            : moves.isEmpty && !isUnclear && bundleID == "com.apple.iCal" ? newStart(of: request, corrections: corrections, heardAt: heard) : nil
         if own.contains(where: { line in
             fits(asked, RequestedDetails(line, now: now), isUnclear: isUnclear) && (start == nil || start == startTime(of: line, bundleID: bundleID, now: now))
         }) { return .right }
@@ -60,7 +63,10 @@ enum SavedEntryCheck {
 
     /// A time in relation to another one, such as "30 minutes before my 15:00 meeting", is not the time to look for.
     private static func details(of text: String, now: Date) -> RequestedDetails {
-        let plain = withoutNames(text)
+        var plain = withoutNames(text)
+        // "At 16:00 with an alert at 15:45": the entry shows only the first one.
+        let withoutAlert = plain.replacing(/(?i)\b(?:alerts?|alarms?|notif\w*)\b[^.;,\n]*/, with: " ")
+        if !RequestedDetails(withoutAlert, now: now).times.isEmpty { plain = withoutAlert }
         var details = Move(plain, now: now)?.wanted ?? RequestedDetails(withoutOldValue(plain), now: now)
         if plain.lowercased().contains(/\b(?:before|after|earlier|later|every|until)\b/) { details.times = [] }
         return details
@@ -113,11 +119,33 @@ enum SavedEntryCheck {
         return RequestedDetails(rest, now: now).times.first
     }
 
+    /// When a new event is to begin. Nil when the request does not say it, such as "ending at 16:00".
+    private static func newStart(of request: String, corrections: [String], heardAt: (String) -> Date) -> Int? {
+        func beginning(_ text: String) -> RequestedDetails {
+            let plain = withoutOldValue(withoutNames(text)).replacing(/(?i)\b(?:ends?|ending|finish\w*|until|till|alerts?|alarms?|remind\w*|notif\w*)\b(?:(?!\b(?:start\w*|begin\w*|from)\b)[^.;,\n])*/, with: " ")
+            var details = RequestedDetails(plain, now: heardAt(text))
+            if plain.lowercased().contains(/\b(?:before|after|earlier|later|every)\b/) { details.times = [] }
+            return details
+        }
+        return corrections.reduce(beginning(request)) { $0.updated(by: beginning($1), saying: withoutNames($1)) }.times.first
+    }
+
     private static func withoutNames(_ text: String) -> String { text.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ") }
 
-    private static func removes(_ text: String) -> Bool { text.lowercased().contains(/\b(?:delete|remove|cancel|complete|mark)\b/) }
+    private static func removes(_ text: String) -> Bool {
+        instructs(text, /(?:delete|remove|cancel|complete|(?:mark|tick|check)\b[^.;\n]*\b(?:completed?|done|finished|off))\b/)
+    }
     private static func changesEntry(_ text: String) -> Bool {
-        text.lowercased().contains(/\b(?:move|reschedule|change|shift|postpone|push|instead|rename|update|edit)\b/)
+        withoutNames(text).lowercased().contains(/\binstead\b/) || instructs(text, /(?:move|reschedule|change|shift|postpone|push|rename|update|edit)\b/)
+    }
+
+    /// Whether the text tells Zeus to do this. In "add a reminder to cancel the gym" and "create an event called Call Mark"
+    /// the word belongs to the new entry.
+    private static func instructs(_ text: String, _ verb: some RegexComponent) -> Bool {
+        let plain = withoutNames(text).lowercased()
+        let isNew = plain.contains(/^\W*(?:(?:please|zeus|ok|okay|hi|hey|can|could|would|you|i|want|need|to)\W+)*(?:create|add|schedule|remind|new|set\s+up|(?:make|put|set)\s+(?:me\s+)?an?)\b/)
+        guard isNew else { return plain.contains(Regex { Anchor.wordBoundary; verb }) }
+        return plain.contains(Regex { /(?:[.!?,;\n]\s*|\b(?:and|then|please|you)\s+)(?:(?:just|also|then|please|actually|no)\W+)*/; verb })
     }
 
     private static func quoted(_ text: String) -> [String] {

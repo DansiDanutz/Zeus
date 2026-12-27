@@ -1005,6 +1005,8 @@ public actor AgentSession {
         return ([goal] + activeSteeringDirectives).contains(where: OrderCheck.applies)
     }
 
+    private var instructionsStopBeforeSending: Bool { ([goal] + activeSteeringDirectives).contains(where: OrderCheck.stopsBeforeSending) }
+
     /// The text of the page in front, unless the person keeps it from the planner.
     private func pageText(_ context: WindowContextSnapshot) -> WindowText {
         let visible = plannerVisible(context)
@@ -1031,24 +1033,26 @@ public actor AgentSession {
     }
 
     /// What the page shows instead of what was asked for, what it does not show at all, and whether it says that it went through.
-    private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool) {
+    private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool, waiting: String?) {
         let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
-        let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }])
-        if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false) }
+        let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
+                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives))
+        if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false, nil) }
+        let waiting: String? = if case let .pending(words) = outcome.status { words } else { nil }
         let isConfirmed = outcome.status == .confirmed
         func wrong(in findings: [OrderCheck.Finding]) -> String? {
             for case let .wrong(text) in findings { return OrderCheck.message(wrong: text) }
             return nil
         }
-        if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed) }
+        if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed, waiting) }
         // What the page says counts more than a form that is still filled in.
         let said = OrderCheck.findings(asked: request, shown: outcome.details)
-        if let problem = wrong(in: said) { return (problem, [], isConfirmed) }
-        guard !said.isEmpty else { return (nil, [], isConfirmed) }
+        if let problem = wrong(in: said) { return (problem, [], isConfirmed, waiting) }
+        guard !said.isEmpty else { return (nil, [], isConfirmed, waiting) }
         let fields = page.fields.isEmpty ? sent : page.fields
         let held = OrderCheck.findings(asked: request, shown: outcome.details + fields)
-        if let problem = wrong(in: held) { return (problem, [], isConfirmed) }
-        return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed)
+        if let problem = wrong(in: held) { return (problem, [], isConfirmed, waiting) }
+        return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
     }
 
     /// What is wrong with the draft in front, compared with the request.
@@ -1059,6 +1063,14 @@ public actor AgentSession {
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
               !Self.steeringDropsMailDraft(corrections), !isPersonsWindow(visible.windowNumber), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
+    }
+
+    /// A compose window that was not there before the task proves a draft, however it was opened.
+    private func noteDraftInSight(_ context: WindowContextSnapshot, in evidence: inout CompletionEvidence) {
+        guard evidence.needsDraft, !evidence.performedMailComposeAction, lastSentAction != nil else { return }
+        let visible = plannerVisible(context)
+        guard visible.frontmostBundleID == MailDraftCheck.bundleID, !isPersonsWindow(visible.windowNumber), mailDraftReader(visible.frontmostPID) != nil else { return }
+        evidence.performedMailComposeAction = true
     }
 
     /// Nil when no draft of this task is in front, or when its files cannot be read.
@@ -1316,8 +1328,9 @@ public actor AgentSession {
             let path = String(raw).trimmingCharacters(in: punctuation)
             let file = path as NSString
             var directory: ObjCBool = false
-            guard file.lastPathComponent.contains("."), seen.insert(path).inserted,
-                  FileManager.default.fileExists(atPath: file.deletingLastPathComponent, isDirectory: &directory),
+            // Its folder may still have to be made, but "/api/users.json" is no place on this Mac.
+            guard file.lastPathComponent.contains("."), seen.insert(path).inserted, file.pathComponents.count > 2,
+                  FileManager.default.fileExists(atPath: "/" + file.pathComponents[1], isDirectory: &directory),
                   directory.boolValue else { return nil }
             return path
         }
@@ -1462,6 +1475,9 @@ public actor AgentSession {
         /// Unlike the list sent to the AI, this one is never shortened: an early "save it as other.txt" stays true.
         private var corrections: [String] = []
         private let originalOutputs: [String]
+        /// Where the file may be when a correction does not say it clearly. It still has to exist.
+        private var unclearOutputs: [String] = []
+        private let began = Date()
         private var inputsWithdrawn = false
         let needsDraft: Bool
         let needsAttachment: Bool
@@ -1694,7 +1710,9 @@ public actor AgentSession {
             if AgentSession.steeringEndsTask(correction) || ContainedShellCommand(readable: inputPaths, writable: []).after(correction: correction).isEmpty {
                 inputsWithdrawn = true
             }
-            let paths = WantedFiles.after(corrections, from: originalOutputs)
+            let wanted = WantedFiles.wanted(after: corrections, from: originalOutputs)
+            unclearOutputs = wanted.unclear
+            let paths = wanted.files
             guard paths != outputs.map(\.path) else { return }
             outputs = paths.map { path in (path, outputs.first { $0.path == path }?.before ?? OutputState(path: path)) }
             wrongExtensionBaselines = Self.wrongExtensionBaselines(for: paths).merging(wrongExtensionBaselines) { $1 }
@@ -1786,10 +1804,15 @@ public actor AgentSession {
             }
         }
 
-        /// New mail, answering, forwarding, pasting, saving a draft and attaching a file.
+        /// New mail, answering and forwarding. Typing, saving or a click in the mailbox begins no mail.
         private static let composingKeys: Set<Set<String>> = [
-            ["cmd", "n"], ["cmd", "r"], ["cmd", "shift", "r"], ["cmd", "shift", "f"], ["cmd", "v"], ["cmd", "s"], ["cmd", "shift", "a"],
+            ["cmd", "n"], ["cmd", "r"], ["cmd", "shift", "r"], ["cmd", "shift", "f"],
         ]
+
+        /// The button or menu item that begins a mail.
+        private static func beginsMail(_ label: String) -> Bool {
+            label.count <= 40 && label.contains(/^\W*(?:(?:new|compose|write)\s+(?:a\s+)?(?:new\s+)?(?:message|e-?mail|mail)|compose|reply(?:\s+(?:to\s+)?all)?|forward)\b/)
+        }
 
         /// The names of the files that belong in the mail.
         var wantedAttachments: [String] = []
@@ -1855,9 +1878,15 @@ public actor AgentSession {
             // Searching the mailbox is not writing a mail.
             if mail, context.focusedRole != "AXSearchField" {
                 let sheetOpen = Self.mailAttachSheetIsOpen(in: context, elements: elements)
+                // Working in a new message, or choosing a file for it, shows that there is one.
+                if sheetOpen || context.windowTitle.lowercased().hasPrefix("new message") {
+                    switch action {
+                    case .typeText, .paste, .click, .doubleClick, .drag, .hotkey: performedMailComposeAction = true
+                    default: break
+                    }
+                }
                 switch action {
                 case .typeText, .paste:
-                    performedMailComposeAction = true
                     hasUnsavedMailDraft = true
                 case let .hotkey(keys):
                     let lowerKeys = Set(keys.map { $0.lowercased() == "command" ? "cmd" : $0.lowercased() })
@@ -1871,7 +1900,6 @@ public actor AgentSession {
                         performedMailAttachAction = false
                     }
                 case let .click(target, _, _), let .doubleClick(target):
-                    performedMailComposeAction = true
                     let labels = Self.resolvedTargetLabels(
                         target,
                         elements: elements,
@@ -1879,6 +1907,7 @@ public actor AgentSession {
                         resolvedLabel: resolvedLabel
                     )
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    if labels.contains(where: Self.beginsMail) { performedMailComposeAction = true }
                     if labels.contains(where: { $0.contains("choose file") }) {
                         hasUnsavedMailDraft = true
                         performedMailAttachAction = true
@@ -1886,8 +1915,6 @@ public actor AgentSession {
                     } else if sheetOpen && !confirmedMailAttach && labels.contains("cancel") {
                         performedMailAttachAction = false
                     }
-                case .drag:
-                    performedMailComposeAction = true
                 default: break
                 }
             }
@@ -2145,6 +2172,9 @@ public actor AgentSession {
         /// A file the goal asks for that is missing, empty, unchanged or in the wrong format.
         func outputFailure(summary: String, windowContext: WindowContextSnapshot?) -> String? {
             guard !admitsMissing(summary) else { return nil }
+            if !unclearOutputs.isEmpty, !(unclearOutputs + WantedFiles.named(in: summary)).contains(where: { WantedFiles.isWritten($0, since: began) }) {
+                return "It is not clear where the file was saved, and none was found. Save it where the person last said, look that it is there, and name its full path in the `done` summary."
+            }
             for (path, before) in outputs {
                 let current = OutputState(path: path)
                 if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
@@ -2227,16 +2257,20 @@ public actor AgentSession {
     }
 
     /// The same as long as the names and values of the window and its controls are the same.
-    private static func contentHash(of snapshot: AccessibilitySnapshot) -> Int {
+    /// `ignoringClocks`: also when the window title or a clock changed, which may have nothing to do with a click.
+    private static func contentHash(of snapshot: AccessibilitySnapshot, ignoringClocks: Bool = false) -> Int {
+        func text(_ text: String) -> String {
+            ignoringClocks ? text.replacing(/(?i)\b\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\b|\b\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/, with: "") : text
+        }
         var hasher = Hasher()
         hasher.combine(snapshot.windowContext.windowNumber)
-        hasher.combine(snapshot.windowContext.windowTitle)
+        if !ignoringClocks { hasher.combine(snapshot.windowContext.windowTitle) }
         hasher.combine(snapshot.windowContext.focusedValuePreview)
         for element in snapshot.elements {
             hasher.combine(element.role)
-            hasher.combine(element.title)
-            hasher.combine(element.label)
-            hasher.combine(element.value)
+            hasher.combine(text(element.title))
+            hasher.combine(text(element.label))
+            hasher.combine(text(element.value))
         }
         return hasher.finalize()
     }
@@ -2926,13 +2960,16 @@ public actor AgentSession {
             }
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
-            let targetChanged: Bool? = if axSnapshot.elements.isEmpty, pixelChanged, let previousFrame, let point = stuckLoop.watchedPoint {
+            let content = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot)
+            let steadyContent = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot, ignoringClocks: true)
+            let targetChanged: Bool? = if stuckLoop.needsPicture(content: content, steadyContent: steadyContent), let previousFrame, let point = stuckLoop.watchedPoint {
                 TargetSample.changed(from: previousFrame, to: frame, around: point)
             } else { nil }
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
                 hasPreviousFrame: previousFrame != nil,
-                content: axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot),
+                content: content,
+                steadyContent: steadyContent,
                 targetChanged: targetChanged
             )
 
@@ -2940,6 +2977,7 @@ public actor AgentSession {
                GuessCheck.applies(to: instructions) {
                 pendingOverrideHint = GuessCheck.lookNoFurther
             }
+            noteDraftInSight(axSnapshot.windowContext, in: &evidence)
             // Said right away: later steps would build on a wrong recipient, or type into the wrong field.
             if pendingOverrideHint == nil, let problem = mailDraftProblem(
                 in: axSnapshot.windowContext, needsDraft: evidence.needsDraft && evidence.performedMailComposeAction, isFinished: false),
@@ -4174,6 +4212,7 @@ public actor AgentSession {
                             : evidence.performedMailAttachAction ? nil : CompletionEvidence.mailAttachMissingReason
                     }
                     // Only reached in the last step; before it, Zeus looks again first.
+                    if !endedIncomplete { noteDraftInSight(doneSnapshot.windowContext, in: &evidence) }
                     if verificationFailureReason == nil, !endedIncomplete, inputToLookAt {
                         verificationFailureReason = "the steps ran out before the result of the last action could be looked at"
                     }
@@ -4235,6 +4274,7 @@ public actor AgentSession {
                         madeUp = draftProblem.message
                     }
                     var uncheckedNote: String?
+                    var unverified: String?
                     if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
                         madeUp = UnsavedEditCheck.message(bundleID: app)
                     } else if madeUp == nil, !endedIncomplete, let problem = wrongCalendar() {
@@ -4266,7 +4306,9 @@ public actor AgentSession {
                             madeUp = OrderCheck.reviewAfterwards(fields: page.fields, request: instructions)
                         } else if !result.isConfirmed, canRemind, !evidence.remindedToConfirm {
                             evidence.remindedToConfirm = true
-                            madeUp = OrderCheck.unconfirmed
+                            madeUp = result.waiting.map(OrderCheck.pending) ?? OrderCheck.unconfirmed
+                        } else if !result.isConfirmed, result.waiting != nil || !instructionsStopBeforeSending {
+                            unverified = OrderCheck.unverified(result.waiting.map(SessionTranscript.sanitize))
                         } else {
                             let notes = [result.isConfirmed ? nil : OrderCheck.unconfirmedNote, result.unseen.isEmpty ? nil : OrderCheck.note(unseen: result.unseen)]
                             uncheckedNote = notes.contains { $0 != nil } ? notes.compactMap(\.self).joined(separator: " ") : nil
@@ -4308,6 +4350,9 @@ public actor AgentSession {
                         }
                         endedIncomplete = true
                         effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
+                    } else if let unverified {
+                        endedIncomplete = true
+                        effectiveSummary = unverified
                     }
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(

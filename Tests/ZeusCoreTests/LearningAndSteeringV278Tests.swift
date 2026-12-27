@@ -141,7 +141,7 @@ struct LearningAndSteeringV278Tests {
         Read \(root)/input.csv, WRITE to \(root)/first.csv; save file "\(root)/second file.txt".
         Export into \(root)/first.csv. Create \(root)/folder. Generate \(root)/absent/report.csv.
         """
-        #expect(AgentSession.goalOutputFilePaths(from: task) == ["\(root)/first.csv", "\(root)/second file.txt"])
+        #expect(AgentSession.goalOutputFilePaths(from: task) == ["\(root)/first.csv", "\(root)/second file.txt", "\(root)/absent/report.csv"])
     }
 
     @Test(arguments: ["missing", "empty", "unchanged", "retry", "steered"])

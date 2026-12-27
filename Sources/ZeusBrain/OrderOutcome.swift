@@ -7,6 +7,8 @@ struct OrderOutcome: Equatable {
         case confirmed
         /// With the words of the page.
         case failed(String)
+        /// It was asked for, but nobody has agreed yet. With the words of the page.
+        case pending(String)
         case unknown
     }
 
@@ -16,9 +18,10 @@ struct OrderOutcome: Equatable {
     /// The sentences that say it went through.
     private(set) var confirming: [String] = []
 
-    /// Each list holds the texts of the page in their order, as read in one way.
-    init(_ lists: [[String]]) {
-        var failure: String?
+    /// Each list holds the texts of the page in their order, as read in one way. `isPaymentEnough`: a purchase or a payment
+    /// is done when it is paid, a reservation is not.
+    init(_ lists: [[String]], isPaymentEnough: Bool = true) {
+        var failure: String?, setback: String?, waiting: String?, progress: String?
         for texts in lists {
             var isOffer = false
             for sentence in texts.flatMap(Self.sentences) {
@@ -26,16 +29,31 @@ struct OrderOutcome: Equatable {
                 if Self.fails(lower) {
                     failure = failure ?? sentence
                     isOffer = true
-                } else if Self.confirms(lower) {
+                } else if Self.isSetback(lower) {
+                    setback = setback ?? sentence
+                    isOffer = true
+                } else if Self.isPending(lower) {
+                    waiting = waiting ?? sentence
+                    isOffer = false
+                } else if Self.confirms(lower), isPaymentEnough || !Self.isOnlyPayment(lower) {
                     confirming.append(Self.withoutConditions(sentence))
                     isOffer = false
+                } else if Self.isInProgress(lower) {
+                    progress = progress ?? sentence
                 } else if lower.contains(Self.offers) {
                     isOffer = true
                 }
                 if !isOffer { details.append(Self.withoutConditions(sentence)) }
             }
         }
-        if !confirming.isEmpty { status = .confirmed } else if let failure { status = .failed(String(failure.prefix(120))) }
+        func words(_ text: String) -> String { String(text.prefix(120)) }
+        // A payment or an e-mail address can be fine while the booking failed or still waits.
+        status = if let failure { .failed(words(failure)) }
+            else if let waiting { .pending(words(waiting)) }
+            else if !confirming.isEmpty { .confirmed }
+            else if let setback { .failed(words(setback)) }
+            else if let progress { .pending(words(progress)) }
+            else { .unknown }
     }
 
     /// The confirming sentence itself names what was booked, and not only when it was confirmed.
@@ -48,25 +66,70 @@ struct OrderOutcome: Equatable {
 
     /// A new sentence begins with a capital letter, so "7:00 p.m. for 4" and "Jan. 12" stay whole.
     private static func sentences(_ text: String) -> [String] {
-        text.replacing(/([.!?;])\s+(?=["'\u201C]?\p{Lu})/) { "\($0.1)\n" }
+        text.replacing(/([.!?;])\s+(?=["'\u201C]?(?:\p{Lu}|\d{1,2}:\d{2}))/) { "\($0.1)\n" }
             .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
+    /// What is booked, ordered or asked for, also on pages in some other languages.
+    private static var subject: Regex<Substring> {
+        /\b(?:bookings?|booked|reserv\w+|orders?|purchases?|registration|requests?|tables?|rooms?|seats?|tickets?|appointments?|rezerv\w+|program[aă]r\w+|comand[aăe]\w*|buchung|bestellung|réservation|commande|pedido|prenotazione|ordine|boeking|bestelling)\b/
+    }
+    private static var payment: Regex<Substring> { /\b(?:payments?|paid|card|deposit|transactions?|checkout|plat[aă]|zahlung|paiement|pago|pagamento|betaling)\b/ }
+    private static var condition: Regex<Substring> {
+        /\b(?:if|in\s+case|unless|once|until|may|might|policy|terms|previous(?:ly)?|earlier|first\s+attempt|last\s+attempt)\b/
+    }
+
+    private static func isOnlyPayment(_ text: String) -> Bool { text.contains(payment) && !text.contains(subject) }
+
+    /// It did not go through, whatever else the page says.
     private static func fails(_ text: String) -> Bool {
+        guard text.contains(subject) || text.contains(payment) || text.contains(/\b(?:we|you)\b/), !text.contains(condition) else { return false }
+        return text.contains(/\b(?:failed|failure|unsuccessful|declined|rejected|refused|(?:is|was|been)\s+cancell?ed|(?:booking|reservation|order|request)\s+cancell?ed)\b/)
+            || text.contains(/\b(?:not|never|\w+n't)\s+(?:been\s+|be\s+)?(?:booked|reserved|completed?|successful|process(?:ed)?|placed?|go\s+through|gone\s+through|went\s+through)\b/)
+            || text.contains(/\b(?:(?:not|\w+n't)\s+(?:be|been)|cannot\s+be)\s+(?:made|confirmed|accepted)\b/) && !text.contains(/\byet\b|\bchanges?\b/)
+            || text.contains(/\b(?:cannot|unable\s+to|(?:could|can|did)(?:n't|\s+not))\s+(?:be\s+)?(?:book(?:ed)?|reserved?|completed?|confirm(?:ed)?|process(?:ed)?|placed?|make\s+(?:your|this|the)\s+(?:booking|reservation|order))\b/)
+            || (text.contains(/\b(?:e[șs]uat[ăa]?|nu\s+a\s+(?:fost|putut)|respins[ăa]?|anulat[ăa]?|fehlgeschlagen|abgelehnt|storniert|échoué|refusée?|annulée?|fallid[ao]|rechazad[ao]|cancelad[ao]|fallit[ao]|rifiutat[ao]|annullat[ao]|mislukt|geweigerd)\b/)
+                && !text.contains(/\b(?:kostenlos|gratuit\w*|gratis|kann|können|pued\w+|peu(?:t|vent)|può|poate|pot|pode|dac[ăa]|falls|wenn)\b/))
+    }
+
+    /// Says that something did not work, but may also be about another offer or an e-mail that did not arrive.
+    private static func isSetback(_ text: String) -> Bool {
         if text.contains(/^\W*(?:(?:oops|sorry|error)\W+)*(?:something\s+went\s+wrong|(?:please\s+)?try\s+again)\b/) { return true }
-        guard text.contains(/\b(?:bookings?|reservations?|orders?|payments?|purchases?|transactions?|registration|request|checkout|card|tables?|rooms?|tickets?|we|you)\b/),
-              !text.contains(/\b(?:if|in\s+case|unless|once|may|might|policy|terms)\b/) else { return false }
-        return text.contains(/\b(?:failed|failure|unsuccessful|declined|rejected|refused|expired|no\s+longer\s+available|sold\s+out|fully\s+booked|(?:is|was|been)\s+cancell?ed)\b/)
-            || text.contains(/\b(?:not|never|\w+n't)\s+(?:yet\s+)?(?:been\s+|be\s+)?(?:booked|reserved|completed?|confirm(?:ed)?|accept(?:ed)?|possible|successful|process(?:ed)?|made|make|placed?|available|go\s+through|gone\s+through|went\s+through)\b/)
-            || text.contains(/\b(?:cannot|unable\s+to)\s+(?:be\s+)?(?:book(?:ed)?|reserved?|completed?|confirm(?:ed)?|accept(?:ed)?|process(?:ed)?|made?|make|placed?)\b/)
+        guard text.contains(subject) || text.contains(payment) || text.contains(/\b(?:we|you)\b/), !text.contains(condition) else { return false }
+        return text.contains(/\b(?:expired|no\s+longer\s+available|sold\s+out|fully\s+booked)\b|\b(?:not|never|\w+n't)\s+(?:be\s+|been\s+)?(?:accept(?:ed)?|possible|made|make|available)\b|\bunable\s+to\s+(?:accept|make)\b/)
+    }
+
+    /// The booking itself still waits for somebody.
+    private static func isPending(_ text: String) -> Bool {
+        if text.contains(/\b(?:[îi]n\s+a[șs]teptare|ausstehend|en\s+attente|pendiente|pendente|in\s+attesa|in\s+behandeling)\b/) { return true }
+        guard text.contains(subject), !text.contains(/\b(?:if|unless|previous(?:ly)?)\b|\b(?:pending|awaiting)\s+(?:orders|bookings|reservations|requests|items)\b/) else { return false }
+        return text.contains(/\b(?:pending|awaiting|on\s+hold|under\s+review|wait(?:ing)?[\s-]?list(?:ed)?|unconfirmed|tentative(?:ly)?)\b/)
+            || text.contains(/\b(?:not|n't)\s+(?:yet\s+)?(?:been\s+)?(?:yet\s+)?confirmed\b|\bnot\s+(?:yet\s+)?final\b/)
+            || text.contains(/\b(?:booking|reservation|order|request|table|room|appointment)\s+(?:will|must|has\s+(?:yet\s+)?to|is\s+(?:yet\s+)?to|needs?\s+to)\s+be\s+(?:confirmed|approved|accepted)\b/)
+            || text.contains(/\brequest\s+(?:has\s+been\s+|was\s+|is\s+)?(?:received|sent|submitted)\b|\breceived\s+your\s+(?:\w+\s+)?request\b|\bwaiting\s+for\s+(?:\w+\s+){0,3}(?:confirm\w*|approv\w*|accept\w*|reply|answer)\b/)
+            || text.contains(/\b(?:confirm|verify)\s+your\s+(?:booking|reservation|order|e-?mail)\b[^.;]*\bto\s+(?:complete|finish|finali[sz]e|confirm)\b/)
+    }
+
+    /// Shops also say this about an order that did go through.
+    private static func isInProgress(_ text: String) -> Bool {
+        text.contains(/\b(?:pending|awaiting|processing|being\s+processed|(?:will|to)\s+be\s+confirmed|will\s+confirm|please\s+wait|one\s+moment)\b/) && !text.contains(/\bif\b/)
     }
 
     private static func confirms(_ text: String) -> Bool {
         guard !text.contains(/\b(?:not|never|\w+n't|cannot|pending|awaiting|waiting|will\s+be|to\s+be|once|if|unless|until|before|previous(?:ly)?|earlier)\b[^.;,]{0,40}\b(?:confirm\w*|booked|reserved|complete[d]?|successful\w*|placed|purchased)\b/),
               !text.contains(/\b(?:confirmed|booked|reserved)\s+(?:once|if|when|after|pending|\d+\s+times)\b|\brights\s+reserved\b|\bconfirmation\s+pending\b/) else { return false }
-        return text.contains(/\b(?:confirmed|booked|purchased|successful(?:ly)?)\b|\b(?:is|are|been|table|room|seats?)\s+reserved\b|\breserved\s+for\b|\b(?:order|payment|booking|reservation|registration|purchase|request)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:placed|received|completed?|made|accepted)\b/)
-            || text.contains(/\bconfirmation\s*(?:number|no\.?|code|id|#)?\s*(?:is|:|#)?\s*[a-z-]*\d/)
-            || text.contains(/\bthank(?:s|\s+you)\s+for\s+(?:your\s+)?(?:order(?:ing)?|book(?:ing)?|reserv\w+|purchase|payment|regist\w+)\b/)
+        if text.contains(/\bconfirmation\s*(?:number|no\.?|code|id|#)?\s*(?:is|:|#)?\s*[a-z-]*\d/)
+            || text.contains(/\byour\s+(?:order|booking|reservation)\s+(?:number|reference|code|id)\s*(?:is|:|#)?\s*[a-z-]*\d/)
+            || text.contains(/\bthank(?:s|\s+you)\s+for\s+(?:your\s+)?(?:order(?:ing)?|book(?:ing)?|reserv\w+|purchase|payment|regist\w+)\b(?!\s+request)/) { return true }
+        // An e-mail address, an account or a saved form can be confirmed too.
+        if !text.contains(subject), text.contains(/\b(?:e-?mail|address|phone|number|account|password|identity|newsletter|cookies?|adres[aăs]e?|telefon)\b/) {
+            return text.contains(/\baccount\s+(?:is\s+|was\s+|has\s+been\s+)?(?:successfully\s+)?created\b/)
+        }
+        if text.contains(/\b(?:signed|logged|added|saved|updated|copied|applied|subscribed|verified|selected|loaded|sent)\b/), !text.contains(/\b(?:confirmed|booked|purchased|placed)\b/) { return false }
+        return text.contains(/\b(?:confirmed|booked|purchased|successful(?:ly)?)\b|\b(?:is|are|been|table|room|seats?)\s+reserved\b|\breserved\s+for\b|\b(?:order|payment|booking|reservation|registration|purchase)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:placed|received|completed?|made|accepted)\b/)
+            || text.contains(/\b(?:are|been|now)\s+registered\b/)
+            || (text.contains(/\b(?:confirmat[ăa]?|rezervat[ăa]?|bestätigt|gebucht|confirmée?s?|réservée?s?|confirmad[ao]|reservad[ao]|confermat[ao]|prenotat[ao]|bevestigd|geboekt)\b/)
+                && !text.contains(/\b(?:nu|nicht|noch|pas|no|non|niet|va\s+fi|vor\s+fi|wird|werden|sera|será|sarà|wordt|dac[ăa]|falls|wenn)\b/))
     }
 
     private static var offers: Regex<Substring> {

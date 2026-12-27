@@ -13,11 +13,15 @@ All notable changes to Zeus are documented in this file.
 - **Reads the files you name.** The text of up to three short text files goes along with each step, so Zeus needs no window to read them and does not guess what they say.
 - **Subscription models see the second picture too.** ChatGPT and Claude through their apps never got zoomed parts of the screen or the stills of a video. For a video, Zeus also works out where on the timeline each still is.
 - **"Only point at it" leaves the click to you.** Zeus no longer presses a control with the name you asked about, and marks it instead.
-- **A failed or wrong booking is never called done.** Zeus first looks whether the page says that it went through, and compares only that booking with your request, not other offers on the page. Without a confirmation it tells you so.
+- **A booking is only done when the page confirms it.** Zeus compares that booking with your request, not other offers on the page. A payment or an e-mail address that went through does not make up for a reservation that failed. When it still waits, or nothing says that it went through, Zeus reports "Not confirmed" and does not send it again. Confirmations in Romanian, German, French, Spanish, Italian and Dutch count too.
 - **Moved means moved.** "Move it from 15:00 to 16:00" is only done when the event or reminder really starts at 16:00.
 - **A correction keeps the rest of the task.** After "use shorter sentences" the Mail draft still has to exist, and after "save it as other.txt" that file has to.
 - **Notices clicks without effect in more apps**, also where the controls cannot be read and something else on the screen is moving.
-- **"Connected" needs a real list of models.** An error page in the right format no longer counts.
+- **"Connected" needs a real list of models.** An error page in the right format no longer counts, nor does a model without a name.
+- **New events have to start when you said.** An event from 15:00 to 16:00 no longer passes for one at 16:00, and a name such as "Call Mark" no longer switches the check off.
+- **A draft needs a message window.** A click on Inbox no longer counts as one.
+- **A file has to exist**, also when its folder is new or a correction does not say clearly where it goes.
+- **A clock in the window title is no progress.** Zeus notices repeated clicks without effect beside it.
 - **Asks before pasting into a password field**, with ⌘V too, as it already did for typing.
 - **No screenshots of protected windows on any route.** The remote view, live voice and other AI apps now follow the same rule as Zeus itself.
 - **Dates in forms are read in your own time zone.** A booking for the 12th could look like the 11th.

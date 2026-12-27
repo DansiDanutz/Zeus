@@ -26,6 +26,7 @@ struct StuckLoopDetector: Sendable {
     static let blindClickThreshold = 6
     private var repeated: (record: ExecutedMutatingRecord, count: Int, isBlind: Bool)?
     private var lastContent: Int?
+    private var lastSteadyContent: Int?
 
     private var repeatsClick: Bool { repeated.map { $0.count >= ($0.isBlind ? Self.blindClickThreshold : Self.repeatedClickThreshold) } ?? false }
     /// Where a repeated click would show an effect.
@@ -77,18 +78,26 @@ struct StuckLoopDetector: Sendable {
         lastExecutedAction = record
     }
 
+    /// Whether only the picture around the click can tell if it did anything: the controls cannot be read, or nothing
+    /// changed but the window title or a clock.
+    func needsPicture(content: Int?, steadyContent: Int?) -> Bool {
+        guard let content else { return true }
+        return lastContent.map { $0 != content } == true && steadyContent != nil && steadyContent == lastSteadyContent
+    }
+
     /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
     /// `content` stands for the names and values of the controls, which a moving picture does not change. Nil when they
     /// cannot be read: then a changed picture may as well be the next page, unless nothing changed around the click.
-    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil, targetChanged: Bool? = nil) {
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil, steadyContent: Int? = nil, targetChanged: Bool? = nil) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
         let madeProgress = content == nil ? frameChanged : lastContent.map { $0 != content } ?? false
-        let isBlind = content == nil && frameChanged && targetChanged == false
+        let isBlind = frameChanged && targetChanged == false && needsPicture(content: content, steadyContent: steadyContent)
         noteRepeat(of: executed, madeProgress: madeProgress && !isBlind, isBlind: isBlind)
         lastContent = content
+        lastSteadyContent = steadyContent
         if let executed {
-            recent = (recent + [(executed, content)]).suffix(6)
+            recent = (recent + [(executed, steadyContent ?? content)]).suffix(6)
         } else if madeProgress {
             // Waiting was what helped.
             recent = []

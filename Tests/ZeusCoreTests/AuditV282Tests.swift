@@ -37,10 +37,10 @@ struct AuditV282Tests {
         #expect(run.succeeded && run.hints.count == 1 && run.summary == "Booked.", "\(page) returned \(run.summary), \(run.hints)")
     }
 
-    @Test func aPageWithoutAConfirmationIsLookedAtOnceMoreAndMentioned() async throws {
+    @Test func aPageWithoutAConfirmationIsLookedAtOnceMoreAndIsNoSuccess() async throws {
         for page in [["Table for 4 people at 19:00"], ["Your booking for 4 people at 19:00 will be confirmed by e-mail"]] {
             let run = try await book(page)
-            #expect(run.succeeded && run.hints.count == 2 && run.summary.contains("does not show a confirmation"), "\(run)")
+            #expect(!run.succeeded && run.hints.count == 2 && run.summary.contains("Not confirmed"), "\(run)")
         }
     }
 

@@ -3,16 +3,37 @@ import Foundation
 /// The files a task has to write after the person's corrections: "save it as other.txt instead" asks for that file
 /// in place of the first one, and only "don't save it" asks for none.
 enum WantedFiles {
-    static func after(_ corrections: [String], from original: [String]) -> [String] {
-        let wanted = corrections.enumerated().reduce(original) { files, correction in
+    static func after(_ corrections: [String], from original: [String]) -> [String] { wanted(after: corrections, from: original).files }
+
+    /// `unclear`: a file is still wanted, but "save it in the project folder" does not say where. It holds where it may be.
+    static func wanted(after corrections: [String], from original: [String]) -> (files: [String], unclear: [String]) {
+        corrections.enumerated().reduce((files: original, unclear: [])) { state, correction in
             let text = correction.element, isLast = correction.offset == corrections.count - 1
             // "Stop" counts until the person says something else.
-            guard AgentSession.steeringReplacesFiles([text]) else { return files }
-            if !AgentSession.steeringCancelsFiles(text), AgentSession.steeringEndsTask(text) { return isLast ? [] : files }
-            // Without a name that can be looked for, nothing can be checked.
-            return renamed(files, by: text) ?? []
+            guard AgentSession.steeringReplacesFiles([text]) else { return state }
+            if AgentSession.steeringCancelsFiles(text) { return ([], []) }
+            if AgentSession.steeringEndsTask(text) { return isLast ? ([], []) : state }
+            let before = state.files.isEmpty ? state.unclear : state.files
+            if let files = renamed(before, by: text) { return (files, []) }
+            let folders = Set(before.map { ($0 as NSString).deletingLastPathComponent })
+            let names = text.matches(of: /[^\s"'\/,;:()]+\.[A-Za-z0-9]{2,5}\b/).map { String($0.output) }
+            return ([], before + folders.sorted().flatMap { folder in names.map { (folder as NSString).appendingPathComponent($0) } })
         }
-        return wanted
+    }
+
+    /// The files a text names with their whole path.
+    static func named(in text: String) -> [String] {
+        let pattern = /"([~\/][^"\n]+)"|“([~\/][^”\n]+)”|`([~\/][^`\n]+)`|(?:^|[\s(])([~\/][^\s"'`]+)/
+        return AgentSession.withWholePaths(text).matches(of: pattern).compactMap { match in
+            (match.1 ?? match.2 ?? match.3 ?? match.4).map { NSString(string: $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)"))).expandingTildeInPath }
+        }
+    }
+
+    /// A file with something in it that was written, moved or copied there since then.
+    static func isWritten(_ path: String, since start: Date) -> Bool {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { return false }
+        return Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9 >= start.timeIntervalSince1970
     }
 
     /// Nil when the new name or place is not clear.

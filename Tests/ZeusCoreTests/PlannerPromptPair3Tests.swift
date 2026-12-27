@@ -55,7 +55,7 @@ struct PlannerPromptPair3Tests {
     @Test func constrainedMake() {
         for goal in ["Do not make a new file at /tmp/source.txt", "Never make a new plain-text file at /tmp/x.txt",
                      "Make a copy of /tmp/source.txt", "Make a new file from /tmp/source.txt",
-                     "Make a new file at /tmp", "Make a new file at /tmp/\(UUID())/absent.txt",
+                     "Make a new file at /tmp", "Make a new file at /\(UUID())/absent.txt",
                      "Make a new file at, then inspect /tmp/source.txt", "Make /tmp/source.txt"] {
             #expect(AgentSession.goalOutputFilePaths(from: goal).isEmpty)
             #expect(!AgentSession.goalRequestsOutputFile(goal))

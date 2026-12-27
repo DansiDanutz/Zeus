@@ -139,17 +139,23 @@ public struct ModelConnectionFinder: Sendable {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = json["data"] else { return false }
         if rows is NSNull { return provider == .ollama }
         guard let rows = rows as? [Any] else { return false }
-        return rows.isEmpty || rows.contains { (($0 as? [String: Any])?["id"] as? String)?.isEmpty == false }
+        return rows.isEmpty || rows.contains { ($0 as? [String: Any]).flatMap(modelID) != nil }
+    }
+
+    /// The name of a model in a row, or nil when it has none.
+    private static func modelID(in row: [String: Any]) -> String? {
+        guard let listed = (row["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let id = listed.hasPrefix("models/") ? String(listed.dropFirst("models/".count)) : listed
+        return id.isEmpty ? nil : id
     }
 
     static func models(in data: Data, from provider: ProviderKind) -> [ModelDescriptor] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = (json["data"] as? [Any])?.compactMap({ $0 as? [String: Any] }) else { return [] }
         var seen: Set<String> = []
         return rows.compactMap { row -> ModelDescriptor? in
-            guard let listed = row["id"] as? String else { return nil }
-            let id = listed.hasPrefix("models/") ? String(listed.dropFirst("models/".count)) : listed
+            guard let id = modelID(in: row) else { return nil }
             let lower = id.lowercased()
-            guard !id.isEmpty, id.count <= 200, !otherKinds.contains(where: lower.contains), seen.insert(id).inserted else { return nil }
+            guard id.count <= 200, !otherKinds.contains(where: lower.contains), seen.insert(id).inserted else { return nil }
             let name = (row["display_name"] ?? row["name"]) as? String
             let takes = (row["architecture"] as? [String: Any])?["input_modalities"] as? [String]
             return ModelDescriptor(id: id, displayName: name.map { String($0.prefix(80)) } ?? id, provider: provider,
