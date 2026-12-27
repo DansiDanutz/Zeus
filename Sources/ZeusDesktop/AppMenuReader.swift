@@ -1,6 +1,14 @@
 import ApplicationServices
 import Foundation
+import os
 import ZeusCore
+
+/// The items of an open menu. `names` leaves out the titles of the person's windows.
+public struct OpenMenu: Sendable {
+    public let items: [UIElementSummary]
+    public let names: [String]
+    public init(items: [UIElementSummary], names: [String]) { self.items = items; self.names = names }
+}
 
 /// Reads and presses the commands in an app's menu bar without opening a menu on the screen.
 public enum AppMenuReader {
@@ -44,6 +52,49 @@ public enum AppMenuReader {
         guard !Task.isCancelled, !isStopped() else { return false }
         return AXUIElementPerformAction(entry.element, kAXPressAction as CFString) == .success
     }
+
+    /// Does the slow reading away from the caller, so that an actor can still be told to stop. Cancelling the task that
+    /// waits, as when the person takes over, prevents the press as well.
+    public static func pressUnlessCancelled(
+        _ path: String, pid: pid_t, isStopped: @escaping @Sendable () -> Bool,
+        with press: @escaping @Sendable (String, pid_t, () -> Bool) -> Bool = { press($0, pid: $1, isStopped: $2) }
+    ) async -> Bool {
+        let isCancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                press(path, pid) { isStopped() || isCancelled.withLock { $0 } }
+            }.value
+        } onCancel: { isCancelled.withLock { $0 = true } }
+    }
+
+    /// The menu that is open on the screen now; nil when none is.
+    public static func openMenu(pid: pid_t) -> OpenMenu? {
+        guard pid > 0, AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, answerTimeout)
+        guard let bar = value(of: app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+              let open = children(of: unsafeDowncast(bar, to: AXUIElement.self)).first(where: isSelected) else { return nil }
+        let end = ContinuousClock.now + .milliseconds(350)
+        var items: [UIElementSummary] = [], names: [String] = []
+        var path = [value(of: open, kAXTitleAttribute) as? String ?? ""], next: AXUIElement? = open
+        while let parent = next, path.count <= maxDepth {
+            next = nil
+            for item in children(of: parent).first.map(children(of:)) ?? [] {
+                // From a part of the menu nobody can tell what is missing.
+                guard ContinuousClock.now < end else { return nil }
+                guard let frame = AccessibilityInspector.copyFrame(item), frame.height > 0 else { continue }
+                let title = (value(of: item, kAXTitleAttribute) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                items.append(UIElementSummary(elementID: 0, role: "AXMenuItem", title: title, frameX: frame.minX, frameY: frame.minY,
+                                              frameWidth: frame.width, frameHeight: frame.height, normalizedCenterX: 0, normalizedCenterY: 0))
+                if !title.isEmpty, !AppMenu.isWindowTitle(AppMenuCommand(path: path + [title])) { names.append(title) }
+                if next == nil, isSelected(item), !children(of: item).isEmpty { next = item }
+            }
+            if let next { path.append(value(of: next, kAXTitleAttribute) as? String ?? "") }
+        }
+        return items.isEmpty ? nil : OpenMenu(items: items, names: names)
+    }
+
+    private static func isSelected(_ element: AXUIElement) -> Bool { value(of: element, kAXSelectedAttribute) as? Bool ?? false }
 
     private struct Entry { let command: AppMenuCommand; let element: AXUIElement }
 

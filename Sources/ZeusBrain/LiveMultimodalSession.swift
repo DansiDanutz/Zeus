@@ -1583,7 +1583,10 @@ public actor LiveMultimodalCoordinator {
         case let .openApp(name):
             try await inputDriver.openApp(name)
         case let .menu(path):
-            guard AppMenuReader.press(path, pid: currentRawContext.frontmostPID, isStopped: { [stopRequested] in stopRequested.withLock { $0 } }) else {
+            // Not on this actor: a takeover has to reach it while the menus are read.
+            let pressed = await AppMenuReader.pressUnlessCancelled(path, pid: currentRawContext.frontmostPID, isStopped: { [stopRequested] in stopRequested.withLock { $0 } })
+            try Task.checkCancellation()
+            guard pressed else {
                 throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
             }
         case let .openURL(url):

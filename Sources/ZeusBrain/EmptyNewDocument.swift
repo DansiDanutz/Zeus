@@ -3,24 +3,33 @@ import ZeusCore
 /// After a refused step the AI sometimes started over and made another new document, although the one it had just made was
 /// still empty. The second one is held back once, with a reminder of the first.
 struct EmptyNewDocument {
-    private var made: (app: String, windowBefore: UInt32)?
+    enum Verdict {
+        /// Nothing was done in the new one yet, so the second can simply be left out.
+        case alreadyThere
+        /// The AI begins again, so it has to see first what is done.
+        case startsOver
+    }
+
+    private var made: (app: String, windowBefore: UInt32, isUntouched: Bool)?
     private var wasHeldBack = false
 
-    /// Keeps track of what was done; `window` is the one that was in front before the action.
-    mutating func record(_ action: DesktopAction, app: String, window: UInt32) {
-        if Self.makesOne(action) {
-            made = (app, window)
+    /// Keeps track of what was done; `window` is the one that was in front before the action, `label` what was clicked.
+    mutating func record(_ action: DesktopAction, label: String? = nil, app: String, window: UInt32) {
+        if Self.makesOne(action) || Self.isClick(action) && label?.contains(/^\s*New\s+(?:Document|File)\s*$/.ignoresCase()) == true {
+            made = (app, window, true)
         } else if Self.fillsOrCloses(action) {
             made = nil
+        } else if let made {
+            self.made = (made.app, made.windowBefore, false)
         }
     }
 
     /// `window` is the one in front now: when it is still the old one, the first try did not work and may be repeated.
-    mutating func holdsBack(_ action: DesktopAction, app: String, window: UInt32, request: String) -> Bool {
+    mutating func verdict(on action: DesktopAction, app: String, window: UInt32, request: String) -> Verdict? {
         guard !wasHeldBack, let made, Self.makesOne(action), made.app == app, window != 0, window != made.windowBefore,
-              !Self.asksForSeveral(request) else { return false }
+              !Self.asksForSeveral(request) else { return nil }
         wasHeldBack = true
-        return true
+        return made.isUntouched ? .alreadyThere : .startsOver
     }
 
     static let hint = "You already made a new one in this task, and it is still in front and empty. Go on in it: everything you did there still counts, so do only what is left. "
@@ -32,6 +41,10 @@ struct EmptyNewDocument {
         case let .menu(path): path.contains(/^\s*File\s*>\s*New\b(?!\s+(?:Folder|Tab)\b)/.ignoresCase())
         default: false
         }
+    }
+
+    private static func isClick(_ action: DesktopAction) -> Bool {
+        if case .click = action { true } else { false }
     }
 
     private static func fillsOrCloses(_ action: DesktopAction) -> Bool {

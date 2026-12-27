@@ -1326,13 +1326,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if let same = apps.first(where: { $0.lowercased().split(whereSeparator: \.isWhitespace) == wanted }) { return same }
         let fitting = Set(apps.filter {
             let words = $0.lowercased().split(whereSeparator: \.isWhitespace)
-            // "Foo" is never "Uninstall Foo".
-            guard let first = words.first, !["install", "uninstall", "uninstaller", "installer"].contains(first) || wanted.first == first else { return false }
+            // "Foo" is never "Uninstall Foo" or "Foo Uninstaller".
+            guard words.allSatisfy({ !setupWords.contains(String($0)) || wanted.contains($0) }) else { return false }
             return words.starts(with: wanted) || words.reversed().starts(with: wanted.reversed())
         })
         return fitting.count == 1 ? fitting.first : nil
     }
 
+    private static let setupWords: Set<String> = ["install", "uninstall", "uninstaller", "installer", "remover", "updater", "setup"]
     /// "App" or "IDE" could be anything.
     private static let shortestAppName = 4
 

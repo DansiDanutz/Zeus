@@ -85,7 +85,7 @@ struct OrderOutcome: Equatable {
         // Only what is said about the account goes, so "your order was completed successfully using your account" stays.
         let rest = text
             .replacing(/\b(?:accounts?|profile|membership)\s+(?:for\s+(?:\w+\s+){1,3}?)?(?:(?:is|was|has|have|been|now|successfully)\s+)*(?:created|registered|set\s+up|opened|activated|updated|completed?|confirmed|verified)\b(?:\s+successfully)?/, with: " ")
-            .replacing(/\b(?:successfully\s+)?(?:created|registered|opened)\s+(?:(?:your|an?|the|my|new)\s+)*account\b(?:\s+successfully)?/, with: " ")
+            .replacing(/\b(?:successfully\s+)?(?:created|registered|set\s+up|opened|activated|updated|completed|confirmed|verified)\s+(?:(?:your|an?|the|my|new|user|guest|personal|free)\s+)*(?:accounts?|profile|membership|registration)\b(?:\s+successfully)?/, with: " ")
             .replacing(/\b(?:registration|log-?in|sign-?(?:in|up))\s+(?:(?:is|was|has|been|now)\s+)*(?:successful(?:ly)?|completed?|confirmed)\b(?:\s+successfully)?/, with: " ")
             .replacing(/\b(?:(?:successfully|now)\s+)*registered\b(?:\s+successfully)?/, with: " ")
         // Only words that are about the booking itself are left to confirm it.

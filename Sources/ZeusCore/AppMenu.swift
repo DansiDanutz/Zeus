@@ -107,7 +107,9 @@ public enum AppMenu {
     ]
 
     public static func isWindowTitle(_ command: AppMenuCommand) -> Bool {
-        command.keys == nil && command.path.first.map(normalized) == "window" && !windowCommands.contains(normalized(command.title))
+        guard command.path.count == 2, command.path.first.map(normalized) == "window", !windowCommands.contains(normalized(command.title)) else { return false }
+        // Terminal gives its windows Cmd+1, Cmd+2 and so on. Any other shortcut belongs to a command, such as Next Tab.
+        return command.keys.map { $0.last.map { $0.count == 1 && $0.allSatisfy(\.isNumber) } ?? false } ?? true
     }
 
     /// What the planner is told: the commands that fit the request first, then others that have a shortcut.

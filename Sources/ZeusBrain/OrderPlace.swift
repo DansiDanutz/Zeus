@@ -31,11 +31,14 @@ enum OrderPlace {
             guard let place = place(in: request[match.range.upperBound...]), !before.contains(#/(?i)\bnot\s+$/#) else { continue }
             let clause = before[(before.matches(of: #/[.;!?\n]|(?i:\b(?:and|then|remind)\b)/#).last?.range.upperBound ?? before.startIndex)...]
             let isFrom = match.output.lowercased().hasPrefix("from")
+            // "No, from Bistro Blue" corrects the place; "Ana from Accounting" does not.
+            let isCorrected = clause.contains(#/(?i)\b(?:no|sorry|actually|rather|i\s+mean|make\s+it|change\s+it)\b[\s,:–—-]*(?:to\s+)?(?:i\s+(?:want|meant)\s+)?(?:(?:get|it|them|one|food|dinner|lunch)\s+)*$/#)
             if let earlier = found {
                 guard request[earlier.end..<match.range.lowerBound].contains(correction) || request[match.range.upperBound...].prefix(place.count + 12).contains(#/(?i)\binstead\b/#) else { continue }
             } else if !clause.contains(isFrom ? #/(?i)\b(?:order|buy|purchase|rent)\b/# : #/(?i)\b(?:book|reserve|order|buy|purchase|rent|table|room|reservation|booking|make\s+it|change\s+it|no|actually)\b/#),
-                      !request.contains(#/(?i)\binstead\b/#) { continue }
-            found = (place, match.range.upperBound)
+                      !isCorrected, !request.contains(#/(?i)\binstead\b/#) { continue }
+            // Behind the name, as "No Name" is no correction.
+            found = (place, request.range(of: place, range: match.range.upperBound..<request.endIndex)?.upperBound ?? match.range.upperBound)
         }
         return found?.place
     }

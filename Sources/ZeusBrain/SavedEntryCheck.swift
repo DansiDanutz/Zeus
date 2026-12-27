@@ -162,15 +162,23 @@ enum SavedEntryCheck {
         // The latest name counts, and of "rename A to B" the second one.
         for (index, request) in requests.enumerated().reversed() {
             let found = request.matches(of: #/"([^"\n]+)"|“([^”\n]+)”/#)
-                .filter { String(request[..<$0.range.lowerBound].suffix(120)).contains(naming) && !request[$0.range.upperBound...].contains(#/^\s+(?i:calendar|list)\b/#) }
+                .filter { String(request[..<$0.range.lowerBound].suffix(120)).contains(naming) && !request[$0.range.upperBound...].contains(#/^\s+(?i:calendar|list)\b/#) && !isRuledOut(request[..<$0.range.lowerBound]) }
                 .compactMap { ($0.1 ?? $0.2).map(String.init) }
             if request.contains(#/(?i)\brename\b/#), let last = found.last { return ([last], true) }
             if !found.isEmpty { return (found, true) }
             // "Rename it to Checkup" replaces the earlier name, also without quotes.
             let renaming = #/(?i)\b(?:rename|(?:call|name|title)\s+(?:it|the\s+(?:event|reminder|entry|appointment))|change\s+(?:its|the)\s+(?:name|title))\b(?:\s+(?:it|the\s+\w+))?(?:\s+(?:to|as))?\s+(?!off\b|to\b)([^.,;!?\n"“]{2,60}?)(?=\s*(?:[.,;!?\n]|$)|\s+(?:at|on|from|for|instead|please|and|today|tomorrow)\b)/#
-            if index > 0, let new = request.firstMatch(of: renaming) { return ([String(new.1)], true) }
+            if index > 0, let new = request.matches(of: renaming).first(where: { !isRuledOut(request[..<$0.range.lowerBound]) }) { return ([String(new.1)], true) }
         }
         return (requests.flatMap(quoted), false)
+    }
+
+    /// "Do not rename it to Checkup": what follows such a beginning is not wanted. "Don't forget to" asks for it.
+    private static func isRuledOut(_ before: Substring) -> Bool {
+        let clause = before.split(whereSeparator: { ".;!?\n".contains($0) }).last.map(String.init) ?? ""
+        let own = clause.matches(of: #/(?i)\b(?:but|instead|then)\b|,\s*(?=(?:please|just|call|name|title|rename|change)\b|$)/#).last.map { String(clause[$0.range.upperBound...]) } ?? clause
+        return own.contains(#/(?i)\b(?:don['’]?t|do\s+not|never|not|without|no\s+need\s+to|stop)\s+(?!forget|fail|hesitate|only)/#)
+            || own.contains(#/(?i)\b(?:don['’]?t|do\s+not|never|not|without|no\s+need\s+to)\s*$/#)
     }
 
     /// The whole name, not a part of a longer one. A place may follow it when the request names that too.

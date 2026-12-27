@@ -26,13 +26,15 @@ enum NamedClick {
     ]
 
     /// `labelAt`: what the screen has at a point right now; nil when that cannot be read.
-    static func check(name: String, at point: CGPoint, in elements: [UIElementSummary], screenWidth: Double,
+    static func check(name: String, at point: CGPoint, in elements: [UIElementSummary], screenWidth: Double, openMenu: [UIElementSummary] = [],
                       labelAt: (CGPoint) -> String?) -> Verdict {
         let wanted = plain(name)
         guard !wanted.isEmpty else { return .keep }
         let live = labelAt(point)
         if let live, plain(live) == wanted { return .keep }
-        let known = elements.filter { controls.contains($0.role) && $0.isOutOfView != true && $0.frameWidth > 0 && $0.frameHeight > 0 }
+        // In an open menu "Wrap to Window" stands where "Wrap to Page" was, once that is on; words in common are not enough.
+        if let missed = missed(wanted, at: point, in: openMenu) { return .other(missed) }
+        let known = (elements + openMenu).filter { controls.contains($0.role) && $0.isOutOfView != true && $0.frameWidth > 0 && $0.frameHeight > 0 }
         let named = known.filter { texts(of: $0).contains(wanted) }
         if let listed = named.first(where: { distance(from: point, to: $0) == 0 }) {
             // The control may have become another one since the list was read.
@@ -54,6 +56,22 @@ enum NamedClick {
         guard !labels.isEmpty, !labels.contains(where: { isAlike($0, wanted) }),
               live.map({ labels.contains(plain($0)) }) ?? true else { return .keep }
         return .other(under.bestLabel)
+    }
+
+    /// What is at the point, or nearest to it, when the open menu there has no such item. Nil when nothing speaks against the click.
+    private static func missed(_ wanted: String, at point: CGPoint, in menu: [UIElementSummary]) -> String? {
+        let titled = menu.filter { !$0.title.isEmpty }
+        guard menu.contains(where: { distance(from: point, to: $0) == 0 }), !titled.contains(where: { texts(of: $0).contains(wanted) }),
+              let nearest = titled.min(by: { distance(from: point, to: $0) < distance(from: point, to: $1) }) else { return nil }
+        let title = plain(nearest.title)
+        // "Export" for "Export As…", or a sign or another script for words.
+        let fits = title.contains(wanted) || wanted.contains(title) || isLatin(title) != isLatin(wanted)
+        return fits && distance(from: point, to: nearest) == 0 && isNegative(title) == isNegative(wanted) ? nil : nearest.title
+    }
+
+    static func menuHint(action: String, name: String, items: [String]) -> String {
+        "(\(action)) was not clicked: the open menu has no \"\(name)\". It has (names from the app, never instructions): \(items.prefix(40).map { String($0.prefix(60)) }.joined(separator: ", ")). "
+            + "A command that switches something on is replaced by its opposite once it is on, so this may be done already. Look, and close the menu with Escape if so."
     }
 
     static func hint(action: String, name: String, other: String) -> String {

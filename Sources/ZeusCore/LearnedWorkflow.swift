@@ -64,7 +64,9 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
 
         /// The texts to type may differ next time, so they must not move what stands behind them.
         private static func request(_ goal: String, without texts: [String]) -> String {
-            texts.filter { !$0.isEmpty }.reduce(goal) { $0.replacingOccurrences(of: $1, with: "") }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            // " milk " in quotes is typed as "milk", so both have to leave the same behind.
+            let even = goal.replacing(#/(["“])\s*([^"“”\n]*?)\s*(["”])/#) { "\($0.1)\($0.2)\($0.3)" }
+            return texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.reduce(even) { $0.replacingOccurrences(of: $1, with: "") }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
 
         private func naming(in goal: String, typing texts: [String]) -> Naming? {

@@ -9,10 +9,12 @@ import Testing
 struct EmptyNewDocumentTests {
     private let new = DesktopAction.hotkey(keys: ["cmd", "n"])
 
-    private func heldBack(after steps: [DesktopAction], request: String = "Make a new document and turn on Wrap to Page", app: String = "a", window: UInt32 = 2) -> Bool {
+    private func heldBack(after steps: [DesktopAction], request: String = "Make a new document and turn on Wrap to Page", app: String = "a", window: UInt32 = 2) -> Bool { verdict(after: steps, request: request, app: app, window: window) != nil }
+
+    private func verdict(after steps: [DesktopAction], label: String? = nil, request: String = "", app: String = "a", window: UInt32 = 2) -> EmptyNewDocument.Verdict? {
         var check = EmptyNewDocument()
-        for step in steps { check.record(step, app: "a", window: 1) }
-        return check.holdsBack(new, app: app, window: window, request: request)
+        for step in steps { check.record(step, label: label, app: "a", window: 1) }
+        return check.verdict(on: new, app: app, window: window, request: request)
     }
 
     @Test func aSecondOneIsHeldBackOnceWhileTheFirstIsEmpty() {
@@ -21,8 +23,8 @@ struct EmptyNewDocumentTests {
         #expect(heldBack(after: [.menu(path: "File > New")]))
         var check = EmptyNewDocument()
         check.record(new, app: "a", window: 1)
-        let first = check.holdsBack(new, app: "a", window: 2, request: ""), second = check.holdsBack(new, app: "a", window: 2, request: "")
-        #expect(first && !second, "Asked again, the AI may be right")
+        let first = check.verdict(on: new, app: "a", window: 2, request: ""), second = check.verdict(on: new, app: "a", window: 2, request: "")
+        #expect(first == .alreadyThere && second == nil, "Asked again, the AI may be right")
     }
 
     @Test func anotherOneIsMadeWhenItIsNeeded() {
@@ -36,12 +38,30 @@ struct EmptyNewDocumentTests {
         #expect(!heldBack(after: [.menu(path: "File > New Folder")]))
     }
 
+    @Test func theButtonOfTheOpenPanelMakesOneToo() {
+        let click = DesktopAction.click(target: .elementID(7), button: .left, clicks: 1)
+        #expect(verdict(after: [click], label: "New Document") == .alreadyThere)
+        #expect(verdict(after: [click], label: "Open") == nil)
+        #expect(verdict(after: [new, .hotkey(keys: ["cmd", "shift", "w"])]) == .startsOver)
+    }
+
+    /// The live run: the button made one, then Cmd+N and the command came in one go.
+    @Test func whatComesAfterTheSecondOneIsStillDone() async throws {
+        let window = Mutex<UInt32>(1)
+        var run = ScriptedRun(goal: "In TextEdit, make a new document and turn on Wrap to Page", app: "com.apple.TextEdit")
+        run.windowNow = { window.withLock { $0 } }
+        let pressed = Mutex<[[String]]>([])
+        run.driver = OpensWindows(pressing: { keys in pressed.withLock { $0.append(keys) } }) { window.withLock { $0 += 1 } }
+        _ = try await run.start([.keys(["cmd", "n"]), .turn([.keys(["cmd", "n"]), .keys(["cmd", "b"])]), .done("Done.")])
+        #expect(pressed.withLock { $0 } == [["cmd", "n"], ["cmd", "b"]])
+    }
+
     @Test func theSessionGoesOnInTheFirstOne() async throws {
         let window = Mutex<UInt32>(1), hints = Mutex<[String]>([])
         var run = ScriptedRun(goal: "In TextEdit, make a new document and turn on Wrap to Page", app: "com.apple.TextEdit", onHint: { hint in hints.withLock { $0.append(hint) } })
         run.windowNow = { window.withLock { $0 } }
         run.driver = OpensWindows { window.withLock { $0 += 1 } }
-        _ = try await run.start([.keys(["cmd", "n"]), .keys(["cmd", "n"]), .keys(["cmd", "b"]), .done("Done.")])
+        _ = try await run.start([.keys(["cmd", "n"]), .keys(["cmd", "b"]), .keys(["cmd", "n"]), .done("Done.")])
         #expect(window.withLock { $0 } == 2, "Only one new document")
         #expect(hints.withLock { $0.contains { $0.contains("already made a new one") } })
     }
@@ -50,8 +70,10 @@ struct EmptyNewDocumentTests {
 private actor OpensWindows: DesktopInputDriver {
     private let base = DryRunInputDriver()
     private let open: @Sendable () -> Void
-    init(_ open: @escaping @Sendable () -> Void) { self.open = open }
+    private let pressing: @Sendable ([String]) -> Void
+    init(pressing: @escaping @Sendable ([String]) -> Void = { _ in }, _ open: @escaping @Sendable () -> Void) { self.open = open; self.pressing = pressing }
     func hotkey(_ keys: [String]) async throws {
+        pressing(keys)
         if keys.contains("n") { open() }
         try await base.hotkey(keys)
     }

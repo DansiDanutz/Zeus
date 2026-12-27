@@ -118,6 +118,7 @@ public actor AgentSession {
     /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
     private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
     private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
+    private let openMenuReader: @Sendable (Int32) -> OpenMenu?
     private let menuPresser: @Sendable (String, Int32) -> Bool
     private let fileInFrontReader: @Sendable (Int32) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
@@ -236,6 +237,7 @@ public actor AgentSession {
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
+        openMenuReader: @escaping @Sendable (Int32) -> OpenMenu? = { AppMenuReader.openMenu(pid: $0) },
         menuPresser: @escaping @Sendable (String, Int32) -> Bool = { AppMenuReader.press($0, pid: $1) },
         fileInFrontReader: @escaping @Sendable (Int32) -> Bool = { AccessibilityInspector.showsAFile(pid: $0) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
@@ -342,6 +344,7 @@ public actor AgentSession {
         self.menuReader = menuReader
         self.wholeMenuReader = wholeMenuReader
         self.menuTitleReader = menuTitleReader
+        self.openMenuReader = openMenuReader
         self.menuPresser = menuPresser
         self.fileInFrontReader = fileInFrontReader
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
@@ -4788,10 +4791,13 @@ public actor AgentSession {
                 }
 
                 var otherControl: String?
+                var openMenu: OpenMenu?
                 if reviewMode != .dryRun, Self.isPointerPress(action), case let .point(spec)? = action.primaryTarget, let name = spec.name, let point = resolution.primaryPoint {
                     let isNearMenuBar = Double(point.y) - frame.geometry.logicalOriginY <= NamedClick.reach * frame.geometry.logicalWidth
                     let menuTitles = isNearMenuBar && !isShielded(safetyContext) ? menuTitleReader(safetyContext.frontmostPID) : []
-                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements + menuTitles, screenWidth: frame.geometry.logicalWidth, labelAt: closeButtonInspector) {
+                    openMenu = isShielded(safetyContext) ? nil : openMenuReader(safetyContext.frontmostPID)
+                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements + menuTitles, screenWidth: frame.geometry.logicalWidth,
+                                            openMenu: openMenu?.items ?? [], labelAt: closeButtonInspector) {
                     case .keep: break
                     case let .move(element):
                         resolution = ResolvedTargets(primaryPoint: CGPoint(x: element.logicalCenterX, y: element.logicalCenterY), secondaryPoint: nil,
@@ -4992,9 +4998,10 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if !isReplayed, reviewMode != .dryRun,
-                   evidence.newDocument.holdsBack(action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber,
-                                                  request: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n")) {
+                let secondDocument = isReplayed || reviewMode == .dryRun ? nil : evidence.newDocument.verdict(
+                    on: action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber,
+                    request: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n"))
+                if secondDocument == .startsOver {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not made again, the new one is still empty: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
@@ -5079,7 +5086,8 @@ public actor AgentSession {
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    let hint = SessionTranscript.sanitize(NamedClick.hint(action: safeSummary, name: spec.name ?? "", other: otherControl))
+                    let hint = SessionTranscript.sanitize(openMenu.map { NamedClick.menuHint(action: safeSummary, name: spec.name ?? "", items: $0.names) }
+                        ?? NamedClick.hint(action: safeSummary, name: spec.name ?? "", other: otherControl))
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not clicked — \(hint)")
                     planInvalidated = true
@@ -5409,7 +5417,11 @@ public actor AgentSession {
                 var clickedOwner: WindowOwner?
                 var blockedZoomReason: String?
                 do {
-                    if case let .openApp(requestedName) = action,
+                    if secondDocument == .alreadyThere {
+                        skippedRedundantExecution = true
+                        nonZoomActionExecuted = true
+                        history.append("Step \(step): \(safeSummary) was left out, as the new one is there already and still empty.")
+                    } else if case let .openApp(requestedName) = action,
                        isAppInFront(requestedName, context: axSnapshot.windowContext) {
                         skippedRedundantExecution = true
                         if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
@@ -5677,7 +5689,7 @@ public actor AgentSession {
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
                     evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
-                    evidence.newDocument.record(action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
+                    evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
                     evidence.record(
                         action,
                         in: axSnapshot.windowContext,
