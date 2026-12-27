@@ -916,8 +916,30 @@ public final class SelfLearningStore: @unchecked Sendable {
         #"\bxai-[A-Za-z0-9_-]{8,}\b"#,
         #"\bxai_[A-Za-z0-9_-]{12,}\b"#,
         #"\bAIza[0-9A-Za-z_-]{10,}\b"#,
-        #"(?i)\b[A-Za-z0-9+/]{36,}={0,2}\b"#,
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    /// Any long run of letters and digits may be a key. In a web address, only the long parts between the slashes are,
+    /// so that the address can still be read.
+    private static func redactLongRuns(_ text: String) -> String {
+        let shortestKeyInAddress = 20
+        var result = text
+        for match in text.matches(of: #/\b[A-Za-z0-9+\/]{36,}={0,2}(?![A-Za-z0-9_])/#).reversed() {
+            let start = text[..<match.range.lowerBound].lastIndex(where: \.isWhitespace).map(text.index(after:)) ?? text.startIndex
+            let isAddress = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\/)/#) != nil
+            // A value after "?" or "#" is no path.
+            let isPath = isAddress && !text[start..<match.range.lowerBound].contains { "?#".contains($0) }
+            // The name of the server stays. A key can only be there before an "@".
+            let nameStart = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/)?/#)?.range.upperBound ?? start
+            let name = text[nameStart...].prefix { !"/?#".contains($0) && !$0.isWhitespace }
+            let host = name.lastIndex(of: "@").map(name.index(after:)) ?? name.startIndex
+            let kept = isPath ? text[match.range].split(separator: "/", omittingEmptySubsequences: false).map { part in
+                let isInName = part.startIndex >= host && part.startIndex < name.endIndex
+                return part.count >= shortestKeyInAddress && !isInName ? "[REDACTED]" : String(part)
+            }.joined(separator: "/") : "[REDACTED]"
+            result.replaceSubrange(match.range, with: kept)
+        }
+        return result
+    }
 
     public static func redactSecrets(_ raw: String) -> String {
         var text = raw
@@ -930,7 +952,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[REDACTED]")
         }
-        return text
+        return redactLongRuns(text)
     }
 
     public static func tokenize(_ text: String) -> Set<String> {

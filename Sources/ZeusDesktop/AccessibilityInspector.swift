@@ -138,6 +138,17 @@ public struct AXClickTargetIdentity: Sendable {
     }
 }
 
+/// The event that Calendar shows for editing.
+public struct CalendarEventBox: Sendable, Equatable {
+    public let title: String
+    public let calendar: String
+
+    public init(title: String, calendar: String) {
+        self.title = title
+        self.calendar = calendar
+    }
+}
+
 public enum AccessibilityInspector {
     /// The screenshot blacklist must also govern Accessibility context. Otherwise
     /// a blacked-out app's window title or control text can still travel to the
@@ -1002,6 +1013,14 @@ public enum AccessibilityInspector {
         }
     }
 
+    /// What is typed there looks for something and enters nothing.
+    public static func isInSearchField(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return copyElement(app, attribute: "AXFocusedUIElement").flatMap { copyString($0, attribute: "AXSubrole") } == "AXSearchField"
+    }
+
     /// The text cursor is in a line of a list, and not in a search field.
     private static func isEditingInList(pid: Int32) -> Bool {
         guard canInspect(pid: pid) else { return false }
@@ -1020,19 +1039,30 @@ public enum AccessibilityInspector {
 
     /// True while Calendar shows an event that can be changed, where changes are not saved yet.
     /// Month and Week show it in a pop-up, Day beside the hours.
-    private static func calendarEventBoxIsOpen(pid: Int32) -> Bool {
-        guard canInspect(pid: pid) else { return false }
+    private static func calendarEventBoxIsOpen(pid: Int32) -> Bool { calendarEventBox(pid: pid) != nil }
+
+    /// Title and calendar of the event that Calendar shows for editing.
+    public static func openCalendarEvent() -> CalendarEventBox? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iCal").first.flatMap { calendarEventBox(pid: $0.processIdentifier) }
+    }
+
+    private static func calendarEventBox(pid: Int32) -> CalendarEventBox? {
+        guard canInspect(pid: pid) else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var level = copyElementArray(app, attribute: "AXWindows") ?? []
         for _ in 0..<3 {
             level = level.flatMap { copyElementArray($0, attribute: "AXChildren") ?? [] }
             // Only an event that can be changed has a choice of calendar.
-            if level.contains(where: { copyString($0, attribute: "AXIdentifier") == "calendar-button" }) { return true }
+            if let calendar = level.first(where: { copyString($0, attribute: "AXIdentifier") == "calendar-button" }) {
+                let title = level.first { copyString($0, attribute: "AXIdentifier") == "title-field" }
+                return CalendarEventBox(title: title.flatMap { copyString($0, attribute: "AXValue") } ?? "",
+                                        calendar: copyString(calendar, attribute: "AXValue") ?? "")
+            }
             // Events themselves sit in lists, which can be long.
             level = level.filter { ["AXPopover", "AXSplitGroup", "AXGroup"].contains(copyString($0, attribute: "AXRole") ?? "") }
         }
-        return false
+        return nil
     }
 
     // MARK: - Private AX Helpers

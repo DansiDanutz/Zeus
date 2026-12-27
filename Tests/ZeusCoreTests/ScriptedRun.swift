@@ -7,10 +7,10 @@ import Testing
 @testable import ZeusDesktop
 
 indirect enum ScriptedCall {
-    case done(String), click, rightClick, type(String), keys([String]), wait, annotate, nothing
+    case done(String), click, rightClick, type(String), keys([String]), wait, annotate, shortMark, longWait, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
-    case write(String), scroll
+    case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
         switch self {
@@ -20,9 +20,15 @@ indirect enum ScriptedCall {
         case let .type(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":false}")
         case let .keys(keys): ToolCallPayload(name: "hotkey", argumentsJSON: "{\"keys\":[\(keys.map { "\"\($0)\"" }.joined(separator: ","))]}")
         case .wait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.05}"#)
+        case .longWait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":3.2}"#)
+        case .shortMark: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total","duration_seconds":3}"#)
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
+        case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
+        case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
+        case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
+        case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
         }
     }
@@ -106,6 +112,7 @@ struct ScriptedRun {
     var unsaved = false
     var draft: MailDraftFields?
     var steer: String?
+    var moreCorrections: [String] = []
     var movingScreen = false
     var escalates = false
     var usesShortcuts = false
@@ -113,6 +120,13 @@ struct ScriptedRun {
     var inSight: [WindowContextSnapshot] = []
     var focusedRole = ""
     var behind: (@Sendable (CGPoint) -> WindowOwner?)?
+    var offScreen: (@Sendable (CGPoint) -> Bool)?
+    var windowFrame: CGRect?
+    var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
+    var installed: Set<String> = []
+    var typesInSearch = false
+    var unsavedApps: Set<String> = []
+    var conversation: [ConversationTurn] = []
     var judge: (any Decision2Judging)?
     var driver: (any DesktopInputDriver)?
     var hit: (@Sendable (CGPoint) -> String?)?
@@ -143,14 +157,17 @@ struct ScriptedRun {
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: title, focusedRole: focusedRole, frontmostPID: 7, windowNumber: 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            mailDraftReader: { _ in draft }, unsavedEditReader: { _, _ in unsaved }, savedEntryReader: { _ in entries },
+            appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, windowFrameReader: { [windowFrame] _ in windowFrame },
+            searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
-            decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) }
+            decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
+            conversationContext: conversation
         )
         if let steer { await session.steer(steer) }
+        for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()
         for await event in session.events { if case .paused = event { await session.resume() } }
         let (summary, succeeded) = switch await outcome {

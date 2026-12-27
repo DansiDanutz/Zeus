@@ -4,6 +4,15 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.1] — Fewer wrong clicks, and results stay on the screen
+
+- **No clicks beside the window.** A control further down a list was listed although it was out of view, and the click reached the app behind it. Zeus now scrolls to it first.
+- **What you want to keep stays open.** "Leave the video paused there" and "leave it playing" are respected, and a drawing or a marked control is no longer closed at the end.
+- **Shows you the place in the right app.** "Show me where to click in Freeform" now opens Freeform first, marks the control and leaves the click to you.
+- **The right calendar.** When you name a calendar, Zeus checks that the new event is in it, and says so at once when it leaves an event that is not saved yet.
+- **New Google Slides, Docs and Sheets files** are made with their name at once, past the start window.
+- **Hidden text is never typed.** A part of a web address that Zeus hides from the AI, as it could be a key, came back as "[REDACTED]" in the address bar. The rest of the address now stays readable, and text with a hidden part is not typed.
+
 ## [2.8.0] — Choose any AI model, and a window that fits you
 
 - **Connect your AI services once and switch when you want.** Zeus finds the services on your Mac by itself: ChatGPT and Claude through their apps, Ollama, LM Studio and FreeLLMAPI. For the others you add a key once. Settings → AI Models shows what is connected, with a "Sign in" or "Add key" button for what is not. Switching keeps every other service connected, and Zeus remembers the last model you used with each.
