@@ -95,8 +95,13 @@ public enum AppMenu {
     }
 
     /// The Window menu ends with the titles of open windows, which are the person's own.
+    private static let windowCommands: Set<String> = [
+        "zoom", "zoom all", "bring all to front", "arrange in front", "move tab to new window", "merge all windows", "show all tabs", "show tab bar",
+        "show next tab", "show previous tab", "remove window from set", "duplicate tab", "pin tab", "name window",
+    ]
+
     public static func isWindowTitle(_ command: AppMenuCommand) -> Bool {
-        command.keys == nil && command.path.first.map(normalized) == "window"
+        command.keys == nil && command.path.first.map(normalized) == "window" && !windowCommands.contains(normalized(command.title))
     }
 
     /// What the planner is told: the commands that fit the request first, then others that have a shortcut.

@@ -1399,6 +1399,11 @@ public enum WindowGeometryContext {
         ) != nil
     }
 
+    /// Programs that are just quitting all have the number -1, so a number can come twice.
+    static func byProcess<App>(_ apps: [(pid_t, App)]) -> [pid_t: App] {
+        Dictionary(apps.filter { $0.0 > 0 }, uniquingKeysWith: { first, _ in first })
+    }
+
     public static func enumerateVisibleWindows(
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool = true,
@@ -1413,9 +1418,7 @@ public enum WindowGeometryContext {
 
         let blocked = Set(blackoutBundleIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let runningByPID = Dictionary(
-            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }
-        )
+        let runningByPID = byProcess(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) })
 
         var results: [WindowGeometryEntry] = []
         for row in infoList {

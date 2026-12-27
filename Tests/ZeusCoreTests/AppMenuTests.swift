@@ -56,6 +56,7 @@ struct AppMenuTests {
                         AppMenuCommand(path: ["App", "Quit App"], keys: ["cmd", "q"]), AppMenuCommand(path: ["Window", "Next Tab"], keys: ["ctrl", "tab"])]
         let section = try #require(AppMenu.section(app: "App", commands: commands, request: "write the letter and restore the file"))
         #expect(AppMenu.isWindowTitle(AppMenuCommand(path: ["Window", "Letter to the bank"])) && !AppMenu.isWindowTitle(commands[2]))
+        #expect(!AppMenu.isWindowTitle(AppMenuCommand(path: ["Window", "Bring All to Front"])))
         #expect(section.hasSuffix("\n- Window > Next Tab = ctrl+tab") && !section.contains("Delete") && !section.contains("Quit"))
     }
 
@@ -143,5 +144,9 @@ struct AppMenuTests {
             let section = AppGuides.section(bundleID: guide.bundleIDs.first ?? "com.apple.Terminal", windowTitle: guide.command ?? "", request: "") ?? ""
             #expect((1...AppGuides.maxCharacters).contains(section.count), "\(guide.name)")
         }
+    }
+
+    @Test func twoProgramsQuittingAtOnceDoNotStopZeus() {
+        #expect(WindowGeometryContext.byProcess([(-1, "a"), (-1, "b"), (7, "c")]) == [7: "c"])
     }
 }

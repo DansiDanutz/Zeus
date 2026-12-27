@@ -679,6 +679,7 @@ public actor AgentSession {
         lastSentAction = nil
         hadStuckLoopRecovery = false
         doneSteps = []
+        typedTexts = []
         replay = nil
         replayedWorkflow = nil
         shownMenu = nil
@@ -772,7 +773,6 @@ public actor AgentSession {
                 $0.element.verdict == "executed"
             }
             let executedSteps = executedEntries.map(\.element)
-            let typedTexts = LearnedWorkflow.typedTexts(in: doneSteps.map(\.step))
             let learnedSteps = executedEntries.map { entry -> String in
                 if let label = recordedClickLabelsByTranscriptIndex[entry.offset], !LearnedWorkflow.repeats(typedTexts, in: label) {
                     return "click \"\(label)\""
@@ -815,6 +815,14 @@ public actor AgentSession {
     private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
     /// What was carried out, in words that still mean the same on another day.
     private var doneSteps: [(step: LearnedWorkflow.Done, place: LearnedWorkflow.Place)] = []
+    /// The place of a control, unless its name holds something that was typed in this task.
+    private func rememberPlace(appBundleID: String, label: String, normalizedX: Double, normalizedY: Double, strategy: String, succeeded: Bool) {
+        guard !LearnedWorkflow.repeats(typedTexts, in: label) else { return }
+        learningStore.recordUIAnchor(appBundleID: appBundleID, label: label, normalizedX: normalizedX, normalizedY: normalizedY, strategy: strategy, succeeded: succeeded)
+    }
+
+    /// Kept only until the task ends, so that no name with this text in it is remembered.
+    private var typedTexts: [String] = []
     private var replay: WorkflowReplay?
     private var replayedWorkflow: LearnedWorkflow?
     private var shownMenu: (pid: Int32, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
@@ -2641,7 +2649,7 @@ public actor AgentSession {
         defer {
             if completedExplicitly && !endedIncomplete && !endedByAskUser && reviewMode != .dryRun {
                 for hit in bufferedAnchorHits {
-                    learningStore.recordUIAnchor(
+                    rememberPlace(
                         appBundleID: hit.bundleID,
                         label: hit.label,
                         normalizedX: hit.normX,
@@ -3169,7 +3177,7 @@ public actor AgentSession {
                     if frameChangedSincePreviousCapture {
                         bufferedAnchorHits.append(anchor)
                     } else {
-                        learningStore.recordUIAnchor(
+                        rememberPlace(
                             appBundleID: anchor.bundleID,
                             label: anchor.label,
                             normalizedX: anchor.normX,
@@ -5655,6 +5663,12 @@ public actor AgentSession {
                    rawLabel.count <= 40,
                    !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
                     recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
+                }
+                if stepVerdict == "executed" {
+                    switch action {
+                    case let .typeText(text, _), let .paste(text), let .spotlight(text): typedTexts.append(text)
+                    default: break
+                    }
                 }
                 if stepVerdict == "executed", reviewMode != .dryRun,
                    let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {

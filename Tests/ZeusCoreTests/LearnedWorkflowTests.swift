@@ -52,6 +52,8 @@ struct LearnedWorkflowTests {
         #expect(Self.learn([.keys(["cmd", "n"]), .click(role: "AXButton", name: "28")]) == nil)
         #expect(Self.learn(done, "In Editor make a page called \"Plan\" for tomorrow") == nil)
         #expect(Self.learn([.keys(["cmd", "n"])]) == nil)
+        #expect(Self.learn([.keys(["cmd", "b"]), .keys(["cmd", "s"])], "make that bold and save") == nil)
+        #expect(Self.learn([.keys(["cmd", "b"]), .keys(["cmd", "s"])], "Make it bold and save") == nil)
     }
 
     @Test func typedTextIsNotKeptInNamesOrKeys() {
@@ -60,6 +62,17 @@ struct LearnedWorkflowTests {
         #expect(Self.learn([typed, .menu("Window > Plan")]) == nil)
         #expect(Self.learn([.keys(["cmd", "n"]), .keys(["p"])]) == nil)
         #expect(Self.learn([.keys(["cmd", "n"]), .keys(["tab"])]) != nil)
+    }
+
+    @Test func aSentMessageIsNotKeptInTheNameOfAButton() async throws {
+        let memory = store()
+        let bubble = UIElementSummary(elementID: 8, role: "AXButton", title: "Secret plan, delivered", frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 20, normalizedCenterX: 100, normalizedCenterY: 100)
+        var run = editorRun("Tell Ana about the meeting", memory, elements: [bubble])
+        run.app = "com.tinyspeck.slackmacgap"
+        run.focusedRole = "AXTextArea"
+        _ = try await run.start([.write("Secret plan"), .fill(8, "ok"), .done("Ana knows about the meeting.")])
+        let saved = String(decoding: try JSONEncoder().encode(memory.load()), as: UTF8.self)
+        #expect(!saved.contains("Secret plan"))
     }
 
     @Test func aLongerQuoteNeverMovesTheTextOfAnotherStep() throws {

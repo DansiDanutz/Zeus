@@ -85,13 +85,13 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, places: done.map(\.place))
     }
 
-    public static func typedTexts(in done: [Done]) -> [String] {
-        done.compactMap { if case let .type(text, _) = $0 { text.trimmingCharacters(in: .whitespacesAndNewlines) } else { nil } }.filter { $0.count > 1 }
+    static func typedTexts(in done: [Done]) -> [String] {
+        done.compactMap { if case let .type(text, _) = $0 { text } else { nil } }
     }
 
     /// A suggestion such as `Create "Project Falcon"` holds what was typed.
     public static func repeats(_ typed: [String], in name: String) -> Bool {
-        typed.contains { name.localizedCaseInsensitiveContains($0) || (name.count > 2 && $0.localizedCaseInsensitiveContains(name)) }
+        typed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count > 1 }.contains { name.localizedCaseInsensitiveContains($0) || (name.count > 2 && $0.localizedCaseInsensitiveContains(name)) }
     }
 
     /// Keys without Command, Control or Option that write a character are text.
@@ -121,9 +121,14 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         return Set(steps.compactMap { if case let .type(.quote(index), _) = $0 { index } else { nil } })
     }
 
+    /// "Make that bold" is about what is selected now. In "add milk and title it Groceries" the request itself says what "it" is.
+    static func pointsAtTheScreen(_ goal: String) -> Bool {
+        goal.contains(#/(?i)\b(?:that|those|these|this|selected|selection)\b/#) || goal.contains(#/(?i)^\W*(?:\w+\W+){0,2}it\b/#)
+    }
+
     /// "Tomorrow" or "the newest" leads to other steps another time.
     static func changesByDay(_ goal: String) -> Bool {
-        goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same)\b/#)
+        pointsAtTheScreen(goal) || goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same)\b/#)
     }
 
     /// Numbers and dates on a control are content, not its name.
