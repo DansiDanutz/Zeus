@@ -288,7 +288,7 @@ public struct MemoryGuidance: Sendable, Equatable {
             lines.append("Successful past playbooks for similar goals:")
             let screenshotHint = omitTrailingScreenshotHint ? ", omit trailing screenshot after actions" : ""
             lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter on one line (never split type and hotkey enter)\(screenshotHint), prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
-            lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
+            lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths. Past goals only resemble this one: skip every step the current goal does not ask for, and type nothing where it gives no text.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
                 lines.append("- Goal \"\(pb.goalPattern)\" (apps: \(pb.appName), \(pb.successCount)x ok, \(rate)%)")

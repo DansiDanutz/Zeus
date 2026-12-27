@@ -58,6 +58,30 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
     public static let maxSteps = 12
     public var isProven: Bool { successCount >= Self.successesNeeded }
 
+    /// Opening an app twice is once, and opening it through Spotlight is opening it.
+    public static func tidied(_ done: [(step: Done, place: Place)], appNames: [(id: String, name: String)]) -> [(step: Done, place: Place)] {
+        var tidy: [(step: Done, place: Place)] = []
+        var index = 0
+        while index < done.count {
+            let current = done[index]
+            index += 1
+            if case let .keys(keys) = current.step, Set(keys.map(ShortcutNormalizer.normalizeKeyName)) == ["cmd", "space"], index < done.count,
+               case let .type(_, submit) = done[index].step {
+                var after = index + 1
+                if !submit, after < done.count, case let .keys(next) = done[after].step, next.map(ShortcutNormalizer.normalizeKeyName) == ["return"] { after += 1 }
+                if submit || after > index + 1, after < done.count, done[after].place.app != current.place.app,
+                   let name = appNames.last(where: { $0.id.lowercased() == done[after].place.app })?.name {
+                    tidy.append((.open(name), current.place))
+                    index = after
+                    continue
+                }
+            }
+            if case .open = current.step, tidy.last?.step == current.step { continue }
+            tidy.append(current)
+        }
+        return tidy
+    }
+
     /// Nil when a step needs the AI, or the request means something else on another day.
     public static func learn(from done: [(step: Done, place: Place)], goal: String) -> LearnedWorkflow? {
         guard (2...maxSteps).contains(done.count), !changesByDay(goal) else { return nil }

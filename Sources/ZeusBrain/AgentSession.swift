@@ -798,7 +798,7 @@ public actor AgentSession {
                 appNames: observedApps.map(\.name),
                 sourceSessionID: sessionID,
                 workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone
-                    ? LearnedWorkflow.learn(from: doneSteps, goal: goal) : nil,
+                    ? LearnedWorkflow.learn(from: LearnedWorkflow.tidied(doneSteps, appNames: observedApps), goal: goal) : nil,
                 replayed: replayedWorkflow
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
@@ -852,8 +852,8 @@ public actor AgentSession {
         SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
     }
 
-    /// A workflow is only for a request that says everything itself.
-    private var goalStandsAlone: Bool { conversationContext.isEmpty || !goal.contains(/\b(?:it|that|those|these|this|again|same)\b/.ignoresCase()) }
+    /// A workflow is only for a request that says everything itself. What "it" and "that" mean is judged by the workflow.
+    private var goalStandsAlone: Bool { conversationContext.isEmpty || !goal.contains(/\b(?:again|same|too|also|as before)\b/.ignoresCase()) }
 
     /// The next remembered step, or nil when the AI is to plan. `isClear` is false when anything unusual was noticed.
     private func nextReplayAction(step: Int, snapshot: AccessibilitySnapshot, lastVerdict: String?, isClear: Bool) -> (action: DesktopAction?, note: String?) {

@@ -181,6 +181,30 @@ struct LearnedWorkflowTests {
         #expect(steps.contains("click \"Title\"") && !steps.contains { $0.contains("#4") })
     }
 
+    @Test func anEarlierTaskInTheTalkDoesNotPreventLearning() async throws {
+        let memory = store()
+        let goal = "In Editor make a new page and write \"Plan\" in it"
+        for _ in 1...2 {
+            var run = editorRun(goal, memory)
+            run.conversation = [ConversationTurn(role: .user, text: "Open the calculator"), ConversationTurn(role: .assistant, text: "It is open.")]
+            _ = try await run.start([.keys(["cmd", "n"]), .fill(4, "Plan"), .done("The page has Plan in it.")])
+        }
+        #expect(memory.provenWorkflow(for: "In Editor make a new page and write \"Budget\" in it") != nil)
+    }
+
+    @Test func openingAnAppTwiceOrThroughSpotlightIsOpeningIt() {
+        func place(_ app: String) -> LearnedWorkflow.Place { LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: app)) }
+        let finder = place("com.apple.finder"), editor = place("com.example.Editor"), names = [(id: "com.example.Editor", name: "Editor")]
+        func tidy(_ steps: [(LearnedWorkflow.Done, LearnedWorkflow.Place)]) -> [LearnedWorkflow.Done] {
+            LearnedWorkflow.tidied(steps.map { (step: $0.0, place: $0.1) }, appNames: names).map(\.step)
+        }
+        #expect(tidy([(.open("Editor"), finder), (.open("Editor"), finder), (.keys(["cmd", "n"]), editor)]) == [.open("Editor"), .keys(["cmd", "n"])])
+        #expect(tidy([(.keys(["cmd", "space"]), finder), (.type("Edi", submit: false), finder), (.keys(["enter"]), finder), (.keys(["cmd", "j"]), editor)]) == [.open("Editor"), .keys(["cmd", "j"])])
+        // Looking something up without opening an app stays as it was.
+        let search: [(LearnedWorkflow.Done, LearnedWorkflow.Place)] = [(.keys(["cmd", "space"]), finder), (.type("2+2", submit: false), finder), (.keys(["cmd", "c"]), finder)]
+        #expect(tidy(search).count == 3)
+    }
+
     @Test func aChangedScreenHandsOverToTheAI() async throws {
         let memory = store()
         for _ in 1...2 { _ = try await editorRun(Self.goal, memory).start(script) }
