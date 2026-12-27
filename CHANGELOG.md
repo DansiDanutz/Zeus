@@ -22,6 +22,9 @@ All notable changes to Zeus are documented in this file.
 - **A draft needs a message window.** A click on Inbox no longer counts as one.
 - **A file has to exist**, also when its folder is new or a correction does not say clearly where it goes.
 - **A clock in the window title is no progress.** Zeus notices repeated clicks without effect beside it.
+- **Copies in Mail are compared**, also several Cc addresses and Bcc.
+- **You wait once, not twice.** When ChatGPT or Claude does not answer through its app, the second try no longer gets the whole time again.
+- **The camera stays off when you switch it off**, also while it is still starting, and stopping a voice request works while macOS asks for permission.
 - **Asks before pasting into a password field**, with ⌘V too, as it already did for typing.
 - **No screenshots of protected windows on any route.** The remote view, live voice and other AI apps now follow the same rule as Zeus itself.
 - **Dates in forms are read in your own time zone.** A booking for the 12th could look like the 11th.

@@ -10,6 +10,16 @@ public enum CLISubscriptionHelpers {
     public static let defaultTurnTimeoutSeconds: TimeInterval = 45.0
     public static let defaultProbeTimeoutSeconds: TimeInterval = 10.0
 
+    /// What a second try may still take: the person waits once, not twice. Nil when there is no useful time left.
+    static func remaining(of total: TimeInterval, since start: ContinuousClock.Instant) -> TimeInterval? {
+        let left = total - start.elapsedMilliseconds / 1000
+        return left >= min(1, total / 2) ? left : nil
+    }
+
+    static func timeoutError(tool: String, seconds: TimeInterval) -> ProviderClientError {
+        .httpError(statusCode: 504, message: "\(tool) CLI timed out after \(Int(seconds.rounded()))s.")
+    }
+
     private static let strippedEnvPrefixes = [
         "OPENAI_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "DEEPSEEK_",
         "GEMINI_", "GOOGLE_API_KEY", "MOONSHOT_", "OPENROUTER_", "FREELMAPI_", "FISH_",
@@ -818,6 +828,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     ))
                     return
                 }
+                let turnStart = ContinuousClock.now
                 let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let userText = CLISubscriptionHelpers.userText(for: request)
                 let screen = CLISubscriptionHelpers.screenPicture(for: request)
@@ -883,6 +894,10 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     }
                 }
 
+                guard let remainingSeconds = CLISubscriptionHelpers.remaining(of: timeoutSeconds, since: turnStart) else {
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Codex", seconds: timeoutSeconds))
+                    return
+                }
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-codex") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
@@ -961,7 +976,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     return
                 }
 
-                guardController.scheduleTimeout(after: timeoutSeconds)
+                guardController.scheduleTimeout(after: remainingSeconds)
                 defer {
                     guardController.cancelTimers()
                     stdoutBridge.close()
@@ -1026,10 +1041,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {
-                    continuation.finish(throwing: ProviderClientError.httpError(
-                        statusCode: 504,
-                        message: "Codex CLI timed out after \(Int(timeoutSeconds.rounded()))s."
-                    ))
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Codex", seconds: timeoutSeconds))
                     return
                 }
                 if Task.isCancelled {
@@ -1188,6 +1200,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     ))
                     return
                 }
+                let turnStart = ContinuousClock.now
                 let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
                 let userPayload: [String: Any] = [
                     "type": "user",
@@ -1245,6 +1258,10 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     }
                 }
 
+                guard let remainingSeconds = CLISubscriptionHelpers.remaining(of: timeoutSeconds, since: turnStart) else {
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Claude", seconds: timeoutSeconds))
+                    return
+                }
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
@@ -1292,7 +1309,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                guardController.scheduleTimeout(after: timeoutSeconds)
+                guardController.scheduleTimeout(after: remainingSeconds)
                 defer {
                     guardController.cancelTimers()
                     stdoutBridge.close()
@@ -1363,10 +1380,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {
-                    continuation.finish(throwing: ProviderClientError.httpError(
-                        statusCode: 504,
-                        message: "Claude CLI timed out after \(Int(timeoutSeconds.rounded()))s."
-                    ))
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Claude", seconds: timeoutSeconds))
                     return
                 }
                 if Task.isCancelled {

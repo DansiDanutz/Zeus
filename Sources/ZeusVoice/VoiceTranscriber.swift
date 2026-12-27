@@ -306,6 +306,20 @@ public enum VoiceTranscriber {
         return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
+    /// Asks macOS something. The question can stay open for long, so a cancelled task goes on at once, with no.
+    static func answer(_ ask: @Sendable (@escaping @Sendable (Bool) -> Void) -> Void) async -> Bool {
+        let gate = SpeechGate()
+        let text = try? await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.begin(continuation)
+                ask { gate.finish($0 ? .success("") : .failure(CancellationError())) }
+            }
+        } onCancel: {
+            gate.finish(.failure(CancellationError()))
+        }
+        return text != nil
+    }
+
     /// Ends one recognition exactly once: with a result, an error, after a timeout or when cancelled.
     final class SpeechGate: @unchecked Sendable {
         private let lock = NSLock()
@@ -343,12 +357,11 @@ public enum VoiceTranscriber {
     }
 
     private static func transcribeWithAppleSpeech(audioFileURL: URL) async throws -> String {
-        let auth = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
-            }
+        let isAllowed = await answer { reply in
+            SFSpeechRecognizer.requestAuthorization { reply($0 == .authorized) }
         }
-        guard auth == .authorized else {
+        try Task.checkCancellation()
+        guard isAllowed else {
             throw VoiceTranscriptionError.noRecognizerAvailable
         }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {

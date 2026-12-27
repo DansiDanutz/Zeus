@@ -1005,7 +1005,8 @@ public final class AppController: ObservableObject {
                 let ok = await GazeTracker.shared.start()
                 await MainActor.run {
                     self.gazeCalibrationSummary = GazeTracker.shared.calibrationSummary
-                    if !ok {
+                    // Not when the person switched it off while the camera was starting.
+                    if !ok, self.config.gazeTrackingEnabled {
                         self.config.gazeTrackingEnabled = false
                         self.saveConfig()
                         self.appendLog("Camera permission unavailable — eye-tracking gaze hint disabled.")

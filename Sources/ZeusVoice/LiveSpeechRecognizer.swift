@@ -323,10 +323,8 @@ public final class LiveSpeechRecognizer: ObservableObject {
             guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
                   !value.isEmpty else { return fallback("Missing \(key) in the app bundle.") }
         }
-        let authorized = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { @Sendable status in
-                continuation.resume(returning: status == .authorized)
-            }
+        let authorized = await VoiceTranscriber.answer { reply in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in reply(status == .authorized) }
         }
         guard session == id else { return }
         guard authorized else { return fallback("Speech recognition permission unavailable.") }

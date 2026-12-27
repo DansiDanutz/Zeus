@@ -22,6 +22,8 @@ enum MailDraftCheck {
         let names: String
         /// Nil when the request says something about copies that cannot be compared.
         let cc: [String]?
+        /// Nil together with `cc`.
+        let bcc: [String]?
         let subject: String?
     }
 
@@ -47,6 +49,9 @@ enum MailDraftCheck {
             return Problem(message: "The Cc field of the Mail draft holds \"\(misplaced)\", which does not belong there. Click the Cc field, "
                 + "press cmd+a and Delete. The draft goes to \(to).", isCertain: true, note: "")
         }
+        if let wantedBlind = wanted.bcc, let misplaced = draft.bcc.first(where: { isAddress($0) && !wantedBlind.contains($0.lowercased()) }) {
+            return Problem(message: "The Bcc field of the Mail draft holds \"\(misplaced)\", which the person did not ask for there. Take it out.", isCertain: true, note: "")
+        }
         var recipientProblem: Problem?
         if !strangers.isEmpty {
             let shown = strangers.joined(separator: ", ")
@@ -64,6 +69,11 @@ enum MailDraftCheck {
         if isFinished, recipientProblem?.isCertain != true, let copy = wanted.cc?.first(where: { !addressed.contains($0) }),
            draft.cc.allSatisfy(isAddress) {
             return Problem(message: "The Mail draft has no copy to \(copy), which the person asked for. Type \(copy) into the Cc field.", isCertain: true, note: "")
+        }
+        if isFinished, recipientProblem?.isCertain != true, let copy = wanted.bcc?.first(where: { address in !draft.bcc.contains { $0.lowercased() == address } }),
+           draft.bcc.allSatisfy(isAddress) {
+            return Problem(message: "The Mail draft has no blind copy to \(copy), which the person asked for. Type \(copy) into the Bcc field. "
+                + "If there is no such field, choose View > Bcc Address Field first.", isCertain: true, note: "")
         }
         // A name that may be right must not hide a subject that is certainly wrong.
         if isFinished, recipientProblem?.isCertain != true, let subject = wanted.subject, plain(draft.subject) != plain(subject) {
@@ -90,9 +100,10 @@ enum MailDraftCheck {
         guard let source = ([goal] + corrections.filter { !concernsOnlyTheBody($0) }).last(where: { !addresses(in: $0).isEmpty }), let list = recipientList(in: source) else { return nil }
         if source != goal, source.firstMatch(of: /\b(?:also|too|add|as well)\b/.ignoresCase()) != nil { return nil }
         let to = addresses(in: list)
+        let copies = copies(goal: goal, corrections: corrections)
         return Wanted(
             to: to, names: to.reduce(list.lowercased()) { $0.replacingOccurrences(of: $1, with: " ") },
-            cc: copies(goal: goal, corrections: corrections), subject: subject(goal: goal, corrections: corrections)
+            cc: copies?.cc, bcc: copies?.bcc, subject: subject(goal: goal, corrections: corrections)
         )
     }
 
@@ -120,14 +131,16 @@ enum MailDraftCheck {
         return String(named.output)
     }
 
-    private static func copies(goal: String, corrections: [String]) -> [String]? {
+    /// Nil when one of the copies cannot be read completely, such as "cc my boss".
+    private static func copies(goal: String, corrections: [String]) -> (cc: [String], bcc: [String])? {
         let mention = /\b(?:b?cc|copy|copied|copying)\b/.ignoresCase()
         guard corrections.allSatisfy({ $0.firstMatch(of: mention) == nil }) else { return nil }
-        guard goal.firstMatch(of: mention) != nil else { return [] }
-        let mentions = goal.matches(of: mention)
-        let list = /\bcc:?\s+(?:to\s+)?([\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+)(?=\s*(?:$|[.\n]|with\b))/.ignoresCase()
-        guard mentions.count == 1, let match = goal.firstMatch(of: list) else { return nil }
-        return [match.output.1.lowercased()]
+        guard goal.firstMatch(of: mention) != nil else { return ([], []) }
+        let list = /\b(b?cc):?\s+(?:to\s+)?([\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+(?:(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+)*)(?=\s*(?:$|[.\n]|with\b|[,;]?\s*(?:and\s+)?(?:b?cc|subject|with|about|saying)\b))/.ignoresCase()
+        let named = goal.matches(of: list)
+        guard named.count == goal.matches(of: mention).count else { return nil }
+        func people(_ field: String) -> [String] { named.filter { $0.output.1.lowercased() == field }.flatMap { addresses(in: String($0.output.2)) } }
+        return (people("cc"), people("bcc"))
     }
 
     /// The latest quoted subject. Nil when there is none, or when a correction says it in another way.
