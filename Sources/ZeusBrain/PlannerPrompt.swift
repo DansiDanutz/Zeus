@@ -143,6 +143,10 @@ public enum PlannerPrompt {
         "(\(action)) is out of view, and the page could not be scrolled to it. Scroll there yourself, then use the number from the new list."
     }
 
+    static func scrollYourselfHint(action: String) -> String {
+        "(\(action)) is out of view, so it cannot be marked yet. Tell the person to scroll there; do not mark or click it."
+    }
+
     static let staleMarkHint = "The screen changed after the picture that you planned with, so nothing was marked. "
         + "Look at the new picture: the control may be in view now. Mark it where it is now, and describe what is there now."
 

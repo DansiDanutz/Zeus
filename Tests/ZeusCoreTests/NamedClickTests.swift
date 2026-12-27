@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 @testable import ZeusCore
@@ -120,6 +121,30 @@ struct NamedClickTests {
         run.revealed = { _ in nil }
         let blocked = try await run.start([.fill(2, "Cluj"), .done("Filled in.")])
         #expect(blocked.clicks == 0 && blocked.hints.contains { $0.contains("out of view") } && !blocked.operations.contains { $0.contains("Cluj") }, "\(blocked)")
+    }
+
+    /// Scrolling changes the person's page: never in Guide mode, and not when another window came in front.
+    @Test func thePageOnlyScrollsWhenInputIsAllowed() async throws {
+        let field = UIElementSummary(elementID: 2, role: "AXTextField", title: "City", frameX: 300, frameY: 1900, frameWidth: 200, frameHeight: 20, normalizedCenterX: 400, normalizedCenterY: 500).outOfView
+        let scrolls = Mutex(0)
+        var run = ScriptedRun(goal: "Fill in the city", elements: [field])
+        run.revealed = { _ in scrolls.withLock { $0 += 1 }; return CGPoint(x: 400, y: 700) }
+        run.interactionMode = .guide
+        let guided = try await run.start([.fill(2, "Cluj"), .done("Scroll down to City.")])
+        #expect(scrolls.withLock { $0 } == 0 && guided.clicks == 0 && guided.hints.contains { $0.contains("Tell the person to scroll") }, "\(guided)")
+
+        run.interactionMode = .act
+        let first = UIElementSummary(elementID: 1, role: "AXButton", title: "Next", frameX: 300, frameY: 300, frameWidth: 200, frameHeight: 20, normalizedCenterX: 400, normalizedCenterY: 500)
+        run.elements = [first, field]
+        let isOtherWindow = Mutex(false)
+        run.windowNow = { isOtherWindow.withLock { $0 } ? 10 : 9 }
+        run.driver = SlowDriver { isOtherWindow.withLock { $0 = true } }
+        _ = try await run.start([.turn([.click, .fill(2, "Cluj")]), .done("Done.")])
+        #expect(scrolls.withLock { $0 } == 0)
+        isOtherWindow.withLock { $0 = false }
+        run.driver = nil
+        _ = try await run.start([.fill(2, "Cluj"), .done("Filled in.")])
+        #expect(scrolls.withLock { $0 } == 1)
     }
 
     @Test func thePlannerSeesTheWholeForm() throws {

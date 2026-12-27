@@ -138,6 +138,7 @@ struct ScriptedRun {
     var escalates = false
     var usesShortcuts = false
     var reviewMode = ReviewMode.never
+    var interactionMode = InteractionMode.act
     var maxSteps = 9
     /// What the person answers when Zeus asks.
     var allows = true
@@ -176,7 +177,7 @@ struct ScriptedRun {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
-        config.interactionMode = .act
+        config.interactionMode = interactionMode
         config.reviewMode = reviewMode
         config.selfLearningEnabled = memory != nil
         config.maxSteps = maxSteps

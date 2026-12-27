@@ -4697,10 +4697,27 @@ public actor AgentSession {
                     break
                 }
 
-                if reviewMode != .dryRun, interactionMode == .act, Self.isPointerPress(action), let point = resolution.primaryPoint {
+                if reviewMode != .dryRun, Self.isPointerPress(action), let point = resolution.primaryPoint {
                     let element = Self.control(at: point, for: action, in: axSnapshot.elements)
-                    if pageMovedInTurn || element?.isOutOfView == true {
-                        guard let element, let now = await pageRevealer(element, safetyContext.frontmostPID) else {
+                    if interactionMode != .act {
+                        // Only the person moves the page here, and a mark beside the visible part would point at nothing.
+                        if element?.isOutOfView == true {
+                            pendingOverrideHint = PlannerPrompt.scrollYourselfHint(action: SessionTranscript.sanitize(report.summary))
+                            history.append("Step \(step): Not shown — \(pendingOverrideHint ?? "")")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                    } else if pageMovedInTurn || element?.isOutOfView == true {
+                        let revealed: CGPoint?
+                        do {
+                            revealed = if let element { try await revealWhenAllowed(element, expected: safetyContext) } else { nil }
+                        } catch {
+                            history.append("Step \(step): The page was not scrolled, as something else came in front or the person took over: \(SessionTranscript.sanitize(report.summary)) was not done yet.")
+                            planInvalidated = true
+                            await capturer.invalidateCachedFrame()
+                            break turnLoop
+                        }
+                        guard let element, let now = revealed else {
                             // Without its new place only a look at the page helps. A control that cannot be scrolled to gets the hint below.
                             if pageMovedInTurn {
                                 history.append("Step \(step): The page has scrolled, so \(SessionTranscript.sanitize(report.summary)) was not done yet.")
@@ -6361,6 +6378,26 @@ public actor AgentSession {
 
     private func isInputCurrent(epoch: UInt64) -> Bool {
         epoch == interruptionEpoch && !isPaused && stopReason == nil
+    }
+
+    /// Scrolling changes the person's page, so it waits and is checked like any other input.
+    private func revealWhenAllowed(_ element: UIElementSummary, expected: WindowContextSnapshot) async throws -> CGPoint? {
+        let epoch = interruptionEpoch
+        let checkLock = screenLockChecker, readContext = windowContextReader, reveal = pageRevealer
+        let blackoutBundleIDs = config.privacyBlackoutBundleIDs, incognitoShieldEnabled = config.incognitoShieldEnabled
+        let scroll: @Sendable () async throws -> CGPoint? = {
+            _ = try await PersonPointer.waitForGap()
+            guard await self.isInputCurrent(epoch: epoch), !checkLock() else { throw InputNotSentError.superseded }
+            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
+            guard SafetyGate.targetIsStable(action: .scroll(target: nil, deltaX: 0, deltaY: 0), expected: expected, current: current),
+                  !SafetyGate.isProtectedWindow(current, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled) else {
+                throw InputNotSentError.targetChanged
+            }
+            try Task.checkCancellation()
+            return await reveal(element, expected.frontmostPID)
+        }
+        guard let taskArbiter, let laneID else { return try await scroll() }
+        return try await taskArbiter.withInputLock(laneID: laneID, operation: scroll)
     }
 
     private struct MidBatchFocusShiftError: Error {
