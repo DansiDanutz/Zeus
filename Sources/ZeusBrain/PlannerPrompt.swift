@@ -103,9 +103,9 @@ public enum PlannerPrompt {
         ink circle/line/box/polyline/arc/platter/label/text1/pen1..7/eraser/bg/selection/up
         hold mouse | release mouse | scroll [X Y] DX DY (1 num=DY) | type [#N] "t" [+enter] | press/hotkey cmd+l
         open/launch "App" | open URL | spotlight "q" | paste "t" | space_left/right | screenshot | hangup
-        confirm MS [X Y] | wait/sleep MS | zoom X1 Y1 X2 Y2 "why"
+        confirm MS [X Y] | wait MS | zoom X1 Y1 X2 Y2 "why"
         circle X Y [R] | box/ellipse X Y W H | arrow/line X1 Y1 X2 Y2 | stroke/pen/marker X Y ... | label/text/card X Y "txt" | step K X Y "txt" | answer "text" | erase @id | clear
-        (Add "txt", #N/@"target", color=..., @id, keep, icon=..., width=N after shapes)
+        (After shapes: "txt", #N/@"target", color=..., @id, keep, icon=..., width=N)
         say "..." | ask "..." | done "summary"
 
         Show/point: arrow/line/circle/box/stroke, never click ("top and button"=peak&trough). Use 0..1000 4-edge ruler; mark extreme wick tips, not candle bodies. Canvas (Freeform/Preview): pick pen, draw_circle/draw_arc/draw_path. No say unless asked. Reply: answer "...". Never open frontmost app. End: done "...".
