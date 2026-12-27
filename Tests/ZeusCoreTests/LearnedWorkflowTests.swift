@@ -143,6 +143,46 @@ struct LearnedWorkflowTests {
         #expect(memory.provenWorkflow(for: Self.goal) == nil)
     }
 
+    @Test func twoSuccessesInDifferentWaysAreEnough() throws {
+        let memory = store()
+        func record(_ workflow: LearnedWorkflow?, replayed: LearnedWorkflow? = nil) {
+            _ = memory.recordSessionOutcome(goal: Self.goal, appBundleID: "com.example.editor", appName: "Editor", succeeded: true,
+                                            steps: ["hotkey cmd+n", "hotkey cmd+s"], avgLatencyMs: 1, workflow: workflow, replayed: replayed)
+        }
+        let short = try #require(Self.learn(done))
+        let long = try #require(Self.learn([.keys(["cmd", "0"])] + done))
+        record(long)
+        #expect(memory.provenWorkflow(for: Self.goal) == nil)
+        record(short)
+        // The shorter of two ways that worked equally often.
+        #expect(memory.provenWorkflow(for: Self.goal)?.steps == short.steps)
+        record(long)
+        #expect(memory.provenWorkflow(for: Self.goal)?.steps == long.steps)
+        // A way that did not lead there again is dropped, the other one stays known.
+        record(short, replayed: long)
+        #expect(memory.provenWorkflow(for: Self.goal)?.steps == short.steps)
+        #expect(memory.load().playbooks.flatMap(\.workflows).count == 1)
+    }
+
+    @Test func anAppThatIsNotThereDoesNotEndTheTask() async throws {
+        var run = ScriptedRun(goal: "In Paintbox draw a line")
+        run.driver = NoSuchAppDriver()
+        let outcome = try await run.start([.open("Paintbox"), .done("Paintbox is not installed on this Mac.")])
+        #expect(outcome.hints.count >= 2)
+    }
+
+    @Test func aShortAppNameFindsTheOneAppItFits() {
+        let apps = ["Antigravity IDE", "Google Chrome", "Claude", "Claude Code URL Handler", "Visual Studio Code", "Final Cut Pro", "Mailbutler"]
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "antigravity", among: apps) == "Antigravity IDE")
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Chrome", among: apps) == "Google Chrome")
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Final Cut", among: apps) == "Final Cut Pro")
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "claude", among: apps) == "Claude")
+        // Two fit, only a part of a word fits, or nothing does.
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Studio", among: apps + ["Android Studio", "Studio One"]) == nil)
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "Mail", among: apps) == nil)
+        #expect(CoreGraphicsInputDriver.closestAppName(to: "", among: apps) == nil)
+    }
+
     @Test func memoryFromAnOlderVersionStillLoads() throws {
         let playbook = LearnedPlaybook(appBundleID: "a", appName: "A", goalPattern: "g", keywords: ["g"], steps: ["hotkey cmd+n"])
         var object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(playbook)) as? [String: Any])
@@ -213,4 +253,19 @@ struct LearnedWorkflowTests {
         #expect(moved.hints.count >= 2)
         #expect(memory.provenWorkflow(for: Self.goal) == nil)
     }
+}
+
+private actor NoSuchAppDriver: DesktopInputDriver {
+    func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws {}
+    func move(to point: CGPoint) async throws {}
+    func holdMouse(button: MouseButton) async throws {}
+    func releaseMouse(button: MouseButton) async throws {}
+    func drag(from start: CGPoint, to end: CGPoint) async throws {}
+    func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws {}
+    func typeText(_ text: String, submit: Bool) async throws {}
+    func hotkey(_ keys: [String]) async throws {}
+    func openApp(_ name: String) async throws { throw InputExecutionError.appNotFound(name) }
+    func openURL(_ urlString: String) async throws {}
+    func spotlight(_ query: String) async throws {}
+    func pasteText(_ text: String) async throws {}
 }

@@ -1008,6 +1008,8 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return
         }
 
+        if let known = Self.closestInstalledApp(to: trimmed) { return try await launchApp(known) }
+
         throw InputExecutionError.appNotFound(name)
     }
 
@@ -1309,6 +1311,27 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if let id = running?.bundleIdentifier { return id }
         if let url = locateApplicationURL(named: trimmed) { return Bundle(url: url)?.bundleIdentifier }
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed) == nil ? nil : trimmed
+    }
+
+    /// "Antigravity" for "Antigravity IDE", "Chrome" for "Google Chrome": the one name that begins or ends with these words.
+    static func closestAppName(to name: String, among apps: [String]) -> String? {
+        let wanted = name.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !wanted.isEmpty else { return nil }
+        if let same = apps.first(where: { $0.lowercased().split(whereSeparator: \.isWhitespace) == wanted }) { return same }
+        let fitting = Set(apps.filter {
+            let words = $0.lowercased().split(whereSeparator: \.isWhitespace)
+            return words.starts(with: wanted) || words.reversed().starts(with: wanted.reversed())
+        })
+        return fitting.count == 1 ? fitting.first : nil
+    }
+
+    private static func closestInstalledApp(to name: String) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let apps = ["/Applications", "/System/Applications", "/System/Applications/Utilities", home].flatMap { root in
+            ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
+        }
+        guard let found = closestAppName(to: name, among: apps), found.caseInsensitiveCompare(name) != .orderedSame else { return nil }
+        return found
     }
 
     public static func locateApplicationURL(

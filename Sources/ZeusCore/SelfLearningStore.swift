@@ -231,17 +231,17 @@ public struct SelfLearningMemory: Codable, Sendable, Equatable {
 
     static let maxWorkflowsPerPlaybook = 6
 
-    /// The same way again counts as one more success. Another way for the same request starts over.
+    /// The AI does not take the same way each time, so every way that worked is kept with its own count.
     fileprivate mutating func keep(_ workflow: LearnedWorkflow, in index: Int) {
-        let known = playbooks.lazy.flatMap(\.workflows).first { $0.key == workflow.key }
+        let known = playbooks.lazy.flatMap(\.workflows).first { $0.key == workflow.key && $0.steps == workflow.steps }
         forget(workflow)
         var kept = workflow
-        kept.successCount = known?.steps == workflow.steps ? (known?.successCount ?? 0) + 1 : 1
+        kept.successCount = (known?.successCount ?? 0) + 1
         playbooks[index].workflows = Array((playbooks[index].workflows + [kept]).suffix(Self.maxWorkflowsPerPlaybook))
     }
 
     fileprivate mutating func forget(_ workflow: LearnedWorkflow) {
-        for index in playbooks.indices { playbooks[index].workflows.removeAll { $0.key == workflow.key } }
+        for index in playbooks.indices { playbooks[index].workflows.removeAll { $0.key == workflow.key && $0.steps == workflow.steps } }
     }
 
     /// Refresh the position and provenance of repeated lessons, counting only new rules.
@@ -406,7 +406,10 @@ public final class SelfLearningStore: @unchecked Sendable {
 
     /// The proven steps for exactly this kind of request, if there are any.
     public func provenWorkflow(for goal: String) -> LearnedWorkflow? {
-        lock.withLock { loadUnlocked() }.playbooks.lazy.flatMap(\.workflows).first { $0.isProven && $0.fits(goal) }
+        let ways = lock.withLock { loadUnlocked() }.playbooks.flatMap(\.workflows).filter { $0.fits(goal) }
+        guard ways.map(\.successCount).reduce(0, +) >= LearnedWorkflow.successesNeeded else { return nil }
+        // The way that worked most often, and of those the shortest.
+        return ways.min { ($1.successCount, $0.steps.count) < ($0.successCount, $1.steps.count) }
     }
 
     /// Finds the highest-confidence remembered UI anchor matching `query` within `appBundleID`.

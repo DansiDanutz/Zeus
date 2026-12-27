@@ -5448,6 +5448,15 @@ public actor AgentSession {
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
+                } catch InputExecutionError.appNotFound(let name) {
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "\(safeSummary) [no app has this name]", risk: risk.rawValue, verdict: "skipped",
+                        frameChanged: false, latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): No installed app is called \"\(name)\". Use its full name, look it up with Spotlight, or say that it is not installed. Do not try the same name again.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
                 } catch let shift as MidBatchFocusShiftError {
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(

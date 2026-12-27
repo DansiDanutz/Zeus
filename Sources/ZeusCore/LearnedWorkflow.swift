@@ -53,10 +53,9 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         self.successCount = successCount
     }
 
-    /// Once can be luck, twice is a way of doing it.
+    /// The request must have been done this often, not always in the same way.
     public static let successesNeeded = 2
     public static let maxSteps = 12
-    public var isProven: Bool { successCount >= Self.successesNeeded }
 
     /// Opening an app twice is once, and opening it through Spotlight is opening it.
     public static func tidied(_ done: [(step: Done, place: Place)], appNames: [(id: String, name: String)]) -> [(step: Done, place: Place)] {
