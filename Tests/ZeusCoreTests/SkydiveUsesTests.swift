@@ -63,6 +63,13 @@ struct SkydiveUsesTests {
         #expect(!result.hints.contains { $0.contains("nothing is marked") || $0.contains("is not in front") })
     }
 
+    @Test func anInkMarkCountsUntilItIsCleared() async throws {
+        let marked = try await ScriptedRun(goal: Self.pointing).start([.ink("circle 300 300 20"), .done("Marked.")])
+        #expect(!marked.hints.contains { $0.contains("nothing is marked") })
+        let cleared = try await ScriptedRun(goal: Self.pointing).start([.ink("circle 300 300 20"), .ink("clear"), .done("Marked.")])
+        #expect(cleared.hints.contains { $0.contains("nothing is marked") })
+    }
+
     @Test(arguments: [("Point at the Save button", true), ("Where do I click to print?", true), ("Please point to the menu", true), (pointing, true),
                       ("Open the file, at that point to be renamed", false), ("Show me the total", false), ("Click where the arrow is", false)])
     func pointingIsRecognised(goal: String, expected: Bool) { #expect(PointingRequest.applies(to: goal) == expected) }
@@ -128,6 +135,22 @@ struct SkydiveUsesTests {
         #expect(result.hints.count { $0.contains("You left Calendar") } == 1)
     }
 
+    @Test func anUnsavedReminderIsFoundBehindASavedEvent() async throws {
+        var run = ScriptedRun(goal: "Add the review and a reminder")
+        run.appAtStep = { $0 < 2 ? "com.apple.iCal" : $0 < 5 ? "com.apple.reminders" : "com.example.browser" }
+        run.unsavedApps = ["com.apple.reminders"]
+        let result = try await run.start([.type("Review"), .wait, .open("App"), .type("Bring it"), .wait, .wait, .done("Added.")])
+        #expect(result.hints.contains { $0.contains("You left Reminders") })
+    }
+
+    @Test func lookingForAnEventDoesNotMoveIt() async throws {
+        var run = ScriptedRun(goal: "Find the Review event in my Work calendar", app: "com.apple.iCal")
+        run.eventBox = { _ in CalendarEventBox(title: "Review", calendar: "Home") }
+        let result = try await run.start([.type("Review"), .done("It is on Monday."), .done("It is on Monday.")])
+        #expect(!result.hints.contains { $0.contains("calendar \"") })
+        for goal in ["Add lunch to my Work calendar", "Please find the mail and add it to my Work calendar", "Schedule lunch in my Work calendar"] { #expect(NamedCalendar.addsEvent(goal)) }
+    }
+
     @Test(arguments: [(#"Put it in my "Zeus Test" calendar"#, "Zeus Test"), ("Add lunch to the calendar called “Private”", "Private"), ("Add it to my Work calendar", "Work"),
                       ("Add lunch to my calendar", nil), ("Open Calendar and add lunch", nil), ("Add it to my Google calendar", nil),
                       ("Copy it from my Work calendar to my Home calendar", nil)] as [(String, String?)])
@@ -145,6 +168,7 @@ struct SkydiveUsesTests {
         #expect(SelfLearningStore.redactSecrets("docs.google.com/presentation/d/\(id)/edit") == "docs.google.com/presentation/d/[REDACTED]/edit")
         #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("https://example.com/reset/" + String(repeating: "abcdefghij", count: 5)) == "https://example.com/reset/[REDACTED]")
+        #expect(SelfLearningStore.redactSecrets("https://example.com/?code=abcDEF123/ghiJKL456+mnoPQR789/stuVWX012==") == "https://example.com/?code=[REDACTED]")
         for text in ["key \(id)", "abcDEF123/ghiJKL456+mnoPQR789/stuVWX012=="] { #expect(!SelfLearningStore.redactSecrets(text).contains("123/") && SelfLearningStore.redactSecrets(text).contains("[REDACTED]")) }
     }
 
@@ -152,6 +176,11 @@ struct SkydiveUsesTests {
         let result = try await ScriptedRun(goal: "Open the page again").start([.paste("https://docs.google.[REDACTED]"), .write("[REDACTED_KEY]"), .done("Done.")])
         #expect(!result.operations.contains { $0.contains("REDACTED") })
         #expect(result.hints.contains { $0.contains("hidden from you") })
+        var earlier = ScriptedRun(goal: "Put that marker in the note")
+        earlier.conversation = [ConversationTurn(role: .user, text: "Use [REDACTED] as the marker")]
+        #expect(try await earlier.start([.type("[REDACTED]"), .done("Done."), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
+        earlier.conversation = [ConversationTurn(role: .assistant, text: "I saw [REDACTED]")]
+        #expect(try await !earlier.start([.type("[REDACTED]"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
         let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
         #expect(asked.operations.contains { $0.contains("REDACTED") })
     }
@@ -160,7 +189,9 @@ struct SkydiveUsesTests {
         let result = try await ScriptedRun(goal: #"Make a new presentation in Google Slides called "Sales""#).start([.done("Done.")])
         #expect(result.hints.first?.contains("docs.google.com/presentation/create?title=NAME") == true)
         #expect(NewWebDocument.hint(for: "Create a Google Docs file")?.contains("/document/create") == true)
-        #expect(NewWebDocument.hint(for: "Read my Google Docs file") == nil)
+        for goal in ["Make me a presentation about winter in Google Slides", "Start a new Google Sheets file", "Create a blank spreadsheet in Google Sheets"] { #expect(NewWebDocument.hint(for: goal) != nil) }
+        for goal in ["Read my Google Docs file", "Write a summary in my existing Google Docs file", "Start the Google Slides presentation",
+                     "Add a new slide in Google Slides", "Make the title bold in my Google Docs document"] { #expect(NewWebDocument.hint(for: goal) == nil) }
         #expect(NewWebDocument.hint(for: "Create a file in Pages") == nil)
     }
 }

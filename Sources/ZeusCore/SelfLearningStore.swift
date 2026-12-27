@@ -926,7 +926,9 @@ public final class SelfLearningStore: @unchecked Sendable {
         for match in text.matches(of: #/\b[A-Za-z0-9+\/]{36,}={0,2}(?![A-Za-z0-9_])/#).reversed() {
             let start = text[..<match.range.lowerBound].lastIndex(where: \.isWhitespace).map(text.index(after:)) ?? text.startIndex
             let isAddress = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\/)/#) != nil
-            let kept = isAddress ? match.output.split(separator: "/", omittingEmptySubsequences: false)
+            // A value after "?" or "#" is no path.
+            let isPath = isAddress && !text[start..<match.range.lowerBound].contains { "?#".contains($0) }
+            let kept = isPath ? match.output.split(separator: "/", omittingEmptySubsequences: false)
                 .map { $0.count >= shortestKeyInAddress ? "[REDACTED]" : String($0) }.joined(separator: "/") : "[REDACTED]"
             result.replaceSubrange(match.range, with: kept)
         }

@@ -852,8 +852,7 @@ public actor AgentSession {
     private func entryHint(in context: WindowContextSnapshot) -> String? {
         guard interactionMode == .act, reviewMode != .dryRun else { return nil }
         let front = plannerVisible(context).frontmostBundleID
-        if let app = typedIn.keys.sorted().first(where: { $0 != front && !isHiddenApp($0) && !remindedOfLeaving.contains($0) }),
-           unsavedEditReader(app, typedIn[app]?.pid ?? 0) {
+        if let app = typedIn.keys.sorted().first(where: { $0 != front && !isHiddenApp($0) && !remindedOfLeaving.contains($0) && unsavedEditReader($0, typedIn[$0]?.pid ?? 0) }) {
             remindedOfLeaving.insert(app)
             return UnsavedEditCheck.left(bundleID: app)
         }
@@ -873,6 +872,8 @@ public actor AgentSession {
     private static let calendarID = "com.apple.iCal"
     private var remindedOfLeaving: Set<String> = []
     private var lastCalendarProblem: String?
+    /// What ink commands have drawn and not yet removed.
+    private var drawn = InkCanvasState()
     /// The new event and its calendar, as last seen in its box.
     private var seenEvent: CalendarEventBox?
     /// The step with the last input when that was seen.
@@ -881,6 +882,8 @@ public actor AgentSession {
     /// The calendar the person named for an event that Zeus typed.
     private var askedCalendar: String? {
         guard interactionMode == .act, reviewMode != .dryRun, typedIn[Self.calendarID] != nil, !isHiddenApp(Self.calendarID) else { return nil }
+        // Typing in the search field is no new event.
+        guard NamedCalendar.addsEvent(instructions) else { return nil }
         return NamedCalendar.name(in: [goal] + activeSteeringDirectives + pendingSteering)
     }
 
@@ -4047,7 +4050,7 @@ public actor AgentSession {
                     }
                     // Also when Zeus gives up: the app may only have to be opened.
                     if madeUp == nil, interactionMode == .act, reviewMode != .dryRun, step < totalSteps, evidence.unverifiedDoneRejections < 2,
-                       !evidence.remindedToMark, activeAnnotations.isEmpty, PointingRequest.applies(to: instructions) {
+                       !evidence.remindedToMark, activeAnnotations.isEmpty, drawn.items.isEmpty, PointingRequest.applies(to: instructions) {
                         evidence.remindedToMark = true
                         madeUp = PointingRequest.nothingMarked
                     }
@@ -4457,7 +4460,8 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if let text = Self.textToEnter(action), text.contains("[REDACTED"), !instructions.contains("[REDACTED") {
+                if let text = Self.textToEnter(action), text.contains("[REDACTED"),
+                   !([instructions] + conversationContext.filter { $0.role == .user }.map(\.text)).contains(where: { $0.contains("[REDACTED") }) {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not typed, as a part is hidden: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
@@ -6121,6 +6125,7 @@ public actor AgentSession {
             }
         case let .ink(command):
             eventContinuation.yield(.inkCommand(command))
+            _ = drawn.apply(command)
             if case let .sleep(milliseconds) = command {
                 try await Task.sleep(for: .milliseconds(milliseconds))
             }
