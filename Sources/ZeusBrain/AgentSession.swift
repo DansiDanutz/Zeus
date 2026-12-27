@@ -964,7 +964,7 @@ public actor AgentSession {
         guard let seen = seenEvent, seen.calendar.caseInsensitiveCompare(asked) != .orderedSame else { return nil }
         // Zeus may have corrected it since and closed the box, so it has to be looked at again.
         guard seenEventAfter == lastSentInputStep else { seenEvent = nil; return nil }
-        return NamedCalendar.wrong(event: seen.title, calendar: seen.calendar, asked: asked)
+        return NamedCalendar.wrong(event: SessionTranscript.sanitize(seen.title), calendar: SessionTranscript.sanitize(seen.calendar), asked: asked)
     }
 
     /// "Tomorrow" means the day after it was said, also when the task runs past midnight.

@@ -63,6 +63,14 @@ struct SkydiveUsesTests {
     @Test(arguments: ["Leave files with different contents where they are", "Stop the video, don't leave it playing"])
     func otherRequestsAreStillTidiedUp(goal: String) { #expect(!AgentSession.asksToLeaveWindowOpen(goal)) }
 
+    @Test func aKeyInACalendarNameIsNotSentToTheAI() async throws {
+        let key = "sk-" + String(repeating: "a1", count: 10)
+        var run = ScriptedRun(goal: "Create an event called Review tomorrow at 15:00 in my Work calendar", app: "com.apple.iCal")
+        run.eventBox = { _ in CalendarEventBox(title: "Review", calendar: "Team \(key)") }
+        let hints = try await run.start([.type("Review"), .done("Done."), .done("Done.")]).hints
+        #expect(hints.contains { $0.contains("is in the calendar \"Team [REDACTED") } && !hints.contains { $0.contains(key) })
+    }
+
     // MARK: - Pointing
 
     static let pointing = "I am new to Freeform. Show me where on the screen I have to click to add a shape. Only point at it, I want to click it myself."
