@@ -51,7 +51,9 @@ enum SavedEntryCheck {
         "The entry is not in sight in \(app), so it cannot be checked. Show its day or list in \(app), compare the title, date, time and calendar or list with the request, and then call done."
     }
 
-    static func note(unseen app: String) -> String { "I could not see the saved entry in \(app), so please check its date and time." }
+    static func unverified(_ app: String) -> String {
+        "Not confirmed: I could not see the saved entry in \(app), so please check its date and time before you try again."
+    }
 
     // MARK: - Reading
 

@@ -108,7 +108,7 @@ struct UnsavedEditCheckTests {
                 AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "App", frontmostBundleID: app, frontmostPID: 7), elements: [])
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
-            unsavedEditReader: { bundleID, _ in bundleID == app && planner.boxIsOpen.withLock { $0 } }, savedEntryReader: { _ in nil },
+            unsavedEditReader: { bundleID, _ in bundleID == app && planner.boxIsOpen.withLock { $0 } }, savedEntryReader: { _ in ["Dentist. Starts on 12 January 2027 at 15:00 and ends at 16:00."] },
             confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in keyboardReaches }
         )
         async let outcome = session.run()

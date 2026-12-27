@@ -116,7 +116,7 @@ struct AuditV280Tests {
 
     @Test func anEntryOutOfSightIsMentioned() async throws {
         let run = try await ScriptedRun(goal: Self.event, app: "com.apple.iCal", entries: []).start([.type("Dentist"), .done("Added.")])
-        #expect(run.succeeded)
+        #expect(!run.succeeded)
         #expect(run.hints.contains { $0.contains("not in sight in Calendar") })
         #expect(run.summary.contains("please check its date and time"))
     }

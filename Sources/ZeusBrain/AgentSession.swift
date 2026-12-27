@@ -4304,7 +4304,7 @@ public actor AgentSession {
                                 evidence.remindedToShowEntry = true
                                 madeUp = SavedEntryCheck.message(unseen: app)
                             } else {
-                                uncheckedNote = SavedEntryCheck.note(unseen: app)
+                                unverified = SavedEntryCheck.unverified(app)
                             }
                         }
                     }

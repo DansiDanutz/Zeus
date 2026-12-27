@@ -106,4 +106,41 @@ struct KnownIssuesV282Tests {
             #expect(early(unfinished) == nil, "\(unfinished)")
         }
     }
+
+    // MARK: - A service that stopped answering
+
+    private actor Service: VisionPlannerClient {
+        private var isUp: Bool
+        private(set) var asked = 0
+        init(isUp: Bool) { self.isUp = isUp }
+        func recover() { isUp = true }
+        func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
+            asked += 1
+            guard isUp else { throw URLError(.timedOut) }
+            return PlannerResponse(toolCalls: [ScriptedCall.done("ok").payload], assistantText: nil, modelUsed: "m", latencyMs: 1)
+        }
+        func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "m", latencyMs: 1, message: "OK") }
+    }
+
+    @Test(arguments: [true, false])
+    func aSilentServiceIsNotAskedAgainAtEachStep(streaming: Bool) async throws {
+        let time = Mutex(ContinuousClock.now)
+        let main = Service(isUp: false), broken = Service(isUp: false), spare = Service(isUp: true)
+        let client = FallbackVisionPlannerClient(primaryName: "main", primary: main, fallbacks: [(.openai, "broken", broken), (.openai, "spare", spare)],
+                                                 now: { time.withLock { $0 } })
+        let request = PlannerRequest(
+            goal: "g", step: 1, maxSteps: 5, interactionMode: .act, frame: try await SyntheticScreenCapture().capture(maxDimension: 64, blackoutBundleIDs: []),
+            windowContext: WindowContextSnapshot(), elements: [], history: [], steeringDirectives: [], correctionFeedback: nil)
+        func ask() async throws {
+            if streaming { for try await _ in client.streamNextStep(request: request) {} } else { _ = try await client.planNextStep(request: request) }
+        }
+        for _ in 1...3 { try await ask() }
+        let early = await (main.asked, broken.asked, spare.asked)
+        #expect(early == (1, 1, 3))
+        await main.recover()
+        time.withLock { $0 += FallbackVisionPlannerClient.restTime }
+        for _ in 1...2 { try await ask() }
+        let late = await (main.asked, spare.asked)
+        #expect(late == (3, 3), "The chosen service is used again once it answers")
+    }
 }
