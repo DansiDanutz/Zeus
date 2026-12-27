@@ -60,7 +60,9 @@ struct FourthAuditV282Tests {
     @Test func aFormThatIsNotToBeSentNeedsNoConfirmation() async throws {
         let page = ["Table for 4 people at 19:00"]
         for goal in ["Book a table for 4 people at 19:00, but stop before you confirm it", "Book a table for 4 people at 19:00 but do not submit the form, I will submit it myself"] {
-            #expect(try await book(page, goal: goal).succeeded, "\(goal)")
+            let run = try await book(page, goal: goal)
+            #expect(run.succeeded, "\(goal)")
+            #expect(!run.hints.contains { $0.contains("send the form") } && !run.summary.contains("went through"), "Nothing may tell the AI to send it")
         }
         #expect(try await !book(page, goal: "Don't forget to book a table for 4 people at 19:00").succeeded)
     }

@@ -4316,13 +4316,13 @@ public actor AgentSession {
                         } else if canRemind, evidence.orderReviews == 0, !page.fields.isEmpty {
                             evidence.orderReviews += 1
                             madeUp = OrderCheck.reviewAfterwards(fields: page.fields, request: instructions)
-                        } else if !result.isConfirmed, canRemind, !evidence.remindedToConfirm {
+                        } else if !result.isConfirmed, canRemind, !evidence.remindedToConfirm, result.waiting != nil || !instructionsStopBeforeSending {
                             evidence.remindedToConfirm = true
                             madeUp = result.waiting.map(OrderCheck.pending) ?? OrderCheck.unconfirmed
                         } else if !result.isConfirmed, result.waiting != nil || !instructionsStopBeforeSending {
                             unverified = OrderCheck.unverified(result.waiting.map(SessionTranscript.sanitize))
                         } else {
-                            let notes = [result.isConfirmed ? nil : OrderCheck.unconfirmedNote, result.unseen.isEmpty ? nil : OrderCheck.note(unseen: result.unseen)]
+                            let notes = [result.isConfirmed || instructionsStopBeforeSending ? nil : OrderCheck.unconfirmedNote, result.unseen.isEmpty ? nil : OrderCheck.note(unseen: result.unseen)]
                             uncheckedNote = notes.contains { $0 != nil } ? notes.compactMap(\.self).joined(separator: " ") : nil
                         }
                     }
