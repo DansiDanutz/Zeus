@@ -1649,6 +1649,7 @@ public actor AgentSession {
         var formReviews = 0
         /// Text of an earlier task that was not typed at the first attempt.
         var textsHeldBack: Set<String> = []
+        var newDocument = EmptyNewDocument()
         var remindedToConfirm = false
         var remindedToMark = false
         var remindedOfCalendar = false
@@ -4991,6 +4992,22 @@ public actor AgentSession {
                     break turnLoop
                 }
 
+                if !isReplayed, reviewMode != .dryRun,
+                   evidence.newDocument.holdsBack(action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber,
+                                                  request: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n")) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not made again, the new one is still empty: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = EmptyNewDocument.hint
+                    history.append("Step \(step): Not done — \(EmptyNewDocument.hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 if let text = Self.textToEnter(action), EarlierText.isLeftOver(text, instructions: instructions, conversation: conversationContext),
                    // Asked for some text, the AI may mean the same words again: the capital of France is Paris in both tasks.
                    evidence.textsHeldBack.insert(text).inserted || !EarlierText.asksForText(instructions) {
@@ -5660,6 +5677,7 @@ public actor AgentSession {
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
                     evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
+                    evidence.newDocument.record(action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
                     evidence.record(
                         action,
                         in: axSnapshot.windowContext,

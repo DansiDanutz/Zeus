@@ -120,7 +120,12 @@ public enum WebPageControls {
 
     /// The window that was checked before, not another one of the same browser.
     static func isExpected(title: String, frame: CGRect, expected: WindowContextSnapshot, expectedFrame: CGRect?) -> Bool {
-        if let expectedFrame, abs(expectedFrame.minX - frame.minX) + abs(expectedFrame.minY - frame.minY) + abs(expectedFrame.width - frame.width) + abs(expectedFrame.height - frame.height) > 4 { return false }
+        if let expectedFrame {
+            // Separate steps: the compiler on GitHub gives up on one long sum.
+            let moved: CGFloat = abs(expectedFrame.minX - frame.minX) + abs(expectedFrame.minY - frame.minY)
+            let resized: CGFloat = abs(expectedFrame.width - frame.width) + abs(expectedFrame.height - frame.height)
+            if moved + resized > 4 { return false }
+        }
         guard !title.isEmpty else { return true }
         let now = WindowContextSnapshot(frontmostBundleID: expected.frontmostBundleID, windowTitle: title)
         return SafetyGate.targetIsStable(action: .scroll(target: nil, deltaX: 0, deltaY: 0), expected: expected, current: now)

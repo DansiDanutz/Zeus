@@ -20,6 +20,7 @@ All notable changes to Zeus are documented in this file.
 - **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
 - **Saves a new document only when you ask for a file.** Zeus saved a short note into whatever folder was used last.
 - **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
+- **One new document stays one.** When a step was refused, Zeus sometimes started over and opened a second and third empty document.
 - **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.
 - **Short app names are enough.** "Antigravity" opens Antigravity IDE when no other app fits. A name that no app has no longer ends the task.
 - **Knows the tools for coding and video.** Short guides for T3 Code, Claude, ChatGPT and Codex, Claude Code, Codex, Gemini, opencode and Antigravity in a terminal, VS Code and editors built on it, ZCode, Xcode, Final Cut Pro, iMovie, DaVinci Resolve, Premiere Pro, After Effects, CapCut, Blender and ffmpeg. Each is only sent while its tool is in use. Zeus lets running agents work and does not press Escape in them, as that stops them.
