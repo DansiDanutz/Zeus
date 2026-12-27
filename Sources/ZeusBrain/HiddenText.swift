@@ -49,7 +49,8 @@ enum HiddenText {
         guard let verb, !sentence[marker.endIndex...].contains(/^["'\u201D\u2019)]*\s+(?:is|are|was|were|means|stands)\b/.ignoresCase()) else { return nil }
         // "Use [A] as the marker; [B] is a key" asks for A only, "replace names with [A] and keys with [B]" for both.
         guard let earlier = markers(in: words[verb.range.upperBound...]).last else { return true }
-        let isListed = words[earlier.endIndex...].contains(/^["'\u201D\u2019]*(?:\s*,)?\s*(?:(?:and|or|then)\s+(?:(?:\w+\s+){1,4}(?:with|as|by|to)\s+)?)?["'\u201C\u2018]*$/.ignoresCase())
+        // "Use [A] for names and [B] for keys" gives each marker its purpose.
+        let isListed = words[earlier.endIndex...].contains(/^["'\u201D\u2019]*(?:\s+(?:for|as)\s+(?:\w+\s+){0,3}\w+(?=\s*,|\s+(?:and|or|then)\b))?(?:\s*,)?\s*(?:(?:and|or|then)\s+(?:(?:\w+\s+){1,4}(?:with|as|by|to)\s+)?)?["'\u201C\u2018]*$/.ignoresCase())
         return isListed ? true : nil
     }
 

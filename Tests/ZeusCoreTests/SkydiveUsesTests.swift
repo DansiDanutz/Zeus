@@ -39,6 +39,17 @@ struct SkydiveUsesTests {
         #expect(try await run.start([.click, .done("Done."), .done("Done.")]).clicks == 1)
     }
 
+    @Test func theWayToScrollIsMeasuredFromTheWindow() async throws {
+        var run = ScriptedRun(goal: "Find the setting", elements: [Self.row(y: 390)])
+        run.behind = { _ in WindowOwner(bundleID: "com.example.other", name: "Other", windowNumber: 0) }
+        run.windowFrame = CGRect(x: 100, y: 50, width: 600, height: 300)
+        let below = try await run.start([.click, .done("Done.")])
+        #expect(below.hints.contains { $0.contains("scroll down by about 200") })
+        run.windowFrame = CGRect(x: 100, y: 500, width: 600, height: 300)
+        let above = try await run.start([.click, .done("Done.")])
+        #expect(above.hints.contains { $0.contains("scroll up by about 250") })
+    }
+
     @Test func theHintSaysWhichWayAndHowFar() {
         #expect(PlannerPrompt.outOfViewHint(action: "click #4", front: "Settings", distance: 343).contains("scroll down by about 343 (scroll X Y 0 -343)"))
         #expect(PlannerPrompt.outOfViewHint(action: "click #4", front: "Settings", distance: -200).contains("scroll up by about 200 (scroll X Y 0 200)"))
@@ -68,6 +79,16 @@ struct SkydiveUsesTests {
     @Test func aMarkedControlNeedsNoReminder() async throws {
         let result = try await ScriptedRun(goal: Self.pointing).start([.annotate, .done("Marked.")])
         #expect(!result.hints.contains { $0.contains("nothing is marked") || $0.contains("is not in front") })
+    }
+
+    @Test func aMarkThatIsGoneAgainNoLongerCounts() async throws {
+        let result = try await ScriptedRun(goal: Self.pointing).start([.shortMark, .longWait, .done("Marked."), .annotate, .done("Marked.")])
+        #expect(result.hints.contains { $0.contains("nothing is marked") })
+        var marks = VisibleMarks()
+        let start = ContinuousClock.now
+        marks.add(ScreenAnnotation(style: .box, logicalX: 1, logicalY: 1, label: "short", ttlSeconds: 20), at: start)
+        marks.add(ScreenAnnotation(style: .box, logicalX: 1, logicalY: 1, label: "kept", ttlSeconds: 20, keep: true), at: start)
+        #expect(marks.items(at: start + .seconds(19)).count == 2 && marks.items(at: start + .seconds(20)).map(\.label) == ["kept"])
     }
 
     @Test func anInkMarkCountsUntilItIsCleared() async throws {
@@ -247,6 +268,12 @@ struct SkydiveUsesTests {
         for text in ["Use [REDACTED] as the marker; [REDACTED_KEY] is a hidden key", "Use [REDACTED] as the marker, [REDACTED_KEY] was in the page",
                      "Use [REDACTED] and [REDACTED_KEY] is a hidden key"] {
             #expect(HiddenText.isAskedFor("[REDACTED]", in: [text]) && !HiddenText.isAskedFor("[REDACTED_KEY]", in: [text]), "\(text)")
+        }
+        for text in ["Use [REDACTED] for names and [REDACTED_KEY] for keys", "Use [REDACTED] for the names, and [REDACTED_KEY] for keys", "Use \"[REDACTED]\" as the name, \"[REDACTED_KEY]\" for keys"] {
+            #expect(HiddenText.isAskedFor("[REDACTED] [REDACTED_KEY]", in: [text]), "\(text)")
+        }
+        for text in ["Use [REDACTED] for names and the page contains [REDACTED_KEY]", "Use [REDACTED] for names and [REDACTED_KEY] is a hidden key", "Use [REDACTED] for names, not [REDACTED_KEY]", "Use [REDACTED] for links with [REDACTED_KEY]"] {
+            #expect(!HiddenText.isAskedFor("[REDACTED_KEY]", in: [text]), "\(text)")
         }
         #expect(HiddenText.isAskedFor("[REDACTED_KEY]", in: ["Replace names with [REDACTED] and keys with [REDACTED_KEY]"]))
         var corrected = ScriptedRun(goal: "Fill in the note. Do not type [REDACTED]")
