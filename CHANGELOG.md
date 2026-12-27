@@ -13,6 +13,11 @@ All notable changes to Zeus are documented in this file.
 - **Reads the files you name.** The text of up to three short text files goes along with each step, so Zeus needs no window to read them and does not guess what they say.
 - **Subscription models see the second picture too.** ChatGPT and Claude through their apps never got zoomed parts of the screen or the stills of a video. For a video, Zeus also works out where on the timeline each still is.
 - **"Only point at it" leaves the click to you.** Zeus no longer presses a control with the name you asked about, and marks it instead.
+- **A failed or wrong booking is never called done.** Zeus first looks whether the page says that it went through, and compares only that booking with your request, not other offers on the page. Without a confirmation it tells you so.
+- **Moved means moved.** "Move it from 15:00 to 16:00" is only done when the event or reminder really starts at 16:00.
+- **A correction keeps the rest of the task.** After "use shorter sentences" the Mail draft still has to exist, and after "save it as other.txt" that file has to.
+- **Notices clicks without effect in more apps**, also where the controls cannot be read and something else on the screen is moving.
+- **"Connected" needs a real list of models.** An error page in the right format no longer counts.
 
 ## [2.8.1] — Fewer wrong clicks, and results stay on the screen
 

@@ -21,10 +21,15 @@ struct StuckLoopDetector: Sendable {
 
     /// The same click again and again while something else on the screen keeps moving, such as a spinner or a video.
     static let repeatedClickThreshold = 4
-    private var repeated: (record: ExecutedMutatingRecord, count: Int)?
+    /// Without readable controls it is only known that nothing changed around the click, which is also so for a
+    /// "next page" button. So it takes longer, and the hint leaves it open.
+    static let blindClickThreshold = 6
+    private var repeated: (record: ExecutedMutatingRecord, count: Int, isBlind: Bool)?
     private var lastContent: Int?
 
-    private var repeatsClick: Bool { (repeated?.count ?? 0) >= Self.repeatedClickThreshold }
+    private var repeatsClick: Bool { repeated.map { $0.count >= ($0.isBlind ? Self.blindClickThreshold : Self.repeatedClickThreshold) } ?? false }
+    /// Where a repeated click would show an effect.
+    var watchedPoint: CGPoint? { lastExecutedAction?.resolvedPoint ?? repeated?.record.resolvedPoint }
     var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatedPair != nil || repeatsClick }
     /// How often the action was done without any effect.
     var repeatCount: Int { max(consecutiveUnchangedCount, repeatsClick ? repeated?.count ?? 0 : 0) }
@@ -59,6 +64,9 @@ struct StuckLoopDetector: Sendable {
         guard isStuck else { return nil }
         if let undoneAction { return PlannerPrompt.undoneLoopRecoveryHint(actionSummary: undoneAction.summary) }
         if let repeatedPair { return PlannerPrompt.repeatedPairRecoveryHint(first: repeatedPair.first.summary, second: repeatedPair.second.summary) }
+        if repeatsClick, let repeated, repeated.isBlind {
+            return PlannerPrompt.blindRepeatRecoveryHint(actionSummary: repeated.record.action.summary, repeatCount: repeated.count)
+        }
         return PlannerPrompt.stuckLoopRecoveryHint(
             repeatedActionSummary: (repeatsClick ? repeated?.record : baseline)?.action.summary ?? "previous action",
             repeatCount: repeatCount
@@ -71,12 +79,13 @@ struct StuckLoopDetector: Sendable {
 
     /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
     /// `content` stands for the names and values of the controls, which a moving picture does not change. Nil when they
-    /// cannot be read: then a changed picture may as well be the next page.
-    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil) {
+    /// cannot be read: then a changed picture may as well be the next page, unless nothing changed around the click.
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil, targetChanged: Bool? = nil) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
         let madeProgress = content == nil ? frameChanged : lastContent.map { $0 != content } ?? false
-        noteRepeat(of: executed, madeProgress: madeProgress)
+        let isBlind = content == nil && frameChanged && targetChanged == false
+        noteRepeat(of: executed, madeProgress: madeProgress && !isBlind, isBlind: isBlind)
         lastContent = content
         if let executed {
             recent = (recent + [(executed, content)]).suffix(6)
@@ -100,14 +109,14 @@ struct StuckLoopDetector: Sendable {
     }
 
     /// Waiting between two clicks does not make them different ones.
-    private mutating func noteRepeat(of executed: ExecutedMutatingRecord?, madeProgress: Bool) {
+    private mutating func noteRepeat(of executed: ExecutedMutatingRecord?, madeProgress: Bool, isBlind: Bool) {
         if madeProgress { repeated = nil }
         guard let executed else { return }
         guard Self.isClick(executed.action), !madeProgress else { repeated = nil; return }
         if let repeated, Self.areSimilarMutatingActions(executed, repeated.record) {
-            self.repeated = (repeated.record, repeated.count + 1)
+            self.repeated = (repeated.record, repeated.count + 1, repeated.isBlind || isBlind)
         } else {
-            repeated = (executed, 1)
+            repeated = (executed, 1, isBlind)
         }
     }
 

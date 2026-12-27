@@ -50,14 +50,16 @@ enum OrderCheck {
         }
     }
 
-    static func findings(asked: RequestedDetails, shown: [String], now: Date = Date()) -> [Finding] {
+    /// `isBooking`: the texts are the confirmation itself, so any other value in them is wrong.
+    static func findings(asked: RequestedDetails, shown: [String], isBooking: Bool = false, now: Date = Date()) -> [Finding] {
         let seen = RequestedDetails(shown.joined(separator: "\n"), now: now)
         var found: [Finding] = []
         func compare(_ what: String, asked: [String], shown: [String], isShown: Bool) {
             guard !asked.isEmpty, !isShown else { return }
             let wanted = asked.joined(separator: " or ")
             // Several other values can be anything, such as opening hours. A single one is what was booked.
-            found.append(shown.count == 1 ? .wrong("the page shows \(what) \(shown[0]), but the person asked for \(wanted)")
+            found.append(shown.count == 1 || (isBooking && !shown.isEmpty)
+                ? .wrong("the page shows \(what) \(shown.joined(separator: ", ")), but the person asked for \(wanted)")
                 : .unseen("\(what) \(wanted)"))
         }
         compare("the time", asked: asked.times.map(RequestedDetails.clock), shown: seen.times.map(RequestedDetails.clock),
@@ -80,6 +82,13 @@ enum OrderCheck {
     static func message(wrong: String) -> String {
         "This is not what was asked for: \(wrong). Put it right if the page allows it. Otherwise do not call it done: say what is wrong."
     }
+
+    static func message(failed words: String) -> String { message(wrong: "the page says \"\(words)\"") }
+
+    static let unconfirmed = "The page does not say that the booking or order went through. Look for the confirmation, scroll if needed, and send the form if it was not sent yet. "
+        + "Do not send it twice. If there is no confirmation, say so in the `done` summary."
+
+    static let unconfirmedNote = "The page does not show a confirmation, so please check that it went through."
 
     static func note(unseen: [String]) -> String {
         "The page does not show \(unseen.joined(separator: ", ")), so please check that yourself."

@@ -119,6 +119,11 @@ public enum PlannerPrompt {
         "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
     }
 
+    static func blindRepeatRecoveryHint(actionSummary: String, repeatCount: Int) -> String {
+        "Possible loop: you did (\(actionSummary)) \(repeatCount) times, and nothing changed around that point. Compare the screenshot with what you wanted. "
+            + "If each click did move the task on, such as to the next page, go on. If not, do NOT click there again: use a keyboard key, a menu, or another point well inside the target."
+    }
+
     public static func undoneLoopRecoveryHint(actionSummary: String) -> String {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
