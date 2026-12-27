@@ -902,7 +902,8 @@ public enum AccessibilityInspector {
         }
         guard let toNames = recipients(to), let subject = fields["Subject"].map(text) ?? "" else { return nil }
         guard let ccNames = fields["Cc"].map(recipients) ?? [] else { return nil }
-        return MailDraftFields(to: toNames, cc: ccNames, subject: subject, attachments: mailAttachments(in: window))
+        guard let bccNames = fields["Bcc"].map(recipients) ?? [] else { return nil }
+        return MailDraftFields(to: toNames, cc: ccNames, bcc: bccNames, subject: subject, attachments: mailAttachments(in: window))
     }
 
     /// What is attached to the draft, such as "report.csv, 2 KB". Nil when that cannot be told.
@@ -991,8 +992,7 @@ public enum AccessibilityInspector {
                     .compactMap { $0 }.first { !$0.isEmpty } ?? "field without a name"
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &value)
-                var shown = value.map { "\($0)" } ?? ""
-                if ["AXCheckBox", "AXRadioButton"].contains(role) { shown = shown == "1" ? "on" : "off" }
+                let shown = RowLabel.fieldValue(value, role: role)
                 result.fields.append("\(name.prefix(maxNameLength)): \(shown.isEmpty ? "empty" : String(shown.prefix(120)))")
                 return
             default:
@@ -1489,13 +1489,15 @@ public struct WindowText: Sendable, Equatable {
 public struct MailDraftFields: Sendable, Equatable {
     public let to: [String]
     public let cc: [String]
+    public let bcc: [String]
     public let subject: String
     /// Such as "report.csv, 2 KB". Nil when they could not be read, which does not mean that there are none.
     public let attachments: [String]?
 
-    public init(to: [String], cc: [String] = [], subject: String, attachments: [String]? = nil) {
+    public init(to: [String], cc: [String] = [], bcc: [String] = [], subject: String, attachments: [String]? = nil) {
         self.to = to
         self.cc = cc
+        self.bcc = bcc
         self.subject = subject
         self.attachments = attachments
     }

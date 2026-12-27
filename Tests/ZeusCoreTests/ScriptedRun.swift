@@ -44,12 +44,16 @@ private final class ScriptedPlanner: VisionPlannerClient {
     let calls: [ScriptedCall]
     let index = Mutex(0)
     let hints = Mutex([String]())
+    let pictureNotes = Mutex([String]())
+    let fileTexts = Mutex([String?]())
     let onHint: @Sendable (String) -> Void
     init(_ calls: [ScriptedCall], onHint: @escaping @Sendable (String) -> Void) { self.calls = calls; self.onHint = onHint }
 
     /// The last call is repeated.
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         hints.withLock { $0.append(request.recoveryHint ?? "") }
+        fileTexts.withLock { $0.append(request.namedFileText) }
+        if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
         let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
         return PlannerResponse(toolCalls: call.payloads, assistantText: nil, modelUsed: "mock", latencyMs: 1)
@@ -116,11 +120,21 @@ struct ScriptedRun {
     var movingScreen = false
     var escalates = false
     var usesShortcuts = false
+    var reviewMode = ReviewMode.never
+    var maxSteps = 9
+    /// What the person answers when Zeus asks.
+    var allows = true
     var title = "Window"
+    /// What the field with the keyboard shows, such as the last lines of a Terminal.
+    var preview = ""
+    var windowNow: (@Sendable () -> UInt32)?
     var inSight: [WindowContextSnapshot] = []
     var focusedRole = ""
     var behind: (@Sendable (CGPoint) -> WindowOwner?)?
     var offScreen: (@Sendable (CGPoint) -> Bool)?
+    var asksPrivacy: (@Sendable (CGPoint) -> Bool)?
+    var titleNow: (@Sendable () -> String)?
+    var stills: VideoStills?
     var windowFrame: CGRect?
     var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
     var installed: Set<String> = []
@@ -132,16 +146,16 @@ struct ScriptedRun {
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
         config.interactionMode = .act
-        config.reviewMode = .never
+        config.reviewMode = reviewMode
         config.selfLearningEnabled = false
-        config.maxSteps = 9
+        config.maxSteps = maxSteps
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
         config.fastCommandRoutingEnabled = usesShortcuts
@@ -155,14 +169,14 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: title, focusedRole: focusedRole, frontmostPID: 7, windowNumber: 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, windowFrameReader: { [windowFrame] _ in windowFrame },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
-            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
             conversationContext: conversation
         )
@@ -174,7 +188,7 @@ struct ScriptedRun {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 },
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 },
                        clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
     }
 }

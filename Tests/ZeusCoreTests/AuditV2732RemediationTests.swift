@@ -287,6 +287,34 @@ struct AuditV2732RemediationTests {
         #expect(response.contains("Protected app"))
     }
 
+    @Test("Live voice takes no screenshot while a protected window is in sight", arguments: [true, false])
+    func liveMultimodalBlocksScreenshotOfProtectedWindow(isProtected: Bool) async throws {
+        var config = ZeusConfig()
+        config.interactionMode = .act
+        config.reviewMode = .never
+        let driver = DryRunInputDriver()
+        let backend = AuditStubLiveBackend()
+        let shown = WindowContextSnapshot(frontmostAppName: isProtected ? "1Password" : "Notes", windowTitle: "All items")
+        let coordinator = LiveMultimodalCoordinator(
+            backend: backend,
+            capturer: SyntheticScreenCapture(),
+            inputDriver: driver,
+            config: config,
+            snapshotProvider: { _ in AccessibilitySnapshot(windowContext: WindowContextSnapshot(frontmostAppName: "Notes", frontmostBundleID: "com.apple.Notes", frontmostPID: 5), elements: []) },
+            windowsInSight: { [shown] }
+        )
+        try await coordinator.start()
+        backend.emit(.toolCall(LiveToolCallPayload(id: "tc1", name: "act", lines: ["press cmd+shift+3"], argumentsJSON: "{}")))
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline && backend.recordedResponses.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await coordinator.stop()
+        let response = try #require(backend.recordedResponses.first)
+        #expect(await driver.recordedOperations.isEmpty == isProtected, "\(response)")
+        #expect(response.contains(WindowOwner.screenshotRefusal) == isProtected, "\(response)")
+    }
+
     // MARK: - 5. MCPServer local-only provider pinning
 
     @Test("MCPServer zeus_run_task rejects cloud provider override when saved config is local-only")

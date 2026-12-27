@@ -29,6 +29,10 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let lock = NSLock()
     private var session: AVCaptureSession?
     private var starting: Task<Bool, Never>?
+    /// False once it was switched off, so that a camera that is still starting stays off.
+    private var isWanted = false
+    private let requestAccess: @Sendable () async -> Bool
+    private let makeSession: (@Sendable () -> AVCaptureSession?)?
     private var looks: [LookRecord] = []
     private var lastSampleTime: TimeInterval = 0
     private var memory: StoredMemory?
@@ -37,7 +41,13 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let maxLookAge: TimeInterval = 2.0
     private let maxOnlineClicks = 48
 
-    public override init() {
+    public override convenience init() {
+        self.init(requestAccess: { await AVCaptureDevice.requestAccess(for: .video) })
+    }
+
+    init(requestAccess: @escaping @Sendable () async -> Bool, makeSession: (@Sendable () -> AVCaptureSession?)? = nil) {
+        self.requestAccess = requestAccess
+        self.makeSession = makeSession
         super.init()
         if let data = UserDefaults.standard.data(forKey: Self.memoryDefaultsKey),
            let decoded = try? JSONDecoder().decode(StoredMemory.self, from: data),
@@ -85,6 +95,7 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     public func start() async -> Bool {
         // Whoever asks while the camera is starting gets the same answer.
         let start = lock.withLock { () -> Task<Bool, Never>? in
+            isWanted = true
             if session != nil { return nil }
             if let starting { return starting }
             let task = Task {
@@ -99,14 +110,26 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     private func startCamera() async -> Bool {
-        let authorized = await AVCaptureDevice.requestAccess(for: .video)
-        guard authorized else { return false }
+        guard await requestAccess() else { return false }
         guard !isRunning else { return true }
+        guard lock.withLock({ isWanted }), let captureSession = makeSession.map({ $0() }) ?? cameraSession() else { return false }
+        // The person may have switched it off in the meantime.
+        let isOn = lock.withLock { () -> Bool in
+            if isWanted { session = captureSession }
+            return isWanted
+        }
+        guard isOn else { return false }
+        queue.async {
+            captureSession.startRunning()
+        }
+        return true
+    }
 
+    private func cameraSession() -> AVCaptureSession? {
         guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
                 ?? AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera) else {
-            return false
+            return nil
         }
 
         let captureSession = AVCaptureSession()
@@ -118,22 +141,18 @@ public final class GazeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         ]
         output.setSampleBufferDelegate(self, queue: queue)
         guard captureSession.canAddInput(input), captureSession.canAddOutput(output) else {
-            return false
+            return nil
         }
         captureSession.addInput(input)
         captureSession.addOutput(output)
-
-        lock.withLock { session = captureSession }
-        queue.async {
-            captureSession.startRunning()
-        }
-        return true
+        return captureSession
     }
 
     public func stop() {
         let active: AVCaptureSession? = lock.withLock {
             let s = session
             session = nil
+            isWanted = false
             looks.removeAll()
             return s
         }

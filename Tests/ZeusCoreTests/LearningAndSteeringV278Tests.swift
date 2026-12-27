@@ -141,7 +141,7 @@ struct LearningAndSteeringV278Tests {
         Read \(root)/input.csv, WRITE to \(root)/first.csv; save file "\(root)/second file.txt".
         Export into \(root)/first.csv. Create \(root)/folder. Generate \(root)/absent/report.csv.
         """
-        #expect(AgentSession.goalOutputFilePaths(from: task) == ["\(root)/first.csv", "\(root)/second file.txt"])
+        #expect(AgentSession.goalOutputFilePaths(from: task) == ["\(root)/first.csv", "\(root)/second file.txt", "\(root)/absent/report.csv"])
     }
 
     @Test(arguments: ["missing", "empty", "unchanged", "retry", "steered"])
@@ -250,7 +250,7 @@ struct LearningAndSteeringV278Tests {
             contextProvider: { _ in
                 if case .terminal = planner.script {
                     return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                        frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal"), elements: [])
+                        frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", focusedValuePreview: "me@mac ~ %"), elements: [])
                 }
                 let context = planner.mailOpen.withLock { $0 }
                     ? WindowContextSnapshot(frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail")

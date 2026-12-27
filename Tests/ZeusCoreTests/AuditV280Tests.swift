@@ -50,11 +50,12 @@ struct AuditV280Tests {
 
     /// The booking that went wrong in a real run: the room was never chosen, but the form was sent.
     @Test func aFormIsComparedBeforeItIsSent() async throws {
-        let room = Mutex("Small")
-        let fields: @Sendable (Int) -> WindowText = { _ in WindowText(fields: ["Name: Ana Pop", "Room: \(room.withLock { $0 })", "People: 3"]) }
+        let room = Mutex("Small"), isRight = Mutex(false)
+        let fields: @Sendable (Int) -> WindowText = { _ in WindowText(texts: isRight.withLock { $0 } ? ["Room booked"] : [], fields: ["Name: Ana Pop", "Room: \(room.withLock { $0 })", "People: 3"]) }
         let goal = "Open example.test in the browser and book the Garden room for Ana Pop, 3 people."
         let button = element("Book", role: "AXButton")
         let run = try await ScriptedRun(goal: goal, elements: [button], page: fields, onHint: { hint in
+            if hint.contains("Room: Garden") { isRight.withLock { $0 = true } }
             if hint.contains("Not sent yet") { room.withLock { $0 = "Garden" } }
         }).start([.click, .click, .click, .done("Booked.")])
         #expect(run.hints.contains { $0.contains("Room: Small") && $0.contains("Garden room") })
@@ -115,7 +116,7 @@ struct AuditV280Tests {
 
     @Test func anEntryOutOfSightIsMentioned() async throws {
         let run = try await ScriptedRun(goal: Self.event, app: "com.apple.iCal", entries: []).start([.type("Dentist"), .done("Added.")])
-        #expect(run.succeeded)
+        #expect(!run.succeeded)
         #expect(run.hints.contains { $0.contains("not in sight in Calendar") })
         #expect(run.summary.contains("please check its date and time"))
     }

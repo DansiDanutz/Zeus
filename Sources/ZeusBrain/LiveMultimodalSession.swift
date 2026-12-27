@@ -938,6 +938,7 @@ public actor LiveMultimodalCoordinator {
 
     private let snapshotProvider: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
+    private let windowsInSight: @Sendable () -> [WindowContextSnapshot]
     private let taskArbiter: ConcurrentTaskArbiter?
     private let auditLogger: AuditLogger?
     private let onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)?
@@ -982,6 +983,7 @@ public actor LiveMultimodalCoordinator {
             AccessibilityInspector.captureSnapshot(geometry: $0)
         },
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
+        windowsInSight: (@Sendable () -> [WindowContextSnapshot])? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         auditLogger: AuditLogger? = nil,
         onConfirmationRequest: (@Sendable (DesktopAction, String) async -> Bool)? = nil,
@@ -1006,6 +1008,7 @@ public actor LiveMultimodalCoordinator {
         self.onBargeIn = onBargeIn
         self.snapshotProvider = snapshotProvider
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
+        self.windowsInSight = windowsInSight ?? { synthetic ? [] : WindowOwner.windowsInSight() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
@@ -1514,6 +1517,10 @@ public actor LiveMultimodalCoordinator {
                 incognitoShieldEnabled: config.incognitoShieldEnabled
             ) {
             throw BatchFailure(message: "Protected app is in front — desktop input is blocked.", blocked: true)
+        }
+        if WindowOwner.screenshotShowsProtected(action, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                                                incognitoShieldEnabled: config.incognitoShieldEnabled, windows: windowsInSight) {
+            throw BatchFailure(message: WindowOwner.screenshotRefusal, blocked: true)
         }
         // Focus may have changed again while awaiting confirmation or the input lock.
         let currentContext = filtered(currentRaw).windowContext

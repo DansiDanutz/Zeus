@@ -119,6 +119,11 @@ public enum PlannerPrompt {
         "Stuck-loop detected: \(repeatCount) consecutive mutating steps (\(repeatedActionSummary)) produced no visible screen change. Do NOT repeat the same action again. Try scrolling to reveal the target, focusing the target window first (click the window or use open_app), using a keyboard hotkey, or targeting via `element_id` or `query` instead of raw coordinates."
     }
 
+    static func blindRepeatRecoveryHint(actionSummary: String, repeatCount: Int) -> String {
+        "Possible loop: you did (\(actionSummary)) \(repeatCount) times, and nothing changed around that point. Compare the screenshot with what you wanted. "
+            + "If each click did move the task on, such as to the next page, go on. If not, do NOT click there again: use a keyboard key, a menu, or another point well inside the target."
+    }
+
     public static func undoneLoopRecoveryHint(actionSummary: String) -> String {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
@@ -131,6 +136,17 @@ public enum PlannerPrompt {
         "(\(action)) is not in view: the list in \(front) goes on beyond its window, so nothing was clicked. "
             + "Move the pointer over that list and scroll \(distance < 0 ? "up" : "down") by about \(Int(abs(distance).rounded())) "
             + "(scroll X Y 0 \(Int(-distance.rounded()))), then use the number of the control from the new list."
+    }
+
+    static let staleMarkHint = "The screen changed after the picture that you planned with, so nothing was marked. "
+        + "Look at the new picture: the control may be in view now. Mark it where it is now, and describe what is there now."
+
+    static func privacyPromptHint(app: String) -> String {
+        "macOS is asking the person something in its own window, such as whether an app may use the location. Only the person answers that: "
+            + "never click in that window, not on Allow and not on Don't Allow, and press no keys for it. "
+            + (app.isEmpty ? "Bring the app you work in to the front with `open_app` and go on beside that window. "
+                : "Go on in \(app) beside that window. ")
+            + "If the task cannot go on without an answer, call `done` and say so. Mention in the summary that the question is still waiting."
     }
 
     static func strayClickHint(action: String, front: String, other: String?) -> String {

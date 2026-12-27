@@ -296,7 +296,6 @@ public final class AppController: ObservableObject {
     @Published public var decision2KeyPresent: Bool = false
     @Published public var fishVoiceLibrary: FishVoiceLibrary? = nil
     @Published public var isLoadingFishVoices: Bool = false
-    @Published public var isSettingUpFishAgent: Bool = false
     @Published public var fishAgentStatusMessage: String? = nil
     @Published public var pendingWorkflowSuggestions: [WorkflowSuggestion] = []
     @Published public var readyFallbackSuggestion: ZeroKeyBackendSuggestion? = nil
@@ -1006,7 +1005,8 @@ public final class AppController: ObservableObject {
                 let ok = await GazeTracker.shared.start()
                 await MainActor.run {
                     self.gazeCalibrationSummary = GazeTracker.shared.calibrationSummary
-                    if !ok {
+                    // Not when the person switched it off while the camera was starting.
+                    if !ok, self.config.gazeTrackingEnabled {
                         self.config.gazeTrackingEnabled = false
                         self.saveConfig()
                         self.appendLog("Camera permission unavailable — eye-tracking gaze hint disabled.")
@@ -1288,30 +1288,6 @@ public final class AppController: ObservableObject {
             reviewMode: nil
         )
         appendLog("Promoted repeated playbook to Saved Workflow: \(suggestion.name)")
-    }
-
-    public func setupFishLive3Agent() async {
-        guard let apiKey = keychainStore.resolveFishAudioAPIKey().apiKey, !apiKey.isEmpty else {
-            fishAgentStatusMessage = "Error: Save a Fish Audio API key first."
-            return
-        }
-        isSettingUpFishAgent = true
-        defer { isSettingUpFishAgent = false }
-        let voiceID = config.fishAudioVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let systemPrompt = "You are Zeus, a fast macOS desktop assistant. Listen silently, call client tools for actions, and never invent tool outcomes."
-        do {
-            let agentID = try await FishAgentClient().setupPrivateAgent(
-                apiKey: apiKey,
-                voiceID: voiceID.isEmpty ? "clara" : voiceID,
-                systemPrompt: systemPrompt
-            )
-            config.fishAgentID = agentID
-            saveConfig()
-            fishAgentStatusMessage = "Private Live 3 agent ready (\(agentID))."
-            appendLog("Fish Live 3 private agent configured: \(agentID)")
-        } catch {
-            fishAgentStatusMessage = "Error: \(error.localizedDescription)"
-        }
     }
 
     public func refreshFishVoiceLibrary() async {

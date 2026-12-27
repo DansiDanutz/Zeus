@@ -282,7 +282,7 @@ public enum SafetyGate {
                     && isEstablishedMessagingSurface(title: context.windowTitle, bundleID: context.frontmostBundleID) {
                     return .destructive
                 }
-                if candidate == "cmd+v",
+                if pastes(keys),
                    context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
                     return .destructive
                 }
@@ -643,6 +643,12 @@ public enum SafetyGate {
         }
     }
 
+    /// Cmd+V, also with Shift or Option for plain text.
+    public static func pastes(_ keys: [String]) -> Bool {
+        let (modifiers, others) = normalizedChordParts(keys)
+        return modifiers.contains("cmd") && others == ["v"]
+    }
+
     /// The Mac's own screenshot keys. They capture every window, also one that Zeus itself would leave out.
     public static func takesScreenshot(_ action: DesktopAction) -> Bool {
         guard case let .hotkey(keys) = action else { return false }
@@ -715,7 +721,13 @@ public enum SafetyGate {
         // Its full name, the mark, and at most one word: "Chrome incognito mode explained" is a page.
         if parts.count > 1, let own = parts.last,
            own.contains(/^(?:mozilla firefox|google chrome|microsoft edge|brave|opera|vivaldi|arc|chromium|safari) (?:private browsing|inprivate|incognito|private window|private session)(?: (?!mode\b)\S+)?$/) { return true }
-        return parts.contains { part in
+        let startsWithMark = windowTitle.trimmingCharacters(in: .whitespaces).first.map { "[(".contains($0) } ?? false
+        return parts.enumerated().contains { index, part in
+            // A page can be called "Incognito" itself: "Incognito - Wikipedia". A browser puts its mark last, right before
+            // its own name or in brackets at the start.
+            let isBrowserMark = index == parts.count - 1 || (index == 0 && startsWithMark)
+                || (index == parts.count - 2 && isBrowserName(parts[index + 1]))
+            guard isBrowserMark else { return false }
             // "New Incognito tab", "Private Browsing" or "Mozilla Firefox Private Browsing", but not a page about them.
             let words = part.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { !windowWords.contains($0) }
             let mark = words.joined(separator: " ")
@@ -732,6 +744,10 @@ public enum SafetyGate {
         "opera", "vivaldi", "arc", "chromium", "nightly", "developer", "edition",
     ]
 
+    private static func isBrowserName(_ part: String) -> Bool {
+        part.split(whereSeparator: { !$0.isLetter }).allSatisfy { windowWords.contains(String($0)) }
+    }
+
     /// Browsers separate the page's title, their own name and their mark with dashes or brackets.
     private static func titleParts(_ title: String) -> [String] {
         title.lowercased().replacingOccurrences(of: #"\s[-–—|·•:]\s|\s*[()\[\]]\s*"#, with: "\u{1}", options: .regularExpression)
@@ -745,7 +761,10 @@ public enum SafetyGate {
         if vaultMarkers.contains(where: app.contains) { return true }
         // A title alone counts when it names the vault itself or a file of passwords, not when it is about them.
         return titleParts(windowTitle).contains { part in
-            let isFile = part.contains(/\.[a-z0-9]{2,6}$/)
+            let ending = part.firstMatch(of: /\.([a-z0-9]{1,6})$/).map { String($0.1) }
+            // "KeychainStore.swift" is a program about them. Scripts and data can hold passwords.
+            if let ending, sourceCodeEndings.contains(ending) { return false }
+            let isFile = ending.map { $0.count >= 2 } ?? false
             return vaultMarkers.contains { marker in
                 if isFile || part == marker { return part.contains(marker) }
                 let isProduct = !["passwords", "authenticator", "keychain"].contains(marker)
@@ -753,6 +772,11 @@ public enum SafetyGate {
             }
         }
     }
+
+    private static let sourceCodeEndings: Set<String> = [
+        "swift", "m", "mm", "h", "c", "cc", "cpp", "hpp", "cs", "java", "kt", "js", "jsx", "mjs", "ts", "tsx", "go", "rs", "rb", "php", "py",
+        "css", "scss", "vue", "svelte", "dart", "scala", "xib", "storyboard",
+    ]
 
     private static let vaultMarkers = [
         "1password", "bitwarden", "keychain", "passwords", "keepass", "private vault", "vault backup", "authenticator",

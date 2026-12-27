@@ -96,7 +96,7 @@ public struct ModelConnectionFinder: Sendable {
         }
         switch status {
         case 200..<300:
-            guard Self.isModelList(data) else { return ModelConnection(provider: provider, state: .unconfirmed, models: runsHere ? [] : builtIn(provider)) }
+            guard Self.isModelList(data, from: provider) else { return ModelConnection(provider: provider, state: .unconfirmed, models: runsHere ? [] : builtIn(provider)) }
             let live = Self.models(in: data, from: provider)
             // The gateway's own "auto:" choices are not all in its list.
             let extra = provider == .freellmapi ? builtIn(provider).filter { known in !live.contains { $0.id == known.id } } : []
@@ -134,20 +134,28 @@ public struct ModelConnectionFinder: Sendable {
     private static let otherKinds = ["embed", "whisper", "tts", "transcri", "moderation", "dall-e", "image", "imagen", "veo", "sora",
                                      "audio", "realtime", "rerank", "guard", "lyria", "aqa", "native-audio", "video"]
 
-    /// A list may be empty; Ollama without any model sends null.
-    static func isModelList(_ data: Data) -> Bool {
+    /// A list may be empty; Ollama without any model sends null. Rows without a model name are something else.
+    static func isModelList(_ data: Data, from provider: ProviderKind) -> Bool {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = json["data"] else { return false }
-        return rows is [[String: Any]] || rows is NSNull
+        if rows is NSNull { return provider == .ollama }
+        guard let rows = rows as? [Any] else { return false }
+        return rows.isEmpty || rows.contains { ($0 as? [String: Any]).flatMap(modelID) != nil }
+    }
+
+    /// The name of a model in a row, or nil when it has none.
+    private static func modelID(in row: [String: Any]) -> String? {
+        guard let listed = (row["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let id = listed.hasPrefix("models/") ? String(listed.dropFirst("models/".count)) : listed
+        return id.isEmpty ? nil : id
     }
 
     static func models(in data: Data, from provider: ProviderKind) -> [ModelDescriptor] {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = json["data"] as? [[String: Any]] else { return [] }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let rows = (json["data"] as? [Any])?.compactMap({ $0 as? [String: Any] }) else { return [] }
         var seen: Set<String> = []
         return rows.compactMap { row -> ModelDescriptor? in
-            guard let listed = row["id"] as? String else { return nil }
-            let id = listed.hasPrefix("models/") ? String(listed.dropFirst("models/".count)) : listed
+            guard let id = modelID(in: row) else { return nil }
             let lower = id.lowercased()
-            guard !id.isEmpty, id.count <= 200, !otherKinds.contains(where: lower.contains), seen.insert(id).inserted else { return nil }
+            guard id.count <= 200, !otherKinds.contains(where: lower.contains), seen.insert(id).inserted else { return nil }
             let name = (row["display_name"] ?? row["name"]) as? String
             let takes = (row["architecture"] as? [String: Any])?["input_modalities"] as? [String]
             return ModelDescriptor(id: id, displayName: name.map { String($0.prefix(80)) } ?? id, provider: provider,

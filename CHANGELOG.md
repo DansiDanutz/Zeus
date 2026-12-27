@@ -4,6 +4,37 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.2] — Marks in the right place, scenes in videos, and your privacy answers
+
+- **A mark is only drawn on what you see now.** When a window opens while the AI is still thinking, Zeus looks again first. Before, the mark could be around something that was already gone.
+- **Finds a scene in a video.** Name the file, and Zeus looks at up to 36 stills of the whole video at once instead of clicking around on the timeline. In a long video a very short scene can still lie between two stills.
+- **Questions of macOS are yours.** Zeus never clicks Allow or Don't Allow when macOS asks about your location, camera or files. It goes on beside the question, or stops and tells you that it is waiting.
+- **Stays out of your running programs.** Zeus typed a command into a Terminal window where another AI was at work. It now types only at an empty prompt, and opens a Terminal window of its own otherwise. "Type yes in this terminal" still goes where you mean.
+- **Reads the files you name.** The text of up to three short text files goes along with each step, so Zeus needs no window to read them and does not guess what they say.
+- **Subscription models see the second picture too.** ChatGPT and Claude through their apps never got zoomed parts of the screen or the stills of a video. For a video, Zeus also works out where on the timeline each still is.
+- **"Only point at it" leaves the click to you.** Zeus no longer presses a control with the name you asked about, and marks it instead.
+- **A booking is only done when the page confirms it.** Zeus compares that booking with your request, not other offers on the page. A payment or an e-mail address that went through does not make up for a reservation that failed. When it still waits, or nothing says that it went through, Zeus reports "Not confirmed" and does not send it again. Confirmations in Romanian, German, French, Spanish, Italian and Dutch count too.
+- **Moved means moved.** "Move it from 15:00 to 16:00" is only done when the event or reminder really starts at 16:00.
+- **A correction keeps the rest of the task.** After "use shorter sentences" the Mail draft still has to exist, and after "save it as other.txt" that file has to.
+- **Notices clicks without effect in more apps**, also where the controls cannot be read and something else on the screen is moving.
+- **"Connected" needs a real list of models.** An error page in the right format no longer counts, nor does a model without a name.
+- **New events have to start when you said.** An event from 15:00 to 16:00 no longer passes for one at 16:00, and a name such as "Call Mark" no longer switches the check off.
+- **A draft needs a message window.** A click on Inbox no longer counts as one.
+- **A file has to exist**, also when its folder is new or a correction does not say clearly where it goes.
+- **A clock in the window title is no progress.** Zeus notices repeated clicks without effect beside it.
+- **Copies in Mail are compared**, also several Cc addresses and Bcc.
+- **You wait once, not twice.** When ChatGPT or Claude does not answer through its app, the second try no longer gets the whole time again.
+- **No app opens while you are still correcting yourself.** "Open TextEdit, no, open Notes" opened both. By voice, Zeus now waits until the name is finished.
+- **Says when Mail did not let it read the draft**, instead of calling it done without a word.
+- **A silent AI service costs you one wait, not one per step.** After a failure, the next connected service goes on, and yours is tried again after two minutes.
+- **An event or reminder that Zeus cannot see is "Not confirmed"**, as with bookings.
+- **The camera stays off when you switch it off**, also while it is still starting, and stopping a voice request works while macOS asks for permission.
+- **Asks before pasting into a password field**, with ⌘V too, as it already did for typing.
+- **No screenshots of protected windows on any route.** The remote view, live voice and other AI apps now follow the same rule as Zeus itself.
+- **Dates in forms are read in your own time zone.** A booking for the 12th could look like the 11th.
+- **More orders are checked**: "make a reservation", "place an order", one you ask for later as a correction, and forms sent with Return. When the steps run out right after the last click, Zeus no longer says that it worked.
+- **Pages about passwords or private browsing stay usable.** A Wikipedia article or a source file with such a name was treated as a password manager or a private window.
+
 ## [2.8.1] — Fewer wrong clicks, and results stay on the screen
 
 - **No clicks beside the window.** A control further down a list was listed although it was out of view, and the click reached the app behind it. Zeus now scrolls to it first.

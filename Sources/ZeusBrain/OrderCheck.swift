@@ -7,10 +7,29 @@ enum OrderCheck {
     static let maxReviews = 2
 
     static func applies(to goal: String) -> Bool {
-        let text = goal.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased()
-        return text.contains(
+        let text = goal.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacing(/\b(?:don't|do\s+not|never|without|not\s+to|no\s+need\s+to)\s+\w+/, with: " ")
+            // A reminder, a note or a mail about it books nothing, and a table can be sorted.
+            .replacing(/\b(?:remind|reminders?|notes?|e-?mails?|messages?|tasks?|to-?dos?|ask|tell|how|where)\b(?:\s+(?!(?:and|then)\b)[^\s.!?;]+){0,6}?\s+to\s+(?:book|reserve|order|buy|purchase|rent|register|pay|make|place)\b/, with: " ")
+            .replacing(/\border\b[^.;\n]{0,50}?\b(?:by\s+(?:name|date|size|price|time|amount|type|title|age|number|value|the)|alphabetically|ascending|descending)\b|\bpay\s+attention\b/, with: " ")
+        let asksForOne = text.contains(
+            /(?:^|[.!?,;:\n]\s*|\b(?:and|then|please|to|you|now)\s+)(?:make|place|create|submit)\s+(?:me\s+)?(?:an?|the|my|our)\s+(?:\w+\s+){0,2}(?:reservation|booking|order|purchase|payment)\b(?!\s+(?:page|form|list|app|table|sheet|spreadsheet|template|confirmation|system|site|website|number|summary|report|file|document)\b)/
+        )
+        return asksForOne || text.contains(
             /(?:^|[.!?,;:\n]\s*|\b(?:and|then|please|to|you|now)\s+)(?:book|reserve|order|buy|purchase|rent|register|pay)\b(?!\s+(?:to|by|that|of|is|was)\b)/
         )
+    }
+
+    /// "Fill in the form, but do not send it": then there is no confirmation to wait for.
+    static func stopsBeforeSending(_ request: String) -> Bool {
+        let text = request.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        return text.contains(/\b(?:don't|do\s+not|without|never|stop|before)\b(?!\s+forget)[^.;\n]{0,30}\b(?:send\w*|submit\w*|pay\w*|confirm\w*|book\w*|order\w*|buy\w*|purchas\w*|check\s?out|final|last\s+step)\b/)
+            || text.contains(/\b(?:i|me)(?:'ll|\s+will|\s+can|\s+want\s+to)?\s+(?:send|submit|pay|confirm|finish)\b/)
+    }
+
+    /// A reservation is not made by paying for it.
+    static func isPaymentEnough(_ requests: [String]) -> Bool {
+        !requests.contains { $0.lowercased().contains(/\b(?:book|reserve|reservation|booking|register|rent)\b/) }
     }
 
     /// Buttons that send a form.
@@ -50,14 +69,16 @@ enum OrderCheck {
         }
     }
 
-    static func findings(asked: RequestedDetails, shown: [String], now: Date = Date()) -> [Finding] {
+    /// `isBooking`: the texts are the confirmation itself, so any other value in them is wrong.
+    static func findings(asked: RequestedDetails, shown: [String], isBooking: Bool = false, now: Date = Date()) -> [Finding] {
         let seen = RequestedDetails(shown.joined(separator: "\n"), now: now)
         var found: [Finding] = []
         func compare(_ what: String, asked: [String], shown: [String], isShown: Bool) {
             guard !asked.isEmpty, !isShown else { return }
             let wanted = asked.joined(separator: " or ")
             // Several other values can be anything, such as opening hours. A single one is what was booked.
-            found.append(shown.count == 1 ? .wrong("the page shows \(what) \(shown[0]), but the person asked for \(wanted)")
+            found.append(shown.count == 1 || (isBooking && !shown.isEmpty)
+                ? .wrong("the page shows \(what) \(shown.joined(separator: ", ")), but the person asked for \(wanted)")
                 : .unseen("\(what) \(wanted)"))
         }
         compare("the time", asked: asked.times.map(RequestedDetails.clock), shown: seen.times.map(RequestedDetails.clock),
@@ -80,6 +101,23 @@ enum OrderCheck {
     static func message(wrong: String) -> String {
         "This is not what was asked for: \(wrong). Put it right if the page allows it. Otherwise do not call it done: say what is wrong."
     }
+
+    static func message(failed words: String) -> String { message(wrong: "the page says \"\(words)\"") }
+
+    static let unconfirmed = "The page does not say that the booking or order went through. Look for the confirmation, scroll if needed, and send the form if it was not sent yet. "
+        + "Do not send it twice. If there is no confirmation, say so in the `done` summary."
+
+    static func pending(_ words: String) -> String {
+        "The page says \"\(words)\", so nobody has confirmed it yet. Look once more whether that changed. Do not send it again. Say in the `done` summary that it still waits."
+    }
+
+    /// Nobody knows whether it went through, so it is no success, and trying again could book it twice.
+    static func unverified(_ words: String?) -> String {
+        "Not confirmed: " + (words.map { "the page says \"\($0)\"." } ?? "the page does not say that the booking or order went through.")
+            + " Please check it before you try again, so that it is not made twice."
+    }
+
+    static let unconfirmedNote = "The page does not show a confirmation, so please check that it went through."
 
     static func note(unseen: [String]) -> String {
         "The page does not show \(unseen.joined(separator: ", ")), so please check that yourself."

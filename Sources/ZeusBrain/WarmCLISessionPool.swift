@@ -448,12 +448,14 @@ public actor WarmCodexAppServerPool {
         threadId: String,
         text: String,
         imageDataURL: String?,
+        secondImageDataURL: String? = nil,
         effort: String = "low"
     ) -> [String: Any] {
         var input: [[String: Any]] = []
         if let imageDataURL, !imageDataURL.isEmpty {
             input.append(["type": "image", "url": imageDataURL])
         }
+        if let secondImageDataURL { input.append(["type": "image", "url": secondImageDataURL]) }
         input.append(["type": "text", "text": text, "text_elements": [] as [Any]])
         return [
             "id": id,
@@ -609,6 +611,7 @@ public actor WarmCodexAppServerPool {
         systemPrompt: String,
         userText: String,
         imageDataURL: String?,
+        secondImageDataURL: String? = nil,
         effort: String = "low",
         timeoutSeconds: TimeInterval,
         onDelta: @Sendable (String) -> Void
@@ -656,6 +659,7 @@ public actor WarmCodexAppServerPool {
             threadId: threadID,
             text: userText,
             imageDataURL: imageDataURL,
+            secondImageDataURL: secondImageDataURL,
             effort: effort
         )
         guard writeJSON(turnPayload, to: server.stdinHandle),

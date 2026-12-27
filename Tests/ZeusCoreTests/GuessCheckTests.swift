@@ -87,7 +87,7 @@ private actor QuotePlanner: VisionPlannerClient {
     }
 
     @Test func aSettledChoiceIsWrittenAfterOneReminder() async throws {
-        let result = try await run(goal: "Pay the studio the right amount. Don't guess.", asks: false)
+        let result = try await run(goal: "Enter the right amount for the studio. Don't guess.", asks: false)
         #expect(result.typed.count == 1)
         #expect(result.outcome == "completed")
         #expect(result.reminders == 1)

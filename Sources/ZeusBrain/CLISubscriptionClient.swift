@@ -10,6 +10,16 @@ public enum CLISubscriptionHelpers {
     public static let defaultTurnTimeoutSeconds: TimeInterval = 45.0
     public static let defaultProbeTimeoutSeconds: TimeInterval = 10.0
 
+    /// What a second try may still take: the person waits once, not twice. Nil when there is no useful time left.
+    static func remaining(of total: TimeInterval, since start: ContinuousClock.Instant) -> TimeInterval? {
+        let left = total - start.elapsedMilliseconds / 1000
+        return left >= min(1, total / 2) ? left : nil
+    }
+
+    static func timeoutError(tool: String, seconds: TimeInterval) -> ProviderClientError {
+        .httpError(statusCode: 504, message: "\(tool) CLI timed out after \(Int(seconds.rounded()))s.")
+    }
+
     private static let strippedEnvPrefixes = [
         "OPENAI_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "DEEPSEEK_",
         "GEMINI_", "GOOGLE_API_KEY", "MOONSHOT_", "OPENROUTER_", "FREELMAPI_", "FISH_",
@@ -76,7 +86,7 @@ public enum CLISubscriptionHelpers {
         return true
     }
 
-    public static func codexArguments(framePath: String?, model: String) -> [String] {
+    public static func codexArguments(framePath: String?, secondPicturePath: String? = nil, model: String) -> [String] {
         var args = [
             "exec",
             "--ephemeral",
@@ -96,12 +106,32 @@ public enum CLISubscriptionHelpers {
         if let framePath, !framePath.isEmpty {
             args += ["-i", framePath]
         }
+        if let secondPicturePath { args += ["-i", secondPicturePath] }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             args += ["-m", trimmed]
         }
         args.append("-")
         return args
+    }
+
+    /// The screen goes along with a second picture too, as the AI has to act on the screen.
+    static func screenPicture(for request: PlannerRequest) -> (data: Data, mime: String)? {
+        guard request.includeImage || request.zoomedCropImageData != nil else { return nil }
+        return (request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid),
+                request.preEncodedFrameMimeType ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType))
+    }
+
+    static func userText(for request: PlannerRequest) -> String {
+        request.formattedUserText()
+            + (request.zoomedCropImageData == nil ? "" : "\n[ZOOMED CROP INSPECTION] \(request.zoomedCropNote ?? "")")
+    }
+
+    static func claudeContent(for request: PlannerRequest) -> [[String: Any]] {
+        let pictures = [screenPicture(for: request), request.zoomedCropImageData.map { ($0, "image/jpeg") }].compactMap { $0 }
+        return pictures.map { picture in
+            ["type": "image", "source": ["type": "base64", "media_type": picture.mime, "data": picture.data.base64EncodedString()]]
+        } + [["type": "text", "text": userText(for: request)]]
     }
 
     static func systemPrompt(for request: PlannerRequest) -> String {
@@ -798,12 +828,10 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     ))
                     return
                 }
+                let turnStart = ContinuousClock.now
                 let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
-                let userText = request.formattedUserText()
-                let jpegData: Data? = request.includeImage
-                    ? (request.preEncodedFrameData ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid))
-                    : nil
-                let mime = request.preEncodedFrameMimeType ?? "image/jpeg"
+                let userText = CLISubscriptionHelpers.userText(for: request)
+                let screen = CLISubscriptionHelpers.screenPicture(for: request)
 
                 if tryWarm {
                     final class WarmDeltaBox: @unchecked Sendable {
@@ -812,7 +840,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                         var emittedAction = false
                     }
                     let box = WarmDeltaBox()
-                    let imageDataURL = jpegData.map { "data:\(mime);base64,\($0.base64EncodedString())" }
+                    let imageDataURL = screen.map { "data:\($0.mime);base64,\($0.data.base64EncodedString())" }
                     let warmStart = ContinuousClock.now
                     if let warm = await WarmCodexAppServerPool.shared.runTurn(
                         binaryPath: bin,
@@ -820,6 +848,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                         systemPrompt: systemPrompt,
                         userText: userText,
                         imageDataURL: imageDataURL,
+                        secondImageDataURL: request.zoomedCropImageData.map { "data:image/jpeg;base64,\($0.base64EncodedString())" },
                         effort: "low",
                         timeoutSeconds: timeoutSeconds,
                         onDelta: { delta in
@@ -865,6 +894,10 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     }
                 }
 
+                guard let remainingSeconds = CLISubscriptionHelpers.remaining(of: timeoutSeconds, since: turnStart) else {
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Codex", seconds: timeoutSeconds))
+                    return
+                }
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-codex") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
@@ -872,10 +905,10 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 defer { try? FileManager.default.removeItem(at: tempDir) }
 
                 let framePath: String?
-                if let jpegData {
+                if let screen {
                     let frameURL = tempDir.appendingPathComponent("frame.jpg")
                     do {
-                        try jpegData.write(to: frameURL, options: .atomic)
+                        try screen.data.write(to: frameURL, options: .atomic)
                         framePath = frameURL.path
                     } catch {
                         continuation.finish(throwing: error)
@@ -883,6 +916,17 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     }
                 } else {
                     framePath = nil
+                }
+                var secondPicturePath: String?
+                if let second = request.zoomedCropImageData {
+                    let file = tempDir.appendingPathComponent("second.jpg")
+                    do {
+                        try second.write(to: file, options: .atomic)
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                    secondPicturePath = file.path
                 }
 
                 let combinedPrompt = """
@@ -893,7 +937,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
 
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: framePath, model: resolvedModel)
+                proc.arguments = CLISubscriptionHelpers.codexArguments(framePath: framePath, secondPicturePath: secondPicturePath, model: resolvedModel)
                 proc.currentDirectoryURL = tempDir
                 proc.environment = CLISubscriptionHelpers.sanitizedEnvironment()
 
@@ -932,7 +976,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                     return
                 }
 
-                guardController.scheduleTimeout(after: timeoutSeconds)
+                guardController.scheduleTimeout(after: remainingSeconds)
                 defer {
                     guardController.cancelTimers()
                     stdoutBridge.close()
@@ -997,10 +1041,7 @@ public final class ChatGPTCodexCLIClient: VisionPlannerClient, @unchecked Sendab
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {
-                    continuation.finish(throwing: ProviderClientError.httpError(
-                        statusCode: 504,
-                        message: "Codex CLI timed out after \(Int(timeoutSeconds.rounded()))s."
-                    ))
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Codex", seconds: timeoutSeconds))
                     return
                 }
                 if Task.isCancelled {
@@ -1159,31 +1200,13 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     ))
                     return
                 }
+                let turnStart = ContinuousClock.now
                 let systemPrompt = CLISubscriptionHelpers.systemPrompt(for: request)
-                var contentBlocks: [[String: Any]] = []
-                if request.includeImage {
-                    let frameData = request.preEncodedFrameData
-                        ?? CoordinateGridOverlay.jpegData(for: request.frame, drawGrid: request.useCoordinateGrid)
-                    let frameMime = request.preEncodedFrameMimeType
-                        ?? (request.useCoordinateGrid && request.frame.cgImage != nil ? "image/jpeg" : request.frame.mimeType)
-                    contentBlocks.append([
-                        "type": "image",
-                        "source": [
-                            "type": "base64",
-                            "media_type": frameMime,
-                            "data": frameData.base64EncodedString(),
-                        ],
-                    ])
-                }
-                contentBlocks.append([
-                    "type": "text",
-                    "text": request.formattedUserText(),
-                ])
                 let userPayload: [String: Any] = [
                     "type": "user",
                     "message": [
                         "role": "user",
-                        "content": contentBlocks,
+                        "content": CLISubscriptionHelpers.claudeContent(for: request),
                     ],
                 ]
                 guard let jsonInputData = try? JSONSerialization.data(withJSONObject: userPayload) else {
@@ -1235,6 +1258,10 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     }
                 }
 
+                guard let remainingSeconds = CLISubscriptionHelpers.remaining(of: timeoutSeconds, since: turnStart) else {
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Claude", seconds: timeoutSeconds))
+                    return
+                }
                 guard let tempDir = try? CLISubscriptionHelpers.isolatedTempDir(prefix: "zeus-claude") else {
                     continuation.finish(throwing: ProviderClientError.invalidEndpoint("Unable to create isolated temp directory."))
                     return
@@ -1282,7 +1309,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                     return
                 }
 
-                guardController.scheduleTimeout(after: timeoutSeconds)
+                guardController.scheduleTimeout(after: remainingSeconds)
                 defer {
                     guardController.cancelTimers()
                     stdoutBridge.close()
@@ -1353,10 +1380,7 @@ public final class ClaudeCodeCLIClient: VisionPlannerClient, @unchecked Sendable
                 let errBody = guardController.drainRemainingStderr(stderrPipe)
 
                 if guardController.didTimeOut {
-                    continuation.finish(throwing: ProviderClientError.httpError(
-                        statusCode: 504,
-                        message: "Claude CLI timed out after \(Int(timeoutSeconds.rounded()))s."
-                    ))
+                    continuation.finish(throwing: CLISubscriptionHelpers.timeoutError(tool: "Claude", seconds: timeoutSeconds))
                     return
                 }
                 if Task.isCancelled {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import ZeusCore
 import ZeusDesktop
 
@@ -157,6 +158,7 @@ public struct PlannerRequest: Sendable {
     public let windowGeometryText: String?
     public let gazeHintGridPoint: PointSpec?
     public let ocrContextLines: [String]
+    public let namedFileText: String?
 
     public init(
         goal: String,
@@ -188,7 +190,8 @@ public struct PlannerRequest: Sendable {
         includeImage: Bool = true,
         windowGeometryText: String? = nil,
         gazeHintGridPoint: PointSpec? = nil,
-        ocrContextLines: [String] = []
+        ocrContextLines: [String] = [],
+        namedFileText: String? = nil
     ) {
         self.goal = goal
         self.step = step
@@ -220,6 +223,7 @@ public struct PlannerRequest: Sendable {
         self.windowGeometryText = windowGeometryText
         self.gazeHintGridPoint = gazeHintGridPoint
         self.ocrContextLines = ocrContextLines
+        self.namedFileText = namedFileText
     }
 
     public func formattedUserText() -> String {
@@ -620,6 +624,7 @@ func frameText(for request: PlannerRequest) -> String {
         reviewMode: request.reviewMode,
         conversationContext: request.conversationContext
     )
+    if let files = request.namedFileText { userMessage += "\n\n\(files)" }
     if let windowGeo = request.windowGeometryText, !windowGeo.isEmpty {
         userMessage += "\n\n\(windowGeo)"
     }
@@ -1317,53 +1322,83 @@ public final class DemoScriptedClient: VisionPlannerClient, @unchecked Sendable 
 }
 
 public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked Sendable {
-    private let primaryName: String
-    private let primary: VisionPlannerClient
-    private let fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)]
+    /// How long a service that failed is asked last. Otherwise each step would wait for it again.
+    static let restTime: Duration = .seconds(120)
 
-    public init(primaryName: String, primary: VisionPlannerClient,
-                fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)]) {
-        self.primaryName = primaryName
-        self.primary = primary
-        self.fallbacks = fallbacks
+    private struct Service {
+        let index: Int
+        let name: String
+        let label: String
+        let client: VisionPlannerClient
     }
 
-    public func ping() async throws -> PingResult { try await primary.ping() }
+    private let primaryName: String
+    private let services: [Service]
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let failures = Mutex<[Int: ContinuousClock.Instant]>([:])
+
+    public convenience init(primaryName: String, primary: VisionPlannerClient,
+                            fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)]) {
+        self.init(primaryName: primaryName, primary: primary, fallbacks: fallbacks, now: { .now })
+    }
+
+    init(primaryName: String, primary: VisionPlannerClient,
+         fallbacks: [(provider: ProviderKind, model: String, client: VisionPlannerClient)],
+         now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.primaryName = primaryName
+        self.now = now
+        services = [Service(index: 0, name: primaryName, label: primaryName, client: primary)] + fallbacks.enumerated().map { offset, entry in
+            Service(index: offset + 1, name: entry.model, label: "\(entry.provider.displayName) (\(entry.model))", client: entry.client)
+        }
+    }
+
+    public func ping() async throws -> PingResult { try await services[0].client.ping() }
+
+    /// The usual order, but what failed a moment ago comes last.
+    private func servicesInOrder() -> [Service] {
+        let time = now()
+        let resting = failures.withLock { $0.filter { time - $0.value < Self.restTime } }
+        return services.filter { resting[$0.index] == nil } + services.filter { resting[$0.index] != nil }
+    }
+
+    private func note(_ service: Service, failed: Bool) {
+        let time = now()
+        failures.withLock { $0[service.index] = failed ? time : nil }
+    }
+
+    private func reason(for service: Service, after error: Error?) -> String {
+        error.map { "Switched to \(service.label) after \(primaryName) failed: \($0.localizedDescription)" }
+            ?? "Still using \(service.label), as \(primaryName) failed a moment ago"
+    }
 
     public func streamNextStep(request: PlannerRequest) -> AsyncThrowingStream<PlannerStreamEvent, Error> {
         makePlannerStream { continuation in
             var hasDeliveredAction = false
-            do {
-                try await Self.forward(
-                    self.primary.streamNextStep(request: request),
-                    to: continuation, notice: nil, hasDeliveredAction: &hasDeliveredAction
-                )
-            } catch let primaryError {
-                // Once an action has been handed out another model must not replay the turn, and
-                // unparseable output or safety/length stop reasons are handled by the session rather than switching models.
-                if hasDeliveredAction || isCancellation(primaryError) || primaryError is ActionParseError || primaryError is AgentSessionError {
-                    throw primaryError
-                }
-                for candidate in self.fallbacks {
-                    try Task.checkCancellation()
-                    let notice = PlannerStreamEvent.fallbackActivated(
-                        from: self.primaryName,
-                        to: candidate.model,
-                        reason: "Switched to \(candidate.provider.displayName) (\(candidate.model)) after \(self.primaryName) failed: \(primaryError.localizedDescription)"
-                    )
-                    do {
-                        try await Self.forward(
-                            candidate.client.streamNextStep(request: request),
-                            to: continuation, notice: notice, hasDeliveredAction: &hasDeliveredAction
-                        )
-                        return
-                    } catch {
-                        if hasDeliveredAction || isCancellation(error) || error is ActionParseError || error is AgentSessionError { throw error }
-                    }
-                }
+            var primaryError: Error?
+            var firstError: Error?
+            for service in self.servicesInOrder() {
                 try Task.checkCancellation()
-                throw primaryError
+                let notice = service.index == 0 ? nil : PlannerStreamEvent.fallbackActivated(
+                    from: self.primaryName, to: service.name, reason: self.reason(for: service, after: primaryError ?? firstError))
+                do {
+                    try await Self.forward(
+                        service.client.streamNextStep(request: request),
+                        to: continuation, notice: notice, hasDeliveredAction: &hasDeliveredAction
+                    )
+                    self.note(service, failed: false)
+                    return
+                } catch {
+                    // Once an action has been handed out another model must not replay the turn, and
+                    // unparseable output or safety/length stop reasons are handled by the session rather than switching models.
+                    if isCancellation(error) || error is ActionParseError || error is AgentSessionError { throw error }
+                    self.note(service, failed: true)
+                    if hasDeliveredAction { throw error }
+                    if service.index == 0 { primaryError = error }
+                    firstError = firstError ?? error
+                }
             }
+            try Task.checkCancellation()
+            throw primaryError ?? firstError ?? CancellationError()
         }
     }
 
@@ -1387,31 +1422,32 @@ public final class FallbackVisionPlannerClient: VisionPlannerClient, @unchecked 
     }
 
     public func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
-        try Task.checkCancellation()
-        do {
-            return try await primary.planNextStep(request: request)
-        } catch let err {
-            if isCancellation(err) { throw err }
-            for cand in fallbacks {
-                try Task.checkCancellation()
-                do {
-                    let result = try await cand.client.planNextStep(request: request)
-                    return PlannerResponse(
-                        toolCalls: result.toolCalls, assistantText: result.assistantText,
-                        modelUsed: result.modelUsed, latencyMs: result.latencyMs,
-                        fallbackNotice: "Switched to \(cand.provider.displayName) (\(cand.model)) after \(primaryName) failed: \(err.localizedDescription)",
-                        finishReason: result.finishReason,
-                        refusal: result.refusal,
-                        ttftMs: result.ttftMs,
-                        usage: result.usage
-                    )
-                } catch {
-                    if isCancellation(error) { throw error }
-                }
-            }
+        var primaryError: Error?
+        var firstError: Error?
+        for service in servicesInOrder() {
             try Task.checkCancellation()
-            throw err
+            do {
+                let result = try await service.client.planNextStep(request: request)
+                note(service, failed: false)
+                guard service.index != 0 else { return result }
+                return PlannerResponse(
+                    toolCalls: result.toolCalls, assistantText: result.assistantText,
+                    modelUsed: result.modelUsed, latencyMs: result.latencyMs,
+                    fallbackNotice: reason(for: service, after: primaryError ?? firstError),
+                    finishReason: result.finishReason,
+                    refusal: result.refusal,
+                    ttftMs: result.ttftMs,
+                    usage: result.usage
+                )
+            } catch {
+                if isCancellation(error) { throw error }
+                note(service, failed: true)
+                if service.index == 0 { primaryError = error }
+                firstError = firstError ?? error
+            }
         }
+        try Task.checkCancellation()
+        throw primaryError ?? firstError ?? CancellationError()
     }
 }
 

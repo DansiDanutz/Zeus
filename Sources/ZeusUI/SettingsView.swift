@@ -972,20 +972,6 @@ public struct SettingsView: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        Task { await controller.setupFishLive3Agent() }
-                    } label: {
-                        if controller.isSettingUpFishAgent {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Set up Talk")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(ZeusTheme.electricGold)
-                    .controlSize(.small)
-                    .disabled(controller.isSettingUpFishAgent)
-
-                    Button {
                         Task { await controller.refreshFishVoiceLibrary() }
                     } label: {
                         if controller.isLoadingFishVoices {
@@ -1109,7 +1095,6 @@ public struct SettingsView: View {
                     statusPill(label: "Kokoro 82M", ok: status.kokoroCached)
                     statusPill(label: "Chatterbox 8-bit", ok: status.chatterboxCached)
                     statusPill(label: "Fish Cloud Key", ok: status.fishCloudKeyPresent)
-                    statusPill(label: "Fish Private Agent", ok: !controller.config.fishAgentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     statusPill(label: "Whisper CLI", ok: controller.whisperStatus.cliPath != nil)
                     statusPill(label: "Whisper Models (\(controller.whisperStatus.modelPaths.count))", ok: !controller.whisperStatus.modelPaths.isEmpty)
                     statusPill(label: "Apple Speech", ok: controller.whisperStatus.appleSpeechAvailable)

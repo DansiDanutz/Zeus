@@ -755,7 +755,8 @@ extension NoTerminalInputReadV2711Tests {
                                 frontmostAppName: "Terminal",
                                 frontmostBundleID: "com.apple.Terminal",
                                 windowTitle: "zsh",
-                                focusedRole: "AXTextArea"
+                                focusedRole: "AXTextArea",
+                                focusedValuePreview: "me@mac ~ %"
                             ),
                             elements: []
                         )
