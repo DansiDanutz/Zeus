@@ -164,6 +164,31 @@ struct LearnedWorkflowTests {
         #expect(memory.load().playbooks.flatMap(\.workflows).count == 1)
     }
 
+    @Test func theOnlyPageOfAnEditorNeedsNoName() {
+        #expect(Self.learn([.open("Editor"), .click(role: "AXTextArea", name: ""), .type("Plan", submit: false)]) != nil)
+        #expect(Self.learn([.open("Editor"), .click(role: "AXButton", name: ""), .type("Plan", submit: false)]) == nil)
+        let place = LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: "com.example.editor"))
+        let page = LearnedWorkflow.Done.click(role: "AXTextArea", name: ""), next = LearnedWorkflow.Done.click(role: "AXButton", name: "Next")
+        #expect(LearnedWorkflow.tidied([page, page, next, next].map { ($0, place) }, appNames: []).map(\.step) == [page, next, next])
+        let area = UIElementSummary(elementID: 1, role: "AXTextArea", title: "", frameX: 0, frameY: 0, frameWidth: 50, frameHeight: 50, normalizedCenterX: 1, normalizedCenterY: 1)
+        let click = DesktopAction.click(target: .elementID(1), button: .left, clicks: 1)
+        #expect(WorkflowReplay.done(click, risk: .low, at: nil, elements: [area]) == page)
+    }
+
+    @Test func textOfAnEarlierTaskIsNotTyped() async throws {
+        let talk = [ConversationTurn(role: .user, text: "Make a new page and write \"Blue river\" in it"), ConversationTurn(role: .assistant, text: "Done.")]
+        func typed(_ goal: String, _ talk: [ConversationTurn]) async throws -> Bool {
+            var run = ScriptedRun(goal: goal)
+            run.conversation = talk
+            return try await run.start([.type("Blue river"), .done("The page is there.")]).operations.contains { $0.contains("Blue river") }
+        }
+        #expect(try await !typed("Make a new page and turn on Wrap to Page", talk))
+        #expect(try await typed("Make a new page and turn on Wrap to Page", []))
+        #expect(try await typed("Do the same in Notes", talk))
+        #expect(try await typed("Write blue river into the page", talk))
+        #expect(try await typed("In Notes, please", [talk[0], ConversationTurn(role: .assistant, text: "Where should I write?")]))
+    }
+
     @Test func anAppThatIsNotThereDoesNotEndTheTask() async throws {
         var run = ScriptedRun(goal: "In Paintbox draw a line")
         run.driver = NoSuchAppDriver()

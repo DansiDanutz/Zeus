@@ -57,6 +57,9 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
     public static let successesNeeded = 2
     public static let maxSteps = 12
 
+    /// The page of a text editor has no name. It is found when it is the only one.
+    static let pageRoles: Set<String> = ["AXTextArea"]
+
     /// Opening an app twice is once, and opening it through Spotlight is opening it.
     public static func tidied(_ done: [(step: Done, place: Place)], appNames: [(id: String, name: String)]) -> [(step: Done, place: Place)] {
         var tidy: [(step: Done, place: Place)] = []
@@ -75,7 +78,11 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
                     continue
                 }
             }
-            if case .open = current.step, tidy.last?.step == current.step { continue }
+            switch current.step {
+            case .open where tidy.last?.step == current.step: continue
+            case let .click(role, _) where pageRoles.contains(role) && tidy.last?.step == current.step: continue
+            default: break
+            }
             tidy.append(current)
         }
         return tidy
@@ -98,7 +105,7 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
                 guard !repeats(typed, in: path) else { return nil }
                 steps.append(.menu(path))
             case let .click(role, name):
-                guard isLasting(name), !repeats(typed, in: name) else { return nil }
+                guard isLasting(name) || (name.isEmpty && pageRoles.contains(role)), !repeats(typed, in: name) else { return nil }
                 steps.append(.click(role: role, name: name))
             case let .type(text, submit):
                 guard let slot = request.slot(of: text) else { return nil }

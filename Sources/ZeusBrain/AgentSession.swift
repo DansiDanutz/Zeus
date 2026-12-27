@@ -4886,6 +4886,20 @@ public actor AgentSession {
                     break turnLoop
                 }
 
+                if let text = Self.textToEnter(action), EarlierText.isLeftOver(text, instructions: instructions, conversation: conversationContext) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not typed, as it belongs to an earlier task: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = PlannerPrompt.earlierTextHint
+                    history.append("Step \(step): Not typed — \(PlannerPrompt.earlierTextHint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 let isAimedPress = reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                 let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
                 let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
@@ -5683,7 +5697,7 @@ public actor AgentSession {
                    let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
                     doneSteps.append((done, LearnedWorkflow.Place(safetyContext)))
                     // A number such as #17 is another control next time; the name is not.
-                    if case let .click(_, name) = done, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
+                    if case let .click(_, found) = done, case let name = found.isEmpty ? "text area" : found, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
                         recordedClickLabelsByTranscriptIndex[transcript.steps.count] = name
                     }
                 }

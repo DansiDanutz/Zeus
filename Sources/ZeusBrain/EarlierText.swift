@@ -1,0 +1,27 @@
+import ZeusCore
+
+/// Text that was quoted for an earlier task belongs to that task. The AI sees the whole talk and copied it into a new one.
+enum EarlierText {
+    private static let shortest = 3
+
+    static func isLeftOver(_ text: String, instructions: String, conversation: [ConversationTurn]) -> Bool {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard typed.count >= shortest, !conversation.isEmpty, !instructions.localizedCaseInsensitiveContains(typed),
+              !refersBack(instructions), !answersAQuestion(conversation) else { return false }
+        return conversation.contains { $0.role == .user && quotes(in: $0.text).contains { $0.caseInsensitiveCompare(typed) == .orderedSame } }
+    }
+
+    private static func quotes(in request: String) -> [String] {
+        request.matches(of: /["“”]([^"“”]+)["“”]/).map { $0.1.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    /// "Write it again", "do the same in Notes" need the earlier words.
+    private static func refersBack(_ request: String) -> Bool {
+        request.contains(/\b(?:it|its|that|those|these|this|them|again|same|too|also|as well|previous|earlier|before|last|above|another|copy|repeat|continue|instead)\b/.ignoresCase())
+    }
+
+    /// "Yes" or "in TextEdit" goes on with the task that Zeus asked about.
+    private static func answersAQuestion(_ conversation: [ConversationTurn]) -> Bool {
+        conversation.last.map { $0.role == .assistant && $0.text.contains("?") } ?? false
+    }
+}
