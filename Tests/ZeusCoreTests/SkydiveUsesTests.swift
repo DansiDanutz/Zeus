@@ -220,6 +220,9 @@ struct SkydiveUsesTests {
             #expect(try await !earlier.start([.paste("https://example.com/[REDACTED]/edit"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
         }
         #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["Why does this link contain [REDACTED]?", "Why did you write [REDACTED]?"]))
+        let used = ["Use [REDACTED] as the marker"]
+        #expect(HiddenText.isAskedFor("Name: [REDACTED]", in: used) && !HiddenText.isAskedFor("[REDACTED_KEY]", in: used))
+        #expect(!HiddenText.isAskedFor("[REDACTED] and [REDACTED_KEY]", in: used) && !HiddenText.isAskedFor("[REDACTED]", in: ["Use [REDACTED_KEY]"]))
         let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
         #expect(asked.operations.contains { $0.contains("REDACTED") })
     }
