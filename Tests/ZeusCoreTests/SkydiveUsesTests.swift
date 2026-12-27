@@ -104,6 +104,22 @@ struct SkydiveUsesTests {
         #expect(result.succeeded && result.summary.contains("could not see whether the event is in the calendar"))
     }
 
+    @Test func aCorrectedCalendarWithItsBoxClosedIsNoLongerWrong() async throws {
+        let run = Self.calendarRun { $0 < 2 ? CalendarEventBox(title: "Review", calendar: "Home") : nil }
+        let result = try await run.start([.type("Review"), .rightClick, .done("Added.")])
+        #expect(result.hints[1].contains(#"in the calendar "Home""#))
+        #expect(!result.hints.dropFirst(2).contains { $0.contains(#"in the calendar "Home""#) })
+        #expect(result.hints.contains { $0.contains("look that its box shows") } && result.succeeded)
+    }
+
+    @Test func theLastStepIsNoExceptionToTheGuards() async throws {
+        let text = try await ScriptedRun(goal: "Open the page again").start([.paste("https://docs.google.[REDACTED]")])
+        #expect(!text.operations.contains { $0.contains("REDACTED") })
+        var run = ScriptedRun(goal: "Find the setting", elements: [Self.row(y: 873)])
+        run.behind = { _ in WindowOwner(bundleID: "com.example.other", name: "Other", windowNumber: 0) }
+        #expect(try await run.start([.click]).clicks == 0)
+    }
+
     @Test func goingToAnotherAppBeforeSavingIsSaidAtOnce() async throws {
         var run = Self.calendarRun { _ in nil }
         run.appAtStep = { $0 < 2 ? "com.apple.iCal" : "com.apple.reminders" }
@@ -128,6 +144,7 @@ struct SkydiveUsesTests {
         #expect(SelfLearningStore.redactSecrets("https://docs.google.com/presentation/d/\(id)/edit") == "https://docs.google.com/presentation/d/[REDACTED]/edit")
         #expect(SelfLearningStore.redactSecrets("docs.google.com/presentation/d/\(id)/edit") == "docs.google.com/presentation/d/[REDACTED]/edit")
         #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
+        #expect(SelfLearningStore.redactSecrets("https://example.com/reset/" + String(repeating: "abcdefghij", count: 5)) == "https://example.com/reset/[REDACTED]")
         for text in ["key \(id)", "abcDEF123/ghiJKL456+mnoPQR789/stuVWX012=="] { #expect(!SelfLearningStore.redactSecrets(text).contains("123/") && SelfLearningStore.redactSecrets(text).contains("[REDACTED]")) }
     }
 

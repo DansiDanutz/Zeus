@@ -875,6 +875,8 @@ public actor AgentSession {
     private var lastCalendarProblem: String?
     /// The new event and its calendar, as last seen in its box.
     private var seenEvent: CalendarEventBox?
+    /// The step with the last input when that was seen.
+    private var seenEventAfter: Int?
 
     /// The calendar the person named for an event that Zeus typed.
     private var askedCalendar: String? {
@@ -888,10 +890,12 @@ public actor AgentSession {
             let title = SavedEntryCheck.words(box.title)
             let own = Set(([goal] + activeSteeringDirectives + (typedIn[Self.calendarID]?.texts ?? [])).flatMap(SavedEntryCheck.words))
             // Another event may be selected as well.
-            if !title.isEmpty, own.isSuperset(of: title) { seenEvent = box }
+            if !title.isEmpty, own.isSuperset(of: title) { (seenEvent, seenEventAfter) = (box, lastSentInputStep) }
         }
-        guard let seenEvent, seenEvent.calendar.caseInsensitiveCompare(asked) != .orderedSame else { return nil }
-        return NamedCalendar.wrong(event: seenEvent.title, calendar: seenEvent.calendar, asked: asked)
+        guard let seen = seenEvent, seen.calendar.caseInsensitiveCompare(asked) != .orderedSame else { return nil }
+        // Zeus may have corrected it since and closed the box, so it has to be looked at again.
+        guard seenEventAfter == lastSentInputStep else { seenEvent = nil; return nil }
+        return NamedCalendar.wrong(event: seen.title, calendar: seen.calendar, asked: asked)
     }
 
     /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
@@ -4453,7 +4457,7 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if step < totalSteps, let text = Self.textToEnter(action), text.contains("[REDACTED"), !instructions.contains("[REDACTED") {
+                if let text = Self.textToEnter(action), text.contains("[REDACTED"), !instructions.contains("[REDACTED") {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not typed, as a part is hidden: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
@@ -4467,7 +4471,7 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                let isAimedPress = step < totalSteps && reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                let isAimedPress = reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                 let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
                 let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
                     ? resolution.primaryPoint.flatMap { windowBehindReader(safetyContext.frontmostPID, $0) } : nil
