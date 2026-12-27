@@ -15,6 +15,11 @@ enum HiddenText {
         }
     }
 
+    /// The newest corrections. Older ones about a marker stay, or an earlier "use it" would count again.
+    static func latest(_ count: Int, of corrections: [String]) -> [String] {
+        corrections.dropLast(count).filter { $0.contains(marker) } + corrections.suffix(count)
+    }
+
     /// A dot inside an address ends no sentence.
     private static func sentences(_ request: String) -> [Substring] {
         request.split(separator: /[.!?]+["'\u201D\u2019)]*(?=\s|$)|\n/)

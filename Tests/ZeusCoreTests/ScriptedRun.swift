@@ -110,6 +110,7 @@ struct ScriptedRun {
     var unsaved = false
     var draft: MailDraftFields?
     var steer: String?
+    var moreCorrections: [String] = []
     var movingScreen = false
     var escalates = false
     var usesShortcuts = false
@@ -163,6 +164,7 @@ struct ScriptedRun {
             conversationContext: conversation
         )
         if let steer { await session.steer(steer) }
+        for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()
         for await event in session.events { if case .paused = event { await session.resume() } }
         let (summary, succeeded) = switch await outcome {

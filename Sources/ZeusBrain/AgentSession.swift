@@ -2922,9 +2922,7 @@ public actor AgentSession {
                 containedShell = containedShell.after(correction: directive)
                 answerCards = []
             }
-            if activeSteeringDirectives.count > 8 {
-                activeSteeringDirectives.removeFirst(activeSteeringDirectives.count - 8)
-            }
+            activeSteeringDirectives = HiddenText.latest(8, of: activeSteeringDirectives)
 
             let retrievedGuidance: MemoryGuidance?
             let guidanceSection: String?

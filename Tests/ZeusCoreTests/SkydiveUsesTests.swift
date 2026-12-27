@@ -252,6 +252,14 @@ struct SkydiveUsesTests {
         var corrected = ScriptedRun(goal: "Fill in the note. Do not type [REDACTED]")
         corrected.conversation = [ConversationTurn(role: .user, text: "Use [REDACTED] as the marker")]
         #expect(try await !corrected.start([.type("[REDACTED]"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
+        // Only the newest eight corrections are kept, but not without the last word about a marker.
+        for (correction, isTyped) in [("Do not type [REDACTED]", false), ("Write short lines", true)] {
+            var long = ScriptedRun(goal: "Fill in the note. Use [REDACTED] for each name", steer: correction)
+            long.moreCorrections = (1...9).map { "Line \($0) stays blank" }
+            let run = try await long.start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
+            #expect(run.operations.contains { $0.contains("REDACTED") } == isTyped, "\(correction): \(run)")
+        }
+        #expect(HiddenText.latest(2, of: ["a", "no [REDACTED]", "b", "c"]) == ["no [REDACTED]", "b", "c"] && HiddenText.latest(8, of: ["a"]) == ["a"])
         let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
         #expect(asked.operations.contains { $0.contains("REDACTED") })
     }
