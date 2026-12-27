@@ -4697,7 +4697,7 @@ public actor AgentSession {
                     break
                 }
 
-                if reviewMode != .dryRun, Self.isPointerPress(action), let point = resolution.primaryPoint {
+                if reviewMode != .dryRun, interactionMode == .act, Self.isPointerPress(action), let point = resolution.primaryPoint {
                     let element = Self.control(at: point, for: action, in: axSnapshot.elements)
                     if pageMovedInTurn || element?.isOutOfView == true {
                         guard let element, let now = await pageRevealer(element, safetyContext.frontmostPID) else {
@@ -4922,6 +4922,21 @@ public actor AgentSession {
                 }
 
                 let isAimedPress = reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                // A place was chosen on the picture. When an earlier action of this turn closed that window, another one is there.
+                if isAimedPress, sentInputInTurn, case .point? = action.primaryTarget, axSnapshot.windowContext.windowNumber != 0,
+                   case let front = windowContextReader(frame.geometry), front.windowNumber != 0, front.windowNumber != axSnapshot.windowContext.windowNumber {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "look again, another window is in front now: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: true, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): Not clicked — \(safeSummary) was aimed at a window that is no longer in front. Look at the new picture and aim again if it is still needed.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
+                }
                 let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
                 let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
                     ? resolution.primaryPoint.flatMap { windowBehindReader(safetyContext.frontmostPID, $0) } : nil
@@ -5863,7 +5878,8 @@ public actor AgentSession {
                         step: step, shown: displayed, typed: lastSentAction.flatMap(Self.textLeftInField).flatMap { fieldText.contains($0) ? nil : $0 }
                     ) { await settler.judge(context) }
                     await verification.waitBriefly()
-                    lateVerifications.append((verification, planEpoch))
+                    // The look at the end judges remembered steps, so only an objection that is already in counts.
+                    if !isReplayed || verification.isDone { lateVerifications.append((verification, planEpoch)) }
                 }
             }
             if !containsSecureInput,

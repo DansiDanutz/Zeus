@@ -30,6 +30,28 @@ struct LearnedWorkflowTests {
         #expect(!workflow.fits("In Notes make a new page called \"Plan\" and save"))
     }
 
+    @Test func aQuoteIsTypedExactlyAsWritten() throws {
+        let workflow = try #require(Self.learn(done))
+        let other = "In Editor make a new page called \"Two  lines\nhere\"  and save"
+        #expect(workflow.fits(other))
+        #expect(workflow.text(for: .quote(0), goal: other) == "Two  lines\nhere")
+    }
+
+    @Test func aPlaceIsNotClickedAfterItsWindowClosed() async throws {
+        let clicked = Mutex(0)
+        func run(closes: Bool) async throws -> ScriptedRun.Outcome {
+            let isClosed = Mutex(false)
+            var run = ScriptedRun(goal: "Make a new page", elements: [Self.title])
+            run.windowNow = { closes && isClosed.withLock { $0 } ? 10 : 9 }
+            run.driver = SlowDriver { clicked.withLock { $0 += 1 }; isClosed.withLock { $0 = true } }
+            return try await run.start([.turn([.fill(4, "a"), .namedClick(x: 700, y: 700, "page")]), .done("The page is there.")])
+        }
+        _ = try await run(closes: true)
+        #expect(clicked.withLock { $0 } == 1)
+        _ = try await run(closes: false)
+        #expect(clicked.withLock { $0 } == 3)
+    }
+
     @Test func quotedWordsThatNoStepTypesMustBeTheSame() throws {
         let goal = "In \"Editor\" write \"Plan\""
         let workflow = try #require(Self.learn(done, goal))

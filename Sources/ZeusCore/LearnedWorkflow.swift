@@ -193,18 +193,18 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
     private struct Request {
         /// Spaces are evened out, so a second blank or a line break changes nothing.
         let text: String
+        /// Exactly as written: a line break or a second blank inside a quote is part of the text.
         let quotes: [String]
         private let skeleton: [String]
 
         init(_ goal: String) {
             text = goal.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            var quotes: [String] = [], skeleton: [String] = [], rest = text[...]
+            quotes = goal.matches(of: /["“”]([^"“”]+)["“”]/).map { String($0.1) }
+            var skeleton: [String] = [], rest = text[...]
             while let match = rest.firstMatch(of: /["“”]([^"“”]+)["“”]/) {
                 skeleton.append(String(rest[..<match.range.lowerBound]).lowercased())
-                quotes.append(String(match.1))
                 rest = rest[match.range.upperBound...]
             }
-            self.quotes = quotes
             var end = String(rest).lowercased()
             while let last = end.last, ".! ".contains(last) { end.removeLast() }
             self.skeleton = skeleton + [end]
@@ -213,7 +213,7 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         func slot(of typed: String) -> Slot? {
             let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !typed.isEmpty else { return nil }
-            let same = quotes.indices.filter { quotes[$0] == typed }
+            let same = quotes.indices.filter { quotes[$0].trimmingCharacters(in: .whitespacesAndNewlines) == typed }
             if same.count == 1 { return .quote(same[0]) }
             // Unquoted text must stand there once, as whole words.
             guard same.isEmpty, typed.count >= 3, let range = text.range(of: typed),
@@ -225,7 +225,7 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
 
         /// Only a fingerprint is kept. Quoted words that no step types stay part of it.
         func key(changing free: Set<Int>) -> String {
-            let parts = skeleton + quotes.enumerated().map { free.contains($0.offset) ? "" : $0.element }
+            let parts = skeleton + quotes.enumerated().map { free.contains($0.offset) ? "" : $0.element.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             return SHA256.hash(data: Data(parts.joined(separator: "\u{1F}").utf8)).map { String(format: "%02x", $0) }.joined()
         }
     }
