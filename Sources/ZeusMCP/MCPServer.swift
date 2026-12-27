@@ -26,6 +26,7 @@ public final class MCPServer: @unchecked Sendable {
     private let learningStore: SelfLearningStore
     private let overlayIPC: OverlayIPCClient
     private let screenLockChecker: @Sendable () -> Bool
+    private let windowsInSight: @Sendable () -> [WindowContextSnapshot]
     private let dryRunByDefault: Bool
     private let notesStore: NotesStore
     private let taskQueueStore: TaskQueueStore
@@ -45,6 +46,7 @@ public final class MCPServer: @unchecked Sendable {
         learningStore: SelfLearningStore = SelfLearningStore(),
         overlayIPC: OverlayIPCClient = OverlayIPCClient(),
         screenLockChecker: @escaping @Sendable () -> Bool = { ScreenLockInspector.isScreenLocked() },
+        windowsInSight: @escaping @Sendable () -> [WindowContextSnapshot] = { WindowOwner.windowsInSight() },
         dryRunByDefault: Bool = false,
         notesStore: NotesStore = NotesStore(),
         taskQueueStore: TaskQueueStore = TaskQueueStore(),
@@ -62,6 +64,7 @@ public final class MCPServer: @unchecked Sendable {
         self.learningStore = learningStore
         self.overlayIPC = overlayIPC
         self.screenLockChecker = screenLockChecker
+        self.windowsInSight = windowsInSight
         self.dryRunByDefault = dryRunByDefault
         self.notesStore = notesStore
         self.taskQueueStore = taskQueueStore
@@ -952,6 +955,12 @@ public final class MCPServer: @unchecked Sendable {
             break
         }
 
+        if WindowOwner.screenshotShowsProtected(action, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                                                incognitoShieldEnabled: config.incognitoShieldEnabled, windows: windowsInSight) {
+            await auditLogger.append(sessionID: "mcp", step: 0, action: report.summary, risk: .destructive, verdict: "blocked",
+                                     durationMs: elapsedMs(), note: WindowOwner.screenshotRefusal)
+            return errorResult("Blocked via MCP: \(WindowOwner.screenshotRefusal)")
+        }
         let current = AccessibilityInspector.captureSnapshot(geometry: geom).windowContext
         if SafetyGate.targetsFocusedWindow(action)
             && SafetyGate.isProtectedWindow(

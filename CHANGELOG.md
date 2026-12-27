@@ -18,6 +18,11 @@ All notable changes to Zeus are documented in this file.
 - **A correction keeps the rest of the task.** After "use shorter sentences" the Mail draft still has to exist, and after "save it as other.txt" that file has to.
 - **Notices clicks without effect in more apps**, also where the controls cannot be read and something else on the screen is moving.
 - **"Connected" needs a real list of models.** An error page in the right format no longer counts.
+- **Asks before pasting into a password field**, with ⌘V too, as it already did for typing.
+- **No screenshots of protected windows on any route.** The remote view, live voice and other AI apps now follow the same rule as Zeus itself.
+- **Dates in forms are read in your own time zone.** A booking for the 12th could look like the 11th.
+- **More orders are checked**: "make a reservation", "place an order", one you ask for later as a correction, and forms sent with Return. When the steps run out right after the last click, Zeus no longer says that it worked.
+- **Pages about passwords or private browsing stay usable.** A Wikipedia article or a source file with such a name was treated as a password manager or a private window.
 
 ## [2.8.1] — Fewer wrong clicks, and results stay on the screen
 

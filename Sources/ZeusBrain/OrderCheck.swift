@@ -7,8 +7,12 @@ enum OrderCheck {
     static let maxReviews = 2
 
     static func applies(to goal: String) -> Bool {
-        let text = goal.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased()
-        return text.contains(
+        let text = goal.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacing(/\b(?:don't|do\s+not|never|without|not\s+to|no\s+need\s+to)\s+\w+/, with: " ")
+        let asksForOne = text.contains(
+            /(?:^|[.!?,;:\n]\s*|\b(?:and|then|please|to|you|now)\s+)(?:make|place|create|submit)\s+(?:me\s+)?(?:an?|the|my|our)\s+(?:\w+\s+){0,2}(?:reservation|booking|order|purchase|payment)\b(?!\s+(?:page|form|list|app|table|sheet|spreadsheet|template|confirmation|system|site|website|number|summary|report|file|document)\b)/
+        )
+        return asksForOne || text.contains(
             /(?:^|[.!?,;:\n]\s*|\b(?:and|then|please|to|you|now)\s+)(?:book|reserve|order|buy|purchase|rent|register|pay)\b(?!\s+(?:to|by|that|of|is|was)\b)/
         )
     }

@@ -991,8 +991,7 @@ public enum AccessibilityInspector {
                     .compactMap { $0 }.first { !$0.isEmpty } ?? "field without a name"
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &value)
-                var shown = value.map { "\($0)" } ?? ""
-                if ["AXCheckBox", "AXRadioButton"].contains(role) { shown = shown == "1" ? "on" : "off" }
+                let shown = RowLabel.fieldValue(value, role: role)
                 result.fields.append("\(name.prefix(maxNameLength)): \(shown.isEmpty ? "empty" : String(shown.prefix(120)))")
                 return
             default:

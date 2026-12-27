@@ -117,6 +117,10 @@ struct ScriptedRun {
     var movingScreen = false
     var escalates = false
     var usesShortcuts = false
+    var reviewMode = ReviewMode.never
+    var maxSteps = 9
+    /// What the person answers when Zeus asks.
+    var allows = true
     var title = "Window"
     /// What the field with the keyboard shows, such as the last lines of a Terminal.
     var preview = ""
@@ -145,9 +149,9 @@ struct ScriptedRun {
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
         config.interactionMode = .act
-        config.reviewMode = .never
+        config.reviewMode = reviewMode
         config.selfLearningEnabled = false
-        config.maxSteps = 9
+        config.maxSteps = maxSteps
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
         config.fastCommandRoutingEnabled = usesShortcuts
@@ -168,7 +172,7 @@ struct ScriptedRun {
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
-            confirmationHandler: { _ in true }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
             conversationContext: conversation
         )

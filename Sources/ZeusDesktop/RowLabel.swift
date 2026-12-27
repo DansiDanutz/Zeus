@@ -28,6 +28,16 @@ enum RowLabel {
         return name(for: above, among: texts)
     }
 
+    /// The value of a field in a form. A field for a day alone holds midnight, which nobody chose.
+    static func fieldValue(_ value: Any?, role: String, timeZone: TimeZone = .current) -> String {
+        if let date = value as? Date {
+            let text = shown(date, timeZone: timeZone)
+            return text.hasSuffix(" 00:00:00") ? String(text.dropLast(9)) : text
+        }
+        let text = value.map { "\($0)" } ?? ""
+        return ["AXCheckBox", "AXRadioButton"].contains(role) ? (text == "1" ? "on" : "off") : text
+    }
+
     static func shown(_ date: Date, timeZone: TimeZone = .current) -> String {
         date.formatted(Date.ISO8601FormatStyle(dateSeparator: .dash, dateTimeSeparator: .space, timeZone: timeZone)
             .year().month().day().time(includingFractionalSeconds: false))

@@ -71,6 +71,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     private let driver: any DesktopInputDriver
     private let contextProvider: @Sendable () -> WindowContextSnapshot
     private let actionLabelProvider: @Sendable (CGPoint) -> String?
+    private let windowsInSight: @Sendable () -> [WindowContextSnapshot]
     private let transactionGate = RemoteInputTransactionGate()
     private let interactionMode: InteractionMode
     private let reviewMode: ReviewMode
@@ -85,6 +86,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         driver: any DesktopInputDriver = CoreGraphicsInputDriver(),
         contextProvider: @escaping @Sendable () -> WindowContextSnapshot = { AccessibilityInspector.captureWindowContext() },
         actionLabelProvider: @escaping @Sendable (CGPoint) -> String? = { AccessibilityInspector.actionLabelAt(logicalPoint: $0) },
+        windowsInSight: @escaping @Sendable () -> [WindowContextSnapshot] = { WindowOwner.windowsInSight() },
         interactionMode: InteractionMode = .act,
         reviewMode: ReviewMode = .safe,
         allowDestructiveInNeverMode: Bool = false,
@@ -97,6 +99,7 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         self.driver = driver
         self.contextProvider = contextProvider
         self.actionLabelProvider = actionLabelProvider
+        self.windowsInSight = windowsInSight
         self.interactionMode = interactionMode
         self.reviewMode = reviewMode
         self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
@@ -144,7 +147,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             reviewMode: reviewMode,
             allowDestructiveInNeverMode: allowDestructiveInNeverMode,
             privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
-            incognitoShieldEnabled: incognitoShieldEnabled
+            incognitoShieldEnabled: incognitoShieldEnabled,
+            windowsInSight: windowsInSight
         )
         let report = SafetyGate.reportingAction(decision.action, context: context)
         let start = ContinuousClock.now
@@ -188,7 +192,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
                 reviewMode: reviewMode,
                 allowDestructiveInNeverMode: allowDestructiveInNeverMode,
                 privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
-                incognitoShieldEnabled: incognitoShieldEnabled
+                incognitoShieldEnabled: incognitoShieldEnabled,
+                windowsInSight: windowsInSight
             )
             guard !Task.isCancelled, finalDecision.shouldExecute,
                   SafetyGate.targetIsStable(action: decision.action, expected: originalContext, current: context,
@@ -267,7 +272,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         reviewMode: ReviewMode,
         allowDestructiveInNeverMode: Bool,
         privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
-        incognitoShieldEnabled: Bool = true
+        incognitoShieldEnabled: Bool = true,
+        windowsInSight: () -> [WindowContextSnapshot] = { WindowOwner.windowsInSight() }
     ) -> RemoteInputSafetyDecision {
         let action = desktopAction(for: event, point: point)
         if event.kind != .move,
@@ -284,6 +290,10 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
                 verdict: .block(reason: "Protected app is in front — remote input is blocked."),
                 shouldExecute: false
             )
+        }
+        if interactionMode != .guide, reviewMode != .dryRun,
+           WindowOwner.screenshotShowsProtected(action, blackoutBundleIDs: privacyBlackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled, windows: windowsInSight) {
+            return RemoteInputSafetyDecision(action: action, risk: .destructive, verdict: .block(reason: WindowOwner.screenshotRefusal), shouldExecute: false)
         }
         let riskAction: DesktopAction
         if event.kind == .key, context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {

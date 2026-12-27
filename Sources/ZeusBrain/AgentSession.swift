@@ -476,7 +476,7 @@ public actor AgentSession {
         case let .hotkey(keys):
             let lowered = Set(keys.map { $0.lowercased() })
             let hasCmd = lowered.contains("cmd") || lowered.contains("command")
-            return SafetyGate.isTerminalSubmission(keys) || (hasCmd && (lowered.contains("backspace") || lowered.contains("delete")))
+            return SafetyGate.isTerminalSubmission(keys) || SafetyGate.pastes(keys) || (hasCmd && (lowered.contains("backspace") || lowered.contains("delete")))
         default:
             return false
         }
@@ -1000,7 +1000,10 @@ public actor AgentSession {
     }
 
     /// True for a booking, order or payment.
-    private var isOrder: Bool { interactionMode == .act && reviewMode != .dryRun && OrderCheck.applies(to: goal) }
+    private var isOrder: Bool {
+        guard interactionMode == .act, reviewMode != .dryRun, !(activeSteeringDirectives.last.map(Self.steeringEndsTask) ?? false) else { return false }
+        return ([goal] + activeSteeringDirectives).contains(where: OrderCheck.applies)
+    }
 
     /// The text of the page in front, unless the person keeps it from the planner.
     private func pageText(_ context: WindowContextSnapshot) -> WindowText {
@@ -1019,7 +1022,8 @@ public actor AgentSession {
         switch action {
         case .click, .doubleClick:
             return label.flatMap { OrderCheck.sends($0) ? "\"\($0)\"" : nil }
-        case let .hotkey(keys) where OrderCheck.isReturn(keys):
+        case .hotkey, .typeText(_, submit: true):
+            if case let .hotkey(keys) = action, !OrderCheck.isReturn(keys) { return nil }
             let field = context.focusedElementLabel.lowercased()
             return context.focusedRole == "AXTextField" && !field.contains("address") && !field.contains("search") ? "Return" : nil
         default: return nil
@@ -1458,6 +1462,7 @@ public actor AgentSession {
         /// Unlike the list sent to the AI, this one is never shortened: an early "save it as other.txt" stays true.
         private var corrections: [String] = []
         private let originalOutputs: [String]
+        private var inputsWithdrawn = false
         let needsDraft: Bool
         let needsAttachment: Bool
         let forbidsTerminal: Bool
@@ -1685,6 +1690,10 @@ public actor AgentSession {
         /// A correction can ask for another file, or for none.
         mutating func follow(correction: String) {
             corrections.append(correction)
+            // "Use the other file", "do not read that" or "just tell me the date".
+            if AgentSession.steeringEndsTask(correction) || ContainedShellCommand(readable: inputPaths, writable: []).after(correction: correction).isEmpty {
+                inputsWithdrawn = true
+            }
             let paths = WantedFiles.after(corrections, from: originalOutputs)
             guard paths != outputs.map(\.path) else { return }
             outputs = paths.map { path in (path, outputs.first { $0.path == path }?.before ?? OutputState(path: path)) }
@@ -2110,18 +2119,21 @@ public actor AgentSession {
         }
 
         func failure(summary: String, windowContext: WindowContextSnapshot? = nil, elements: [UIElementSummary] = []) -> String? {
-            let lower = summary.lowercased()
             guard !admitsMissing(summary) else { return nil }
             if let failure = outputFailure(summary: summary, windowContext: windowContext) { return failure }
-            if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
-                let draftClause = needsDraft ? ", and attach it to a fresh Mail draft" : ""
-                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly\(draftClause) before calling done."
-            }
+            if let unread = unreadFailure(summary: summary) { return unread }
             if let missing = draftFailure(summary: summary) { return missing }
             if needsDraft && !confirmedMailAttach && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
                 return Self.mailAttachSheetOpenReason
             }
             return nil
+        }
+
+        /// The files the goal says to read without the Terminal, and none was opened.
+        func unreadFailure(summary: String) -> String? {
+            guard forbidsTerminal, !inputPaths.isEmpty, !openedOrReferencedInputPath, !inputsWithdrawn, !admitsMissing(summary) else { return nil }
+            let draftClause = needsDraft ? ", and attach it to a fresh Mail draft" : ""
+            return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly\(draftClause) before calling done."
         }
 
         /// A Mail draft was asked for, and none was begun.
@@ -2460,7 +2472,11 @@ public actor AgentSession {
         )
         // The person said to read these, so their text can go along right away.
         var namedFiles = NamedFileText(paths: interactionMode == .act && reviewMode != .dryRun && !Self.goalForbidsReading(goal) ? evidence.namedInputs : [])
-        if !namedFiles.paths.isEmpty, namedFiles.paths == evidence.namedInputs { evidence.firstOpeningStep = 0 }
+        if !namedFiles.paths.isEmpty, namedFiles.paths == evidence.namedInputs {
+            evidence.firstOpeningStep = 0
+            // The AI has the whole text of each file, so none has to be opened.
+            evidence.openedOrReferencedInputPath = true
+        }
         var containedShellHints = 0
         var targetChanges = 0
         var lastUnsentReason: (step: Int, reason: String)?
@@ -4159,10 +4175,14 @@ public actor AgentSession {
                         verificationFailureReason = attachments != nil ? evidence.attachmentProblem(attachments)
                             : evidence.performedMailAttachAction ? nil : CompletionEvidence.mailAttachMissingReason
                     }
+                    // Only reached in the last step; before it, Zeus looks again first.
+                    if verificationFailureReason == nil, !endedIncomplete, inputToLookAt {
+                        verificationFailureReason = "the steps ran out before the result of the last action could be looked at"
+                    }
                     // Last, as an open file dialog or a missing file says more precisely what to do.
                     if verificationFailureReason == nil, interactionMode == .act, reviewMode != .dryRun, !endedIncomplete,
                        !Self.steeringDropsMailDraft(activeSteeringDirectives), !Self.steeringMovesMailDraft(activeSteeringDirectives) {
-                        verificationFailureReason = evidence.draftFailure(summary: effectiveSummary)
+                        verificationFailureReason = evidence.draftFailure(summary: effectiveSummary) ?? evidence.unreadFailure(summary: effectiveSummary)
                     }
                     var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
                     // A reminder needs a step in which to follow it, and must not turn a finished task into a failed one.
@@ -6028,8 +6048,8 @@ public actor AgentSession {
                         if !expected.frontmostBundleID.isEmpty, !isProtected(expected) { throw InputNotSentError.targetChanged }
                         throw AgentSessionError.blocked("Protected app is in front — desktop input is blocked.")
                     }
-                    if SafetyGate.takesScreenshot(action), windowsInSight().contains(where: isProtected) {
-                        throw AgentSessionError.blocked("A protected window can be seen, and a screenshot would show it. Hide it first.")
+                    if WindowOwner.screenshotShowsProtected(action, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled, windows: windowsInSight) {
+                        throw AgentSessionError.blocked(WindowOwner.screenshotRefusal)
                     }
                 }
                 if Self.requiresLiveWindowContextOnFastPath(action) {

@@ -126,6 +126,18 @@ public struct WindowOwner: Sendable, Equatable {
         uncovered(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
     }
 
+    public static let screenshotRefusal = "A protected window can be seen, and a screenshot would show it. Hide it first."
+
+    /// True when the keys take a screenshot that would show a password manager, a private browser window or a hidden app.
+    public static func screenshotShowsProtected(
+        _ action: DesktopAction, blackoutBundleIDs: [String], incognitoShieldEnabled: Bool,
+        windows: () -> [WindowContextSnapshot] = { WindowOwner.windowsInSight() }
+    ) -> Bool {
+        SafetyGate.takesScreenshot(action) && windows().contains {
+            SafetyGate.isProtectedWindow($0, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled)
+        }
+    }
+
     static func uncovered(_ rows: [[String: Any]]) -> [WindowContextSnapshot] {
         var inFront: [CGRect] = []
         return rows.compactMap { row in
