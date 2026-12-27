@@ -12,6 +12,7 @@ All notable changes to Zeus are documented in this file.
 - **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first, and stops when you paused Zeus in between.
 - **Stop also stops menu commands and scrolling** that were just about to happen.
 - **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
+- **Saves a new document only when you ask for a file.** Zeus saved a short note into whatever folder was used last.
 - **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
 - **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.
 - **Short app names are enough.** "Antigravity" opens Antigravity IDE when no other app fits. A name that no app has no longer ends the task.

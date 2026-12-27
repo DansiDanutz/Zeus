@@ -151,6 +151,28 @@ struct ReviewV290Tests {
         #expect(try await !typed("Make a new page and turn on Wrap to Page", times: 2))
     }
 
+    /// "Write a note" ended as a file in whatever folder was used last.
+    @Test func aNewDocumentIsOnlySavedWhenAsked() async throws {
+        func saves(_ goal: String, title: String = "Untitled 2 — Edited") async throws -> ScriptedRun.Outcome {
+            var run = ScriptedRun(goal: goal)
+            run.title = title
+            return try await run.start([.keys(["cmd", "s"]), .done("The note is there.")])
+        }
+        let goal = "In TextEdit, make a new document and write \"Blue river\" in it"
+        let unasked = try await saves(goal)
+        #expect(!unasked.operations.contains { $0.contains("cmd") } && unasked.hints.contains { $0.contains("Nobody asked for a file") }, "\(unasked)")
+        #expect(try await saves(goal + " and save it").operations.contains { $0.contains("cmd") })
+        // An open file of the person that was changed is kept as before.
+        #expect(try await saves("Fix the typo in my letter", title: "Letter").operations.contains { $0.contains("cmd") })
+        #expect(SaveRequest.isAsked(in: "Write a list to ~/Notes/list.md") && SaveRequest.isAsked(in: "Make a PDF of it") && !SaveRequest.isAsked(in: goal))
+        let geometry = try await SyntheticScreenCapture().capture().geometry
+        func prompt(_ goal: String) -> String {
+            PlannerPrompt.frameUserMessage(goal: goal, step: 1, maxSteps: 9, geometry: geometry, windowContext: WindowContextSnapshot(), elements: [],
+                                           excludedBlackoutApps: 0, recentHistory: [], steeringDirectives: [], correctionFeedback: nil)
+        }
+        #expect(!prompt(goal).contains("PLAIN-TEXT SAVE") && prompt(goal + " and save it").contains("PLAIN-TEXT SAVE"))
+    }
+
     // MARK: - Reading answers, menus and names
 
     @Test func theNameOfTheActionIsNotTheNameOfTheControl() throws {
