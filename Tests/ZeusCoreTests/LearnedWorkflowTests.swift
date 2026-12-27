@@ -10,6 +10,11 @@ struct LearnedWorkflowTests {
     private static let goal = "In Editor make a new page called \"Plan\" and save"
     private let done: [LearnedWorkflow.Done] = [.keys(["cmd", "n"]), .click(role: "AXTextField", name: "Title"), .type("Plan", submit: false), .keys(["cmd", "s"])]
 
+    private static func learn(_ done: [LearnedWorkflow.Done], _ goal: String = goal) -> LearnedWorkflow? {
+        let place = LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: "com.example.editor", windowTitle: "Window", focusedRole: "AXTextField"))
+        return LearnedWorkflow.learn(from: done.map { ($0, place) }, goal: goal)
+    }
+
     private func store() -> SelfLearningStore {
         SelfLearningStore(memoryURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
     }
@@ -17,7 +22,7 @@ struct LearnedWorkflowTests {
     private static let title = UIElementSummary(elementID: 4, role: "AXTextField", title: "Title", frameX: 100, frameY: 100, frameWidth: 80, frameHeight: 20, normalizedCenterX: 100, normalizedCenterY: 100)
 
     @Test func theSameWayFitsAnotherTextInQuotes() throws {
-        let workflow = try #require(LearnedWorkflow.learn(from: done, goal: Self.goal, appBundleIDs: ["com.example.editor"]))
+        let workflow = try #require(Self.learn(done))
         let other = "In Editor make a new page  called “Budget” and save."
         #expect(workflow.fits(other))
         #expect(workflow.text(for: .quote(0), goal: other) == "Budget")
@@ -27,7 +32,7 @@ struct LearnedWorkflowTests {
 
     @Test func quotedWordsThatNoStepTypesMustBeTheSame() throws {
         let goal = "In \"Editor\" write \"Plan\""
-        let workflow = try #require(LearnedWorkflow.learn(from: done, goal: goal, appBundleIDs: ["a"]))
+        let workflow = try #require(Self.learn(done, goal))
         #expect(workflow.fits("In \"Editor\" write \"Budget\""))
         #expect(!workflow.fits("In \"Notes\" write \"Plan\""))
     }
@@ -35,21 +40,61 @@ struct LearnedWorkflowTests {
     @Test func nothingTypedIsKept() throws {
         let goal = "Write secretphrase into the page"
         let steps: [LearnedWorkflow.Done] = [.keys(["cmd", "n"]), .type("secretphrase", submit: false)]
-        let workflow = try #require(LearnedWorkflow.learn(from: steps, goal: goal, appBundleIDs: ["a"]))
+        let workflow = try #require(Self.learn(steps, goal))
         #expect(!String(decoding: try JSONEncoder().encode(workflow), as: UTF8.self).contains("secretphrase"))
         guard case let .type(slot, _) = workflow.steps[1] else { Issue.record("no text step"); return }
         #expect(workflow.text(for: slot, goal: goal) == "secretphrase")
     }
 
     @Test func whatNeedsJudgementIsNotLearned() {
-        func learn(_ steps: [LearnedWorkflow.Done], _ goal: String = Self.goal) -> LearnedWorkflow? {
-            LearnedWorkflow.learn(from: steps, goal: goal, appBundleIDs: ["a"])
+        #expect(Self.learn(done + [.onlyByPlanning]) == nil)
+        #expect(Self.learn([.keys(["cmd", "n"]), .type("a text the AI made up", submit: false)]) == nil)
+        #expect(Self.learn([.keys(["cmd", "n"]), .click(role: "AXButton", name: "28")]) == nil)
+        #expect(Self.learn(done, "In Editor make a page called \"Plan\" for tomorrow") == nil)
+        #expect(Self.learn([.keys(["cmd", "n"])]) == nil)
+    }
+
+    @Test func typedTextIsNotKeptInNamesOrKeys() {
+        let typed = LearnedWorkflow.Done.type("Plan", submit: false)
+        #expect(Self.learn([typed, .click(role: "AXButton", name: "Create page Plan")]) == nil)
+        #expect(Self.learn([typed, .menu("Window > Plan")]) == nil)
+        #expect(Self.learn([.keys(["cmd", "n"]), .keys(["p"])]) == nil)
+        #expect(Self.learn([.keys(["cmd", "n"]), .keys(["tab"])]) != nil)
+    }
+
+    @Test func aLongerQuoteNeverMovesTheTextOfAnotherStep() throws {
+        let steps: [LearnedWorkflow.Done] = [.type("milk", submit: false), .type("Groceries", submit: false)]
+        let workflow = try #require(Self.learn(steps, "Add \"milk\" and title it Groceries"))
+        #expect(workflow.fits("Add \"milk\" and title it Groceries"))
+        #expect(!workflow.fits("Add \"bread and eggs\" and title it Groceries"))
+    }
+
+    @Test func stepsAreOnlyRepeatedWhereTheyWereLearned() throws {
+        let workflow = try #require(Self.learn(done))
+        func next(_ app: String, _ title: String, _ role: String) -> WorkflowReplay.Next {
+            var replay = WorkflowReplay(workflow: workflow, goal: Self.goal)
+            return replay.next(elements: [Self.title], context: WindowContextSnapshot(frontmostBundleID: app, windowTitle: title, focusedRole: role)) { _ in false }
         }
-        #expect(learn(done + [.onlyByPlanning]) == nil)
-        #expect(learn([.keys(["cmd", "n"]), .type("a text the AI made up", submit: false)]) == nil)
-        #expect(learn([.keys(["cmd", "n"]), .click(role: "AXButton", name: "28")]) == nil)
-        #expect(learn(done, "In Editor make a page called \"Plan\" for tomorrow") == nil)
-        #expect(learn([.keys(["cmd", "n"])]) == nil)
+        #expect(next("com.example.editor", "Other", "AXTextField") == .act(.hotkey(keys: ["cmd", "n"])))
+        #expect(next("com.apple.mail", "Inbox", "AXTextField") == .giveUp("another app is in front"))
+        #expect(next("com.example.editor", "", "AXTextField") == .wait)
+        #expect(next("com.example.editor", "Window", "AXButton") == .wait)
+    }
+
+    @Test func aRememberedStepThatDeletesHereIsLeftToTheAI() async throws {
+        let memory = store()
+        let goal = "In Notes tidy the page and save"
+        let place = LearnedWorkflow.Place(WindowContextSnapshot(frontmostBundleID: "com.apple.notes", windowTitle: "Window", focusedRole: "AXTextField"))
+        let workflow = try #require(LearnedWorkflow.learn(from: [(.keys(["cmd", "backspace"]), place), (.keys(["cmd", "s"]), place)], goal: goal))
+        for _ in 1...2 {
+            _ = memory.recordSessionOutcome(goal: goal, appBundleID: "com.apple.notes", appName: "Notes", succeeded: true, steps: ["hotkey cmd+s"], avgLatencyMs: 1, workflow: workflow)
+        }
+        #expect(memory.provenWorkflow(for: goal) != nil)
+        var run = editorRun(goal, memory)
+        run.app = "com.apple.notes"
+        let outcome = try await run.start([.keys(["cmd", "s"]), .done("The page is tidy and saved.")])
+        #expect(!outcome.operations.contains { $0.contains("backspace") })
+        #expect(memory.provenWorkflow(for: goal) == nil)
     }
 
     @Test func aPlaceASendOrARowIsLeftToTheAI() {
@@ -69,7 +114,7 @@ struct LearnedWorkflowTests {
 
     @Test func provenAfterTwoSuccessesAndForgottenAfterAFailure() throws {
         let memory = store()
-        let workflow = try #require(LearnedWorkflow.learn(from: done, goal: Self.goal, appBundleIDs: ["com.example.editor"]))
+        let workflow = try #require(Self.learn(done))
         func record(_ succeeded: Bool, _ workflow: LearnedWorkflow?, replayed: LearnedWorkflow? = nil) {
             _ = memory.recordSessionOutcome(goal: Self.goal, appBundleID: "com.example.editor", appName: "Editor", succeeded: succeeded,
                                             steps: ["hotkey cmd+n", "hotkey cmd+s"], avgLatencyMs: 1, workflow: workflow, replayed: replayed)

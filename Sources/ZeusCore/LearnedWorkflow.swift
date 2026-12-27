@@ -19,6 +19,20 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         case type(Slot, submit: Bool)
     }
 
+    /// What was in front when the step was done. Elsewhere the same keys can do something else, such as delete.
+    public struct Place: Codable, Sendable, Equatable {
+        public let app: String
+        public let focusedRole: String
+        /// Panels and questions often have no title.
+        public let hasTitle: Bool
+
+        public init(_ context: WindowContextSnapshot) {
+            app = context.frontmostBundleID.lowercased()
+            focusedRole = context.focusedRole
+            hasTitle = !context.windowTitle.isEmpty
+        }
+    }
+
     /// One step as it was done, before the text is taken out.
     public enum Done: Sendable, Equatable {
         case open(String), keys([String]), menu(String), click(role: String, name: String), type(String, submit: Bool)
@@ -28,13 +42,14 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
 
     public let key: String
     public let steps: [Step]
-    public let appBundleIDs: [String]
+    /// One for each step.
+    public let places: [Place]
     public var successCount: Int
 
-    public init(key: String, steps: [Step], appBundleIDs: [String], successCount: Int = 1) {
+    public init(key: String, steps: [Step], places: [Place], successCount: Int = 1) {
         self.key = key
         self.steps = steps
-        self.appBundleIDs = appBundleIDs
+        self.places = places
         self.successCount = successCount
     }
 
@@ -44,25 +59,45 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
     public var isProven: Bool { successCount >= Self.successesNeeded }
 
     /// Nil when a step needs the AI, or the request means something else on another day.
-    public static func learn(from done: [Done], goal: String, appBundleIDs: [String]) -> LearnedWorkflow? {
+    public static func learn(from done: [(step: Done, place: Place)], goal: String) -> LearnedWorkflow? {
         guard (2...maxSteps).contains(done.count), !changesByDay(goal) else { return nil }
         let request = Request(goal)
+        let typed = typedTexts(in: done.map(\.step))
         var steps: [Step] = []
-        for step in done {
+        for (step, _) in done {
             switch step {
             case .onlyByPlanning: return nil
             case let .open(name): steps.append(.open(name))
-            case let .keys(keys): steps.append(.keys(keys))
-            case let .menu(path): steps.append(.menu(path))
+            case let .keys(keys):
+                guard !types(keys) else { return nil }
+                steps.append(.keys(keys))
+            case let .menu(path):
+                guard !repeats(typed, in: path) else { return nil }
+                steps.append(.menu(path))
             case let .click(role, name):
-                guard isLasting(name) else { return nil }
+                guard isLasting(name), !repeats(typed, in: name) else { return nil }
                 steps.append(.click(role: role, name: name))
             case let .type(text, submit):
                 guard let slot = request.slot(of: text) else { return nil }
                 steps.append(.type(slot, submit: submit))
             }
         }
-        return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, appBundleIDs: appBundleIDs)
+        return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, places: done.map(\.place))
+    }
+
+    public static func typedTexts(in done: [Done]) -> [String] {
+        done.compactMap { if case let .type(text, _) = $0 { text.trimmingCharacters(in: .whitespacesAndNewlines) } else { nil } }.filter { $0.count > 1 }
+    }
+
+    /// A suggestion such as `Create "Project Falcon"` holds what was typed.
+    public static func repeats(_ typed: [String], in name: String) -> Bool {
+        typed.contains { name.localizedCaseInsensitiveContains($0) || (name.count > 2 && $0.localizedCaseInsensitiveContains(name)) }
+    }
+
+    /// Keys without Command, Control or Option that write a character are text.
+    static func types(_ keys: [String]) -> Bool {
+        let names = keys.map(ShortcutNormalizer.normalizeKeyName)
+        return names.allSatisfy { !["cmd", "ctrl", "opt"].contains($0) } && names.contains { $0.count == 1 }
     }
 
     public func fits(_ goal: String) -> Bool {
@@ -80,13 +115,15 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         }
     }
 
+    /// The quotes that may differ next time: none when another step takes its text from a place in the request, which would move.
     private static func quotes(in steps: [Step]) -> Set<Int> {
-        Set(steps.compactMap { if case let .type(.quote(index), _) = $0 { index } else { nil } })
+        guard !steps.contains(where: { if case .type(.range, _) = $0 { true } else { false } }) else { return [] }
+        return Set(steps.compactMap { if case let .type(.quote(index), _) = $0 { index } else { nil } })
     }
 
     /// "Tomorrow" or "the newest" leads to other steps another time.
     static func changesByDay(_ goal: String) -> Bool {
-        goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|now|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same|again|it|that|those|these)\b/#)
+        goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same)\b/#)
     }
 
     /// Numbers and dates on a control are content, not its name.

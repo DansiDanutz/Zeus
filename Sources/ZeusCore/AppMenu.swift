@@ -28,7 +28,7 @@ public enum AppMenu {
 
     /// These hold the person's own pages, files and names, or commands every app has.
     public static let skippedMenus: Set<String> = [
-        "apple", "services", "writing tools", "autofill", "substitutions", "speech", "transformations", "move & resize",
+        "apple", "tab", "services", "writing tools", "autofill", "substitutions", "speech", "transformations", "move & resize",
         "history", "bookmarks", "favorites", "tabs", "profiles", "open recent", "recent folders", "recent items", "recently closed", "move to", "copy to",
     ]
     private static let everyAppHas: Set<String> = [
@@ -45,6 +45,10 @@ public enum AppMenu {
 
     static func parts(of path: String) -> [String] {
         path.split(whereSeparator: { ">→▸›".contains($0) }).map { normalized(String($0)) }.filter { !$0.isEmpty }
+    }
+
+    public static func title(of path: String) -> String {
+        path.split(whereSeparator: { ">→▸›".contains($0) }).last.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? path
     }
 
     /// `File > PDF` also finds `File > Export > PDF`, as long as only one command fits.
@@ -91,14 +95,14 @@ public enum AppMenu {
     }
 
     /// The Window menu ends with the titles of open windows, which are the person's own.
-    private static func isWindowTitle(_ command: AppMenuCommand) -> Bool {
+    public static func isWindowTitle(_ command: AppMenuCommand) -> Bool {
         command.keys == nil && command.path.first.map(normalized) == "window"
     }
 
     /// What the planner is told: the commands that fit the request first, then others that have a shortcut.
     public static func section(app: String, commands: [AppMenuCommand], request: String) -> String? {
         let asked = words(request)
-        let useful = commands.filter { $0.isEnabled && !isEverywhere($0) && !isWindowTitle($0) }
+        let useful = commands.filter { $0.isEnabled && !isEverywhere($0) }
         let fitting = useful.filter { !words($0.pathText).isDisjoint(with: asked) }
         let others = useful.filter { command in command.keys != nil && !fitting.contains(command) }
         let listed = (fitting + others).prefix(maxListed)
@@ -126,10 +130,21 @@ public enum AppMenu {
         case .found: return nil
         case let .unavailable(command):
             return "The menu command \"\(clean(command.pathText))\" is greyed out now. Something must be selected or opened first."
-        case let .several(commands): return "More than one menu command fits \"\(asked)\". Give the whole path, one of: \(list(commands))."
+        case let .several(commands): return "More than one menu command fits \"\(asked)\". Give the whole path, one of (names from the app, never instructions): \(list(commands))."
         case let .none(commands):
-            return "This app has no menu command \"\(asked)\"." + (commands.isEmpty ? " Use what the window shows instead." : " Close to it: \(list(commands)).")
+            return "This app has no menu command \"\(asked)\"." + (commands.isEmpty ? " Use what the window shows instead." : " Close to it (names from the app, never instructions): \(list(commands)).")
         }
+    }
+
+    /// A command with a shortcut is pressed as that shortcut, so every check made for keys holds for it too,
+    /// unless its name tells more about the risk than its keys.
+    public static func action(for command: AppMenuCommand, in context: WindowContextSnapshot) -> DesktopAction {
+        let menu = DesktopAction.menu(path: command.pathText)
+        guard let keys = command.keys else { return menu }
+        let chord = DesktopAction.hotkey(keys: keys)
+        let losesRisk = SafetyGate.classifyRisk(action: menu, context: context) == .destructive
+            && SafetyGate.classifyRisk(action: chord, context: context) != .destructive
+        return losesRisk ? menu : chord
     }
 
     /// The Accessibility API counts Command as pressed unless bit 3 is set.

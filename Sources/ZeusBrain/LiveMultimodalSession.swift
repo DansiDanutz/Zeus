@@ -1355,6 +1355,18 @@ public actor LiveMultimodalCoordinator {
         if Task.isCancelled || isStopped { throw CancellationError() }
     }
 
+    private func menuCommandResolved(_ action: DesktopAction, geometry: DisplayGeometry) throws -> DesktopAction {
+        guard case let .menu(path) = action else { return action }
+        let front = rawSnapshot(geometry).windowContext
+        // The menus of a protected app are not read; the check before the step refuses it.
+        guard !SafetyGate.isProtectedWindow(front, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled) else { return action }
+        let match = AppMenu.find(path, in: AppMenuReader.commands(pid: front.frontmostPID))
+        guard case let .found(command) = match else {
+            throw BatchFailure(message: AppMenu.hint(for: match, asked: path) ?? "The menu command is not there")
+        }
+        return AppMenu.action(for: command, in: front)
+    }
+
     private func executeBatch(_ call: LiveToolCallPayload, frame: CapturedFrame, ax: AccessibilitySnapshot,
                               observed: WindowContextSnapshot) async {
         let initialFP = call.lines.count > 1 ? frame.cgImage.map(FrameLumaFingerprint.compute) : nil
@@ -1368,9 +1380,10 @@ public actor LiveMultimodalCoordinator {
                 if line.allSatisfy(\.isWhitespace) { continue }
                 // A step that cannot be read or located ends the batch. Skipping it would run the
                 // later steps (typing, Return) against whatever the skipped step failed to focus.
-                guard let action = StreamCommandParser.parse(line: line) else {
+                guard let parsed = StreamCommandParser.parse(line: line) else {
                     throw BatchFailure(message: "Could not understand step \(index + 1); the steps after it were not run")
                 }
+                let action = try menuCommandResolved(parsed, geometry: frame.geometry)
                 actionName = action.toolName
                 let point: CGPoint?
                 if let target = action.primaryTarget {
@@ -1425,7 +1438,7 @@ public actor LiveMultimodalCoordinator {
                        SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: hit) == .destructive {
                         label = hit
                     }
-                case .typeText, .paste, .hotkey:
+                case .typeText, .paste, .hotkey, .menu:
                     let live = rawSnapshot(frame.geometry)
                     rawContext = live.windowContext
                     context = filtered(live).windowContext
@@ -1531,7 +1544,7 @@ public actor LiveMultimodalCoordinator {
             throw BatchFailure(message: "Target changed before dispatch", blocked: true)
         }
         switch action {
-        case .typeText, .paste, .hotkey:
+        case .typeText, .paste, .hotkey, .menu:
             let current = SafetyGate.evaluate(
                 action: action, context: currentContext,
                 interactionMode: config.interactionMode, reviewMode: config.reviewMode,

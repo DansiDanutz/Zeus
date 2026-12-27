@@ -772,8 +772,9 @@ public actor AgentSession {
                 $0.element.verdict == "executed"
             }
             let executedSteps = executedEntries.map(\.element)
+            let typedTexts = LearnedWorkflow.typedTexts(in: doneSteps.map(\.step))
             let learnedSteps = executedEntries.map { entry -> String in
-                if let label = recordedClickLabelsByTranscriptIndex[entry.offset] {
+                if let label = recordedClickLabelsByTranscriptIndex[entry.offset], !LearnedWorkflow.repeats(typedTexts, in: label) {
                     return "click \"\(label)\""
                 }
                 return entry.element.actionSummary
@@ -797,7 +798,7 @@ public actor AgentSession {
                 appNames: observedApps.map(\.name),
                 sourceSessionID: sessionID,
                 workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone
-                    ? LearnedWorkflow.learn(from: doneSteps, goal: goal, appBundleIDs: observedApps.map(\.id)) : nil,
+                    ? LearnedWorkflow.learn(from: doneSteps, goal: goal) : nil,
                 replayed: replayedWorkflow
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
@@ -813,7 +814,7 @@ public actor AgentSession {
     private var observedApps: [(id: String, name: String)] = []
     private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
     /// What was carried out, in words that still mean the same on another day.
-    private var doneSteps: [LearnedWorkflow.Done] = []
+    private var doneSteps: [(step: LearnedWorkflow.Done, place: LearnedWorkflow.Place)] = []
     private var replay: WorkflowReplay?
     private var replayedWorkflow: LearnedWorkflow?
     private var shownMenu: (pid: Int32, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
@@ -832,17 +833,11 @@ public actor AgentSession {
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
 
-    /// A menu command with a shortcut is pressed as that shortcut, so all the checks made for keys hold for it too.
     private func resolvedMenuCommand(_ path: String, in context: WindowContextSnapshot) -> (action: DesktopAction?, hint: String?) {
         guard !isShielded(context) else { return (.menu(path: path), nil) }
         let match = AppMenu.find(path, in: menuReader(context.frontmostPID))
         guard case let .found(command) = match else { return (nil, AppMenu.hint(for: match, asked: path)) }
-        let menu = DesktopAction.menu(path: command.pathText)
-        guard let keys = command.keys else { return (menu, nil) }
-        let chord = DesktopAction.hotkey(keys: keys)
-        let losesRisk = SafetyGate.classifyRisk(action: menu, context: context) == .destructive
-            && SafetyGate.classifyRisk(action: chord, context: context) != .destructive
-        return (losesRisk ? menu : chord, nil)
+        return (AppMenu.action(for: command, in: context), nil)
     }
 
     private func isShielded(_ context: WindowContextSnapshot) -> Bool {
@@ -1116,7 +1111,7 @@ public actor AgentSession {
     /// The button that would send the order now, or nil when this action does not send it.
     private func orderButton(for action: DesktopAction, label: String?, in context: WindowContextSnapshot) -> String? {
         switch action {
-        case .click, .doubleClick:
+        case .click, .doubleClick, .menu:
             return label.flatMap { OrderCheck.sends($0) ? "\"\($0)\"" : nil }
         case .hotkey, .typeText(_, submit: true):
             if case let .hotkey(keys) = action, !OrderCheck.isReturn(keys) { return nil }
@@ -2505,6 +2500,13 @@ public actor AgentSession {
         }
     }
 
+    private static func isSinglePress(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .menu: true
+        default: false
+        }
+    }
+
     private static func isPointerPress(_ action: DesktopAction) -> Bool {
         switch action {
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
@@ -3452,6 +3454,7 @@ public actor AgentSession {
                 ? nextReplayAction(step: step, snapshot: axSnapshot, lastVerdict: transcript.steps.last?.verdict,
                                    isClear: steeringNow.isEmpty && activeSteeringDirectives.isEmpty && localInjectionHit == nil && recoveryHint == nil)
                 : (action: nil, note: nil)
+            let isReplayed = replayStep.action != nil
             if let note = replayStep.note { history.append(note) }
 
             var decision2FlaggedDestructive = false
@@ -4101,6 +4104,7 @@ public actor AgentSession {
                 let precedingAction = previousMutation
                 previousMutation = nil // Consume once, even if this action is refused or skipped.
 
+                var menuTitle: String?
                 if case let .menu(path) = action {
                     let menu = resolvedMenuCommand(path, in: axSnapshot.windowContext)
                     guard let command = menu.action else {
@@ -4117,6 +4121,7 @@ public actor AgentSession {
                         break turnLoop
                     }
                     action = command
+                    menuTitle = AppMenu.title(of: path)
                 }
 
                 switch action {
@@ -4721,7 +4726,9 @@ public actor AgentSession {
                 let safetyStart = ContinuousClock.now
                 var observedHit: String?
                 var initialMailClick: MailClickTarget?
-                var effectiveTargetLabel = resolution.resolvedLabel
+                var effectiveTargetLabel = menuTitle ?? resolution.resolvedLabel
+                /// What was asked for: the menu command, also when its shortcut is pressed instead.
+                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? action
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
@@ -4762,6 +4769,20 @@ public actor AgentSession {
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
                     allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode
                 )
+                // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
+                if isReplayed, risk == .destructive || decision2FlaggedDestructive {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not repeated from memory: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    replay = nil
+                    history.append("Step \(step): A remembered step was not repeated, as it could delete, send or close something here. Go on from what the screen shows.")
+                    planInvalidated = true
+                    break turnLoop
+                }
                 // A command that provably only reads what the goal named, or writes the file it asked for,
                 // gives injected text nothing to gain, so it does not need the person.
                 var refusedShellPart: String?
@@ -4902,7 +4923,7 @@ public actor AgentSession {
                 }
 
                 if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps {
-                    let button: String? = if case .click = action, let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
+                    let button: String? = if Self.isSinglePress(askedAction), let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
                     let sendsWithReturn = button == nil && mayBeSentWithReturn(action, context: safetyContext, step: step, heldAt: evidence.returnHeldAt)
                     let fields = button != nil || sendsWithReturn ? pageText(axSnapshot.windowContext).fields : []
                     let names = FormCheck.names(of: fields)
@@ -4925,7 +4946,7 @@ public actor AgentSession {
                 }
 
                 if isOrder, step < totalSteps,
-                   let button = orderButton(for: action, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
+                   let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                     let fields = pageText(axSnapshot.windowContext).fields
                     if !fields.isEmpty, fields != evidence.reviewedFields, evidence.orderReviews < OrderCheck.maxReviews {
                         evidence.orderReviews += 1
@@ -5144,7 +5165,7 @@ public actor AgentSession {
                         if TerminalWindow.isInput(judgedAction), SafetyGate.isTerminalApp(liveWindowContext.frontmostBundleID), !TerminalWindow.isMeant(by: instructions),
                            !evidence.terminal.accepts(windowContextReader(frame.geometry)) {
                             leftAlone = ("not typed, another program may be running in this Terminal window", TerminalWindow.hint)
-                        } else if Self.isPointerPress(action), PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
+                        } else if Self.isPointerPress(action) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
                                   PointingRequest.mayBeAskedFor(label, in: instructions), controlsLeftAlone.insert(label).inserted {
                             leftAlone = ("left to the person, who wants to press it", PointingRequest.leftToThePerson(SessionTranscript.sanitize(label)))
                         }
@@ -5637,7 +5658,7 @@ public actor AgentSession {
                 }
                 if stepVerdict == "executed", reviewMode != .dryRun,
                    let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
-                    doneSteps.append(done)
+                    doneSteps.append((done, LearnedWorkflow.Place(safetyContext)))
                     // A number such as #17 is another control next time; the name is not.
                     if case let .click(_, name) = done, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
                         recordedClickLabelsByTranscriptIndex[transcript.steps.count] = name

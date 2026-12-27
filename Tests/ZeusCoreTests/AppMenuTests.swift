@@ -52,10 +52,11 @@ struct AppMenuTests {
     }
 
     @Test func windowTitlesAndUnrelatedCommandsAreNotSent() throws {
-        let commands = [AppMenuCommand(path: ["Window", "Letter to the bank"]), AppMenuCommand(path: ["Help", "Delete Data and Restart…"]),
+        let commands = [AppMenuCommand(path: ["Help", "Delete Data and Restart…"]),
                         AppMenuCommand(path: ["App", "Quit App"], keys: ["cmd", "q"]), AppMenuCommand(path: ["Window", "Next Tab"], keys: ["ctrl", "tab"])]
         let section = try #require(AppMenu.section(app: "App", commands: commands, request: "write the letter and restore the file"))
-        #expect(section.hasSuffix("\n- Window > Next Tab = ctrl+tab") && !section.contains("bank") && !section.contains("Delete") && !section.contains("Quit"))
+        #expect(AppMenu.isWindowTitle(AppMenuCommand(path: ["Window", "Letter to the bank"])) && !AppMenu.isWindowTitle(commands[2]))
+        #expect(section.hasSuffix("\n- Window > Next Tab = ctrl+tab") && !section.contains("Delete") && !section.contains("Quit"))
     }
 
     @Test func aMenuCommandIsPressedAsItsShortcutOrInTheMenu() async throws {
@@ -95,6 +96,23 @@ struct AppMenuTests {
         run.allows = false
         let outcome = try await run.start([.menu("Mailbox > Erase Deleted Items"), .done("Tidied.")])
         #expect(!outcome.operations.contains { $0.contains("hotkey") })
+    }
+
+    @Test func aCommandThePersonWantsToPressIsNotUsed() async throws {
+        let pressed = Mutex(0)
+        var run = ScriptedRun(goal: "Show me where Publish is, I will press it myself")
+        run.menu = [AppMenuCommand(path: ["File", "Publish"])]
+        run.pressesMenu = { _ in pressed.withLock { $0 += 1 }; return true }
+        _ = try await run.start([.menu("File > Publish"), .annotate, .done("It is in the File menu.")])
+        #expect(pressed.withLock { $0 } == 0)
+    }
+
+    @Test func theShortcutKeepsTheHigherRiskOfTheTwo() {
+        let mail = WindowContextSnapshot(frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail", windowTitle: "Inbox")
+        let sendAgain = AppMenuCommand(path: ["Message", "Go Out"], keys: ["cmd", "shift", "d"])
+        #expect(SafetyGate.classifyRisk(action: AppMenu.action(for: sendAgain, in: mail), context: mail) == .destructive)
+        #expect(SafetyGate.classifyRisk(action: AppMenu.action(for: menu[7], in: mail), context: mail) == .destructive)
+        #expect(AppMenu.action(for: menu[1], in: mail) == .hotkey(keys: ["cmd", "e"]))
     }
 
     @Test func parsesTheMenuCommandLine() {

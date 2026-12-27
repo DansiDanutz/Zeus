@@ -696,7 +696,7 @@ public enum SafetyGate {
 
     /// Sending, deleting, closing and quitting through a menu is as final as with a button.
     private static func isDestructiveMenuCommand(_ path: String) -> Bool {
-        let title = foldForMatching(AppMenu.normalized(path.split(whereSeparator: { ">→▸›".contains($0) }).last.map(String.init) ?? path))
+        let title = foldForMatching(AppMenu.normalized(AppMenu.title(of: path)))
         return containsDestructiveUILabel(title) || isWindowCloseLabel(title)
             || title.contains(/^(?:quit|force quit|log out|sign out|shut down|restart|close|revert|reset|clear|erase|empty|uninstall)\b/)
     }

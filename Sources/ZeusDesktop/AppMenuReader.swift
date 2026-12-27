@@ -43,7 +43,8 @@ public enum AppMenuReader {
             if let menu = children(of: item).first {
                 found += entries(in: menu, path: itemPath, depth: depth + 1, until: end)
             } else if !path.isEmpty {
-                found.append(Entry(command: command(item, path: itemPath), element: item))
+                let command = command(item, path: itemPath)
+                if !AppMenu.isWindowTitle(command) { found.append(Entry(command: command, element: item)) }
             }
         }
         return found

@@ -36,9 +36,13 @@ struct WorkflowReplay {
         guard index < workflow.steps.count else { return .finished }
         let step = workflow.steps[index]
         if case let .open(name) = step { return send(.openApp(name: name)) }
-        guard workflow.appBundleIDs.contains(where: { $0.caseInsensitiveCompare(context.frontmostBundleID) == .orderedSame }) else {
+        guard workflow.places.indices.contains(index) else { return .giveUp("the steps are incomplete") }
+        let place = workflow.places[index], now = LearnedWorkflow.Place(context)
+        guard place.app == now.app else {
             return index == 0 ? .giveUp("another app is in front") : waitOr("another app is in front")
         }
+        guard place.hasTitle == now.hasTitle else { return waitOr("another window is in front") }
+        if case .click = step {} else if place.focusedRole != now.focusedRole { return waitOr("the keyboard is somewhere else") }
         switch step {
         case .open: return .finished
         case let .keys(keys): return send(.hotkey(keys: keys))
