@@ -163,9 +163,13 @@ public enum CoordinateGridOverlay {
     }
 
     public struct ZoomedCropResult: @unchecked Sendable {
-        public let image: CGImage
         public let jpegData: Data
         public let cropSummary: String
+
+        public init(jpegData: Data, cropSummary: String) {
+            self.jpegData = jpegData
+            self.cropSummary = cropSummary
+        }
     }
 
     public static func cropAndCalibrate(
@@ -224,7 +228,7 @@ public enum CoordinateGridOverlay {
         let y = ruler(y0, y1, horizontal: false)
         guard let image = ctx.makeImage(),
               let data = try? ScreenCaptureUtilities.encodeJPEG(image, compressionQuality: compressionQuality) else { return nil }
-        return ZoomedCropResult(image: image, jpegData: data,
+        return ZoomedCropResult(jpegData: data,
                                 cropSummary: "Zoomed crop covers global 0..1000 X:\(x) Y:\(y)")
     }
 

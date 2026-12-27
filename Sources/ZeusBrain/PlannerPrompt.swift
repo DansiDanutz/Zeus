@@ -133,6 +133,17 @@ public enum PlannerPrompt {
             + "(scroll X Y 0 \(Int(-distance.rounded()))), then use the number of the control from the new list."
     }
 
+    static let staleMarkHint = "The screen changed after the picture that you planned with, so nothing was marked. "
+        + "Look at the new picture: the control may be in view now. Mark it where it is now, and describe what is there now."
+
+    static func privacyPromptHint(app: String) -> String {
+        "macOS is asking the person something in its own window, such as whether an app may use the location. Only the person answers that: "
+            + "never click in that window, not on Allow and not on Don't Allow, and press no keys for it. "
+            + (app.isEmpty ? "Bring the app you work in to the front with `open_app` and go on beside that window. "
+                : "Go on in \(app) beside that window. ")
+            + "If the task cannot go on without an answer, call `done` and say so. Mention in the summary that the question is still waiting."
+    }
+
     static func strayClickHint(action: String, front: String, other: String?) -> String {
         "(\(action)) misses \(front): at that point is a window of \(other ?? "another app"), so nothing was clicked. Use the `element_id` of the control from the list, or read its place in the screenshot again (0..1000 from top to bottom as well as from left to right)." + (other.map { " If you do want \($0), bring it to the front with `open_app` first." } ?? "")
     }

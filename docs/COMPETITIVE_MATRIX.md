@@ -2,6 +2,8 @@
 
 ## Zeus v2.7.33 Sees the whole window, and more commands without an AI
 
+**Zeus v2.8.2** marks a control only on a fresh picture, finds a scene in a video from stills of the whole file and leaves privacy questions of macOS to the person.
+
 **Zeus v2.8.1** adds PR #119: it no longer clicks beside the window it works in, keeps what should stay open and checks the calendar a person named. v2.8.0 added PR #117: Zeus reads a window's controls for up to 250 ms instead of 20 ms and passes on 60 instead of 25 (System Settings: 31 controls instead of 0, Calculator 22 instead of 3, measured on one Mac); controls can be pressed by number; clicks, labels, tabs, folders, app switching and text selection run without an AI; and basic commands work in 66 more languages.
 
 ## Zeus v2.7.32 The Mail draft goes to the right person

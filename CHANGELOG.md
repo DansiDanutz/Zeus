@@ -4,6 +4,12 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.2] — Marks in the right place, scenes in videos, and your privacy answers
+
+- **A mark is only drawn on what you see now.** When a window opens while the AI is still thinking, Zeus looks again first. Before, the mark could be around something that was already gone.
+- **Finds a scene in a video.** Name the file, and Zeus looks at up to 36 stills of the whole video at once instead of clicking around on the timeline. In a long video a very short scene can still lie between two stills.
+- **Questions of macOS are yours.** Zeus never clicks Allow or Don't Allow when macOS asks about your location, camera or files. It goes on beside the question, or stops and tells you that it is waiting.
+
 ## [2.8.1] — Fewer wrong clicks, and results stay on the screen
 
 - **No clicks beside the window.** A control further down a list was listed although it was out of view, and the click reached the app behind it. Zeus now scrolls to it first.

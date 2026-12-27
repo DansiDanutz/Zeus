@@ -108,6 +108,8 @@ public actor AgentSession {
     private let windowTextReader: @Sendable (Int32) -> WindowText
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
     private let windowBehindReader: @Sendable (Int32, CGPoint) -> WindowOwner?
+    private let privacyPromptReader: @Sendable (CGPoint) -> Bool
+    private let videoStillsMaker: @Sendable (URL) async -> VideoStills?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
@@ -218,6 +220,8 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
@@ -319,6 +323,8 @@ public actor AgentSession {
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
+        self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
+        self.videoStillsMaker = videoStillsMaker
         self.searchFieldReader = searchFieldReader ?? { synthetic ? false : AccessibilityInspector.isInSearchField(pid: $0) }
         self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -867,9 +873,57 @@ public actor AgentSession {
     /// Before the first step, for what costs many steps to find out.
     private func startHint(in context: WindowContextSnapshot) -> String? {
         guard interactionMode == .act, reviewMode != .dryRun else { return nil }
-        guard PointingRequest.applies(to: instructions) else { return NewWebDocument.hint(for: instructions) }
+        guard PointingRequest.applies(to: instructions) else {
+            if VideoMoment.applies(to: instructions), VideoMoment.file(in: instructions) == nil { return VideoMoment.stepEvenly }
+            return NewWebDocument.hint(for: instructions)
+        }
         return PointingRequest.app(in: goal, exists: appExistsProvider)
             .flatMap { isAppInFront($0, context: context) ? nil : PointingRequest.openFirst($0) }
+    }
+
+    /// The stills of the video that the person asks about, while that video is in front.
+    private func videoStills(in context: WindowContextSnapshot) async -> CoordinateGridOverlay.ZoomedCropResult? {
+        guard videoStillsShown < VideoMoment.maxShown, VideoMoment.applies(to: instructions), let file = VideoMoment.file(in: instructions),
+              VideoMoment.isInFront(file, title: plannerVisible(context).windowTitle) else { return nil }
+        if videoStillsShown == 0 { madeVideoStills = await videoStillsMaker(file) }
+        videoStillsShown += 1
+        guard let stills = madeVideoStills else { return nil }
+        return CoordinateGridOverlay.ZoomedCropResult(jpegData: stills.jpegData, cropSummary: VideoMoment.note(stills, name: file.lastPathComponent))
+    }
+
+    private var videoStillsShown = 0
+    private var madeVideoStills: VideoStills?
+
+    /// The AI thinks for seconds, and a window may open meanwhile. A mark drawn then would be around nothing.
+    private func screenChanged(since frame: CapturedFrame, title: String) async -> Bool {
+        let now = windowContextReader(frame.geometry)
+        if !now.windowTitle.isEmpty, !title.isEmpty, now.windowTitle != title { return true }
+        if frame.epoch > 0, let change = await capturer.latestNormalizedDifference(fromEpoch: frame.epoch) {
+            return change.delta >= PostActionSettler.visibleChangeDelta
+        }
+        guard !frame.thumbnail16x16.isEmpty, let fresh = try? await capturer.capture(
+            maxDimension: 1280, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled
+        ) else { return false }
+        return fresh.normalizedDifference(from: frame) >= PostActionSettler.visibleChangeDelta
+    }
+
+    /// A video or an animation never holds still.
+    private static let maxDroppedMarks = 2
+    private var droppedMarks = 0
+
+    private static func isMark(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .annotate: true
+        case .ink(.clear), .ink(.eraser), .ink(.sleep), .ink(.up): false
+        case .ink: true
+        default: false
+        }
+    }
+
+    /// Whether this input would answer a question that macOS asks the person.
+    private func answersPrivacyPrompt(_ action: DesktopAction, at point: CGPoint?, front: String) -> Bool {
+        guard interactionMode != .guide, reviewMode != .dryRun, SafetyGate.targetsFocusedWindow(action) else { return false }
+        return PrivacyPrompt.isAsking(bundleID: front) || (point.map(privacyPromptReader) ?? false)
     }
 
     private static let calendarID = "com.apple.iCal"
@@ -2977,6 +3031,7 @@ public actor AgentSession {
             let activePriorTurns: [AppendOnlyTurn] = config.deepSeekFastMode
                 ? Array(appendOnlyTurns.suffix(3))
                 : []
+            if pendingZoomCrop == nil { pendingZoomCrop = await videoStills(in: axSnapshot.windowContext) }
             let stepUsedZoomCrop = (pendingZoomCrop != nil)
             let omitImageBecauseUnchanged = step >= 2
                 && config.deepSeekFastMode
@@ -3688,6 +3743,7 @@ public actor AgentSession {
             }
 
             var drewAnnotation = false
+            var checkedMarksInTurn = false
             var typedTextInStep = false
             var requestedZoom = false
             var allowedZoomInStep = false
@@ -4678,6 +4734,22 @@ public actor AgentSession {
                     break
                 }
 
+                if !checkedMarksInTurn, Self.isMark(action) {
+                    checkedMarksInTurn = true
+                    if droppedMarks < Self.maxDroppedMarks, step < totalSteps, await screenChanged(since: frame, title: rawStepWindowContext.windowTitle) {
+                        droppedMarks += 1
+                        await capturer.invalidateCachedFrame()
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: "look again, the screen has changed: \(safeSummary)", risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: true, latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                        ))
+                        pendingOverrideHint = PlannerPrompt.staleMarkHint
+                        history.append("Step \(step): Not marked — \(PlannerPrompt.staleMarkHint)")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                }
+
                 // Hover-safe pre-flight stability check BEFORE moving pointer.
                 if action.isMutating {
                     let liveWindowContext: WindowContextSnapshot
@@ -4685,6 +4757,20 @@ public actor AgentSession {
                         liveWindowContext = AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
                     } else {
                         liveWindowContext = observeAXSnapshot(geometry: frame.geometry).windowContext
+                    }
+                    if answersPrivacyPrompt(action, at: resolution.primaryPoint, front: liveWindowContext.frontmostBundleID) {
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = "left to the person, macOS is asking: \(safeSummary)"
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                        ))
+                        let app = PrivacyPrompt.isAsking(bundleID: safetyContext.frontmostBundleID) ? "" : safetyContext.frontmostAppName
+                        pendingOverrideHint = PlannerPrompt.privacyPromptHint(app: app)
+                        history.append("Step \(step): Not done — \(PlannerPrompt.privacyPromptHint(app: app))")
+                        planInvalidated = true
+                        break turnLoop
                     }
                     if SafetyGate.targetsFocusedWindow(action)
                         && SafetyGate.isProtectedWindow(

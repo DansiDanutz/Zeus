@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 import ZeusBrain
 import ZeusCore
@@ -106,7 +107,9 @@ struct SkydiveBrainTests {
             Box2D(ymin: 315, xmin: 288, ymax: 675, xmax: 864, unit: .pixels)
         ] {
             let crop = try #require(CoordinateGridOverlay.cropAndCalibrate(from: source, box: box, geometry: frame.geometry))
-            #expect(crop.image.width == 1280 && crop.image.height == 800)
+            let jpeg = try #require(CGImageSourceCreateWithData(crop.jpegData as CFData, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(jpeg, 0, nil))
+            #expect(image.width == 1280 && image.height == 800)
             #expect(crop.jpegData.starts(with: [0xff, 0xd8]))
             #expect(crop.cropSummary == "Zoomed crop covers global 0..1000 X:[200..600] Y:[350..750]")
         }
