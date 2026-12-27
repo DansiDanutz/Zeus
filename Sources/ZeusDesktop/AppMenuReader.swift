@@ -86,7 +86,7 @@ public enum AppMenuReader {
                 let title = (value(of: item, kAXTitleAttribute) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 items.append(UIElementSummary(elementID: 0, role: "AXMenuItem", title: title, frameX: frame.minX, frameY: frame.minY,
                                               frameWidth: frame.width, frameHeight: frame.height, normalizedCenterX: 0, normalizedCenterY: 0))
-                if !title.isEmpty, !AppMenu.isWindowTitle(AppMenuCommand(path: path + [title])) { names.append(title) }
+                if !title.isEmpty, !AppMenu.isWindowTitle(command(item, path: path + [title])) { names.append(title) }
                 if next == nil, isSelected(item), !children(of: item).isEmpty { next = item }
             }
             if let next { path.append(value(of: next, kAXTitleAttribute) as? String ?? "") }

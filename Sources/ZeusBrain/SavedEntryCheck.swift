@@ -175,7 +175,7 @@ enum SavedEntryCheck {
 
     /// "Do not rename it to Checkup": what follows such a beginning is not wanted. "Don't forget to" asks for it.
     private static func isRuledOut(_ before: Substring) -> Bool {
-        let clause = before.split(whereSeparator: { ".;!?\n".contains($0) }).last.map(String.init) ?? ""
+        let clause = withoutNames(String(before)).split(whereSeparator: { ".;!?\n".contains($0) }).last.map(String.init) ?? ""
         let own = clause.matches(of: #/(?i)\b(?:but|instead|then)\b|,\s*(?=(?:please|just|call|name|title|rename|change)\b|$)/#).last.map { String(clause[$0.range.upperBound...]) } ?? clause
         return own.contains(#/(?i)\b(?:don['’]?t|do\s+not|never|not|without|no\s+need\s+to|stop)\s+(?!forget|fail|hesitate|only)/#)
             || own.contains(#/(?i)\b(?:don['’]?t|do\s+not|never|not|without|no\s+need\s+to)\s*$/#)

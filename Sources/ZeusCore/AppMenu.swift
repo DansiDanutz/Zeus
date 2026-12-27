@@ -69,13 +69,17 @@ public enum AppMenu {
     }
 
     /// The command that this shortcut or menu path stands for.
-    public static func command(for action: DesktopAction, in commands: [AppMenuCommand]) -> AppMenuCommand? {
+    public static func command(for action: DesktopAction, label: String? = nil, in commands: [AppMenuCommand]) -> AppMenuCommand? {
         switch action {
         case let .hotkey(keys):
             let pressed = Set(keys.map(ShortcutNormalizer.normalizeKeyName))
             let same = commands.filter { $0.keys.map { Set($0.map(ShortcutNormalizer.normalizeKeyName)) == pressed } ?? false }
             return same.count == 1 ? same[0] : nil
         case let .menu(path): return exact(path, in: commands)
+        case .click:
+            guard let label = label.map(normalized), !label.isEmpty else { return nil }
+            let same = commands.filter { normalized($0.title) == label }
+            return same.count == 1 ? same[0] : nil
         default: return nil
         }
     }

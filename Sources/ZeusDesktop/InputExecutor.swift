@@ -1333,7 +1333,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         return fitting.count == 1 ? fitting.first : nil
     }
 
-    private static let setupWords: Set<String> = ["install", "uninstall", "uninstaller", "installer", "remover", "updater", "setup"]
+    private static let setupWords: Set<String> = ["install", "uninstall", "uninstaller", "installer", "remover", "remove", "updater", "update", "setup"]
     /// "App" or "IDE" could be anything.
     private static let shortestAppName = 4
 
@@ -1347,7 +1347,9 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
                 .map { (name: String($0.dropLast(4)), url: URL(fileURLWithPath: root).appendingPathComponent($0)) }
         }
         guard let found = closestAppName(to: name, among: apps.map(\.name)) else { return nil }
-        return apps.first { $0.name == found }?.url
+        let same = apps.filter { $0.name == found }.map(\.url)
+        // Two copies of one app are the same app; two apps of one name are not.
+        return Set(same.map { Bundle(url: $0)?.bundleIdentifier ?? $0.resolvingSymlinksInPath().path }).count == 1 ? same.first : nil
     }
 
     public static func locateApplicationURL(

@@ -1585,8 +1585,9 @@ public actor LiveMultimodalCoordinator {
         case let .menu(path):
             // Not on this actor: a takeover has to reach it while the menus are read.
             let pressed = await AppMenuReader.pressUnlessCancelled(path, pid: currentRawContext.frontmostPID, isStopped: { [stopRequested] in stopRequested.withLock { $0 } })
-            try Task.checkCancellation()
+            // A command that was pressed counts as done, even when the person took over right after it.
             guard pressed else {
+                try Task.checkCancellation()
                 throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
             }
         case let .openURL(url):

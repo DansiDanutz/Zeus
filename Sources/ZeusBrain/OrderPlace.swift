@@ -27,6 +27,8 @@ enum OrderPlace {
     private static func named(_ request: String) -> String? {
         var found: (place: String, end: String.Index)?
         for match in request.matches(of: #/\b(?i:at|from)\s+(?i:the\s+(?:restaurant|hotel|place|shop)\s+)?/#) {
+            // "The Inn at Little Washington" is one name.
+            if let earlier = found, match.range.lowerBound < earlier.end { continue }
             let before = request[..<match.range.lowerBound]
             guard let place = place(in: request[match.range.upperBound...]), !before.contains(#/(?i)\bnot\s+$/#) else { continue }
             let clause = before[(before.matches(of: #/[.;!?\n]|(?i:\b(?:and|then|remind)\b)/#).last?.range.upperBound ?? before.startIndex)...]

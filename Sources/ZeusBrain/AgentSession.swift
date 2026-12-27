@@ -851,8 +851,10 @@ public actor AgentSession {
     /// A menu command that was used in this window, with the menus as they were before.
     private var usedCommand: (command: AppMenuCommand, window: UInt32, before: [AppMenuCommand])?
 
-    private func noteMenuCommand(_ action: DesktopAction, window: UInt32) {
-        guard let menu = shownMenu, let command = AppMenu.command(for: action, in: menu.commands) else { return }
+    private func noteMenuCommand(_ action: DesktopAction, label: String?, isMenuOpen: Bool, window: UInt32) {
+        guard let menu = shownMenu else { return }
+        if isMenuOpen { shownMenu?.isOutdated = true }
+        guard let command = AppMenu.command(for: action, label: label, in: menu.commands) else { return }
         // Used twice before anybody looked: the names from before the first time still tell what came of it.
         usedCommand = (command, window, menu.commands)
         shownMenu?.isOutdated = true
@@ -2965,6 +2967,9 @@ public actor AgentSession {
                 // The person may have switched apps meanwhile; that is not where Zeus was working.
                 keyboardHome?.mayHaveChanged = false
                 spotlightQuery = nil
+                evidence.newDocument.forget()
+                usedCommand = nil
+                shownMenu?.isOutdated = true
             }
             lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
             let finishedChecks = LateVerification.takeFinished(from: &lateVerifications)
@@ -5702,7 +5707,7 @@ public actor AgentSession {
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
                     evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
-                    noteMenuCommand(action, window: safetyContext.windowNumber)
+                    noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
                     evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
                     evidence.record(
                         action,

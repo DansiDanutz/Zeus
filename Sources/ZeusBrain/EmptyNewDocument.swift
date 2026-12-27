@@ -10,23 +10,26 @@ struct EmptyNewDocument {
         case startsOver
     }
 
-    private var made: (app: String, windowBefore: UInt32, isUntouched: Bool)?
+    private var made: (app: String, windowBefore: UInt32, isUntouched: Bool, window: UInt32?)?
     private var wasHeldBack = false
 
     /// Keeps track of what was done; `window` is the one that was in front before the action, `label` what was clicked.
     mutating func record(_ action: DesktopAction, label: String? = nil, app: String, window: UInt32) {
         if Self.makesOne(action) || Self.isClick(action) && label?.contains(/^\s*New\s+(?:Document|File)\s*$/.ignoresCase()) == true {
-            made = (app, window, true)
+            made = (app, window, true, nil)
         } else if Self.fillsOrCloses(action) {
             made = nil
         } else if let made {
-            self.made = (made.app, made.windowBefore, false)
+            self.made = (made.app, made.windowBefore, false, made.window ?? (window == made.windowBefore ? nil : window))
         }
     }
 
+    /// The person may have gone to another document since.
+    mutating func forget() { made = nil }
+
     /// `window` is the one in front now: when it is still the old one, the first try did not work and may be repeated.
     mutating func verdict(on action: DesktopAction, app: String, window: UInt32, request: String) -> Verdict? {
-        guard !wasHeldBack, let made, Self.makesOne(action), made.app == app, window != 0, window != made.windowBefore,
+        guard !wasHeldBack, let made, Self.makesOne(action), made.app == app, window != 0, window != made.windowBefore, made.window ?? window == window,
               !Self.asksForSeveral(request) else { return nil }
         wasHeldBack = true
         return made.isUntouched ? .alreadyThere : .startsOver
@@ -60,6 +63,8 @@ struct EmptyNewDocument {
     }
 
     private static func asksForSeveral(_ request: String) -> Bool {
-        request.contains(/\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+|several|both|each|every|another|second|more|few|couple|pair|multiple|separate|documents|windows|drafts|messages|emails)\b/.ignoresCase())
+        // "A new document for Alice and a new document for Bob". The same request may be given twice here.
+        let creations = Set(request.split(separator: "\n")).map { $0.matches(of: /\b(?:an?|one)\s+(?:new|blank|empty|fresh)\b/.ignoresCase()).count }.reduce(0, +)
+        return creations > 1 || request.contains(/\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+|several|both|each|every|another|second|more|few|couple|pair|multiple|separate|documents|windows|drafts|messages|emails)\b/.ignoresCase())
     }
 }
