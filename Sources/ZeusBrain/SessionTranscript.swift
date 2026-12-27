@@ -85,6 +85,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
     public var steps: [TranscriptStep]
     public var latencyTraces: [LatencyTrace]
     public var pauses: [SessionPause] = []
+    /// How far the result can be trusted. Nil in sessions of earlier versions.
+    public var taskOutcome: TaskOutcome?
     public var totalInputTokens: Int
     public var totalCachedTokens: Int
     public var totalOutputTokens: Int
@@ -150,6 +152,8 @@ public struct SessionTranscript: Codable, Sendable, Equatable {
         totalCachedTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCachedTokens) ?? 0)
         totalOutputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .totalOutputTokens) ?? 0)
         pauses = try c.decodeIfPresent([SessionPause].self, forKey: .pauses) ?? []
+        // A status from a later version must not make the whole session unreadable.
+        taskOutcome = try? c.decodeIfPresent(TaskOutcome.self, forKey: .taskOutcome)
     }
 
     public mutating func append(_ step: TranscriptStep) {

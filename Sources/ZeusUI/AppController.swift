@@ -144,6 +144,9 @@ public final class AppController: ObservableObject {
     private var sessionQuestionFlags: [ObjectIdentifier: Bool] = [:]
     /// Latest answer card per question session. It outranks the model's closing summary.
     private var sessionCardAnswers: [ObjectIdentifier: String] = [:]
+    /// How each task ended, for the event that follows it.
+    private var outcomes: [ObjectIdentifier?: TaskOutcome] = [:]
+    private func outcome(of session: AgentSession?) -> TaskOutcome? { outcomes[session.map(ObjectIdentifier.init)] }
     var sessionWorkflowNames: [ObjectIdentifier: String] = [:]
 
     func workflowName(for session: AgentSession?) -> String? {
@@ -1676,6 +1679,7 @@ public final class AppController: ObservableObject {
             sessionQuestionFlags[ObjectIdentifier(session)] = updated
             // A card drawn before the new directive no longer answers the whole request.
             sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+            outcomes[ObjectIdentifier(session)] = nil
             isActiveGoalQuestion = updated
             Task {
                 await session.steer(prompt)
@@ -2033,6 +2037,7 @@ public final class AppController: ObservableObject {
                     self.laneCoordinator.removeLane(id: laneID)
                     self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                     self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                    self.outcomes[ObjectIdentifier(session)] = nil
                     self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                     self.isRunning = !self.activeLanes.isEmpty
                     self.syncAggregatePausedState()
@@ -2082,6 +2087,7 @@ public final class AppController: ObservableObject {
                 self.laneCoordinator.discardPrompts(for: session)
                 self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                 self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                self.outcomes[ObjectIdentifier(session)] = nil
                 self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
@@ -3984,6 +3990,10 @@ public final class AppController: ObservableObject {
                             appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
                             speakUpdate(answer, isQuestionAnswer: true, isNewReply: !alreadyDisplayed, workflowName: wfName)
                         }
+                    } else if let outcome = outcome(of: session), outcome.status == .unverified {
+                        appendLog("Lane finished: \(outcome.headline) — \(outcome.summary)")
+                        appendConversationTurn(ConversationTurn(role: .assistant, text: outcome.summary, isQuestion: false))
+                        speakUpdate(outcome.summary, workflowName: workflowName(for: session))
                     } else {
                         appendLog("Lane finished: \(event)")
                     }
@@ -3998,6 +4008,7 @@ public final class AppController: ObservableObject {
         }
         switch event {
         case let .started(_, _, mode):
+            outcomes[session.map(ObjectIdentifier.init)] = nil
             activeRunMode = mode
             donePillResetTask?.cancel()
             donePillResetTask = nil
@@ -4221,6 +4232,12 @@ public final class AppController: ObservableObject {
             }
             appendLog("Resumed")
 
+        case let .outcome(outcome):
+            outcomes[session.map(ObjectIdentifier.init)] = outcome
+
+        case let .stopped(reason) where outcome(of: session)?.status == .unverified:
+            showUnconfirmed(reason, headline: outcome(of: session)?.headline ?? "", workflowName: workflowName(for: session))
+
         case let .stopped(reason):
             onSpatialTargetUpdated?(nil)
             reviewClearTask?.cancel()
@@ -4339,6 +4356,25 @@ public final class AppController: ObservableObject {
             }
             scheduleCompanionClear()
         }
+    }
+
+    /// Something may have been sent and nobody could check it: neither done nor simply stopped, so it is said aloud.
+    private func showUnconfirmed(_ reason: String, headline: String, workflowName: String?) {
+        onSpatialTargetUpdated?(nil)
+        reviewClearTask?.cancel()
+        reviewClearTask = nil
+        pendingReview = nil
+        isRunning = false
+        isPaused = false
+        liveActionVerb = ""
+        isShowingDonePill = false
+        statusLabel = headline
+        appendConversationTurn(ConversationTurn(role: .assistant, text: reason, isQuestion: false))
+        appendLog("? \(headline): \(reason)")
+        playCueKind("confirm")
+        if config.showCompanionPointer { buddy.setDone(ok: false, verb: headline) }
+        speakUpdate(reason, workflowName: workflowName)
+        scheduleCompanionClear()
     }
 
     private func triggerDonePill(message: String) {

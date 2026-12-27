@@ -138,7 +138,8 @@ struct MailDraftCheckTests {
     @Test func aNameThatMayBeRightIsMentioned() async throws {
         let (hints, result) = try await run(MailDraftFields(to: ["David Ai"], subject: "October exceptions"))
         #expect(hints.count(where: { $0.contains("David Ai") }) == 1)
-        #expect(try result.get().contains("check that this is finance@example.test"))
+        // Whether it is right is for the person to say, so it is not called done.
+        #expect { try result.get() } throws: { "\($0)".contains("Not confirmed") && "\($0)".contains("check that this is finance@example.test") }
     }
 
     @Test func aRightDraftEndsAtOnce() async throws {

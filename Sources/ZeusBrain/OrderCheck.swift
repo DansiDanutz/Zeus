@@ -126,7 +126,10 @@ enum OrderCheck {
             + " Please check it before you try again, so that it is not made twice."
     }
 
-    static let unconfirmedNote = "The page does not show a confirmation, so please check that it went through."
+    static let notConfirmed = "Not confirmed: "
+
+    /// The words were on the page before anything was sent, so they are about another booking.
+    static let stale = "The confirmation on the page was there before this booking or order was sent, so it belongs to another one. Look for the new one. Do not send it twice. If there is none, say so in the `done` summary."
 
     static func note(unseen: [String]) -> String {
         "The page does not show \(unseen.joined(separator: ", ")), so please check that yourself."

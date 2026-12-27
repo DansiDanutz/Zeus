@@ -35,6 +35,8 @@ public enum SessionEvent: Sendable {
     case glideScrollRequested(direction: String, speed: String)
     case inkCommand(InkCommand)
     case fallbackActivated(from: String, to: String, reason: String)
+    /// Comes right before the event that ends the task, and says how far its result can be trusted.
+    case outcome(TaskOutcome)
     case completed(summary: String)
     case failed(error: String)
 }
@@ -645,7 +647,7 @@ public actor AgentSession {
             confirmationContinuation = nil
             confirm.continuation.resume(returning: .deny)
         }
-        eventContinuation.yield(.stopped(reason: reason))
+        announce(.stopped(reason: reason))
     }
 
     public func resolveConfirmation(_ choice: ConfirmationChoice) {
@@ -675,6 +677,8 @@ public actor AgentSession {
         completedExplicitly = false
         endedIncomplete = false
         endedByAskUser = false
+        sentWrite = nil
+        ending = Ending()
         observedApps = []
         launchedAppNames = []
         openedURLInSession = false
@@ -764,7 +768,11 @@ public actor AgentSession {
             // Tidying up can look at the browser once more.
             WebPageControls.endUse()
         }
+        let outcome = settledOutcome(of: result, isMemoryCommand: command != nil)
+        lastOutcome = outcome
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
+        transcript.taskOutcome = outcome
+        if !endedByAskUser, let word = outcome.transcriptWord { transcript.outcome = word }
         transcript.pauses = pauseLog
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
@@ -781,11 +789,11 @@ public actor AgentSession {
 
         if command != nil {
             switch result {
-            case .success(let summary): eventContinuation.yield(.completed(summary: summary))
-            case .failure(let error): eventContinuation.yield(.failed(error: error.localizedDescription))
+            case .success(let summary): announce(.completed(summary: summary))
+            case .failure(let error): announce(.failed(error: error.localizedDescription))
             }
-        } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
-            let isSuccess = completedExplicitly
+        } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly && outcome.teaches {
+            let isSuccess = completedExplicitly && outcome.isSuccess
             let executedEntries = transcript.steps.enumerated().filter {
                 $0.element.verdict == "executed"
             }
@@ -821,9 +829,15 @@ public actor AgentSession {
                 eventContinuation.yield(.learned(learnedSummary))
             }
         }
-        return result
+        return outcome.replacing(result)
     }
 
+    /// How the last run ended. Set before `run` returns.
+    public private(set) var lastOutcome: TaskOutcome?
+    var sentWrite: SentWrite?
+    /// What was known before the latest press, for when that press did not leave this Mac.
+    var sentWriteBefore: SentWrite?
+    var ending = Ending()
     public private(set) var lastTranscript: SessionTranscript?
     public private(set) var sessionTokenUsage: TokenUsage = .zero
     private var frameEpochCounter: UInt64 = 0
@@ -1107,7 +1121,15 @@ public actor AgentSession {
     }
 
     /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
-    private func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+    func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+
+    // What the outcome is decided from.
+    func yieldEvent(_ event: SessionEvent) { eventContinuation.yield(event) }
+    var correctionsSoFar: [String] { activeSteeringDirectives + pendingSteering }
+    var hasSentInput: Bool { lastSentInputStep >= 0 }
+    var reviewModeIsDryRun: Bool { reviewMode == .dryRun }
+    var isGuiding: Bool { interactionMode == .guide }
+    var wasCancelled: Bool { stopReason != nil || Task.isCancelled }
 
     private func isHiddenApp(_ bundleID: String) -> Bool {
         config.privacyBlackoutBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
@@ -1116,6 +1138,7 @@ public actor AgentSession {
     /// Compares what Calendar or Reminders now shows with the request, also when another app is in front.
     private func savedEntryResult() async -> SavedEntryCheck.Result {
         guard interactionMode == .act, reviewMode != .dryRun else { return .nothingToCompare }
+        var isRight = false
         for bundleID in typedIn.keys.sorted() where !isHiddenApp(bundleID) {
             func check() -> SavedEntryCheck.Result {
                 SavedEntryCheck.check(
@@ -1123,13 +1146,15 @@ public actor AgentSession {
                     shown: savedEntryReader(bundleID) ?? [], bundleID: bundleID, heardAt: heardAt)
             }
             let first = check()
+            if first == .right { isRight = true }
             if first == .right || first == .nothingToCompare { continue }
             // The app may still be drawing it.
             try? await Task.sleep(for: .milliseconds(300))
             let second = check()
             if second != .right { return second }
+            isRight = true
         }
-        return .nothingToCompare
+        return isRight ? .right : .nothingToCompare
     }
 
     /// True when marking something on the screen is all that was asked for.
@@ -1150,7 +1175,7 @@ public actor AgentSession {
     private var instructionsStopBeforeSending: Bool { ([goal] + activeSteeringDirectives).contains(where: OrderCheck.stopsBeforeSending) }
 
     /// The text of the page in front, unless the person keeps it from the planner.
-    private func pageText(_ context: WindowContextSnapshot) -> WindowText {
+    func pageText(_ context: WindowContextSnapshot) -> WindowText {
         let visible = plannerVisible(context)
         guard config.includeAccessibilityContext, visible.frontmostPID > 0, !isHiddenApp(visible.frontmostBundleID),
               !SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
@@ -1181,32 +1206,6 @@ public actor AgentSession {
             return context.focusedRole == "AXTextField" && !field.contains("address") && !field.contains("search") ? "Return" : nil
         default: return nil
         }
-    }
-
-    /// What the page shows instead of what was asked for, what it does not show at all, and whether it says that it went through.
-    private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool, waiting: String?) {
-        let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
-        let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
-                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives),
-                                   isAccountEnough: OrderCheck.isAccountEnough([goal] + activeSteeringDirectives))
-        if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false, nil) }
-        let waiting: String? = if case let .pending(words) = outcome.status { words } else { nil }
-        let isConfirmed = outcome.status == .confirmed
-        func wrong(in findings: [OrderCheck.Finding]) -> String? {
-            for case let .wrong(text) in findings { return OrderCheck.message(wrong: text) }
-            return nil
-        }
-        if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed, waiting) }
-        let fields = page.fields.isEmpty ? sent : page.fields
-        let place = OrderPlace.finding(asked: OrderPlace.asked(in: [goal] + activeSteeringDirectives + pendingSteering),
-                                       confirming: outcome.confirming, details: outcome.details, fields: fields).map { [$0] } ?? []
-        // What the page says counts more than a form that is still filled in.
-        let said = OrderCheck.findings(asked: request, shown: outcome.details) + place
-        if let problem = wrong(in: said) { return (problem, [], isConfirmed, waiting) }
-        guard !said.isEmpty else { return (nil, [], isConfirmed, waiting) }
-        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields) + place
-        if let problem = wrong(in: held) { return (problem, [], isConfirmed, waiting) }
-        return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
     }
 
     /// Mail does not always answer, and then no draft of this task could be compared with the request.
@@ -1381,7 +1380,7 @@ public actor AgentSession {
     private func nothingPressed(_ reason: String) -> Result<String, Error> {
         usedFastPathOnly = true
         endedIncomplete = true
-        eventContinuation.yield(.stopped(reason: reason))
+        announce(.stopped(reason: reason))
         return .failure(AgentSessionError.stopped(reason))
     }
 
@@ -1418,9 +1417,9 @@ public actor AgentSession {
     private var lastObservedBundleID: String = ""
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
-    private var completedExplicitly: Bool = false
-    private var endedIncomplete = false
-    private var endedByAskUser: Bool = false
+    var completedExplicitly: Bool = false
+    var endedIncomplete = false
+    var endedByAskUser: Bool = false
     private var usedFastPathOnly: Bool = false
 
     private struct StreamMeta {
@@ -2799,7 +2798,7 @@ public actor AgentSession {
             if chosenNumberIsGone { return nothingPressed(summary) }
             completedExplicitly = true
             usedFastPathOnly = true
-            eventContinuation.yield(.completed(summary: summary))
+            announce(.completed(summary: summary))
             return .success(summary)
         }
 
@@ -2855,7 +2854,7 @@ public actor AgentSession {
                     usedFastPath: true,
                     modelUsed: "fast-path"
                 ))
-                eventContinuation.yield(.stopped(reason: reason))
+                announce(.stopped(reason: reason))
                 return .failure(AgentSessionError.blocked(reason))
 
             case let .dryRunPreview(reason):
@@ -2873,7 +2872,7 @@ public actor AgentSession {
                 eventContinuation.yield(.dryRunPreview(step: 1, action: fastReport, logicalX: nil, logicalY: nil, reason: reason))
                 let summary = "Dry run previewed (fast-path): \(fastReport.summary). No live actions were executed."
                 eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastReport.summary)", frameChanged: false, durationMs: duration))
-                eventContinuation.yield(.completed(summary: summary))
+                announce(.completed(summary: summary))
                 usedFastPathOnly = true
                 return .success(summary)
 
@@ -2892,7 +2891,7 @@ public actor AgentSession {
                         usedFastPath: true,
                         modelUsed: "fast-path"
                     ))
-                    eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                    announce(.stopped(reason: "Action denied by user."))
                     return .failure(AgentSessionError.stopped("Action denied by user."))
                 }
                 await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "approved", durationMs: elapsedMs(since: fastStart), note: "fast-path")
@@ -2929,7 +2928,7 @@ public actor AgentSession {
                     usedFastPathOnly = true
                     let summary = "Fast-path: \(fastReport.summary)"
                     eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
-                    eventContinuation.yield(.completed(summary: summary))
+                    announce(.completed(summary: summary))
                     return .success(summary)
                 } catch let notSent as InputNotSentError where notSent.isDueToThePerson && stopReason == nil && !Task.isCancelled {
                     // Continue into the planning loop below, which honours the pause or new instruction.
@@ -2941,7 +2940,7 @@ public actor AgentSession {
                 } catch {
                     let duration = elapsedMs(since: fastStart)
                     transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastReport.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
             }
@@ -2981,7 +2980,7 @@ public actor AgentSession {
             }
             if config.reviewMode != .dryRun && screenLockChecker() {
                 let err = AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
-                eventContinuation.yield(.failed(error: err.localizedDescription))
+                announce(.failed(error: err.localizedDescription))
                 return .failure(err)
             }
 
@@ -3036,7 +3035,7 @@ public actor AgentSession {
                             frameChanged: false,
                             latencyMs: elapsedMs(since: stepStart)
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     captureMs = captureStart.elapsedMilliseconds
@@ -3061,7 +3060,7 @@ public actor AgentSession {
                         frameChanged: false,
                         latencyMs: elapsedMs(since: stepStart)
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
                 captureMs = captureStart.elapsedMilliseconds
@@ -3074,7 +3073,7 @@ public actor AgentSession {
                     : frame.epoch > barrier.epoch
                 guard fresh else {
                     let error = AgentSessionError.blocked("No fresh frame after click target changed.")
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
                 driftCaptureBarrier = nil
@@ -3242,6 +3241,7 @@ public actor AgentSession {
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
                 // Before the launch checks: they must know which windows are the person's.
                 lastLookStep = step
+                reconcileSentWrite(axSnapshot)
                 noteResultWindow(axSnapshot.windowContext, isRecent: step - lastSentInputStep <= Self.stepsToShowResult)
                 if let expected = expectedLaunchedAppName,
                    Self.matchesLaunch(expected, context: axSnapshot.windowContext) {
@@ -3681,7 +3681,7 @@ public actor AgentSession {
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(sessionID: sessionID, step: step, action: reason, risk: .destructive, verdict: "blocked", durationMs: duration)
                     transcript.append(TranscriptStep(step: step, actionSummary: reason, risk: RiskLevel.destructive.rawValue, verdict: "blocked", frameChanged: frameChangedSincePreviousCapture, latencyMs: duration))
-                    eventContinuation.yield(.stopped(reason: reason))
+                    announce(.stopped(reason: reason))
                     return .failure(AgentSessionError.blocked(reason))
                 } catch {
                     // Unavailable / budget exhausted falls through to main VLM unless caller enforces fail-closed policy externally.
@@ -3785,7 +3785,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        announce(.failed(error: sessionError.localizedDescription))
                         return .failure(sessionError)
                     }
                 } catch is CancellationError {
@@ -3906,7 +3906,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     if let finishReason = response.finishReason?.lowercased(),
@@ -3944,7 +3944,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     pendingZoomCrop = nil
@@ -3970,7 +3970,7 @@ public actor AgentSession {
                     let summary = "Highlighted \(marks.items().count) target(s) on screen."
                     completedExplicitly = true
                     await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
-                    eventContinuation.yield(.completed(summary: summary))
+                    announce(.completed(summary: summary))
                     return .success(summary)
                 } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && step < totalSteps && emptyPlanRelookCount < 1 && !planInvalidated {
                     emptyPlanRelookCount += 1
@@ -4047,7 +4047,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: steeringNow
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
             }
@@ -4072,7 +4072,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: steeringNow
                     ))
-                    eventContinuation.yield(.failed(error: err.localizedDescription))
+                    announce(.failed(error: err.localizedDescription))
                     return .failure(err)
                 }
                 queuedActions = turn.actions
@@ -4139,7 +4139,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        announce(.failed(error: sessionError.localizedDescription))
                         return .failure(sessionError)
                     } catch is CancellationError {
                         inFlightPlannerCancel = nil
@@ -4538,8 +4538,8 @@ public actor AgentSession {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
                     }
-                    var uncheckedNote: String?
-                    var unverified: String?
+                    var unverified: [String] = []
+                    var checked: [TaskOutcome.Change] = []
                     if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
                         madeUp = UnsavedEditCheck.message(bundleID: app)
                     } else if madeUp == nil, !endedIncomplete, let problem = wrongCalendar() {
@@ -4548,22 +4548,23 @@ public actor AgentSession {
                         evidence.remindedOfCalendar = true
                         madeUp = NamedCalendar.unseen(asked: asked)
                     } else if madeUp == nil, !endedIncomplete {
-                        if let asked = askedCalendar, seenEvent == nil { uncheckedNote = NamedCalendar.note(asked: asked) }
+                        if let asked = askedCalendar, seenEvent == nil { unverified.append(OrderCheck.notConfirmed + NamedCalendar.note(asked: asked)) }
                         switch await savedEntryResult() {
-                        case .right, .nothingToCompare: break
+                        case .nothingToCompare: break
+                        case .right: checked.append(TaskOutcome.Change(requested: [instructions], destination: askedCalendar, observed: "The saved entry fits the request."))
                         case let .wrong(text): madeUp = SavedEntryCheck.message(wrong: text)
                         case let .unseen(app):
                             if canRemind, !evidence.remindedToShowEntry {
                                 evidence.remindedToShowEntry = true
                                 madeUp = SavedEntryCheck.message(unseen: app)
                             } else {
-                                unverified = SavedEntryCheck.unverified(app)
+                                unverified.append(SavedEntryCheck.unverified(app))
                             }
                         }
                     }
                     if madeUp == nil, !endedIncomplete, isOrder {
                         let page = pageText(doneSnapshot.windowContext)
-                        let result = orderFindings(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
+                        let result = orderReport(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
                         if let wrong = result.wrong {
                             madeUp = wrong
                         } else if canRemind, evidence.orderReviews == 0, !page.fields.isEmpty {
@@ -4571,13 +4572,11 @@ public actor AgentSession {
                             madeUp = OrderCheck.reviewAfterwards(fields: page.fields, request: instructions)
                         } else if !result.isConfirmed, canRemind, !evidence.remindedToConfirm, result.waiting != nil || !instructionsStopBeforeSending {
                             evidence.remindedToConfirm = true
-                            madeUp = result.waiting.map(OrderCheck.pending) ?? OrderCheck.unconfirmed
-                        } else if !result.isConfirmed, result.waiting != nil || !instructionsStopBeforeSending {
-                            unverified = OrderCheck.unverified(result.waiting.map(SessionTranscript.sanitize))
-                        } else {
-                            let notes = [result.isConfirmed || instructionsStopBeforeSending ? nil : OrderCheck.unconfirmedNote, result.unseen.isEmpty ? nil : OrderCheck.note(unseen: result.unseen)]
-                            uncheckedNote = notes.contains { $0 != nil } ? notes.compactMap(\.self).joined(separator: " ") : nil
+                            madeUp = result.waiting.map(OrderCheck.pending) ?? (result.isStale ? OrderCheck.stale : OrderCheck.unconfirmed)
+                        } else if let reason = result.doubt(stopsBeforeSending: instructionsStopBeforeSending) {
+                            unverified.append(reason)
                         }
+                        if madeUp == nil, result.isConfirmed || !result.unseen.isEmpty { checked.append(result.change) }
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
@@ -4615,15 +4614,24 @@ public actor AgentSession {
                         }
                         endedIncomplete = true
                         effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
-                    } else if let unverified {
-                        endedIncomplete = true
-                        effectiveSummary = unverified
+                    } else {
+                        if !endedIncomplete, hasDraft, isMailInFront, reviewMode != .dryRun {
+                            if let draftProblem { unverified.append(OrderCheck.notConfirmed + draftProblem.note) }
+                            else if !hasReadMailDraft { if MailDraftCheck.isComparable(goal: goal, corrections: activeSteeringDirectives) { unverified.append(OrderCheck.notConfirmed + MailDraftCheck.unreadNote) } }
+                            else { checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request.")) }
+                        }
+                        // A heading that says "done" above a warning would be believed, not the warning.
+                        if !unverified.isEmpty, !endedIncomplete {
+                            endedIncomplete = true
+                            ending.isUnverified = true
+                            effectiveSummary = SessionTranscript.sanitize(unverified.joined(separator: " "))
+                        }
                     }
-                    if hasDraft, isMailInFront, !hasReadMailDraft, uncheckedNote == nil { uncheckedNote = MailDraftCheck.unreadNote }
+                    ending.changes = checked
+                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty)
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
-                                + (draftProblem.map { " " + $0.note } ?? "") + (uncheckedNote.map { " " + $0 } ?? "")
                         )
                     }
                     completedExplicitly = !endedIncomplete
@@ -4652,10 +4660,10 @@ public actor AgentSession {
                         if modelSummaryEndedIncomplete && !effectiveSummary.isEmpty {
                             eventContinuation.yield(.spoke(effectiveSummary))
                         }
-                        eventContinuation.yield(.stopped(reason: effectiveSummary))
+                        announce(.stopped(reason: effectiveSummary))
                     } else {
                         await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
-                        eventContinuation.yield(.completed(summary: effectiveSummary))
+                        announce(.completed(summary: effectiveSummary))
                     }
                     if var stream = commandStream, !streamMeta.completed {
                         await drainStreamMeta(&stream, meta: &streamMeta)
@@ -4754,7 +4762,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
@@ -5141,6 +5149,21 @@ public actor AgentSession {
                     }
                 }
 
+                if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext),
+                   let objection = objectionToSending(button, context: axSnapshot.windowContext, elements: axSnapshot.elements) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not sent a second time: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = objection
+                    history.append("Step \(step): \(button) was not pressed again — \(objection)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 if isOrder, step < totalSteps,
                    let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                     let fields = pageText(axSnapshot.windowContext).fields
@@ -5202,13 +5225,13 @@ public actor AgentSession {
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.stopped(reason: reason))
+                    announce(.stopped(reason: reason))
                     return .failure(AgentSessionError.blocked(reason))
 
                 case let .dryRunPreview(reason):
                     if reviewMode == .dryRun, actionSteering.isEmpty, let prev = lastDryRunAction, prev == action {
                         let summary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
-                        eventContinuation.yield(.completed(summary: summary))
+                        announce(.completed(summary: summary))
                         recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds)
                         return .success(summary)
                     }
@@ -5290,7 +5313,7 @@ public actor AgentSession {
                             latencyMs: duration,
                             steeringDirectives: actionSteering
                         ))
-                        eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                        announce(.stopped(reason: "Action denied by user."))
                         return .failure(AgentSessionError.stopped("Action denied by user."))
                     case .allowSession:
                         sessionApprovedElevated = true
@@ -5502,6 +5525,9 @@ public actor AgentSession {
                             break
                         }
                         if Self.isPointerPress(action) { clickedOwner = resolution.primaryPoint.flatMap { windowOwnerReader($0) } }
+                        if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
+                            noteSending(button, step: step, context: axSnapshot.windowContext, elements: axSnapshot.elements)
+                        }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
                         // Part of it may be typed when something interrupts, so it counts from now on.
@@ -5578,7 +5604,7 @@ public actor AgentSession {
                                 break turnLoop
                             }
                             let reason = "Input was interrupted and may have partially completed. Check the target before retrying."
-                            eventContinuation.yield(.failed(error: reason))
+                            announce(.failed(error: reason))
                             return .failure(AgentSessionError.stopped(reason))
                         default: break
                         }
@@ -5624,6 +5650,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let notSent as InputNotSentError {
+                    forgetSending(step: step)
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     if case .targetChanged = notSent { targetChanges += 1 }
@@ -5659,6 +5686,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let shift as MidBatchFocusShiftError {
+                    forgetSending(step: step)
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,
@@ -5693,7 +5721,15 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    if sentWrite?.step == step, step < totalSteps {
+                        // The press may have arrived all the same, so the page has to say what became of it.
+                        history.append("Step \(step): [\(safeSummary)] reported an error, but it may have arrived. Look at the page before anything else.")
+                        pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may have been sent although it reported an error. Do not send it again. Look whether the page confirms it."
+                        planInvalidated = true
+                        await capturer.invalidateCachedFrame()
+                        break turnLoop
+                    }
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
@@ -5913,7 +5949,7 @@ public actor AgentSession {
                 let summary = dryRunPreviewedSummaries.isEmpty
                     ? numberedChoice?.pressed(naming: config.includeAccessibilityContext) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
-                eventContinuation.yield(.completed(summary: summary))
+                announce(.completed(summary: summary))
                 return .success(summary)
             }
 
@@ -5982,7 +6018,7 @@ public actor AgentSession {
                     latencyMs: elapsedMs(since: stepStart),
                     steeringDirectives: []
                 ))
-                eventContinuation.yield(.stopped(reason: reason))
+                announce(.stopped(reason: reason))
                 return .failure(AgentSessionError.blocked(reason))
             }
             let settledChangeMs: Double
@@ -6074,7 +6110,7 @@ public actor AgentSession {
         // Without this the person cannot see that Zeus was held back, and by what.
         let heldBack = lastUnsentReason.flatMap { $0.step == totalSteps ? " The last action was not sent: \($0.reason)" : nil } ?? ""
         let msg = "Reached max steps (\(totalSteps)).\(heldBack)"
-        eventContinuation.yield(.failed(error: msg))
+        announce(.failed(error: msg))
         return .failure(AgentSessionError.stopped(msg))
     }
 

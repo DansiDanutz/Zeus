@@ -1345,6 +1345,8 @@ public actor LiveMultimodalCoordinator {
         }
     }
 
+    private var sendGuard = LiveSendGuard()
+
     private struct BatchFailure: LocalizedError {
         let message: String
         var blocked = false
@@ -1372,6 +1374,7 @@ public actor LiveMultimodalCoordinator {
                               observed: WindowContextSnapshot) async {
         let initialFP = call.lines.count > 1 ? frame.cgImage.map(FrameLumaFingerprint.compute) : nil
         var executed = 0
+        var hasSent = false
         for (index, line) in call.lines.enumerated() {
             let start = ContinuousClock.now
             var risk = RiskLevel.low
@@ -1475,6 +1478,13 @@ public actor LiveMultimodalCoordinator {
                     throw BatchFailure(message: reason, blocked: true)
                 }
 
+                if LiveSendGuard.isFinal(action, label: label ?? observedHit) {
+                    guard sendGuard.admit(label: label ?? observedHit ?? "", window: context.windowNumber, elements: ax.elements) else {
+                        throw BatchFailure(message: LiveSendGuard.refusal, blocked: true)
+                    }
+                    hasSent = true
+                }
+
                 let operation: @Sendable () async throws -> Bool = { [context, rawContext, observedHit] in
                     try await self.dispatch(action, at: point, geometry: frame.geometry, approvedVerdict: verdict,
                                             expected: context, expectedRaw: rawContext, observedHit: observedHit)
@@ -1510,14 +1520,16 @@ public actor LiveMultimodalCoordinator {
                     verdict: verdict, durationMs: Int(start.elapsedMilliseconds)
                 )
                 onActionLog("Live act: \(verdict)")
-                await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message])
+                if error is BatchFailure, hasSent, message != LiveSendGuard.refusal { sendGuard.forget(); hasSent = false }
+                await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message, "may_have_been_sent": hasSent])
                 return
             }
         }
         if Task.isCancelled || isStopped {
             await respond(call, ["ok": false, "executed": executed, "error": "cancelled"])
         } else {
-            await respond(call, ["ok": true, "executed": executed])
+            // A press is a step, not a result.
+            await respond(call, hasSent ? ["ok": true, "executed": executed, "outcome": "unverified", "note": LiveSendGuard.notConfirmed] : ["ok": true, "executed": executed])
         }
     }
 

@@ -146,7 +146,7 @@ struct SkydiveUsesTests {
         // Another event says nothing about the new one.
         let result = try await Self.calendarRun { _ in CalendarEventBox(title: "Lunch with Ana", calendar: "Home") }.start([.type("Review"), .done("Added.")])
         #expect(result.hints.count { $0.contains("look that its box shows") } == 1)
-        #expect(result.succeeded && result.summary.contains("could not see whether the event is in the calendar"))
+        #expect(result.outcome?.status == .unverified && result.summary.contains("could not see whether the event is in the calendar"))
     }
 
     @Test func aCorrectedCalendarWithItsBoxClosedIsNoLongerWrong() async throws {
@@ -154,7 +154,7 @@ struct SkydiveUsesTests {
         let result = try await run.start([.type("Review"), .rightClick, .done("Added.")])
         #expect(result.hints[1].contains(#"in the calendar "Home""#))
         #expect(!result.hints.dropFirst(2).contains { $0.contains(#"in the calendar "Home""#) })
-        #expect(result.hints.contains { $0.contains("look that its box shows") } && result.succeeded)
+        #expect(result.hints.contains { $0.contains("look that its box shows") } && result.outcome?.status == .unverified)
     }
 
     @Test func aCalendarChangedAndClosedInOneTurnIsNoticed() async throws {

@@ -373,7 +373,7 @@ public struct HistoryConsoleView: View {
         switch outcome.lowercased() {
         case "completed": ZeusTheme.doneEmerald
         case "running": ZeusTheme.auraCyan
-        case "stopped", "asked_user": ZeusTheme.dryRun
+        case "stopped", "asked_user", "unverified", "incomplete": ZeusTheme.dryRun
         case "failed", "blocked": ZeusTheme.warning
         default: ZeusTheme.textSecondary
         }

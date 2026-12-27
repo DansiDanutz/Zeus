@@ -419,6 +419,7 @@ struct ZeusCLI {
         )
 
         let loggerTask = Task {
+            var headline: String?
             for await event in session.events {
                 switch event {
                 case let .started(_, goal, mode):
@@ -442,12 +443,14 @@ struct ZeusCLI {
                     } else {
                         await session.resolveConfirmation(.deny)
                     }
+                case let .outcome(outcome):
+                    headline = outcome.headline
                 case let .completed(summary):
-                    print("✓ Done: \(summary)")
+                    print("✓ \(headline ?? "Done"): \(summary)")
                 case let .failed(error):
-                    fputs("✗ Failed: \(error)\n", stderr)
+                    fputs("✗ \(headline ?? "Failed"): \(error)\n", stderr)
                 case let .stopped(reason):
-                    print("■ Stopped: \(reason)")
+                    print("■ \(headline ?? "Stopped"): \(reason)")
                 default:
                     break
                 }
@@ -456,8 +459,9 @@ struct ZeusCLI {
 
         let result = await session.run(autoDenyConfirmations: !autoAllow)
         _ = await loggerTask.value
+        // 1 failed, 2 not completed, 3 not confirmed, 4 stopped.
         if case .failure = result {
-            exit(1)
+            exit(await session.lastOutcome?.exitCode ?? 1)
         }
     }
 

@@ -823,12 +823,17 @@ public final class MCPServer: @unchecked Sendable {
                     return textResult(encodePrettyJSON([
                         "ok": true,
                         "summary": summary,
+                        "outcome": await session.lastOutcome?.json ?? [:],
                         "effective_mode": config.interactionMode.rawValue,
                         "effective_review_mode": config.reviewMode.rawValue,
                         "dry_run": dryRun,
                     ]))
                 case let .failure(err):
-                    return errorResult(err.localizedDescription)
+                    return errorResult(encodePrettyJSON([
+                        "ok": false,
+                        "error": err.localizedDescription,
+                        "outcome": await session.lastOutcome?.json ?? [:],
+                    ]))
                 }
 
             default:
@@ -1272,6 +1277,7 @@ public final class MCPServer: @unchecked Sendable {
                         "ended_at": transcript.endedAt ?? NSNull(),
                         "outcome": transcript.outcome,
                         "final_summary": transcript.finalSummary ?? NSNull(),
+                        "task_outcome": transcript.taskOutcome?.json ?? NSNull(),
                     ] as [String: Any],
                     "steps": steps,
                 ]))

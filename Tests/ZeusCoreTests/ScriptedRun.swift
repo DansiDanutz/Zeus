@@ -180,7 +180,7 @@ struct ScriptedRun {
     /// Set to let Zeus learn from this run and use what it learned.
     var memory: SelfLearningStore?
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -220,12 +220,23 @@ struct ScriptedRun {
         if let steer { await session.steer(steer) }
         for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()
-        for await event in session.events { if case .paused = event { await session.resume() } }
+        var events: [String] = []
+        for await event in session.events {
+            switch event {
+            case .paused: await session.resume()
+            case let .outcome(outcome): events.append("outcome:\(outcome.status.rawValue)")
+            case .completed: events.append("completed")
+            case .stopped: events.append("stopped")
+            case .failed: events.append("failed")
+            default: break
+            }
+        }
         let (summary, succeeded) = switch await outcome {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
         return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
-                       clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
+                       clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations,
+                       outcome: await session.lastOutcome, events: events, transcript: await session.lastTranscript)
     }
 }
