@@ -41,7 +41,7 @@ struct WorkflowReplay {
         guard place.app == now.app else {
             return index == 0 ? .giveUp("another app is in front") : waitOr("another app is in front")
         }
-        if place.isNamed == true, !now.isNamed(in: goal, typing: workflow.typedTexts(for: goal)) { return waitOr("another document is in front") }
+        if let naming = place.naming, !now.isNamed(at: naming, in: goal, typing: workflow.typedTexts(for: goal)) { return waitOr("another document is in front") }
         let isExact = place.isSettled != false || !Self.worksAnywhereInApp(step)
         guard !isExact || place.hasTitle == now.hasTitle else { return waitOr("another window is in front") }
         if case .click = step {} else if isExact, place.focusedRole != now.focusedRole { return waitOr("the keyboard is somewhere else") }

@@ -34,13 +34,14 @@ public enum AppMenuReader {
         }
     }
 
-    /// Presses the one command `path` leads to. False when it is not there or cannot be used now.
-    public static func press(_ path: String, pid: pid_t) -> Bool {
-        let entries = read(pid: pid, within: .seconds(2), atMost: maxCommandsToChooseFrom).entries
-        guard case let .found(command) = AppMenu.find(path, in: entries.map(\.command)),
+    /// Presses the command with exactly this path, as it was found and checked before. False when it is no longer there
+    /// or cannot be used now. `isStopped` is asked last.
+    public static func press(_ path: String, pid: pid_t, isStopped: () -> Bool = { false }) -> Bool {
+        let (entries, isComplete) = read(pid: pid, within: .seconds(2), atMost: maxCommandsToChooseFrom)
+        guard isComplete, let command = AppMenu.exact(path, in: entries.map(\.command)),
               let entry = entries.first(where: { $0.command == command }) else { return false }
         // The person may have stopped Zeus while the menus were read.
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, !isStopped() else { return false }
         return AXUIElementPerformAction(entry.element, kAXPressAction as CFString) == .success
     }
 

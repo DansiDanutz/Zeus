@@ -1443,7 +1443,7 @@ public actor LiveMultimodalCoordinator {
                     let live = rawSnapshot(frame.geometry)
                     rawContext = live.windowContext
                     // The same keys can mean something else in another window.
-                    if let menuOwner, menuOwner.frontmostPID != rawContext.frontmostPID || menuOwner.windowNumber != rawContext.windowNumber {
+                    if let menuOwner, !SafetyGate.targetIsStable(action: action, expected: menuOwner, current: rawContext) {
                         throw BatchFailure(message: "Another window came in front; the menu command was not used", blocked: true)
                     }
                     context = filtered(live).windowContext
@@ -1583,7 +1583,7 @@ public actor LiveMultimodalCoordinator {
         case let .openApp(name):
             try await inputDriver.openApp(name)
         case let .menu(path):
-            guard AppMenuReader.press(path, pid: currentRawContext.frontmostPID) else {
+            guard AppMenuReader.press(path, pid: currentRawContext.frontmostPID, isStopped: { [stopRequested] in stopRequested.withLock { $0 } }) else {
                 throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
             }
         case let .openURL(url):

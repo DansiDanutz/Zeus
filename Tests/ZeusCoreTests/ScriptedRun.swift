@@ -168,6 +168,8 @@ struct ScriptedRun {
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
     var menu: [AppMenuCommand] = []
+    var showsAFile = false
+    var focusedLabelNow: (@Sendable () -> String)?
     var menuTitles: [UIElementSummary] = []
     var readsWholeMenu = true
     /// Called with the session before it starts.
@@ -200,13 +202,13 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
+            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },

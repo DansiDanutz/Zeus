@@ -27,12 +27,14 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         public let hasTitle: Bool
         /// False when the step came right after another one, while the window was still changing. Then only the app is certain.
         public let isSettled: Bool?
-        /// The request names this document, so the step belongs to no other one.
-        public private(set) var isNamed: Bool?
+        /// Where the request names this document, so that the step belongs to no other one. The name itself is not kept.
+        public private(set) var naming: Naming?
         /// Only until the steps are learned; never kept.
         private var document = ""
 
-        private enum CodingKeys: String, CodingKey { case app, focusedRole, hasTitle, isSettled, isNamed }
+        private enum CodingKeys: String, CodingKey { case app, focusedRole, hasTitle, isSettled, naming }
+
+        public struct Naming: Codable, Sendable, Equatable { let start: Int, end: Int }
 
         public init(_ context: WindowContextSnapshot, isSettled: Bool = true) {
             self.isSettled = isSettled
@@ -49,17 +51,36 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
             return name.count < 2 || name.caseInsensitiveCompare(context.frontmostAppName) == .orderedSame ? "" : name
         }
 
-        /// Whether the request names the document in front, other than in the text to type.
-        public func isNamed(in goal: String, typing texts: [String]) -> Bool {
-            let request = texts.filter { !$0.isEmpty }.reduce(goal) { $0.replacingOccurrences(of: $1, with: " ") }
-            guard !document.isEmpty, let range = request.range(of: document, options: [.caseInsensitive, .diacriticInsensitive]) else { return false }
-            return (range.lowerBound == request.startIndex || !request[request.index(before: range.lowerBound)].isWordCharacter)
-                && (range.upperBound == request.endIndex || !request[range.upperBound].isWordCharacter)
+        /// Whether this is the document the request named when the steps were learned, by its whole name.
+        public func isNamed(at naming: Naming, in goal: String, typing texts: [String]) -> Bool {
+            let request = Array(Self.request(goal, without: texts))
+            guard naming.start >= 0, naming.start < naming.end, naming.end <= request.count else { return false }
+            return Self.isSame(String(request[naming.start..<naming.end]), document)
+        }
+
+        private static func isSame(_ one: String, _ other: String) -> Bool {
+            one.compare(other, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+
+        /// The texts to type may differ next time, so they must not move what stands behind them.
+        private static func request(_ goal: String, without texts: [String]) -> String {
+            texts.filter { !$0.isEmpty }.reduce(goal) { $0.replacingOccurrences(of: $1, with: "") }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+
+        private func naming(in goal: String, typing texts: [String]) -> Naming? {
+            let request = Self.request(goal, without: texts)
+            guard !document.isEmpty, let range = request.range(of: document, options: [.caseInsensitive, .diacriticInsensitive]),
+                  range.lowerBound == request.startIndex || !request[request.index(before: range.lowerBound)].isWordCharacter,
+                  range.upperBound == request.endIndex || !request[range.upperBound].isWordCharacter else { return nil }
+            // "Budget" is not the "Annual Budget document".
+            if let named = request.firstMatch(of: LearnedWorkflow.documentPhrase), named.range.overlaps(range),
+               !String(named.1[..<max(named.1.startIndex, min(range.lowerBound, named.1.endIndex))]).contains(#/(?i)(?:^|\b(?:the|my|our|a)\s+)["“”]?$/#) { return nil }
+            return Naming(start: request.distance(from: request.startIndex, to: range.lowerBound), end: request.distance(from: request.startIndex, to: range.upperBound))
         }
 
         func learned(from goal: String, typing texts: [String]) -> Place {
             var place = self
-            place.isNamed = isNamed(in: goal, typing: texts) ? true : nil
+            place.naming = naming(in: goal, typing: texts)
             place.document = ""
             return place
         }
@@ -162,7 +183,7 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         let typed = typedTexts(in: done.map(\.step))
         let places = done.map { $0.place.learned(from: goal, typing: typed) }
         // Bold or Save in "the Budget document" must not happen in another one.
-        guard !namesADocument(goal) || places.contains(where: { $0.isNamed == true }) || done.contains(where: { opensAPlace($0.step, in: $0.place.app) }) else { return nil }
+        guard !namesADocument(goal) || places.contains(where: { $0.naming != nil }) || done.contains(where: { opensAPlace($0.step, in: $0.place.app) }) else { return nil }
         var steps: [Step] = []
         for (step, _) in done {
             switch step {
@@ -185,8 +206,11 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, places: places)
     }
 
-    private static func namesADocument(_ goal: String) -> Bool {
-        goal.contains(#/(?i)\b(?:the|my|our)\s+(?!(?:new|whole|entire|open|front|active)\b)["“”]?[\p{L}\d][^,.;\n]{0,40}?["“”]?\s+(?:document|file|note|spreadsheet|sheet|workbook|presentation|project|page)\b/#)
+    private static func namesADocument(_ goal: String) -> Bool { goal.contains(documentPhrase) }
+
+    /// "Annual Budget" in "the Annual Budget document"
+    private static var documentPhrase: Regex<(Substring, Substring)> {
+        #/(?i)\b(?:the|my|our)\s+(?!(?:new|whole|entire|open|front|active)\b)(["“”]?[\p{L}\d][^,.;\n]{0,40}?["“”]?)\s+(?:document|file|note|spreadsheet|sheet|workbook|presentation|project|page)\b/#
     }
 
     static func typedTexts(in done: [Done]) -> [String] {

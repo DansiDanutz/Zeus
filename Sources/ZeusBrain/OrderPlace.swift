@@ -23,19 +23,33 @@ enum OrderPlace {
 
     // MARK: - Reading
 
-    /// "Bistro Red" in "book a table at Bistro Red for 4 people".
+    /// "Bistro Red" in "book a table at Bistro Red for 4 people". A correction in the same sentence counts, a further detail does not.
     private static func named(_ request: String) -> String? {
-        let order = #/(?i:\b(?:book|reserve|order|buy|purchase|rent|table|room|reservation|booking|make\s+it|change\s+it|instead|no|not)\b)(?:(?!(?i:\b(?:and|then|remind)\b))[^.;!?\n])*?\b(?i:at|from)\s+(?i:the\s+(?:restaurant|hotel|place|shop)\s+)?/#
-        for match in request.matches(of: order) {
-            let rest = request[match.range.upperBound...]
-            if let quoted = rest.prefixMatch(of: #/["“]([^"“”\n]{2,60})["”]/#) { return usable(String(quoted.1)) }
-            if let name = rest.prefixMatch(of: capitals), let place = usable(String(name.0)) { return place }
-            // Spoken requests come without capitals. Then only a word such as "bistro" shows that this is a name.
-            if let name = rest.prefixMatch(of: #/(?i)(?:[\p{L}'’&]+\s+){0,3}?[\p{L}'’&]+(?=\s+(?:for|on|at|from|tomorrow|today|tonight|next|this|with|and|please|instead|under)\b|\s*(?:[,.;!?\n]|$))/#),
-               !Set(words(String(name.0))).isDisjoint(with: kinds), !String(name.0).lowercased().contains(#/^(?:an?|any|some|my|our|this|that|another|which)\b|\b(?:near|nearby|in|by|best|same|cheapest|nearest|closest)\b/#),
-               let place = usable(String(name.0)) { return place }
+        var found: (place: String, end: String.Index)?
+        for match in request.matches(of: #/\b(?i:at|from)\s+(?i:the\s+(?:restaurant|hotel|place|shop)\s+)?/#) {
+            let before = request[..<match.range.lowerBound]
+            guard let place = place(in: request[match.range.upperBound...]), !before.contains(#/(?i)\bnot\s+$/#) else { continue }
+            let clause = before[(before.matches(of: #/[.;!?\n]|(?i:\b(?:and|then|remind)\b)/#).last?.range.upperBound ?? before.startIndex)...]
+            let isFrom = match.output.lowercased().hasPrefix("from")
+            if let earlier = found {
+                guard request[earlier.end..<match.range.lowerBound].contains(correction) || request[match.range.upperBound...].prefix(place.count + 12).contains(#/(?i)\binstead\b/#) else { continue }
+            } else if !clause.contains(isFrom ? #/(?i)\b(?:order|buy|purchase|rent)\b/# : #/(?i)\b(?:book|reserve|order|buy|purchase|rent|table|room|reservation|booking|make\s+it|change\s+it|no|actually)\b/#),
+                      !request.contains(#/(?i)\binstead\b/#) { continue }
+            found = (place, match.range.upperBound)
         }
-        return nil
+        return found?.place
+    }
+
+    private static var correction: Regex<Substring> { #/(?i)\b(?:no|not|instead|actually|sorry|rather|i\s+mean|change|make)\b/# }
+
+    private static func place(in rest: Substring) -> String? {
+        if let quoted = rest.prefixMatch(of: #/["“]([^"“”\n]{2,60})["”]/#) { return usable(String(quoted.1)) }
+        if let name = rest.prefixMatch(of: capitals), let place = usable(String(name.0)) { return place }
+        // Spoken requests come without capitals. Then only a word such as "bistro" shows that this is a name.
+        guard let name = rest.prefixMatch(of: #/(?i)(?:[\p{L}'’&]+\s+){0,3}?[\p{L}'’&]+(?=\s+(?:for|on|at|from|tomorrow|today|tonight|next|this|with|and|please|instead|under)\b|\s*(?:[,.;!?\n]|$))/#),
+              !Set(words(String(name.0))).isDisjoint(with: kinds),
+              !String(name.0).lowercased().contains(#/^(?:an?|any|some|my|our|this|that|another|which)\b|\b(?:near|nearby|in|by|best|same|cheapest|nearest|closest)\b/#) else { return nil }
+        return usable(String(name.0))
     }
 
     private static var capitals: Regex<Substring> {

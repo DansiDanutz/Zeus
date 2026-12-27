@@ -97,7 +97,7 @@ struct NamedClickTests {
         var run = ScriptedRun(goal: "Fill in the application form from my CV", page: { _ in WindowText(fields: Self.filled) })
         run.focusedRole = "AXIncrementor"
         let outcome = try await run.start([.write("05012027"), .done("Filled in.")])
-        #expect(outcome.operations.contains { $0.contains("05012027") && !$0.lowercased().contains("submit=true") }, "\(outcome)")
+        #expect(outcome.operations.contains { $0.contains("05012027") && !$0.lowercased().contains("submit:true") }, "\(outcome)")
         #expect(outcome.hints.contains { $0.contains("Return can send") })
     }
 

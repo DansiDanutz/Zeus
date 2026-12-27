@@ -101,7 +101,8 @@ enum MailDraftCheck {
 
     /// What is still missing in a draft that cannot be read, going by what was typed. Nil when it was all entered.
     static func unwritten(goal: String, corrections: [String], entered: [String], hasAttachment: Bool, isInFront: Bool) -> String? {
-        let texts = entered.map { plain($0.removingPercentEncoding ?? $0) }.filter { !$0.isEmpty }
+        // A link holds the text encoded. A subject may also be typed in parts.
+        let texts = (entered + [entered.joined()]).flatMap { [plain($0), plain($0.removingPercentEncoding ?? $0)] }.filter { !$0.isEmpty }
         func message(_ missing: String) -> String {
             "Mail does not let the draft be read, and \(missing) was not entered in it. A new message alone is no finished draft. Fill it in, save it, and then call done."
         }

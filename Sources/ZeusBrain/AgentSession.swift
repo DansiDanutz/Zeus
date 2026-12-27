@@ -112,13 +112,14 @@ public actor AgentSession {
     private let privacyPromptReader: @Sendable (CGPoint) -> Bool
     private let videoStillsMaker: @Sendable (URL) async -> VideoStills?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
-    private let pageRevealer: @Sendable (UIElementSummary, Int32) async -> CGPoint?
+    private let pageRevealer: @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
     /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
     private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
     private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
     private let menuPresser: @Sendable (String, Int32) -> Bool
+    private let fileInFrontReader: @Sendable (Int32) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
@@ -228,7 +229,7 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
-        pageRevealer: @escaping @Sendable (UIElementSummary, Int32) async -> CGPoint? = { await WebPageControls.reveal($0, pid: $1) },
+        pageRevealer: @escaping @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint? = { await WebPageControls.reveal($0, in: $1) },
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
@@ -236,6 +237,7 @@ public actor AgentSession {
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
         menuPresser: @escaping @Sendable (String, Int32) -> Bool = { AppMenuReader.press($0, pid: $1) },
+        fileInFrontReader: @escaping @Sendable (Int32) -> Bool = { AccessibilityInspector.showsAFile(pid: $0) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
@@ -341,6 +343,7 @@ public actor AgentSession {
         self.wholeMenuReader = wholeMenuReader
         self.menuTitleReader = menuTitleReader
         self.menuPresser = menuPresser
+        self.fileInFrontReader = fileInFrontReader
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
@@ -689,6 +692,7 @@ public actor AgentSession {
         doneSteps = []
         lastDoneInStep = nil
         typedTexts = []
+        unfinishedTexts = 0
         replay = nil
         replayedWorkflow = nil
         shownMenu = nil
@@ -806,7 +810,7 @@ public actor AgentSession {
                 appBundleIDs: observedApps.map(\.id),
                 appNames: observedApps.map(\.name),
                 sourceSessionID: sessionID,
-                workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone
+                workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone && unfinishedTexts == 0
                     ? LearnedWorkflow.learn(from: LearnedWorkflow.tidied(doneSteps, appNames: observedApps), goal: goal) : nil,
                 replayed: replayedWorkflow
             ) {
@@ -833,6 +837,8 @@ public actor AgentSession {
 
     /// Kept only until the task ends, so that no name with this text in it is remembered.
     private var typedTexts: [String] = []
+    /// Texts that were interrupted. The steps that are known then no longer tell the whole way.
+    private var unfinishedTexts = 0
     private var replay: WorkflowReplay?
     private var replayedWorkflow: LearnedWorkflow?
     private var replayTakeoverEpoch: UInt64 = 0
@@ -1138,9 +1144,10 @@ public actor AgentSession {
     }
 
     /// Whether Return would send the form in front, and was not just held back for that.
-    private func mayBeSentWithReturn(_ action: DesktopAction, context: WindowContextSnapshot, step: Int, heldAt: Int?) -> Bool {
+    private func mayBeSentWithReturn(_ action: DesktopAction, context: WindowContextSnapshot, step: Int, held: FormCheck.HeldReturn?) -> Bool {
         let field = context.focusedElementLabel.lowercased()
-        return interactionMode == .act && reviewMode != .dryRun && heldAt != step - 1
+        return interactionMode == .act && reviewMode != .dryRun
+            && held?.isMeant(by: FormCheck.HeldReturn(action, in: context, step: step)) != true
             && FormCheck.mayBeSent(by: action, focusedRole: context.focusedRole)
             && !field.contains("address") && !field.contains("search") && !searchFieldReader(context.frontmostPID)
     }
@@ -1638,7 +1645,7 @@ public actor AgentSession {
         var orderReviews = 0
         var reviewedForms: Set<[String]> = []
         /// The last step in which Return was held back; the next one may send it on purpose.
-        var returnHeldAt: Int?
+        var heldReturn: FormCheck.HeldReturn?
         var formReviews = 0
         /// Text of an earlier task that was not typed at the first attempt.
         var textsHeldBack: Set<String> = []
@@ -4336,10 +4343,10 @@ public actor AgentSession {
                     }
                 }
                 if case let .typeText(text, submit: true) = action, !isOrder, step < totalSteps,
-                   mayBeSentWithReturn(action, context: safetyContext, step: step, heldAt: evidence.returnHeldAt) {
+                   mayBeSentWithReturn(action, context: safetyContext, step: step, held: evidence.heldReturn) {
                     let fields = pageText(axSnapshot.windowContext).fields
                     if FormCheck.isForm(fields) {
-                        evidence.returnHeldAt = step
+                        evidence.heldReturn = FormCheck.HeldReturn(action, in: safetyContext, step: step)
                         action = .typeText(text: text, submit: false)
                         pendingOverrideHint = FormCheck.returnHint(action: "the text and Return", fields: fields)
                         history.append("Step \(step): Typed without Return, which can send the whole form.")
@@ -4969,7 +4976,7 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if interactionMode == .act, SaveRequest.makesAFile(action, windowTitle: safetyContext.windowTitle),
+                if interactionMode == .act, SaveRequest.makesAFile(action, windowTitle: safetyContext.windowTitle), !fileInFrontReader(safetyContext.frontmostPID),
                    !SaveRequest.isAsked(in: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n")) {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not saved, as nobody asked for a file: \(safeSummary)"
@@ -5064,7 +5071,7 @@ public actor AgentSession {
 
                 if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps {
                     let button: String? = if Self.isSinglePress(askedAction), let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
-                    let sendsWithReturn = button == nil && mayBeSentWithReturn(action, context: safetyContext, step: step, heldAt: evidence.returnHeldAt)
+                    let sendsWithReturn = button == nil && mayBeSentWithReturn(action, context: safetyContext, step: step, held: evidence.heldReturn)
                     let fields = button != nil || sendsWithReturn ? pageText(axSnapshot.windowContext).fields : []
                     let names = FormCheck.names(of: fields)
                     let isToReview = !sendsWithReturn && FormCheck.applies(to: fields) && evidence.formReviews < FormCheck.maxReviews
@@ -5072,7 +5079,7 @@ public actor AgentSession {
                     // Pressed now, so the next form is looked over again, even one with the same fields.
                     if button != nil, !isToReview { evidence.reviewedForms.remove(names) }
                     if sendsWithReturn ? FormCheck.isForm(fields) : isToReview {
-                        if sendsWithReturn { evidence.returnHeldAt = step } else {
+                        if sendsWithReturn { evidence.heldReturn = FormCheck.HeldReturn(action, in: safetyContext, step: step) } else {
                             evidence.formReviews += 1
                             evidence.reviewedForms.insert(names)
                         }
@@ -5450,6 +5457,13 @@ public actor AgentSession {
                         if Self.isPointerPress(action) { clickedOwner = resolution.primaryPoint.flatMap { windowOwnerReader($0) } }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
+                        // Part of it may be typed when something interrupts, so it counts from now on.
+                        let enteredText: String? = switch action {
+                        case let .typeText(text, _), let .paste(text), let .spotlight(text): text
+                        default: nil
+                        }
+                        if let enteredText { typedTexts.append(enteredText) }
+                        if enteredText != nil { unfinishedTexts += 1 }
                         let executionResult = try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
@@ -5462,6 +5476,7 @@ public actor AgentSession {
                         )
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
+                        if enteredText != nil { unfinishedTexts -= 1 }
                         evidence.settleShellInput()
                         if actionSentInput {
                             if !isMouseHeldAcrossTurns { isMouseHeldInTurn = false }
@@ -5563,6 +5578,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let notSent as InputNotSentError {
                     evidence.settleShellInput()
+                    if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     if case .targetChanged = notSent { targetChanges += 1 }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
@@ -5810,12 +5826,6 @@ public actor AgentSession {
                    rawLabel.count <= 40,
                    !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
                     recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
-                }
-                if stepVerdict == "executed" {
-                    switch action {
-                    case let .typeText(text, _), let .paste(text), let .spotlight(text): typedTexts.append(text)
-                    default: break
-                    }
                 }
                 if stepVerdict == "executed", reviewMode != .dryRun,
                    let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
@@ -6466,7 +6476,7 @@ public actor AgentSession {
                 throw InputNotSentError.targetChanged
             }
             try Task.checkCancellation()
-            return await reveal(element, expected.frontmostPID)
+            return await reveal(element, expected)
         }
         let place = Mutex<CGPoint?>(nil)
         // Pausing and stopping cancel this like any other input.

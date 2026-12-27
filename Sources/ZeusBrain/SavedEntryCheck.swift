@@ -160,12 +160,15 @@ enum SavedEntryCheck {
     private static func titles(in requests: [String]) -> (texts: [String], areCertain: Bool) {
         let naming = #/(?i)\b(?:called|named|titled|title|name|event|reminder|appointment|entry|meeting|task|call\s+it)\s*(?:it|is|to|as|of|:)?\s*$|\b(?:create|add|schedule)\s+$|\brename\b.*\bto\s+$/#
         // The latest name counts, and of "rename A to B" the second one.
-        for request in requests.reversed() {
+        for (index, request) in requests.enumerated().reversed() {
             let found = request.matches(of: #/"([^"\n]+)"|“([^”\n]+)”/#)
                 .filter { String(request[..<$0.range.lowerBound].suffix(120)).contains(naming) && !request[$0.range.upperBound...].contains(#/^\s+(?i:calendar|list)\b/#) }
                 .compactMap { ($0.1 ?? $0.2).map(String.init) }
             if request.contains(#/(?i)\brename\b/#), let last = found.last { return ([last], true) }
             if !found.isEmpty { return (found, true) }
+            // "Rename it to Checkup" replaces the earlier name, also without quotes.
+            let renaming = #/(?i)\b(?:rename|(?:call|name|title)\s+(?:it|the\s+(?:event|reminder|entry|appointment))|change\s+(?:its|the)\s+(?:name|title))\b(?:\s+(?:it|the\s+\w+))?(?:\s+(?:to|as))?\s+(?!off\b|to\b)([^.,;!?\n"“]{2,60}?)(?=\s*(?:[.,;!?\n]|$)|\s+(?:at|on|from|for|instead|please|and|today|tomorrow)\b)/#
+            if index > 0, let new = request.firstMatch(of: renaming) { return ([String(new.1)], true) }
         }
         return (requests.flatMap(quoted), false)
     }

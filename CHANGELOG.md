@@ -14,6 +14,8 @@ All notable changes to Zeus are documented in this file.
 - **A new account is no booking, and another restaurant is not yours.** Zeus compares the place you named with the confirmation, and says so when the page does not show it.
 - **Calendar entries and reminders are checked by their whole name.** "Dentist follow-up" no longer counts as "Dentist".
 - **An empty new message is no finished draft.** When Mail does not let Zeus read the draft, the recipient and subject you asked for must at least have been typed.
+- **Return stays held back in every field of a long form**, not only in the first one.
+- **Menu commands and scrolling reach only what was checked.** A menu command that changed in between, or another window of the same browser, is left alone.
 - **Stop also stops menu commands and scrolling** that were just about to happen.
 - **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
 - **Saves a new document only when you ask for a file.** Zeus saved a short note into whatever folder was used last.

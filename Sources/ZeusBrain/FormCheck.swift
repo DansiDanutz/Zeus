@@ -31,6 +31,25 @@ enum FormCheck {
         }
     }
 
+    /// A Return that was held back. The same one again in the same field is meant; one from the next field is not.
+    struct HeldReturn: Equatable {
+        let step: Int
+        let field: String
+        /// Nil for the key alone.
+        let text: String?
+
+        init(_ action: DesktopAction, in context: WindowContextSnapshot, step: Int) {
+            self.step = step
+            field = "\(context.frontmostPID)|\(context.windowNumber)|\(context.focusedRole)|\(context.focusedElementLabel)"
+            text = if case let .typeText(text, _) = action { text } else { nil }
+        }
+
+        /// The text is already there after the first time, so then the key alone means the same.
+        func isMeant(by next: HeldReturn) -> Bool {
+            step == next.step - 1 && field == next.field && (next.text == nil || next.text == text)
+        }
+    }
+
     static func returnHint(action: String, fields: [String]) -> String {
         "Return can send the whole form, so Return was left out of (\(action)). The form now holds: \(fields.joined(separator: " · ")). "
             + "A list that shows its choice needs no Return. Fill in what is missing without Return; go on with a click or Tab, and send the form with its button at the end. "

@@ -68,6 +68,12 @@ public enum AppMenu {
         }
     }
 
+    /// The command that was found before, never another one that fits as well.
+    public static func exact(_ path: String, in commands: [AppMenuCommand]) -> AppMenuCommand? {
+        let same = commands.filter { normalized($0.pathText) == normalized(path) && $0.isEnabled }
+        return same.count == 1 ? same[0] : nil
+    }
+
     private static func isInOrder(_ wanted: [String], in path: [String]) -> Bool {
         var rest = path[...]
         for part in wanted {

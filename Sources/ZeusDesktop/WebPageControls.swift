@@ -89,12 +89,14 @@ public enum WebPageControls {
     }
 
     /// Scrolls the page to a control that was listed earlier and says where it is now. Nil when it is gone, is there
-    /// more than once, or something else covers it.
-    public static func reveal(_ wanted: UIElementSummary, pid: Int32) async -> CGPoint? {
+    /// more than once, something else covers it, or another window came in front.
+    public static func reveal(_ wanted: UIElementSummary, in expected: WindowContextSnapshot) async -> CGPoint? {
+        let pid = expected.frontmostPID
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         guard AccessibilityInspector.canInspect(pid: pid), let window = AccessibilityInspector.copyElement(app, attribute: "AXFocusedWindow"),
-              let windowFrame = AccessibilityInspector.copyFrame(window), let page = page(in: window) else { return nil }
+              let windowFrame = AccessibilityInspector.copyFrame(window), let page = page(in: window),
+              isExpected(title: AccessibilityInspector.copyString(window, attribute: "AXTitle") ?? "", frame: windowFrame, expected: expected, expectedFrame: WindowOwner.frame(of: expected.windowNumber)) else { return nil }
         let matches = search(page, for: formKeys + ["AXLinkSearchKey"], visibleOnly: false).filter { control in
             isSameName(AccessibilityInspector.copyString(control, attribute: "AXTitle"), wanted.title)
                 && isSameName(AccessibilityInspector.copyString(control, attribute: "AXDescription"), wanted.label)
@@ -105,7 +107,7 @@ public enum WebPageControls {
             return CGPoint(x: frame.midX, y: frame.midY)
         }
         // The person may have paused or stopped Zeus during the search.
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, let front = AccessibilityInspector.copyElement(app, attribute: "AXFocusedWindow"), CFEqual(front, window) else { return nil }
         AXUIElementPerformAction(control, "AXScrollToVisible" as CFString)
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(50))
@@ -114,6 +116,14 @@ public enum WebPageControls {
             }
         }
         return nil
+    }
+
+    /// The window that was checked before, not another one of the same browser.
+    static func isExpected(title: String, frame: CGRect, expected: WindowContextSnapshot, expectedFrame: CGRect?) -> Bool {
+        if let expectedFrame, abs(expectedFrame.minX - frame.minX) + abs(expectedFrame.minY - frame.minY) + abs(expectedFrame.width - frame.width) + abs(expectedFrame.height - frame.height) > 4 { return false }
+        guard !title.isEmpty else { return true }
+        let now = WindowContextSnapshot(frontmostBundleID: expected.frontmostBundleID, windowTitle: title)
+        return SafetyGate.targetIsStable(action: .scroll(target: nil, deltaX: 0, deltaY: 0), expected: expected, current: now)
     }
 
     /// The list holds only the start of a long name.

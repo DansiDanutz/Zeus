@@ -79,7 +79,7 @@ enum AppGuides {
         Guide(name: "iMovie", craft: .video, bundleIDs: ["com.apple.iMovieApp"], spoken: ["imovie"], text: """
         iMovie: cmd+i import, space play, cmd+b split at the playhead, opt+/ trim to the selected range, delete removes the selection. Export through File > Share. It saves by itself.
         """),
-        Guide(name: "DaVinci Resolve", craft: .video, bundleIDs: ["com.blackmagic-design.DaVinciResolve", "com.blackmagic-design.DaVinciResolveLite"], spoken: ["davinci", "open resolve", "in resolve", "use resolve", "with resolve", "resolve studio"], text: """
+        Guide(name: "DaVinci Resolve", craft: .video, bundleIDs: ["com.blackmagic-design.DaVinciResolve", "com.blackmagic-design.DaVinciResolveLite"], spoken: ["davinci", "open resolve", "in resolve", "use resolve", "with resolve", "resolve studio", "start resolve", "launch resolve", "into resolve", "from resolve", "to resolve and export"], text: """
         DaVinci Resolve has pages at the bottom: Media (import), Cut and Edit (timeline), Fusion (effects), Color, Fairlight (sound), Deliver (export: choose a preset, name and folder, add to the render queue, then render). Take the keys from the menus below.
         """),
         Guide(name: "Premiere Pro", craft: .video, bundleIDs: ["com.adobe.PremierePro"], spoken: ["premiere"], text: """
@@ -107,7 +107,9 @@ enum AppGuides {
             guide.bundleIDs.contains { bundleID.lowercased().hasPrefix($0.lowercased()) }
                 || (isTerminal && guide.command.map(title.contains) == true)
         }
-        let named = all.filter { guide in guide.spoken.contains { asked.contains(" \($0) ") } }
+        // "Resolve" with a capital inside a sentence is the program; "resolve the merge conflict" is not.
+        let namesResolve = request.contains(/[\p{Ll}\d,;]\s+Resolve\b(?!\s+(?:Conflict|Issue|Comment|Thread|Conversation|All)s?\b)/)
+        let named = all.filter { guide in guide.spoken.contains { asked.contains(" \($0) ") } || (namesResolve && guide.name == "DaVinci Resolve") }
             // "Claude Code" and "codex app" say more than "codex".
             .filter { guide in !(guide.command == "codex" && asked.contains(" codex app ")) }
         return Array((inFront + named.filter { guide in !inFront.contains { $0.name == guide.name } }).prefix(maxGuides))

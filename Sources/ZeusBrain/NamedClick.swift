@@ -32,7 +32,7 @@ enum NamedClick {
         guard !wanted.isEmpty else { return .keep }
         let live = labelAt(point)
         if let live, plain(live) == wanted { return .keep }
-        let known = elements.filter { controls.contains($0.role) && $0.frameWidth > 0 && $0.frameHeight > 0 }
+        let known = elements.filter { controls.contains($0.role) && $0.isOutOfView != true && $0.frameWidth > 0 && $0.frameHeight > 0 }
         let named = known.filter { texts(of: $0).contains(wanted) }
         if let listed = named.first(where: { distance(from: point, to: $0) == 0 }) {
             // The control may have become another one since the list was read.

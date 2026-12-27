@@ -946,6 +946,19 @@ public enum AccessibilityInspector {
         return isComplete ? found : nil
     }
 
+    /// Whether the window in front shows a file the person already has. TextEdit keeps an unnamed document in a folder of its own.
+    public static func showsAFile(pid: pid_t) -> Bool {
+        guard pid > 0, canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return copyElement(app, attribute: "AXFocusedWindow").flatMap { copyString($0, attribute: "AXDocument") }.map(isOwnFile) ?? false
+    }
+
+    static func isOwnFile(_ document: String) -> Bool {
+        guard let url = URL(string: document), url.isFileURL else { return false }
+        return !url.path.contains("/Autosave Information/")
+    }
+
     /// The events or reminders that Calendar or Reminders shows, each with its date and time. Nil when it cannot be read.
     public static func shownEntries(bundleID: String) -> [String]? {
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,

@@ -82,7 +82,12 @@ struct OrderOutcome: Equatable {
     /// Many sites make an account on the way to a booking, and that books nothing yet.
     private static func withoutAccount(_ text: String) -> String {
         guard text.contains(/\b(?:accounts?|profile|membership|registration|registered|log-?in|sign-?(?:in|up))\b/) else { return text }
-        let rest = text.replacing(/\b(?:successful(?:ly)?|registration|registered|created|completed?)\b/, with: " ")
+        // Only what is said about the account goes, so "your order was completed successfully using your account" stays.
+        let rest = text
+            .replacing(/\b(?:accounts?|profile|membership)\s+(?:for\s+(?:\w+\s+){1,3}?)?(?:(?:is|was|has|have|been|now|successfully)\s+)*(?:created|registered|set\s+up|opened|activated|updated|completed?|confirmed|verified)\b(?:\s+successfully)?/, with: " ")
+            .replacing(/\b(?:successfully\s+)?(?:created|registered|opened)\s+(?:(?:your|an?|the|my|new)\s+)*account\b(?:\s+successfully)?/, with: " ")
+            .replacing(/\b(?:registration|log-?in|sign-?(?:in|up))\s+(?:(?:is|was|has|been|now)\s+)*(?:successful(?:ly)?|completed?|confirmed)\b(?:\s+successfully)?/, with: " ")
+            .replacing(/\b(?:(?:successfully|now)\s+)*registered\b(?:\s+successfully)?/, with: " ")
         // Only words that are about the booking itself are left to confirm it.
         return rest.contains(/\b(?:bookings?|booked|reserv\w+|orders?|purchased?|tables?|rooms?|seats?|tickets?|appointments?)\b/) ? rest : ""
     }

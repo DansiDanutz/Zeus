@@ -6,8 +6,11 @@ enum OrderCheck {
     /// Looked over again after a correction, but not without end.
     static let maxReviews = 2
 
+    /// A name such as "Book Club" orders nothing.
+    private static func withoutNames(_ text: String) -> String { text.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased() }
+
     static func applies(to goal: String) -> Bool {
-        let text = goal.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ").lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let text = withoutNames(goal).replacingOccurrences(of: "\u{2019}", with: "'")
             .replacing(/\b(?:don't|do\s+not|never|without|not\s+to|no\s+need\s+to)\s+\w+/, with: " ")
             // A reminder, a note or a mail about it books nothing, and a table can be sorted.
             .replacing(/\b(?:remind|reminders?|notes?|e-?mails?|messages?|tasks?|to-?dos?|ask|tell|how|where)\b(?:\s+(?!(?:and|then)\b)[^\s.!?;]+){0,6}?\s+to\s+(?:book|reserve|order|buy|purchase|rent|register|pay|make|place)\b/, with: " ")
@@ -29,13 +32,13 @@ enum OrderCheck {
 
     /// A reservation is not made by paying for it.
     static func isPaymentEnough(_ requests: [String]) -> Bool {
-        !requests.contains { $0.lowercased().contains(/\b(?:book|reserve|reservation|booking|register|rent)\b/) }
+        !requests.contains { withoutNames($0).contains(/\b(?:book|reserve|reservation|booking|register|rent)\b/) }
     }
 
     /// "Register for the newsletter" is done with the account; a table is not booked by making one.
     static func isAccountEnough(_ requests: [String]) -> Bool {
-        requests.contains { $0.lowercased().contains(/\b(?:register|registration|sign\s+(?:me\s+)?up|enrol\w*|(?:create|open|make)\s+(?:me\s+)?an?\s+(?:\w+\s+)?account)\b/) }
-            && !requests.contains { $0.lowercased().contains(/\b(?:book|reserve|reservation|booking|order|buy|purchase|rent)\b/) }
+        requests.contains { withoutNames($0).contains(/\b(?:register|registration|sign\s+(?:me\s+)?up|enrol\w*|(?:create|open|make)\s+(?:me\s+)?an?\s+(?:\w+\s+)?account)\b/) }
+            && !requests.contains { withoutNames($0).contains(/\b(?:book|reserve|reservation|booking|order|buy|purchase|rent)\b/) }
     }
 
     /// Buttons that send a form.

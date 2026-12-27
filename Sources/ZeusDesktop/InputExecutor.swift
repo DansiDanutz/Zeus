@@ -1008,7 +1008,13 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return
         }
 
-        if let known = Self.closestInstalledApp(to: trimmed) { return try await launchApp(known) }
+        // This very app, not another one of the same name that happens to run.
+        if let url = Self.closestInstalledApp(to: trimmed) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            return
+        }
 
         throw InputExecutionError.appNotFound(name)
     }
@@ -1331,15 +1337,16 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     private static let shortestAppName = 4
 
     public static func bundleID(ofShortAppName name: String) -> String? {
-        closestInstalledApp(to: name.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { locateApplicationURL(named: $0) }.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        closestInstalledApp(to: name.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { Bundle(url: $0)?.bundleIdentifier }
     }
 
-    private static func closestInstalledApp(to name: String) -> String? {
-        let apps = applicationFolders(environment: ProcessInfo.processInfo.environment).flatMap { root in
-            ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
+    static func closestInstalledApp(to name: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let apps = applicationFolders(environment: environment).flatMap { root in
+            ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { $0.hasSuffix(".app") }
+                .map { (name: String($0.dropLast(4)), url: URL(fileURLWithPath: root).appendingPathComponent($0)) }
         }
-        guard let found = closestAppName(to: name, among: apps), found.caseInsensitiveCompare(name) != .orderedSame else { return nil }
-        return found
+        guard let found = closestAppName(to: name, among: apps.map(\.name)) else { return nil }
+        return apps.first { $0.name == found }?.url
     }
 
     public static func locateApplicationURL(
