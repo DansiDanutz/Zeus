@@ -111,6 +111,7 @@ public actor AgentSession {
     private let privacyPromptReader: @Sendable (CGPoint) -> Bool
     private let videoStillsMaker: @Sendable (URL) async -> VideoStills?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
+    private let windowFrameReader: @Sendable (UInt32) -> CGRect?
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
@@ -222,6 +223,7 @@ public actor AgentSession {
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
+        windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
@@ -325,6 +327,7 @@ public actor AgentSession {
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
+        self.windowFrameReader = windowFrameReader ?? { synthetic ? nil : WindowOwner.frame(of: $0) }
         self.searchFieldReader = searchFieldReader ?? { synthetic ? false : AccessibilityInspector.isInSearchField(pid: $0) }
         self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -2490,7 +2493,7 @@ public actor AgentSession {
         var previousBundleID: String = ""
         var previousWindowTitle: String = ""
         var stuckLoop = StuckLoopDetector()
-        var activeAnnotations: [ScreenAnnotation] = []
+        var marks = VisibleMarks()
         var consecutiveAnnotationSteps = 0
         var pendingZoomCrop: CoordinateGridOverlay.ZoomedCropResult?
         var consecutiveZoomCount = 0
@@ -2994,7 +2997,7 @@ public actor AgentSession {
                 otherHint = overrideHint
                 pendingOverrideHint = nil
             } else if consecutiveAnnotationSteps >= 2 {
-                otherHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
+                otherHint = PlannerPrompt.guideFinishHint(activeCount: marks.items().count)
             } else if reviewMode == .dryRun, let lastPreview = dryRunPreviewedSummaries.last {
                 otherHint = PlannerPrompt.dryRunFinishHint(
                     previewedActionSummary: lastPreview,
@@ -3010,7 +3013,7 @@ public actor AgentSession {
                 windowContext: axSnapshot.windowContext
             ) {
                 otherHint = missingHint
-            } else if step > 1, interactionMode == .act, reviewMode != .dryRun, activeAnnotations.isEmpty, PointingRequest.applies(to: instructions) {
+            } else if step > 1, interactionMode == .act, reviewMode != .dryRun, marks.items().isEmpty, PointingRequest.applies(to: instructions) {
                 otherHint = PointingRequest.reminder
             } else {
                 otherHint = nil
@@ -3199,7 +3202,7 @@ public actor AgentSession {
                     steeringDirectives: activeSteeringDirectives,
                     correctionFeedback: correctionFeedback,
                     recoveryHint: recoveryHint,
-                    activeAnnotations: activeAnnotations,
+                    activeAnnotations: marks.items(),
                     learnedMemorySection: combinedMemorySection,
                     reviewMode: reviewMode,
                     useCoordinateGrid: stepUseGrid,
@@ -3741,8 +3744,8 @@ public actor AgentSession {
                     stepUsage = response.usage
                     stepModelUsed = response.modelUsed
                     break
-                } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty && asksOnlyToPoint {
-                    let summary = "Highlighted \(activeAnnotations.count) target(s) on screen."
+                } catch ActionParseError.missingActionName where attempt == 2 && !marks.items().isEmpty && asksOnlyToPoint {
+                    let summary = "Highlighted \(marks.items().count) target(s) on screen."
                     completedExplicitly = true
                     await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
                     eventContinuation.yield(.completed(summary: summary))
@@ -4230,7 +4233,7 @@ public actor AgentSession {
                     }
                     // Also when Zeus gives up: the app may only have to be opened.
                     if madeUp == nil, interactionMode == .act, reviewMode != .dryRun, step < totalSteps, evidence.unverifiedDoneRejections < 2,
-                       !evidence.remindedToMark, activeAnnotations.isEmpty, drawn.items.isEmpty, PointingRequest.applies(to: instructions) {
+                       !evidence.remindedToMark, marks.items().isEmpty, drawn.items.isEmpty, PointingRequest.applies(to: instructions) {
                         evidence.remindedToMark = true
                         madeUp = PointingRequest.nothingMarked
                     }
@@ -4683,8 +4686,10 @@ public actor AgentSession {
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
+                    // From the middle of the window: one in the upper part of the screen goes on below as well.
+                    let middle = windowFrameReader(safetyContext.windowNumber)?.midY ?? CGFloat(frame.geometry.logicalOriginY + frame.geometry.logicalHeight / 2)
                     let hint = isListed || isOffScreen
-                        ? PlannerPrompt.outOfViewHint(action: safeSummary, front: safetyContext.frontmostAppName, distance: point.y - CGFloat(frame.geometry.logicalOriginY + frame.geometry.logicalHeight / 2))
+                        ? PlannerPrompt.outOfViewHint(action: safeSummary, front: safetyContext.frontmostAppName, distance: point.y - middle)
                         : PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: name)
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not clicked — \(hint)")
@@ -5002,7 +5007,7 @@ public actor AgentSession {
                         history.append("Step \(step): Skipped open_app(\(requestedName)) because \(frontName) is already frontmost.")
                     } else if case let .annotate(_, style, label, _, _, _, _, _, _) = action,
                               let pt = resolution.primaryPoint,
-                              Self.isDuplicateAnnotation(style: style, label: label, point: pt, active: activeAnnotations) {
+                              Self.isDuplicateAnnotation(style: style, label: label, point: pt, active: marks.items()) {
                         skippedRedundantExecution = true
                         nonZoomActionExecuted = true
                         drewAnnotation = true
@@ -5070,14 +5075,14 @@ public actor AgentSession {
                         }
                         stepDispatchMs += execStart.elapsedMilliseconds
                         if let emittedAnnotation {
-                            activeAnnotations.append(emittedAnnotation)
+                            marks.add(emittedAnnotation)
                         }
                         switch action {
                         case .clearAnnotations:
-                            activeAnnotations.removeAll()
+                            marks.removeAll()
                             _ = drawn.apply(.clear)
                         case let .eraseAnnotation(targetID):
-                            activeAnnotations.removeAll { $0.annotationID == targetID || $0.id == targetID }
+                            marks.removeAll { $0.annotationID == targetID || $0.id == targetID }
                         case .annotate:
                             drewAnnotation = true
                         case .typeText:

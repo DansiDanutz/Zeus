@@ -7,7 +7,7 @@ import Testing
 @testable import ZeusDesktop
 
 indirect enum ScriptedCall {
-    case done(String), click, rightClick, type(String), keys([String]), wait, annotate, nothing
+    case done(String), click, rightClick, type(String), keys([String]), wait, annotate, shortMark, longWait, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
     case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
@@ -20,6 +20,8 @@ indirect enum ScriptedCall {
         case let .type(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":false}")
         case let .keys(keys): ToolCallPayload(name: "hotkey", argumentsJSON: "{\"keys\":[\(keys.map { "\"\($0)\"" }.joined(separator: ","))]}")
         case .wait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":0.05}"#)
+        case .longWait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":3.2}"#)
+        case .shortMark: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total","duration_seconds":3}"#)
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
@@ -133,6 +135,7 @@ struct ScriptedRun {
     var asksPrivacy: (@Sendable (CGPoint) -> Bool)?
     var titleNow: (@Sendable () -> String)?
     var stills: VideoStills?
+    var windowFrame: CGRect?
     var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
     var installed: Set<String> = []
     var typesInSearch = false
@@ -170,7 +173,7 @@ struct ScriptedRun {
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
