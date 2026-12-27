@@ -21,6 +21,7 @@ All notable changes to Zeus are documented in this file.
 - **Saves a new document only when you ask for a file.** Zeus saved a short note into whatever folder was used last.
 - **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
 - **One new document stays one.** When a step was refused, Zeus sometimes started over and opened a second and third empty document.
+- **Knows when a switch is on.** After using a menu command or its shortcut, Zeus reads the menus again and sees that "Wrap to Page" has become "Wrap to Window". Before, it could switch the same thing on, off and on again.
 - **Never clicks a menu command that is not there.** Once "Wrap to Page" is on, its place says "Wrap to Window". Zeus reads the open menu and no longer clicks there.
 - **Taking over stops a menu command in Talk as well**, also while Zeus is still reading the menus.
 - **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.

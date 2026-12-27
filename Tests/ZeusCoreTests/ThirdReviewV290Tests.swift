@@ -58,6 +58,28 @@ struct ThirdReviewV290Tests {
         #expect(hints.withLock { $0.contains { $0.contains("Wrap to Window") && $0.contains("done already") } })
     }
 
+    /// Live, 27 December: the list of commands was up to 30 seconds old, so the AI switched it on, off and on again.
+    @Test func theAIHearsThatASwitchIsOn() async throws {
+        let isOn = OSAllocatedUnfairLock(initialState: false)
+        @Sendable func menu(_ on: Bool) -> [AppMenuCommand] {
+            [AppMenuCommand(path: ["File", "Save"], keys: ["cmd", "s"]), AppMenuCommand(path: ["Format", on ? "Wrap to Window" : "Wrap to Page"], keys: ["cmd", "shift", "w"]), AppMenuCommand(path: ["Format", "Bold"], keys: ["cmd", "b"])]
+        }
+        var run = ScriptedRun(goal: "Turn on Wrap to Page", onHint: { _ in })
+        run.menuNow = { menu(isOn.withLock { $0 }) }
+        run.driver = PressesKeys { if $0.contains("w") { isOn.withLock { $0.toggle() } } }
+        let outcome = try await run.start([.keys(["cmd", "shift", "w"]), .wait, .done("Wrap to Page is on.")])
+        #expect(outcome.memorySections.first??.contains("Format > Wrap to Page = ") == true && outcome.memorySections.first??.contains("[DONE]") == false)
+        let next = try #require(outcome.memorySections.dropFirst().first ?? nil)
+        #expect(next.contains("[DONE] \"Format > Wrap to Page\"") && next.contains("\"Wrap to Window\" now") && !next.contains("Format > Wrap to Page = "), "\(next)")
+    }
+
+    @Test func onlyASwitchIsSaidToBeOne() {
+        let undo = AppMenuCommand(path: ["Edit", "Undo Typing"], keys: ["cmd", "z"]), bold = AppMenuCommand(path: ["Format", "Bold"], keys: ["cmd", "b"])
+        #expect(AppMenu.switchedNote(undo, before: [undo], after: [AppMenuCommand(path: ["Edit", "Undo Paste"], keys: ["cmd", "z"])]) == nil)
+        #expect(AppMenu.switchedNote(bold, before: [bold], after: [bold]) == nil && AppMenu.switchedNote(bold, before: [bold], after: []) == nil)
+        #expect(AppMenu.command(for: .hotkey(keys: ["command", "b"]), in: [undo, bold]) == bold)
+    }
+
     // MARK: - Bookings
 
     @Test(arguments: ["We successfully created your profile for bookings", "Successfully activated your account for bookings", "Successfully set up your membership for reservations"])
@@ -115,4 +137,22 @@ struct ThirdReviewV290Tests {
         #expect(app("Paintbox", "Paintbox Uninstaller", "Paintbox Pro") == "Paintbox Pro")
         #expect(app("Paintbox Uninstaller", "Paintbox Uninstaller") == "Paintbox Uninstaller")
     }
+}
+
+private actor PressesKeys: DesktopInputDriver {
+    private let base = DryRunInputDriver()
+    private let pressing: @Sendable ([String]) -> Void
+    init(_ pressing: @escaping @Sendable ([String]) -> Void) { self.pressing = pressing }
+    func hotkey(_ keys: [String]) async throws { pressing(keys) }
+    func typeText(_ text: String, submit: Bool) async throws { try await base.typeText(text, submit: submit) }
+    func click(at point: CGPoint, button: MouseButton, clicks: Int) async throws { try await base.click(at: point, button: button, clicks: clicks) }
+    func move(to point: CGPoint) async throws { try await base.move(to: point) }
+    func holdMouse(button: MouseButton) async throws { try await base.holdMouse(button: button) }
+    func releaseMouse(button: MouseButton) async throws { try await base.releaseMouse(button: button) }
+    func drag(from start: CGPoint, to end: CGPoint) async throws { try await base.drag(from: start, to: end) }
+    func scroll(at point: CGPoint?, deltaX: Double, deltaY: Double) async throws { try await base.scroll(at: point, deltaX: deltaX, deltaY: deltaY) }
+    func openApp(_ name: String) async throws { try await base.openApp(name) }
+    func openURL(_ urlString: String) async throws { try await base.openURL(urlString) }
+    func spotlight(_ query: String) async throws { try await base.spotlight(query) }
+    func pasteText(_ text: String) async throws { try await base.pasteText(text) }
 }

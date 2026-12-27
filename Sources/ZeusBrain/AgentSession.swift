@@ -699,6 +699,7 @@ public actor AgentSession {
         replay = nil
         replayedWorkflow = nil
         shownMenu = nil
+        usedCommand = nil
         usedFastPathOnly = false
         activePlanner = planner
         didEscalateModel = false
@@ -845,20 +846,32 @@ public actor AgentSession {
     private var replay: WorkflowReplay?
     private var replayedWorkflow: LearnedWorkflow?
     private var replayTakeoverEpoch: UInt64 = 0
-    private var shownMenu: (pid: Int32, window: UInt32, title: String, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
+    private var shownMenu: (pid: Int32, window: UInt32, title: String, readAt: ContinuousClock.Instant, commands: [AppMenuCommand], isOutdated: Bool)?
     private static let menuStaysFresh = Duration.seconds(30)
+    /// A menu command that was used in this window, with the menus as they were before.
+    private var usedCommand: (command: AppMenuCommand, window: UInt32, before: [AppMenuCommand])?
+
+    private func noteMenuCommand(_ action: DesktopAction, window: UInt32) {
+        guard let menu = shownMenu, let command = AppMenu.command(for: action, in: menu.commands) else { return }
+        // Used twice before anybody looked: the names from before the first time still tell what came of it.
+        usedCommand = (command, window, menu.commands)
+        shownMenu?.isOutdated = true
+    }
 
     /// How to work in the tool in front, and the commands its own menus offer.
     private func appSections(for context: WindowContextSnapshot) -> String? {
         guard interactionMode == .act, !context.frontmostBundleID.isEmpty, !isShielded(context) else { return nil }
         let request = ([goal] + activeSteeringDirectives).joined(separator: "\n")
         // A dialog greys out most commands, so another window means other commands.
-        if shownMenu.map({ $0.pid != context.frontmostPID || $0.window != context.windowNumber || $0.title != context.windowTitle || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
-            shownMenu = (context.frontmostPID, context.windowNumber, context.windowTitle, .now, menuReader(context.frontmostPID))
+        if shownMenu.map({ $0.isOutdated || $0.pid != context.frontmostPID || $0.window != context.windowNumber || $0.title != context.windowTitle || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
+            shownMenu = (context.frontmostPID, context.windowNumber, context.windowTitle, .now, menuReader(context.frontmostPID), false)
         }
         let guide = AppGuides.section(bundleID: context.frontmostBundleID, windowTitle: context.windowTitle, request: request)
         let menu = AppMenu.section(app: context.frontmostAppName, commands: shownMenu?.commands ?? [], request: request)
-        let sections = [guide, menu].compactMap { $0 }
+        let switched = usedCommand.flatMap { used in
+            used.window == context.windowNumber ? AppMenu.switchedNote(used.command, before: used.before, after: shownMenu?.commands ?? []) : nil
+        }
+        let sections = [guide, menu, switched].compactMap { $0 }
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
 
@@ -5689,6 +5702,7 @@ public actor AgentSession {
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
                     evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
+                    noteMenuCommand(action, window: safetyContext.windowNumber)
                     evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
                     evidence.record(
                         action,

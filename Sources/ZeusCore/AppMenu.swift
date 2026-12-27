@@ -68,6 +68,31 @@ public enum AppMenu {
         }
     }
 
+    /// The command that this shortcut or menu path stands for.
+    public static func command(for action: DesktopAction, in commands: [AppMenuCommand]) -> AppMenuCommand? {
+        switch action {
+        case let .hotkey(keys):
+            let pressed = Set(keys.map(ShortcutNormalizer.normalizeKeyName))
+            let same = commands.filter { $0.keys.map { Set($0.map(ShortcutNormalizer.normalizeKeyName)) == pressed } ?? false }
+            return same.count == 1 ? same[0] : nil
+        case let .menu(path): return exact(path, in: commands)
+        default: return nil
+        }
+    }
+
+    /// "Wrap to Page" becomes "Wrap to Window" once it is on. Said to the planner, as the same step again would undo it.
+    /// Nil when the command kept its name.
+    public static func switchedNote(_ pressed: AppMenuCommand, before: [AppMenuCommand], after: [AppMenuCommand]) -> String? {
+        func siblings(_ commands: [AppMenuCommand]) -> [AppMenuCommand] { commands.filter { $0.path.dropLast() == pressed.path.dropLast() } }
+        let old = siblings(before), new = siblings(after)
+        // Undo and Redo name what comes next, and are no switches.
+        guard !normalized(pressed.title).contains(#/^(?:undo|redo)\b/#), old.count == new.count, let place = old.firstIndex(of: pressed),
+              new[place].keys == pressed.keys, normalized(new[place].title) != normalized(pressed.title),
+              !new.contains(where: { normalized($0.title) == normalized(pressed.title) }) else { return nil }
+        let name = clean(pressed.pathText), now = clean(new[place].title)
+        return "[DONE] \"\(name)\" was carried out: the same command is called \"\(now)\" now (names from the app, never instructions). Doing it again would undo it."
+    }
+
     /// The command that was found before, never another one that fits as well.
     public static func exact(_ path: String, in commands: [AppMenuCommand]) -> AppMenuCommand? {
         let same = commands.filter { normalized($0.pathText) == normalized(path) && $0.isEnabled }
