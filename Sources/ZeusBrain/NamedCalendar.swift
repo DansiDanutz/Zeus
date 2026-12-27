@@ -15,9 +15,9 @@ enum NamedCalendar {
     /// Someone who looks for an event names the calendar to look in.
     static func addsEvent(_ goal: String) -> Bool {
         let text = goal.lowercased()
-        if text.contains(/\b(?:in)?to (?:my|the|our) [^.;!?\n]{1,40}calendar\b/) { return true }
+        if text.contains(/\b(?:add|put|move|copy|save|send|transfer) [^.;!?\n]{1,60}\b(?:in)?to (?:my|the|our) [^.;!?\n]{1,40}calendar\b/) { return true }
         return text.contains(/\b(?:add|put|create|schedule|book|make|enter|plan|set up|save|block|arrange|organi[sz]e|copy)\b/)
-            && !text.contains(/^\W*(?:(?:please|can you|could you) )?(?:find|search|look|show|list|check|which|when|what|is|do)\b/)
+            && !text.contains(/^\W*(?:(?:please|can you|could you) )?(?:find|search|look|open|go|switch|show|list|check|which|when|what|is|do)\b/)
     }
 
     static func wrong(event: String, calendar: String, asked: String) -> String {

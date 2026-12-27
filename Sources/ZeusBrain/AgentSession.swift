@@ -5990,6 +5990,8 @@ public actor AgentSession {
             default: break
             }
         }
+        // One turn can change the calendar and close the event, so it is also read before each input.
+        if expected.frontmostBundleID == Self.calendarID { _ = wrongCalendar() }
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return (nil, false) }

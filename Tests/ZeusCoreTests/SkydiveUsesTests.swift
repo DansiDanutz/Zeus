@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 @testable import ZeusBrain
 @testable import ZeusCore
@@ -119,6 +120,13 @@ struct SkydiveUsesTests {
         #expect(result.hints.contains { $0.contains("look that its box shows") } && result.succeeded)
     }
 
+    @Test func aCalendarChangedAndClosedInOneTurnIsNoticed() async throws {
+        let shown = Mutex(["zeus test", "zeus test", "Home"])
+        let run = Self.calendarRun { _ in shown.withLock { $0.isEmpty ? nil : CalendarEventBox(title: "Review", calendar: $0.removeFirst()) } }
+        let result = try await run.start([.type("Review"), .turn([.rightClick, .rightClick]), .done("Added.")])
+        #expect(!result.succeeded && result.hints.contains { $0.contains(#"in the calendar "Home""#) })
+    }
+
     @Test func theLastStepIsNoExceptionToTheGuards() async throws {
         let text = try await ScriptedRun(goal: "Open the page again").start([.paste("https://docs.google.[REDACTED]")])
         #expect(!text.operations.contains { $0.contains("REDACTED") })
@@ -149,6 +157,7 @@ struct SkydiveUsesTests {
         let result = try await run.start([.type("Review"), .done("It is on Monday."), .done("It is on Monday.")])
         #expect(!result.hints.contains { $0.contains("calendar \"") })
         for goal in ["Add lunch to my Work calendar", "Please find the mail and add it to my Work calendar", "Schedule lunch in my Work calendar"] { #expect(NamedCalendar.addsEvent(goal)) }
+        for goal in ["Look into my Work calendar for the Review event", "Go to my Work calendar and open the Review", "Switch to my Work calendar"] { #expect(!NamedCalendar.addsEvent(goal)) }
     }
 
     @Test(arguments: [(#"Put it in my "Zeus Test" calendar"#, "Zeus Test"), ("Add lunch to the calendar called “Private”", "Private"), ("Add it to my Work calendar", "Work"),
@@ -188,6 +197,8 @@ struct SkydiveUsesTests {
     @Test func aNewSlidesFileIsMadeWithItsName() async throws {
         let result = try await ScriptedRun(goal: #"Make a new presentation in Google Slides called "Sales""#).start([.done("Done.")])
         #expect(result.hints.first?.contains("docs.google.com/presentation/create?title=NAME") == true)
+        #expect(NewWebDocument.hint(for: "Read my Google Slides deck and create a Google Docs summary")?.contains("/document/create") == true)
+        #expect(NewWebDocument.hint(for: "In Google Sheets, make a new file")?.contains("/spreadsheets/create") == true)
         #expect(NewWebDocument.hint(for: "Create a Google Docs file")?.contains("/document/create") == true)
         for goal in ["Make me a presentation about winter in Google Slides", "Start a new Google Sheets file", "Create a blank spreadsheet in Google Sheets"] { #expect(NewWebDocument.hint(for: goal) != nil) }
         for goal in ["Read my Google Docs file", "Write a summary in my existing Google Docs file", "Start the Google Slides presentation",
