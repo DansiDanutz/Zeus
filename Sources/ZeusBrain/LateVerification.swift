@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import ZeusCore
 
 /// Checks an action's effect without holding up the next step. The local vision model can take
 /// seconds; its answer is used by whichever step comes after it arrives.
@@ -17,13 +18,15 @@ final class LateVerification: Sendable {
     private let shown: AppText?
     /// Text this step typed, when the field did not show it before.
     private let typed: String?
+    private let field: Field?
     private let result = Mutex<(isDone: Bool, verdict: ActionVerificationVerdict?)>((false, nil))
     private let work = Mutex<Task<Void, Never>?>(nil)
 
-    init(step: Int, shown: AppText? = nil, typed: String? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
+    init(step: Int, shown: AppText? = nil, typed: String? = nil, typedIn: WindowContextSnapshot? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
         self.step = step
         self.shown = shown
         self.typed = typed
+        field = typedIn.flatMap(Field.init)
         let task = Task { [weak self] in
             let verdict = await check()
             self?.result.withLock { $0 = (true, verdict) }
@@ -48,9 +51,22 @@ final class LateVerification: Sendable {
         return shown.lines != now.lines && !isDone
     }
 
-    /// Whether the field shows what this step typed. Then there is nothing left to look at in the picture.
-    func isSettled(byFieldText text: String) -> Bool {
-        guard let typed = typed?.trimmingCharacters(in: .whitespacesAndNewlines), typed.count >= Self.shortestTyped else { return false }
+    /// Where text went. Another field can hold the same words.
+    private struct Field: Equatable {
+        let pid: Int32
+        let window: UInt32
+        let role: String
+        let label: String
+
+        init?(_ context: WindowContextSnapshot) {
+            guard context.frontmostPID > 0, context.windowNumber > 0 else { return nil }
+            (pid, window, role, label) = (context.frontmostPID, context.windowNumber, context.focusedRole, context.focusedElementLabel)
+        }
+    }
+
+    /// Whether the field shows what this step typed there. Then there is nothing left to look at in the picture.
+    func isSettled(byFieldText text: String, in context: WindowContextSnapshot) -> Bool {
+        guard let field, field == Field(context), let typed = typed?.trimmingCharacters(in: .whitespacesAndNewlines), typed.count >= Self.shortestTyped else { return false }
         return text.contains(typed) && !isDone
     }
 

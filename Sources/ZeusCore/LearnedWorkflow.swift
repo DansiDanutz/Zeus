@@ -99,21 +99,36 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
     }
 
     /// Without its own new page or field, text goes into whatever is open next time, such as a document of the person.
-    static func preparesItsPlace(_ done: [Done]) -> Bool {
-        guard let first = done.firstIndex(where: { if case .type = $0 { true } else { false } }) else { return true }
-        return done[..<first].contains { step in
-            switch step {
-            case let .keys(keys): !Set(keys.map(ShortcutNormalizer.normalizeKeyName)).isDisjoint(with: ["cmd", "ctrl"])
-            case .menu: true
-            case let .click(_, name): !name.isEmpty
-            case .open, .type, .onlyByPlanning: false
-            }
+    static func preparesItsPlace(_ done: [(step: Done, place: Place)]) -> Bool {
+        done.indices.allSatisfy { index in
+            guard case .type = done[index].step else { return true }
+            return done[..<index].contains { $0.place.app == done[index].place.app && opensAPlace($0.step, in: $0.place.app) }
         }
+    }
+
+    private static let browsers = ["com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser", "company.thebrowser.browser", "com.vivaldi.vivaldi", "com.operasoftware.opera"]
+
+    /// Makes something new, or opens a field to search in. Selecting all or going to a field that is there does neither.
+    private static func opensAPlace(_ step: Done, in app: String) -> Bool {
+        switch step {
+        case let .keys(keys):
+            let names = Set(keys.map(ShortcutNormalizer.normalizeKeyName))
+            // In other apps Command+T shows fonts and Command+L selects a line.
+            if browsers.contains(app), names == ["cmd", "t"] || names == ["cmd", "l"] { return true }
+            return [["cmd", "n"], ["cmd", "shift", "n"], ["cmd", "opt", "n"], ["cmd", "ctrl", "n"], ["cmd", "f"], ["cmd", "space"], ["cmd", "shift", "p"], ["ctrl", "shift", "`"]].contains(names)
+        case let .menu(path): return makesNew(path.split(separator: ">").last.map(String.init) ?? "")
+        case let .click(role, name): return !["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role) && makesNew(name)
+        case .open, .type, .onlyByPlanning: return false
+        }
+    }
+
+    private static func makesNew(_ name: String) -> Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).contains(#/(?i)^(?:new|create|compose|add|find|search)\b/#)
     }
 
     /// Nil when a step needs the AI, or the request means something else on another day.
     public static func learn(from done: [(step: Done, place: Place)], goal: String) -> LearnedWorkflow? {
-        guard (2...maxSteps).contains(done.count), !changesByDay(goal), preparesItsPlace(done.map(\.step)) else { return nil }
+        guard (2...maxSteps).contains(done.count), !changesByDay(goal), preparesItsPlace(done) else { return nil }
         let request = Request(goal)
         let typed = typedTexts(in: done.map(\.step))
         var steps: [Step] = []
@@ -142,9 +157,13 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         done.compactMap { if case let .type(text, _) = $0 { text } else { nil } }
     }
 
+    private static let longestWholeName = 80
+
     /// A suggestion such as `Create "Project Falcon"` holds what was typed.
     public static func repeats(_ typed: [String], in name: String) -> Bool {
-        typed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count > 1 }.contains { name.localizedCaseInsensitiveContains($0) || (name.count > 2 && $0.localizedCaseInsensitiveContains(name)) }
+        // A name this long was cut off, so what was typed may stand there only in part.
+        if !typed.isEmpty, name.count >= longestWholeName { return true }
+        return typed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count > 1 }.contains { name.localizedCaseInsensitiveContains($0) || (name.count > 2 && $0.localizedCaseInsensitiveContains(name)) }
     }
 
     /// Keys without Command, Control or Option that write a character are text.
@@ -181,7 +200,13 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
 
     /// "Tomorrow" or "the newest" leads to other steps another time.
     static func changesByDay(_ goal: String) -> Bool {
-        pointsAtTheScreen(goal) || goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same)\b/#)
+        pointsAtTheScreen(goal) || asksForATime(goal) || goal.contains(#/(?i)\b(?:today|tonight|tomorrow|yesterday|current|currently|latest|newest|oldest|last|next|previous|first|recent|unread|new\s+(?:mails?|messages?)|this\s+(?:week|month|morning|afternoon|evening)|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|same)\b/#)
+    }
+
+    /// Waits are not remembered, so a request that needs one is left to the AI.
+    static func asksForATime(_ goal: String) -> Bool {
+        let unquoted = goal.replacing(#/["“”][^"“”]*["“”]/#, with: " ")
+        return unquoted.contains(#/(?i)\b(?:wait|pause\s+for|delay|(?:\d+\s*|(?:a|an|one|two|three|five|ten|few|some)\s+)(?:ms|milliseconds?|s|secs?|seconds?|mins?|minutes?|hours?|moments?))\b/#)
     }
 
     /// Numbers and dates on a control are content, not its name.
@@ -225,7 +250,7 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
 
         /// Only a fingerprint is kept. Quoted words that no step types stay part of it.
         func key(changing free: Set<Int>) -> String {
-            let parts = skeleton + quotes.enumerated().map { free.contains($0.offset) ? "" : $0.element.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            let parts = skeleton + quotes.enumerated().map { free.contains($0.offset) ? "" : $0.element.replacing(#/\s+/#, with: " ") }
             return SHA256.hash(data: Data(parts.joined(separator: "\u{1F}").utf8)).map { String(format: "%02x", $0) }.joined()
         }
     }

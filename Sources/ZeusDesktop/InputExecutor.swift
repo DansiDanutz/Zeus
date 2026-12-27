@@ -1335,8 +1335,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
     }
 
     private static func closestInstalledApp(to name: String) -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        let apps = ["/Applications", "/System/Applications", "/System/Applications/Utilities", home].flatMap { root in
+        let apps = applicationFolders(environment: ProcessInfo.processInfo.environment).flatMap { root in
             ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
         }
         guard let found = closestAppName(to: name, among: apps), found.caseInsensitiveCompare(name) != .orderedSame else { return nil }
@@ -1356,27 +1355,20 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return nil
         }
         let appFilename = trimmed.lowercased().hasSuffix(".app") ? trimmed : "\(trimmed).app"
-        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        var searchRoots = [
-            "/Applications",
-            "/System/Applications",
-            "/System/Applications/Utilities",
-            homeApps,
-        ]
-        if let extraDirs = environment["ZEUS_EXTRA_APP_DIRS"] {
-            for rawDir in extraDirs.split(separator: ":").map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }) where !rawDir.isEmpty {
-                if !searchRoots.contains(rawDir) {
-                    searchRoots.append(rawDir)
-                }
-            }
-        }
-        for root in searchRoots {
+        for root in applicationFolders(environment: environment) {
             let candidate = URL(fileURLWithPath: root).appendingPathComponent(appFilename)
             if FileManager.default.fileExists(atPath: candidate.path) {
                 return candidate
             }
         }
         return nil
+    }
+
+    static func applicationFolders(environment: [String: String]) -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let known = ["/Applications", "/System/Applications", "/System/Applications/Utilities", home]
+        let extra = (environment["ZEUS_EXTRA_APP_DIRS"] ?? "").split(separator: ":").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return extra.reduce(known) { $1.isEmpty || $0.contains($1) ? $0 : $0 + [$1] }
     }
 
     private static let keyCodeMap: [String: CGKeyCode] = [
@@ -1390,6 +1382,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
         "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
         "left": 123, "right": 124, "down": 125, "up": 126,
+        "f13": 105, "f14": 107, "f15": 113, "forwarddelete": 117,
         "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
     ]
 

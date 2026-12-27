@@ -13,6 +13,11 @@ enum EarlierText {
         return conversation.contains { $0.role == .user && quotes(in: $0.text).contains { $0.caseInsensitiveCompare(typed) == .orderedSame } }
     }
 
+    /// "Turn on Wrap to Page" gives no reason to type anything.
+    static func asksForText(_ request: String) -> Bool {
+        request.contains(/\b(?:writ\w+|typ(?:e|ing)|enter|fill\w*|add|put|insert|name[ds]?|call(?:ed)?|title[ds]?|rename|search|find|look\s+up|say\w*|send|repl\w+)\b/.ignoresCase())
+    }
+
     private static func quotes(in request: String) -> [String] {
         request.matches(of: /["“”]([^"“”]+)["“”]/).map { $0.1.trimmingCharacters(in: .whitespacesAndNewlines) }
     }

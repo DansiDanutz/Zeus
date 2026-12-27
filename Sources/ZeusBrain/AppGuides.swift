@@ -79,7 +79,7 @@ enum AppGuides {
         Guide(name: "iMovie", craft: .video, bundleIDs: ["com.apple.iMovieApp"], spoken: ["imovie"], text: """
         iMovie: cmd+i import, space play, cmd+b split at the playhead, opt+/ trim to the selected range, delete removes the selection. Export through File > Share. It saves by itself.
         """),
-        Guide(name: "DaVinci Resolve", craft: .video, bundleIDs: ["com.blackmagic-design.DaVinciResolve", "com.blackmagic-design.DaVinciResolveLite"], spoken: ["davinci", "resolve"], text: """
+        Guide(name: "DaVinci Resolve", craft: .video, bundleIDs: ["com.blackmagic-design.DaVinciResolve", "com.blackmagic-design.DaVinciResolveLite"], spoken: ["davinci", "open resolve", "in resolve", "use resolve", "with resolve", "resolve studio"], text: """
         DaVinci Resolve has pages at the bottom: Media (import), Cut and Edit (timeline), Fusion (effects), Color, Fairlight (sound), Deliver (export: choose a preset, name and folder, add to the render queue, then render). Take the keys from the menus below.
         """),
         Guide(name: "Premiere Pro", craft: .video, bundleIDs: ["com.adobe.PremierePro"], spoken: ["premiere"], text: """

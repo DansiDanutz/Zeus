@@ -9,7 +9,8 @@ All notable changes to Zeus are documented in this file.
 - **The more you use it, the faster it gets.** After a task has worked twice in the same way, Zeus does those steps again without asking the AI at each one, and asks only once at the end to check the result. A request with another text in quotes uses the same steps. Each step is looked up on the live screen; when something is not as before, the AI goes on from there and the old way is forgotten. Sending, deleting and paying are always decided anew. What you typed is not saved.
 - **Uses the menus of any app.** Zeus reads the menu commands and shortcuts of the app in front, also in programs it was never prepared for, and can run one by name: `menu "File > Export"`. A greyed-out or missing command is explained instead of tried.
 - **Learns also when the AI varies its steps.** Two successes with the same request are enough, even when they went different ways. Zeus takes the way that worked most often, and drops one that did not lead there again.
-- **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first.
+- **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first, and stops when you paused Zeus in between.
+- **Stop also stops menu commands and scrolling** that were just about to happen.
 - **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
 - **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
 - **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.

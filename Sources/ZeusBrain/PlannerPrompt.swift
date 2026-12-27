@@ -128,7 +128,7 @@ public enum PlannerPrompt {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
 
-    static let earlierTextHint = "This text was for an earlier task. The current request gives no such text, so leave this step out and do only what the current request asks for."
+    static let earlierTextHint = "This text was for an earlier task. The current request gives no such text, so leave this step out and do only what the current request asks for. Only if the current request really leads to these words, type them again."
     static let hiddenTextHint = "The text contains [REDACTED], which stands for a part that was hidden from you, so it would be wrong. Nothing was typed. "
         + "For a page that is already open, go to its tab or press Cmd+[ to go back instead of typing its address."
 

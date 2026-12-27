@@ -34,7 +34,12 @@ enum NamedClick {
         if let live, plain(live) == wanted { return .keep }
         let known = elements.filter { controls.contains($0.role) && $0.frameWidth > 0 && $0.frameHeight > 0 }
         let named = known.filter { texts(of: $0).contains(wanted) }
-        if named.contains(where: { distance(from: point, to: $0) == 0 }) { return .keep }
+        if let listed = named.first(where: { distance(from: point, to: $0) == 0 }) {
+            // The control may have become another one since the list was read.
+            guard let live, live != SafetyGate.unavailableControlLabel, !plain(live).isEmpty,
+                  !texts(of: listed).contains(where: { isAlike($0, plain(live)) }) else { return .keep }
+            return .other(live)
+        }
 
         let near = named.map { (element: $0, distance: distance(from: point, to: $0)) }.sorted { $0.distance < $1.distance }
         if let first = near.first, first.distance <= reach * screenWidth,

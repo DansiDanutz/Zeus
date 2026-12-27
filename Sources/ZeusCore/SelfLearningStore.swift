@@ -471,13 +471,22 @@ public final class SelfLearningStore: @unchecked Sendable {
         let publicGoal = Self.redactPrivateText(Self.redactSecrets(goal), typedIn: steps, app: appName)
         let (cleanGoal, distilledSteps) = Self.distillPlaybookTemplate(goal: publicGoal, steps: steps)
         let cleanSteps = Self.redactTypedText(distilledSteps, app: appName)
+        let failedWay = replayed.flatMap { !succeeded || workflow?.steps != $0.steps ? $0 : nil }
         guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
+            // Nothing to learn, but a way that no longer works must not be tried again.
+            if let failedWay {
+                lock.withLock {
+                    var memory = loadUnlocked()
+                    memory.forget(failedWay)
+                    try? saveUnlocked(memory)
+                }
+            }
             return nil
         }
 
         return lock.withLock {
             var memory = loadUnlocked()
-            if let replayed, !succeeded || workflow?.steps != replayed.steps { memory.forget(replayed) }
+            if let failedWay { memory.forget(failedWay) }
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)

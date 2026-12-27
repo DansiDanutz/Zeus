@@ -141,6 +141,10 @@ public enum AppMenu {
         }
     }
 
+    public static func unreadHint(asked path: String) -> String {
+        "The menus could not be read completely just now, so \"\(clean(path))\" was not used. Try once more, or use the shortcut or what the window shows."
+    }
+
     /// A command with a shortcut is pressed as that shortcut, so every check made for keys holds for it too,
     /// unless its name tells more about the risk than its keys.
     public static func action(for command: AppMenuCommand, in context: WindowContextSnapshot) -> DesktopAction {

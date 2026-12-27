@@ -72,16 +72,16 @@ public enum ActionParser {
                let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
                 if let dict = obj as? [String: Any] {
                     if let steps = dict["actions"] as? [[String: Any]], !steps.isEmpty {
-                        let parsed = try steps.map { try parseActionObject($0) }
+                        let parsed = try steps.flatMap { try parseActionObject($0) }
                         let thought = (dict["thought"] as? String) ?? ""
                         return ParsedPlannerTurn(actions: parsed, thought: thought)
                     }
-                    let action = try parseActionObject(dict)
+                    let actions = try parseActionObject(dict)
                     let thought = (dict["thought"] as? String) ?? ""
-                    return ParsedPlannerTurn(actions: [action], thought: thought)
+                    return ParsedPlannerTurn(actions: actions, thought: thought)
                 }
                 if let arr = obj as? [[String: Any]], !arr.isEmpty {
-                    let parsed = try arr.map { try parseActionObject($0) }
+                    let parsed = try arr.flatMap { try parseActionObject($0) }
                     return ParsedPlannerTurn(actions: parsed)
                 }
             }
@@ -450,16 +450,16 @@ public enum ActionParser {
 
     // MARK: - Internal Helpers
 
-    private static func parseActionObject(_ dict: [String: Any]) throws -> DesktopAction {
-        guard let rawName = (dict["action"] as? String)
-            ?? (dict["tool"] as? String)
-            ?? (dict["name"] as? String) else {
+    private static func parseActionObject(_ dict: [String: Any]) throws -> [DesktopAction] {
+        let namedByTool = (dict["action"] as? String) ?? (dict["tool"] as? String)
+        guard let rawName = namedByTool ?? (dict["name"] as? String) else {
             throw ActionParseError.missingActionName
         }
         let args = (dict["arguments"] as? [String: Any])
             ?? (dict["args"] as? [String: Any])
-            ?? dict
-        return try parseAction(name: rawName, args: args)
+            // "name" is what the control is called, unless it already said what to do.
+            ?? (namedByTool == nil ? dict.filter { $0.key != "name" } : dict)
+        return try parseActions(name: rawName, args: args)
     }
 
     private static func parseActions(name rawName: String, args: [String: Any]) throws -> [DesktopAction] {

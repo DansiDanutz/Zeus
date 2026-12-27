@@ -12,6 +12,7 @@ indirect enum ScriptedCall {
     case turn([ScriptedCall])
     case fill(Int, String)
     case namedClick(x: Int, y: Int, String)
+    case pointClick(button: String, clicks: Int)
     case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -27,6 +28,7 @@ indirect enum ScriptedCall {
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
         case let .fill(id, text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"target\":{\"element_id\":\(id)},\"text\":\"\(text)\"}")
         case let .namedClick(x, y, name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"point\":{\"x\":\(x),\"y\":\(y),\"unit\":\"px\"}},\"name\":\"\(name)\"}")
+        case let .pointClick(button, clicks): ToolCallPayload(name: "click", argumentsJSON: "{\"x\":300,\"y\":300,\"button\":\"\(button)\",\"clicks\":\(clicks)}")
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
@@ -167,6 +169,9 @@ struct ScriptedRun {
     var onHint: @Sendable (String) -> Void = { _ in }
     var menu: [AppMenuCommand] = []
     var menuTitles: [UIElementSummary] = []
+    var readsWholeMenu = true
+    /// Called with the session before it starts.
+    var onSession: @Sendable (AgentSession) -> Void = { _ in }
     var menuNow: (@Sendable () -> [AppMenuCommand])?
     var pressesMenu: @Sendable (String) -> Bool = { _ in true }
     /// Set to let Zeus learn from this run and use what it learned.
@@ -201,13 +206,14 @@ struct ScriptedRun {
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, menuTitleReader: { [menuTitles] _ in menuTitles }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
+            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
             conversationContext: conversation
         )
+        onSession(session)
         if let steer { await session.steer(steer) }
         for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()

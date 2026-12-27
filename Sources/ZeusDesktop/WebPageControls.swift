@@ -96,14 +96,16 @@ public enum WebPageControls {
         guard AccessibilityInspector.canInspect(pid: pid), let window = AccessibilityInspector.copyElement(app, attribute: "AXFocusedWindow"),
               let windowFrame = AccessibilityInspector.copyFrame(window), let page = page(in: window) else { return nil }
         let matches = search(page, for: formKeys + ["AXLinkSearchKey"], visibleOnly: false).filter { control in
-            (AccessibilityInspector.copyString(control, attribute: "AXTitle") ?? "") == wanted.title
-                && (AccessibilityInspector.copyString(control, attribute: "AXDescription") ?? "") == wanted.label
+            isSameName(AccessibilityInspector.copyString(control, attribute: "AXTitle"), wanted.title)
+                && isSameName(AccessibilityInspector.copyString(control, attribute: "AXDescription"), wanted.label)
                 && AccessibilityInspector.copyString(control, attribute: "AXRole") == wanted.role
         }
         guard matches.count == 1, let control = matches.first, !(wanted.title + wanted.label).isEmpty else { return nil }
         if let frame = AccessibilityInspector.copyFrame(control), isOnScreen(frame, window: windowFrame), isHit(control, at: frame) {
             return CGPoint(x: frame.midX, y: frame.midY)
         }
+        // The person may have paused or stopped Zeus during the search.
+        guard !Task.isCancelled else { return nil }
         AXUIElementPerformAction(control, "AXScrollToVisible" as CFString)
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(50))
@@ -112,6 +114,11 @@ public enum WebPageControls {
             }
         }
         return nil
+    }
+
+    /// The list holds only the start of a long name.
+    static func isSameName(_ live: String?, _ listed: String) -> Bool {
+        String((live ?? "").prefix(AccessibilityInspector.maxNameLength)) == listed
     }
 
     /// A bar that stays at the edge of the page can cover what was scrolled there.

@@ -1068,7 +1068,7 @@ public enum AccessibilityInspector {
 
     // MARK: - Private AX Helpers
 
-    fileprivate static let maxNameLength = 80
+    static let maxNameLength = 80
 
     private static func makeSummary(
         id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry

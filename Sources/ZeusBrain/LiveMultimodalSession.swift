@@ -1355,16 +1355,17 @@ public actor LiveMultimodalCoordinator {
         if Task.isCancelled || isStopped { throw CancellationError() }
     }
 
-    private func menuCommandResolved(_ action: DesktopAction, geometry: DisplayGeometry) throws -> DesktopAction {
-        guard case let .menu(path) = action else { return action }
+    private func menuCommandResolved(_ action: DesktopAction, geometry: DisplayGeometry) throws -> (action: DesktopAction, readFrom: WindowContextSnapshot?) {
+        guard case let .menu(path) = action else { return (action, nil) }
         let front = rawSnapshot(geometry).windowContext
         // The menus of a protected app are not read; the check before the step refuses it.
-        guard !SafetyGate.isProtectedWindow(front, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled) else { return action }
-        let match = AppMenu.find(path, in: AppMenuReader.commands(pid: front.frontmostPID))
+        guard !SafetyGate.isProtectedWindow(front, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled) else { return (action, nil) }
+        guard let commands = AppMenuReader.allCommands(pid: front.frontmostPID) else { throw BatchFailure(message: AppMenu.unreadHint(asked: path)) }
+        let match = AppMenu.find(path, in: commands)
         guard case let .found(command) = match else {
             throw BatchFailure(message: AppMenu.hint(for: match, asked: path) ?? "The menu command is not there")
         }
-        return AppMenu.action(for: command, in: front)
+        return (AppMenu.action(for: command, in: front), front)
     }
 
     private func executeBatch(_ call: LiveToolCallPayload, frame: CapturedFrame, ax: AccessibilitySnapshot,
@@ -1383,7 +1384,7 @@ public actor LiveMultimodalCoordinator {
                 guard let parsed = StreamCommandParser.parse(line: line) else {
                     throw BatchFailure(message: "Could not understand step \(index + 1); the steps after it were not run")
                 }
-                let action = try menuCommandResolved(parsed, geometry: frame.geometry)
+                let (action, menuOwner) = try menuCommandResolved(parsed, geometry: frame.geometry)
                 actionName = action.toolName
                 let point: CGPoint?
                 if let target = action.primaryTarget {
@@ -1441,6 +1442,10 @@ public actor LiveMultimodalCoordinator {
                 case .typeText, .paste, .hotkey, .menu:
                     let live = rawSnapshot(frame.geometry)
                     rawContext = live.windowContext
+                    // The same keys can mean something else in another window.
+                    if let menuOwner, menuOwner.frontmostPID != rawContext.frontmostPID || menuOwner.windowNumber != rawContext.windowNumber {
+                        throw BatchFailure(message: "Another window came in front; the menu command was not used", blocked: true)
+                    }
                     context = filtered(live).windowContext
                 default: break
                 }
@@ -1578,7 +1583,9 @@ public actor LiveMultimodalCoordinator {
         case let .openApp(name):
             try await inputDriver.openApp(name)
         case let .menu(path):
-            return AppMenuReader.press(path, pid: currentRawContext.frontmostPID)
+            guard AppMenuReader.press(path, pid: currentRawContext.frontmostPID) else {
+                throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
+            }
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):
