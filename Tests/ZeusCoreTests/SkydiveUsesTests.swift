@@ -238,6 +238,11 @@ struct SkydiveUsesTests {
         for text in ["Do not write, paste, or use [REDACTED]", "Do not write, paste or use [REDACTED]", "Never type, insert, paste, or add [REDACTED]"] {
             #expect(!HiddenText.isAskedFor("[REDACTED]", in: [text]), "\(text)")
         }
+        for text in ["Use [REDACTED] as the marker; [REDACTED_KEY] is a hidden key", "Use [REDACTED] as the marker, [REDACTED_KEY] was in the page",
+                     "Use [REDACTED] and [REDACTED_KEY] is a hidden key"] {
+            #expect(HiddenText.isAskedFor("[REDACTED]", in: [text]) && !HiddenText.isAskedFor("[REDACTED_KEY]", in: [text]), "\(text)")
+        }
+        #expect(HiddenText.isAskedFor("[REDACTED_KEY]", in: ["Replace names with [REDACTED] and keys with [REDACTED_KEY]"]))
         var corrected = ScriptedRun(goal: "Fill in the note. Do not type [REDACTED]")
         corrected.conversation = [ConversationTurn(role: .user, text: "Use [REDACTED] as the marker")]
         #expect(try await !corrected.start([.type("[REDACTED]"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
