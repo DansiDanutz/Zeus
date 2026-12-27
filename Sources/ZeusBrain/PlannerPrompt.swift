@@ -123,6 +123,14 @@ public enum PlannerPrompt {
         "Loop detected: you did (\(actionSummary)) and took it back, twice. It does not hit what you want: the coordinates are off, or something else is there. Do NOT do it again. Look at the screenshot and use another way: Tab or Shift+Tab to reach the field, `element_id` or `query`, or a point well inside the empty part of the target. If the target already has the focus, just type."
     }
 
+    static func strayClickHint(action: String, front: String, other: String?) -> String {
+        "(\(action)) misses \(front): at that point is a window of \(other ?? "another app"), so nothing was clicked. Use the `element_id` of the control from the list, or read its place in the screenshot again (0..1000 from top to bottom as well as from left to right)." + (other.map { " If you do want \($0), bring it to the front with `open_app` first." } ?? "")
+    }
+
+    static func repeatedPairRecoveryHint(first: String, second: String) -> String {
+        "Loop detected: you did (\(first)) and then (\(second)) three times, and the screen looks the same each time. Do NOT do either again. The second one undoes the first or misses its target. Use the `element_id` of the control from the list, the keyboard, or another way to the goal."
+    }
+
     public static func guideFinishHint(activeCount: Int) -> String {
         "You have already drawn \(activeCount) annotation(s) on the user's screen (overlays are intentionally excluded from screenshots). Do NOT annotate or clear again—call done(summary: ...) now."
     }
@@ -409,7 +417,7 @@ public enum PlannerPrompt {
             lines.append("")
             lines.append("[ACCESSIBILITY ELEMENTS (Set-of-Marks)]")
             // Every control costs time to read, but a page needs its whole form beside the browser's own buttons.
-            let limit = WebPageControls.isBrowser(windowContext.frontmostBundleID) ? WebPageControls.totalLimit : 25
+            let limit = WebPageControls.isBrowser(windowContext.frontmostBundleID) ? WebPageControls.totalLimit : AccessibilityInspector.defaultMaxElements
             for el in elements.prefix(limit) {
                 let label = el.bestLabel.replacingOccurrences(of: "\n", with: " ")
                 let value = el.value.isEmpty || el.value == el.bestLabel ? "" : " holding \"\(el.value.replacingOccurrences(of: "\n", with: " "))\""

@@ -48,7 +48,7 @@ private final class DraggableHostingView<Content: View>: NSHostingView<Content> 
 }
 
 /// Translucent `.hudWindow` container with a clean capsule / continuous rounded-rect mask.
-private final class HUDVisualEffectContainerView: NSVisualEffectView {
+final class HUDVisualEffectContainerView: NSVisualEffectView {
     private var currentCornerRadius: CGFloat = 26.0
 
     override init(frame frameRect: NSRect) {
@@ -72,7 +72,7 @@ private final class HUDVisualEffectContainerView: NSVisualEffectView {
     }
 
     func applyCornerRadius(_ radius: CGFloat) {
-        let clamped = max(16.0, min(26.0, radius))
+        let clamped = max(16.0, min(26.0 * BarScale.zoomRange.upperBound, radius))
         if abs(currentCornerRadius - clamped) < 0.5 && (layer?.cornerRadius ?? 0) > 0 {
             return
         }
@@ -243,7 +243,7 @@ public enum HUDSnapPolicy {
 }
 
 @MainActor
-public final class OverlayWindowController {
+public final class OverlayWindowController: NSObject, NSWindowDelegate {
     nonisolated private static let centerXKey = "zeus.hud.v2.centerX"
     nonisolated private static let topYKey = "zeus.hud.v2.topY"
 
@@ -260,6 +260,7 @@ public final class OverlayWindowController {
     private var canvasPanel: CanvasOverlayPanel?
     private var onboardingWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private let settingsState = SettingsUIState()
     private var historyConsoleWindow: NSWindow?
     nonisolated(unsafe) private var moveObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screenChangeObserver: NSObjectProtocol?
@@ -290,6 +291,12 @@ public final class OverlayWindowController {
 
     public init(controller: AppController) {
         self.controller = controller
+        super.init()
+        controller.widestBar = { [weak self] in self?.widestBar ?? .infinity }
+    }
+
+    private var widestBar: CGFloat {
+        max(Self.minHUDWidth, (safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main).width - 32) / controller.barScale.zoom)
     }
 
     deinit {
@@ -309,7 +316,7 @@ public final class OverlayWindowController {
             self?.showHistoryConsole()
         }
         if canvasPanel == nil {
-            let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let screenFrame = NSScreen.screens.first?.frame ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let panel = CanvasOverlayPanel(
                 contentRect: screenFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
@@ -335,15 +342,16 @@ public final class OverlayWindowController {
         }
 
         if hudPanel == nil {
-            let initialWidth = clampedHUDWidth(controller.preferredPillWidth)
-            let initialHeight = Self.minHUDHeight
+            let zoom = controller.barScale.zoom
+            let initialWidth = (clampedHUDWidth(controller.preferredPillWidth) * zoom).rounded()
+            let initialHeight = (Self.minHUDHeight * zoom).rounded(.up)
             let initialOrigin = restoredHUDOrigin(width: initialWidth, height: initialHeight)
             anchoredCenterX = initialOrigin.x + initialWidth / 2.0
             anchoredTopY = initialOrigin.y + initialHeight
 
             let panel = KeyableHUDPanel(
                 contentRect: NSRect(x: initialOrigin.x, y: initialOrigin.y, width: initialWidth, height: initialHeight),
-                styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+                styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView, .resizable],
                 backing: .buffered,
                 defer: false
             )
@@ -353,6 +361,7 @@ public final class OverlayWindowController {
             panel.hasShadow = true
             panel.isMovable = true
             panel.isMovableByWindowBackground = true
+            panel.delegate = self
             // HUD is ALWAYS invisible to ScreenCaptureKit / vision captures.
             panel.sharingType = .none
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -377,6 +386,7 @@ public final class OverlayWindowController {
                 rootView: CommandBarView(
                     controller: controller,
                     onOpenSettings: { [weak self] in self?.showSettings() },
+                    onOpenModels: { [weak self] in self?.showSettings(pane: .models) },
                     onOpenOnboarding: { [weak self] in self?.showOnboarding() },
                     onHideCommandBar: { [weak self] in self?.hideCommandBar() },
                     onSnapToCenter: { [weak self] in self?.snapHUDToCenter() },
@@ -462,13 +472,43 @@ public final class OverlayWindowController {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                        let screenFrame = NSScreen.screens.first?.frame ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
                         self.canvasPanel?.setFrame(screenFrame, display: true)
                         self.resizeHUDToFit(animated: false)
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Resizing the bar by its edges
+
+    public func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard sender === hudPanel, sender.inLiveResize else { return frameSize }
+        let isQA = controller.isShowingQuestionAnswerCard
+        let zoom = controller.barScale.zoom
+        // The content is laid out at its usual text size and then enlarged.
+        let content = CGSize(width: frameSize.width / zoom, height: frameSize.height / zoom)
+        var scale = controller.barScale
+        scale.width = content.width / controller.naturalPillWidth
+        // The height follows the content, so only a real change of the edge counts.
+        if controller.hasExpandedSheet, abs(frameSize.height - sender.frame.height) > 1 {
+            scale = scale.pulled(to: content.height, content: lastMeasuredSwiftUIHeight, limit: isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight)
+        }
+        controller.setBarScale(scale)
+        let width = clampedHUDWidth(controller.preferredPillWidth)
+        if isQA { controller.questionHUDSize = CGSize(width: width, height: content.height) }
+        return NSSize(width: (width * zoom).rounded(), height: (controller.hasExpandedSheet ? max(Self.minHUDHeight, content.height) : Self.minHUDHeight) * zoom)
+    }
+
+    public func windowDidEndLiveResize(_ notification: Notification) {
+        guard let panel = hudPanel, notification.object as? NSWindow === panel else { return }
+        hudSnapCorner = nil
+        anchoredCenterX = panel.frame.midX
+        anchoredTopY = panel.frame.maxY
+        UserDefaults.standard.set(Double(panel.frame.midX), forKey: Self.centerXKey)
+        UserDefaults.standard.set(Double(panel.frame.maxY), forKey: Self.topYKey)
+        resizeHUDToFit(animated: true)
     }
 
     public func snapHUDToCenter() {
@@ -510,29 +550,33 @@ public final class OverlayWindowController {
 
     private func resizeHUDToFit(animated: Bool) {
         guard !isHUDDodged,
-              let panel = hudPanel,
+              let panel = hudPanel, !panel.inLiveResize,
               let hosting = hudHostingView,
               let effectView = hudEffectView else { return }
 
         let visible = safeVisibleFrame(for: panel.screen ?? NSScreen.main)
         let isQA = controller.isShowingQuestionAnswerCard
-        let heightLimit = isQA ? min(Self.maxQuestionHUDHeight, visible.height - 48) : Self.maxHUDHeight
-        let desiredWidth = clampedHUDWidth(controller.preferredPillWidth)
-        let bounds = CGSize(width: desiredWidth, height: heightLimit)
+        let zoom = controller.barScale.zoom
+        let openHeight = controller.barScale.openHeight ?? 0
+        let heightLimit = min(max(openHeight, (isQA ? Self.maxQuestionHUDHeight : Self.maxHUDHeight) * controller.barScale.height), (visible.height - 48) / zoom)
+        let contentWidth = clampedHUDWidth(controller.preferredPillWidth)
+        let desiredWidth = (contentWidth * zoom).rounded()
+        let bounds = CGSize(width: contentWidth, height: heightLimit)
         if isQA && controller.questionHUDSize != bounds { controller.questionHUDSize = bounds }
-        let desiredHeight: CGFloat
+        let contentHeight: CGFloat
         if controller.hasExpandedSheet {
             hosting.layoutSubtreeIfNeeded()
             let fitting = ceil(hosting.fittingSize.height)
-            let measured = max(fitting, lastMeasuredSwiftUIHeight)
-            desiredHeight = min(heightLimit, max(Self.minHUDHeight, measured))
+            let measured = max(fitting, lastMeasuredSwiftUIHeight, openHeight)
+            contentHeight = min(heightLimit, max(Self.minHUDHeight, measured))
         } else {
             lastMeasuredSwiftUIHeight = Self.minHUDHeight
-            desiredHeight = Self.minHUDHeight
+            contentHeight = Self.minHUDHeight
         }
+        let desiredHeight = (contentHeight * zoom).rounded(.up)
 
-        let isCollapsedPill = desiredHeight <= Self.minHUDHeight + 2.0
-        effectView.applyCornerRadius(isCollapsedPill ? 26.0 : 22.0)
+        let isCollapsedPill = contentHeight <= Self.minHUDHeight + 2.0
+        effectView.applyCornerRadius((isCollapsedPill ? 26.0 : 22.0) * zoom)
 
         var (centerX, topY) = Self.resolvedAnchor(
             anchoredCenterX: anchoredCenterX,
@@ -613,10 +657,10 @@ public final class OverlayWindowController {
 
     private func clampedHUDWidth(_ width: CGFloat) -> CGFloat {
         if controller.isShowingQuestionAnswerCard {
-            let visible = safeVisibleFrame(for: hudPanel?.screen ?? NSScreen.main)
-            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth, visible.width - 32, round(width)))
+            return max(Self.minHUDWidth, min(Self.maxQuestionHUDWidth * controller.barScale.width, widestBar, round(width)))
         }
-        return min(Self.maxHUDWidth, max(Self.minHUDWidth, round(width)))
+        let scale = controller.barScale.width
+        return min(Self.maxHUDWidth * max(1, scale), widestBar, max(Self.minHUDWidth * min(1, scale), round(width)))
     }
 
     private func defaultTopCenterOrigin(width: CGFloat, height: CGFloat, in visible: NSRect) -> NSPoint {
@@ -754,6 +798,12 @@ public final class OverlayWindowController {
         }
     }
 
+    /// Opens in the middle the first time, and later where and as large as the person left it.
+    private func rememberFrame(of window: NSWindow, as name: String) {
+        window.center()
+        window.setFrameAutosaveName("Zeus.\(name)")
+    }
+
     public func showOnboarding() {
         if let existing = onboardingWindow {
             existing.makeKeyAndOrderFront(nil)
@@ -761,13 +811,14 @@ public final class OverlayWindowController {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 690),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Welcome to Zeus"
-        window.center()
+        window.minSize = NSSize(width: 600, height: 480)
+        rememberFrame(of: window, as: "Welcome")
         window.isReleasedWhenClosed = false
         let uiState = OnboardingUIState()
         window.contentView = NSHostingView(
@@ -781,24 +832,24 @@ public final class OverlayWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    public func showSettings() {
+    public func showSettings(pane: SettingsPane? = nil) {
+        if let pane { settingsState.selectedPane = pane }
         if let existing = settingsWindow {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 580),
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Zeus Control Center"
-        window.minSize = NSSize(width: 740, height: 540)
-        window.center()
+        window.title = "Zeus Settings"
+        window.minSize = NSSize(width: 640, height: 440)
+        rememberFrame(of: window, as: "Settings")
         window.isReleasedWhenClosed = false
-        let uiState = SettingsUIState()
-        window.contentView = NSHostingView(rootView: SettingsView(controller: controller, uiState: uiState))
+        window.contentView = NSHostingView(rootView: SettingsView(controller: controller, uiState: settingsState))
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -817,9 +868,9 @@ public final class OverlayWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Zeus History Console"
-        window.minSize = NSSize(width: 820, height: 560)
-        window.center()
+        window.title = "Zeus History"
+        window.minSize = NSSize(width: 700, height: 480)
+        rememberFrame(of: window, as: "History")
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
             rootView: HistoryConsoleView(

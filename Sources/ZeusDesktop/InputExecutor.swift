@@ -138,8 +138,12 @@ public extension DesktopInputDriver {
     func pasteText(_ text: String) async throws {
         await MainActor.run {
             let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pasteboard.writeObjects([item])
         }
         try await Task.sleep(for: .milliseconds(30))
         try await hotkey(["cmd", "v"])
@@ -474,6 +478,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             }
             let clickState = Int64(clickIndex)
             down.setIntegerValueField(.mouseEventClickState, value: clickState)
+            if clickIndex == 1 { try ClickCheck.run() }
             try await whileButtonDown(
                 button,
                 clickState: clickState,
@@ -941,8 +946,12 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         }
         await MainActor.run {
             let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pasteboard.writeObjects([item])
         }
         do {
             try await Task.sleep(for: .milliseconds(30))
@@ -1008,6 +1017,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         if SafetyGate.isSafeSpotifyURI(trimmed) {
             return url
         }
+        if let folder = StandardFolder(link: trimmed) { return folder.url }
         guard let scheme = url.scheme?.lowercased(),
               (scheme == "https" || scheme == "http"),
               url.host != nil else {

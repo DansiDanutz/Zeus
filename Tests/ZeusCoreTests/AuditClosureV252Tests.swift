@@ -197,14 +197,15 @@ struct AuditClosureV252Tests {
         #expect(contextCalls.withLock { $0 } == 1)
         #expect(await driver.recordedOperations.isEmpty)
 
-        // Non-text fast commands must keep 0 ms AX overhead (contextProvider not called).
+        // Scrolling asks once which app is in front, and never scrolls a protected one.
+        let scrollDriver = DryRunInputDriver()
         let scrollCalls = OSAllocatedUnfairLock(initialState: 0)
         let scrollSession = AgentSession(
             goal: "scroll down",
             config: config,
             planner: MockV252Planner(turns: [[]]),
             capturer: MockV252Capturer(),
-            inputDriver: DryRunInputDriver(),
+            inputDriver: scrollDriver,
             auditLogger: AuditLogger(logURL: tempDir.appendingPathComponent("audit-scroll.jsonl")),
             contextProvider: { _ in
                 scrollCalls.withLock { $0 += 1 }
@@ -214,10 +215,11 @@ struct AuditClosureV252Tests {
             screenLockChecker: { false }
         )
         let scrollResult = await scrollSession.run(autoDenyConfirmations: true)
-        if case .failure(let err) = scrollResult {
-            Issue.record("Expected fast-path scroll down to succeed, got \(err)")
+        if case .success = scrollResult {
+            Issue.record("Expected scrolling a protected app to be blocked")
         }
-        #expect(scrollCalls.withLock { $0 } == 0)
+        #expect(await scrollDriver.recordedOperations.isEmpty)
+        #expect(scrollCalls.withLock { $0 } == 1)
     }
 
     @Test func speedBenchmarkScrollDirectionAndLivePromptFPS() {

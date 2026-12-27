@@ -210,8 +210,7 @@ public enum SkydiveEvalHarness {
         let options = EvalOptions.parse(args)
         var config = ConfigStore().load()
         if let provider = options.provider {
-            config.provider = provider
-            config.model = provider.defaultModel
+            config = config.using(provider)
             // Keep explicit per-provider evals deterministic rather than masking failures via fallback.
             config.autoFallbackEnabled = false
         }
@@ -551,7 +550,7 @@ public enum SkydiveEvalHarness {
         if case .success = result { succeeded = true } else { succeeded = false }
         // Tight cancellation budget (250 ms) catches regressions while remaining deterministic on CI.
         let withinBudget = cancelLatencyMs.map { $0 >= 0 && $0 <= steeringCancelThresholdMs } ?? false
-        let passed = succeeded && calls == 2 && withinBudget && ops.contains { $0.contains("click(") }
+        let passed = succeeded && calls == 3 && withinBudget && ops.contains { $0.contains("click(") }
         let cancelStr = cancelLatencyMs.map { String(format: "%.2fms", $0) } ?? "missing"
         var metrics: [String: Double] = [
             "planner_calls": Double(calls),
@@ -2209,7 +2208,8 @@ private actor EvalSteeringPlanner: VisionPlannerClient {
                         cont.finish(throwing: error)
                     }
                 } else {
-                    cont.yield(.action(.click(target: .point(PointSpec(x: 80, y: 80, unit: .grid1000)), button: .left, clicks: 1)))
+                    // `done` in the same answer as the click is asked for again, once the click can be seen.
+                    if turn == 1 { cont.yield(.action(.click(target: .point(PointSpec(x: 80, y: 80, unit: .grid1000)), button: .left, clicks: 1))) }
                     cont.yield(.action(.done(summary: "Steered cleanly")))
                     cont.yield(.completed(modelUsed: "steer-mock", latencyMs: 1, ttftMs: 1, usage: nil, rawAssistantText: nil))
                     cont.finish()

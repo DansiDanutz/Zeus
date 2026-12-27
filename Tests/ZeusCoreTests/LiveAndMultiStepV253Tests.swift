@@ -82,7 +82,7 @@ struct LiveAndMultiStepV253Tests {
             return
         }
 
-        #expect(summary.contains("Goal already satisfied"))
+        #expect(summary.contains("The screen shows what you asked for"))
         #expect(!summary.hasPrefix("Fast-path:"))
         #expect(await planner.callCount == 0)
 

@@ -87,7 +87,8 @@ struct RemoteDesktopManagerTests {
         }
         release.continuation.finish()
         await pending?.value
-        #expect(old.stops == 1)
+        // Once while it starts, and again in case the start got through all the same.
+        #expect(old.stops == 2)
         #expect(manager.info?.pairingCode == (restart ? current.code : nil))
         #expect(manager.status == (restart ? current.status() : nil))
         #expect(manager.error == nil)

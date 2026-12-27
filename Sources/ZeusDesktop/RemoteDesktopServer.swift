@@ -82,6 +82,9 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     private let now: @Sendable () -> Date
     private var clients: [UUID: RemoteClient] = [:]
     private var listener: NWListener?
+    /// Not ready yet. Kept so that `stop()` can end the start, which would otherwise wait for ever.
+    private var startingListener: NWListener?
+    private var startingGate: StartGate?
     private var boundPort: UInt16 = 0
     private var running = false
     private var lastError: String?
@@ -157,6 +160,14 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     /// Starts listening. Port 0 binds an ephemeral port; the bound port is returned.
     /// Unless `allowLAN` is set, the listener binds strictly to 127.0.0.1.
     public func start() async throws -> Endpoint {
+        let previousListener = stateLock.withLock { () -> NWListener? in
+            let current = listener
+            listener = nil
+            running = false
+            return current
+        }
+        previousListener?.cancel()
+
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         let nwPort: NWEndpoint.Port
@@ -183,26 +194,44 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             self?.accept(connection)
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            @Sendable func claimResume() -> Bool {
-                resumed.withLock { value in
-                    if value { return false }
-                    value = true
-                    return true
-                }
-            }
+        let gate = StartGate()
+        // A listener that is cancelled before it was started never reports back, so the gate answers in its place.
+        let replaced = stateLock.withLock { () -> StartGate? in
+            defer { (startingListener, startingGate) = (newListener, gate) }
+            return startingGate
+        }
+        replaced?.cancel()
+        defer { stateLock.withLock { if startingListener === newListener { (startingListener, startingGate) = (nil, nil) } } }
+        return try await withTaskCancellationHandler {
+            try await waitUntilListening(newListener, gate: gate)
+        } onCancel: {
+            gate.cancel()
+            newListener.cancel()
+        }
+    }
+
+    private func waitUntilListening(_ newListener: NWListener, gate: StartGate) async throws -> Endpoint {
+        try await withCheckedThrowingContinuation { continuation in
+            guard gate.begin(continuation) else { return newListener.cancel() }
             newListener.stateUpdateHandler = { [weak self] state in
                 switch Self.startupAction(for: state) {
                 case .ready:
-                    guard claimResume(), let self else { return }
+                    guard let continuation = gate.claim() else { return newListener.cancel() }
+                    guard let self else { return continuation.resume(throwing: CancellationError()) }
                     let actualPort = newListener.port?.rawValue ?? self.configuration.port
-                    self.stateLock.withLock {
+                    let isWanted = self.stateLock.withLock { () -> Bool in
+                        guard self.startingListener === newListener else { return false }
                         self.listener = newListener
                         self.boundPort = actualPort
                         self.running = true
                         self.lastError = nil
                         self.codeIssuedAt = self.now()
+                        return true
+                    }
+                    guard isWanted else {
+                        newListener.cancel()
+                        continuation.resume(throwing: RemoteDesktopServerError.listenerFailed("Stopped before it was ready"))
+                        return
                     }
                     let resolved = Endpoint(
                         port: actualPort,
@@ -211,7 +240,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                     )
                     continuation.resume(returning: resolved)
                 case let .failed(message):
-                    guard claimResume() else { return }
+                    guard let continuation = gate.claim() else { return }
                     if let self {
                         self.stateLock.withLock {
                             self.running = false
@@ -220,7 +249,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                     }
                     continuation.resume(throwing: RemoteDesktopServerError.listenerFailed(message))
                 case .cancelled:
-                    guard claimResume() else { return }
+                    guard let continuation = gate.claim() else { return }
                     if let self {
                         self.stateLock.withLock {
                             self.running = false
@@ -232,24 +261,26 @@ public final class RemoteDesktopServer: @unchecked Sendable {
                 }
             }
             newListener.start(queue: self.queue)
+            // Cancelled before it was started, which reports nothing.
+            if Task.isCancelled || self.stateLock.withLock({ self.startingListener !== newListener }) { newListener.cancel() }
         }
     }
 
     public func stop() {
-        let activeListener: NWListener?
         let activeClients: [RemoteClient]
-        activeListener = stateLock.withLock {
+        let activeListeners = stateLock.withLock {
             running = false
-            let current = listener
-            listener = nil
-            return current
+            startingGate?.cancel()
+            startingGate = nil
+            defer { (listener, startingListener) = (nil, nil) }
+            return [listener, startingListener].compactMap { $0 }
         }
         activeClients = clientsLock.withLock {
             let values = Array(clients.values)
             clients.removeAll()
             return values
         }
-        activeListener?.cancel()
+        activeListeners.forEach { $0.cancel() }
         for client in activeClients {
             client.close()
         }
@@ -272,7 +303,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             stateLock.withLock { lastKeyframePacket = packet }
         }
         for client in snapshotClients() where client.isAuthenticated {
-            sendRaw(encoded, opcode: 0x2, to: client)
+            sendVideoFrame(encoded, opcode: 0x2, isKeyframe: packet.isKeyframe, to: client)
         }
     }
 
@@ -417,10 +448,22 @@ public final class RemoteDesktopServer: @unchecked Sendable {
             headers[key] = value
         }
 
+        let forbiddenDest: Set<String> = ["iframe", "frame", "embed", "object"]
+        if path == "/" || path == "/index.html" || path == "/stream" {
+            if let fetchDest = headers["sec-fetch-dest"]?.lowercased(), forbiddenDest.contains(fetchDest) {
+                sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data("Framing not allowed".utf8), to: client, closeAfter: true)
+                return
+            }
+            if headers["sec-fetch-site"]?.lowercased() == "cross-site" {
+                sendHTTP(status: "403 Forbidden", contentType: "text/plain", body: Data("Cross-site request not allowed".utf8), to: client, closeAfter: true)
+                return
+            }
+        }
+
         switch path {
         case "/stream":
             guard headers["upgrade"]?.lowercased() == "websocket", let key = headers["sec-websocket-key"] else {
-                sendHTTP(status: "400 Bad Request", contentType: "text/plain", body: Data("Expected WebSocket upgrade".utf8), to: client)
+                sendHTTP(status: "400 Bad Request", contentType: "text/plain", body: Data("Expected WebSocket upgrade".utf8), to: client, closeAfter: true)
                 return
             }
             let currentPort = stateLock.withLock { boundPort == 0 ? configuration.port : boundPort }
@@ -658,6 +701,11 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         client.sendRaw(frame, completion: completion)
     }
 
+    private func sendVideoFrame(_ payload: Data, opcode: UInt8, isKeyframe: Bool, to client: RemoteClient) {
+        let frame = Self.webSocketFrame(opcode: opcode, payload: payload)
+        if client.sendVideoFrame(frame, isKeyframe: isKeyframe) { onKeyframeRequest?() }
+    }
+
     private func sendHTTP(status: String, contentType: String, body: Data, to client: RemoteClient, closeAfter: Bool = false) {
         let response = Self.httpResponse(status: status, contentType: contentType, body: body, closeAfter: closeAfter)
         client.sendRaw(response) { [weak self, weak client] in
@@ -748,6 +796,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
         head += "Cache-Control: no-store\r\n"
+        head += "X-Frame-Options: DENY\r\n"
+        head += "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' blob:; frame-ancestors 'none'\r\n"
+        head += "X-Content-Type-Options: nosniff\r\n"
+        head += "Referrer-Policy: no-referrer\r\n"
         head += closeAfter ? "Connection: close\r\n" : "Connection: keep-alive\r\n"
         head += "\r\n"
         return Data(head.utf8) + body
@@ -915,7 +967,10 @@ public final class RemoteDesktopServer: @unchecked Sendable {
       ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 1200); };
       ws.onerror = () => setStatus('Connection error');
       ws.onmessage = (event) => {
-        if (typeof event.data === 'string') { handleJson(JSON.parse(event.data)); return; }
+        if (typeof event.data === 'string') {
+          try { handleJson(JSON.parse(event.data)); } catch (e) {}
+          return;
+        }
         handleBinary(event.data);
       };
     }
@@ -1002,7 +1057,7 @@ public final class RemoteDesktopServer: @unchecked Sendable {
       const payload = new Uint8Array(buffer, 18, Math.min(length, buffer.byteLength - 18));
       if (codec === 0) {
         const blob = new Blob([payload], { type: 'image/jpeg' });
-        createImageBitmap(blob).then((bitmap) => { drawFrame(bitmap, width, height); bitmap.close(); });
+        createImageBitmap(blob).then((bitmap) => { drawFrame(bitmap, width, height); bitmap.close(); }).catch(() => {});
         return;
       }
       if (!decoder || !codecConfigured) { return; }
@@ -1105,7 +1160,41 @@ public final class RemoteDesktopServer: @unchecked Sendable {
     """#
 }
 
-private final class RemoteClient: @unchecked Sendable {
+/// Leaves out video frames for a slow client. A frame that only holds changes is useless
+/// once an earlier one is missing, so after a gap nothing is sent until the next full frame.
+struct RemoteVideoFlow {
+    enum Decision: Equatable { case send, drop(requestKeyframe: Bool) }
+
+    private static let maxChangesInFlight = 2
+    private static let maxKeyframesInFlight = 3
+    private var inFlight = 0
+    private var needsKeyframe = false
+    private var askedForKeyframe = false
+
+    mutating func admit(isKeyframe: Bool) -> Decision {
+        if isKeyframe {
+            askedForKeyframe = false
+            needsKeyframe = inFlight >= Self.maxKeyframesInFlight
+            guard !needsKeyframe else { return .drop(requestKeyframe: false) }
+        } else {
+            guard inFlight < Self.maxChangesInFlight else {
+                needsKeyframe = true
+                return .drop(requestKeyframe: false)
+            }
+            // The client has caught up, so ask once.
+            guard !needsKeyframe else {
+                defer { askedForKeyframe = true }
+                return .drop(requestKeyframe: !askedForKeyframe)
+            }
+        }
+        inFlight += 1
+        return .send
+    }
+
+    mutating func finish() { inFlight = max(0, inFlight - 1) }
+}
+
+final class RemoteClient: @unchecked Sendable {
     let id = UUID()
     let connection: NWConnection
     let remoteHost: String
@@ -1120,7 +1209,9 @@ private final class RemoteClient: @unchecked Sendable {
     private var queuedInputCount = 0
     private var _authenticated = false
     private var _closed = false
+    private var _dropsInput = false
     private var _failedAuthAttempts = 0
+    private var _videoFlow = RemoteVideoFlow()
 
     var isAuthenticated: Bool {
         get { stateLock.withLock { _authenticated } }
@@ -1155,6 +1246,22 @@ private final class RemoteClient: @unchecked Sendable {
         }
     }
 
+    /// Returns true when the frame was left out and a new keyframe is needed.
+    func sendVideoFrame(_ data: Data, isKeyframe: Bool) -> Bool {
+        let decision = stateLock.withLock { _closed ? .drop(requestKeyframe: false) : _videoFlow.admit(isKeyframe: isKeyframe) }
+        if case let .drop(requestKeyframe) = decision { return requestKeyframe }
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard !self.isClosed else { return self.finishVideoFrame() }
+            self.connection.send(content: data, completion: .contentProcessed { [weak self] _ in self?.finishVideoFrame() })
+        }
+        return false
+    }
+
+    private func finishVideoFrame() {
+        stateLock.withLock { _videoFlow.finish() }
+    }
+
     func sendWS(opcode: UInt8, payload: Data, on queue: DispatchQueue, completion: (@Sendable () -> Void)? = nil) {
         let frame = RemoteDesktopServer.webSocketFrame(opcode: opcode, payload: payload)
         queue.async { [weak self] in
@@ -1164,8 +1271,12 @@ private final class RemoteClient: @unchecked Sendable {
     }
 
     func close() {
+        stateLock.withLock { _dropsInput = true }
         connection.cancel()
     }
+
+    /// Clicks and keys that still wait must not reach this Mac once the connection is over.
+    private var takesInput: Bool { stateLock.withLock { !_dropsInput && !_closed } }
 
     /// Runs remote input events strictly in arrival order with a bounded queue cap.
     @discardableResult
@@ -1181,9 +1292,40 @@ private final class RemoteClient: @unchecked Sendable {
                         if let self, self.queuedInputCount > 0 { self.queuedInputCount -= 1 }
                     }
                 }
+                guard self?.takesInput == true else { return }
                 await work()
             }
             return true
         }
     }
+}
+
+/// Answers whoever waits for a start exactly once, also when it is cancelled before the listener could report anything.
+private final class StartGate: Sendable {
+    private struct State {
+        var isOver = false
+        var continuation: CheckedContinuation<RemoteDesktopServer.Endpoint, Error>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// False when the start was cancelled already; the waiting one has been told then.
+    func begin(_ continuation: CheckedContinuation<RemoteDesktopServer.Endpoint, Error>) -> Bool {
+        let isOver = state.withLock { state -> Bool in
+            if !state.isOver { state.continuation = continuation }
+            return state.isOver
+        }
+        if isOver { continuation.resume(throwing: CancellationError()) }
+        return !isOver
+    }
+
+    func claim() -> CheckedContinuation<RemoteDesktopServer.Endpoint, Error>? {
+        state.withLock { state in
+            state.isOver = true
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+    }
+
+    func cancel() { claim()?.resume(throwing: CancellationError()) }
 }

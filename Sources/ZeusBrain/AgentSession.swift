@@ -104,11 +104,21 @@ public actor AgentSession {
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
     private let unsavedEditReader: @Sendable (String, Int32) -> Bool
+    private let savedEntryReader: @Sendable (String) -> [String]?
+    private let windowTextReader: @Sendable (Int32) -> WindowText
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
+    private let windowBehindReader: @Sendable (Int32, CGPoint) -> WindowOwner?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
+    private let windowsInSightReader: @Sendable () -> [WindowContextSnapshot]
     private let appWindowsReader: @Sendable (Int32) -> Set<UInt32>
     /// Seconds since the last key press or click. One of Zeus's own counts too, but only until its action is sent.
     private let lastPressReader: @Sendable () -> Double
+    private let numberedControls: NumberedControls
+    private let pointerReader: @Sendable () -> CGPoint?
+    private let numbersAtStart: Set<ScreenAnnotation.ID>?
+    /// Which window and field are in front, without the slower reading of all controls.
+    private let windowContextReader: @Sendable (DisplayGeometry) -> WindowContextSnapshot
+    private let numberableControlsReader: @Sendable (DisplayGeometry) -> AccessibilitySnapshot
     private var ownPages: OwnPages
     private var workedWindows = WorkedWindows()
     /// A page can take a few looks to load.
@@ -157,6 +167,8 @@ public actor AgentSession {
     private var sessionApprovedElevated: Bool = false
     private var pendingSteering: [String] = []
     private var activeSteeringDirectives: [String] = []
+    private let createdAt = Date()
+    private var steeredAt: [String: Date] = [:]
     /// The goal with the corrections the person gave since.
     private var instructions: String { ([goal] + activeSteeringDirectives).joined(separator: ". ") }
     /// The answer card shown last, unless the task changed since.
@@ -170,9 +182,9 @@ public actor AgentSession {
     /// Counts the pauses, in which the person may have used any app. A typed correction only uses Zeus's own window.
     private var takeoverEpoch: UInt64 = 0
 
-    private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pauseWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     private var announcedBudgetLevel: SessionBudgetSnapshot.Level = .ok
-    private var confirmationContinuation: CheckedContinuation<ConfirmationChoice, Never>?
+    private var confirmationContinuation: (id: UUID, continuation: CheckedContinuation<ConfirmationChoice, Never>)?
     private var inFlightPlannerCancel: (@Sendable () -> Void)?
 
     public init(
@@ -197,11 +209,17 @@ public actor AgentSession {
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
         unsavedEditReader: @escaping @Sendable (String, Int32) -> Bool = { AccessibilityInspector.hasUnsavedEdit(bundleID: $0, pid: $1) },
+        savedEntryReader: @escaping @Sendable (String) -> [String]? = { AccessibilityInspector.shownEntries(bundleID: $0) },
+        windowTextReader: @escaping @Sendable (Int32) -> WindowText = { AccessibilityInspector.windowText(pid: $0) },
         runningBrowsersReader: (@Sendable () -> Set<String>)? = nil,
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
+        windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
+        windowsInSightReader: (@Sendable () -> [WindowContextSnapshot])? = nil,
         appWindowsReader: (@Sendable (Int32) -> Set<UInt32>)? = nil,
         lastPressReader: (@Sendable () -> Double)? = nil,
+        numberedControls: NumberedControls? = nil,
+        pointerReader: (@Sendable () -> CGPoint?)? = nil,
         closeButtonInspector: (@Sendable (CGPoint) -> String?)? = nil,
         clickTargetIdentityInspector: (@Sendable (CGPoint) -> AXClickTargetIdentity)? = nil,
         confirmationHandler: (@Sendable (String) async -> Bool)? = nil,
@@ -273,20 +291,35 @@ public actor AgentSession {
         self.calculatorDisplayReader = calculatorDisplayReader
         self.mailDraftReader = mailDraftReader
         self.unsavedEditReader = unsavedEditReader
+        self.savedEntryReader = savedEntryReader
+        self.windowTextReader = windowTextReader
         // Synthetic coordinates have no corresponding control on the user's display.
         let synthetic = capturer is SyntheticScreenCapture || inputDriver is DryRunInputDriver
         self.ownPages = OwnPages(goal: goal, runningBrowsers: runningBrowsersReader?() ?? (synthetic ? [] : WindowOwner.runningBrowsers()))
         self.openWindowsReader = openWindowsReader ?? { synthetic ? [] : WindowOwner.openWindows() }
+        self.windowsInSightReader = windowsInSightReader ?? { synthetic ? [] : WindowOwner.windowsInSight() }
         self.appWindowsReader = appWindowsReader ?? { synthetic ? [] : WindowOwner.visibleWindows(of: $0) }
+        self.numberedControls = numberedControls ?? .shared
+        self.pointerReader = pointerReader ?? { synthetic ? nil : CGEvent(source: nil)?.location }
+        self.numbersAtStart = self.numberedControls.listSeen()
+        if let contextProvider {
+            self.windowContextReader = { contextProvider($0).windowContext }
+        } else {
+            self.windowContextReader = { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 0).windowContext }
+        }
+        // More controls than the planner is shown, as each one can get a number. An app that has just started answers slowly.
+        self.numberableControlsReader = contextProvider ?? { AccessibilityInspector.captureSnapshot(geometry: $0, maxElements: 80, sharesWebPages: true, timeLimit: .milliseconds(400)) }
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
+        self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
             return AccessibilityInspector.closeButtonSubroleAt(logicalPoint: point)
                 ?? AccessibilityInspector.actionLabelAt(logicalPoint: point)
         }
         self.clickTargetIdentityInspector = clickTargetIdentityInspector ?? { point in
-            synthetic ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
+            // Reading what is there is also right when no input is sent, as in Guide mode.
+            capturer is SyntheticScreenCapture ? AXClickTargetIdentity() : AccessibilityInspector.clickTargetIdentity(at: point)
         }
         self.confirmationHandler = confirmationHandler
         self.screenLockChecker = screenLockChecker
@@ -412,6 +445,15 @@ public actor AgentSession {
         return ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages"].contains(context.frontmostBundleID)
     }
 
+    /// Whether a protected app in front was opened by the person: Zeus had already acted, and not by opening something.
+    static func personOpenedProtectedApp(after lastAction: DesktopAction?) -> Bool {
+        guard let lastAction else { return false }
+        return switch lastAction {
+        case .openApp, .openURL, .spotlight, .hotkey: false
+        default: true
+        }
+    }
+
     static func requiresLiveWindowContextOnFastPath(_ action: DesktopAction) -> Bool {
         switch action {
         case .typeText, .paste:
@@ -428,6 +470,7 @@ public actor AgentSession {
     public func steer(_ directive: String) {
         let trimmed = directive.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        steeredAt[trimmed] = Date()
         interruptionEpoch &+= 1
         inFlightPlannerCancel?()
 
@@ -535,7 +578,7 @@ public actor AgentSession {
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume()
+            waiter.continuation.resume()
         }
         eventContinuation.yield(.resumed)
     }
@@ -555,19 +598,30 @@ public actor AgentSession {
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume()
+            waiter.continuation.resume()
         }
         if let confirm = confirmationContinuation {
             confirmationContinuation = nil
-            confirm.resume(returning: .deny)
+            confirm.continuation.resume(returning: .deny)
         }
         eventContinuation.yield(.stopped(reason: reason))
     }
 
     public func resolveConfirmation(_ choice: ConfirmationChoice) {
-        guard let cont = confirmationContinuation else { return }
+        guard let confirm = confirmationContinuation else { return }
         confirmationContinuation = nil
-        cont.resume(returning: choice)
+        confirm.continuation.resume(returning: choice)
+    }
+
+    private func cancelPauseWaiter(_ id: UUID) {
+        guard let idx = pauseWaiters.firstIndex(where: { $0.id == id }) else { return }
+        pauseWaiters.remove(at: idx).continuation.resume()
+    }
+
+    private func cancelConfirmationWaiter(_ id: UUID) {
+        guard let confirm = confirmationContinuation, confirm.id == id else { return }
+        confirmationContinuation = nil
+        confirm.continuation.resume(returning: .deny)
     }
 
     public func run(autoDenyConfirmations: Bool = false) async -> Result<String, Error> {
@@ -742,7 +796,7 @@ public actor AgentSession {
         keyboardHome = KeyboardHome(bundleID: context.frontmostBundleID, name: context.frontmostAppName)
     }
 
-    private static let judgedDoneSummary = "Goal already satisfied (verified by Decision 2)."
+    private static let judgedDoneSummary = "Done. The screen shows what you asked for."
 
     /// Reads the display again after a moment, as the last key may still be taking effect.
     private func calculatorContradiction(of answer: String, context: WindowContextSnapshot) async -> String? {
@@ -770,18 +824,98 @@ public actor AgentSession {
     }
 
     /// Apps in which Zeus typed something that is only kept once the entry is left.
-    private var typedIn: Set<String> = []
+    private var typedIn: [String: (pid: Int32, texts: [String])] = [:]
     private var typedWindows: Set<UInt32> = []
     private var windowsBefore: Set<UInt32> = []
     private var personsNewWindows: Set<UInt32> = []
 
-    /// True when an event or reminder was added or changed, and its app will only keep it once the entry is left.
-    private func leavesEditUnsaved(in context: WindowContextSnapshot, instructions: String) -> Bool {
+    /// The app in which an event or reminder was added or changed that is only kept once the entry is left.
+    private func appWithUnsavedEdit(in context: WindowContextSnapshot, instructions: String) -> String? {
+        guard interactionMode == .act, reviewMode != .dryRun else { return nil }
         let visible = plannerVisible(context)
         // Someone who only asked about an entry may keep looking at it.
-        guard interactionMode == .act, reviewMode != .dryRun, UnsavedEditCheck.bundleIDs.contains(visible.frontmostBundleID),
-              typedIn.contains(visible.frontmostBundleID) || !AnswerSummary.asksToBeTold(instructions) else { return false }
-        return unsavedEditReader(visible.frontmostBundleID, visible.frontmostPID)
+        if UnsavedEditCheck.bundleIDs.contains(visible.frontmostBundleID), typedIn[visible.frontmostBundleID] == nil,
+           !AnswerSummary.asksToBeTold(instructions), unsavedEditReader(visible.frontmostBundleID, visible.frontmostPID) {
+            return visible.frontmostBundleID
+        }
+        // Going to another app does not save it.
+        return typedIn.keys.sorted().first { !isHiddenApp($0) && unsavedEditReader($0, typedIn[$0]?.pid ?? 0) }
+    }
+
+    /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
+    private func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+
+    private func isHiddenApp(_ bundleID: String) -> Bool {
+        config.privacyBlackoutBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
+    /// Compares what Calendar or Reminders now shows with the request, also when another app is in front.
+    private func savedEntryResult() async -> SavedEntryCheck.Result {
+        guard interactionMode == .act, reviewMode != .dryRun else { return .nothingToCompare }
+        for bundleID in typedIn.keys.sorted() where !isHiddenApp(bundleID) {
+            func check() -> SavedEntryCheck.Result {
+                SavedEntryCheck.check(
+                    request: goal, corrections: activeSteeringDirectives + pendingSteering, typed: typedIn[bundleID]?.texts ?? [],
+                    shown: savedEntryReader(bundleID) ?? [], bundleID: bundleID, heardAt: heardAt)
+            }
+            let first = check()
+            if first == .right || first == .nothingToCompare { continue }
+            // The app may still be drawing it.
+            try? await Task.sleep(for: .milliseconds(300))
+            let second = check()
+            if second != .right { return second }
+        }
+        return .nothingToCompare
+    }
+
+    /// True when marking something on the screen is all that was asked for.
+    private var asksOnlyToPoint: Bool { interactionMode == .guide || Self.goalAsksOnlyToPoint(instructions) }
+
+    static func goalAsksOnlyToPoint(_ goal: String) -> Bool {
+        let text = goal.lowercased()
+        return text.contains(/\b(?:highlight|point|circle|mark|annotate|underline|label|outline|show\s+me\s+where|where\s+is)\b/)
+            && !text.contains(/\b(?:create|write|save|type|open|send|delete|move|click|press|book|fill|add|make|rename|copy|change|set|turn|export|draft|buy|order|put|edit|remove|upload|download|then)\b/)
+    }
+
+    /// True for a booking, order or payment.
+    private var isOrder: Bool { interactionMode == .act && reviewMode != .dryRun && OrderCheck.applies(to: goal) }
+
+    /// The text of the page in front, unless the person keeps it from the planner.
+    private func pageText(_ context: WindowContextSnapshot) -> WindowText {
+        let visible = plannerVisible(context)
+        guard config.includeAccessibilityContext, visible.frontmostPID > 0, !isHiddenApp(visible.frontmostBundleID),
+              !SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                                            incognitoShieldEnabled: config.incognitoShieldEnabled) else { return WindowText() }
+        let page = windowTextReader(visible.frontmostPID)
+        // Card and account numbers are not needed to compare a booking.
+        let fields = page.fields.map { SessionTranscript.sanitize($0.replacing(#/\d(?:[ \-]?\d){11,}/#, with: "a long number")) }
+        return WindowText(texts: page.texts, fields: fields)
+    }
+
+    /// The button that would send the order now, or nil when this action does not send it.
+    private func orderButton(for action: DesktopAction, label: String?, in context: WindowContextSnapshot) -> String? {
+        switch action {
+        case .click, .doubleClick:
+            return label.flatMap { OrderCheck.sends($0) ? "\"\($0)\"" : nil }
+        case let .hotkey(keys) where OrderCheck.isReturn(keys):
+            let field = context.focusedElementLabel.lowercased()
+            return context.focusedRole == "AXTextField" && !field.contains("address") && !field.contains("search") ? "Return" : nil
+        default: return nil
+        }
+    }
+
+    /// What the page shows instead of what was asked for, and what it does not show at all.
+    private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String]) {
+        let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
+        // What the page says counts more than a form that is still filled in.
+        let texts = page.texts + elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }
+        let said = OrderCheck.findings(asked: request, shown: texts)
+        for case let .wrong(text) in said { return (text, []) }
+        guard !said.isEmpty else { return (nil, []) }
+        let fields = page.fields.isEmpty ? sent : page.fields
+        let held = OrderCheck.findings(asked: request, shown: texts + fields)
+        for case let .wrong(text) in held { return (text, []) }
+        return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } })
     }
 
     /// What is wrong with the draft in front, compared with the request.
@@ -794,11 +928,24 @@ public actor AgentSession {
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
+    /// Nil when no draft of this task is in front, or when its files cannot be read.
+    private func draftAttachments(in context: WindowContextSnapshot) -> [String]? {
+        let visible = plannerVisible(context)
+        guard visible.frontmostBundleID == MailDraftCheck.bundleID, !isPersonsWindow(visible.windowNumber) else { return nil }
+        return mailDraftReader(visible.frontmostPID)?.attachments
+    }
+
     private func noteTyping(_ action: DesktopAction, in context: WindowContextSnapshot) {
         switch action {
         case .typeText, .paste:
             typedWindows.insert(context.windowNumber)
-            if UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) { typedIn.insert(context.frontmostBundleID) }
+            if UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) {
+                let text = switch action {
+                case let .typeText(text, _), let .paste(text): text
+                default: ""
+                }
+                typedIn[context.frontmostBundleID] = (context.frontmostPID, (typedIn[context.frontmostBundleID]?.texts ?? []) + [text])
+            }
         default: break
         }
     }
@@ -854,7 +1001,7 @@ public actor AgentSession {
     private func checkKeyboardHome(for action: DesktopAction, in context: WindowContextSnapshot) throws {
         guard let home = keyboardHome, Self.sendsKeysToActiveApp(action), !targetingNotificationCenter, spotlightQuery == nil else { return }
         func isProtected() -> Bool {
-            config.includeAccessibilityContext && !contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext.frontmostBundleID.isEmpty
+            config.includeAccessibilityContext && !windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()).frontmostBundleID.isEmpty
         }
         switch home.check(context, isProtected: isProtected()) {
         case .inFront, .accepted: return
@@ -889,6 +1036,54 @@ public actor AgentSession {
     private func noteWorked(_ context: WindowContextSnapshot) {
         guard !personsNewWindows.contains(context.windowNumber) else { return }
         workedWindows.note(context)
+    }
+
+    /// The control chosen with "click 2". Pressing it takes the usual way, with its safety checks.
+    private var numberedChoice: NumberedControls.Choice?
+    private var pressedNumberedChoice = false
+
+    /// Handles "show numbers", "hide numbers" and "click 2". Returns what to say when nothing is left to do.
+    private func runNumberCommand() async -> String? {
+        guard let command = NumberedControls.command(in: goal) else { return nil }
+        switch command {
+        case .show:
+            let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
+            let controls = AccessibilityInspector.privacyFilteredSnapshot(
+                numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled)
+            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
+                // 0 stands for a window that could not be told.
+                controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+            }
+            eraseNumbers(replaced)
+            for badge in badges { eventContinuation.yield(.annotated(badge)) }
+            return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
+                : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
+        case .hide:
+            eraseNumbers(numberedControls.hide())
+            return "The numbers are hidden."
+        case let .pick(number):
+            guard interactionMode == .act, numbersAtStart != nil else { return nil }
+            numberedChoice = numberedControls.take(number, from: numbersAtStart)
+            eraseNumbers(numbersAtStart)
+            chosenNumberIsGone = numberedChoice == nil
+            return chosenNumberIsGone ? NumberedControls.Choice.gone(number) : nil
+        }
+    }
+
+    private var chosenNumberIsGone = false
+
+    /// The person asked for a click that did not happen, so the request has not succeeded.
+    private func nothingPressed(_ reason: String) -> Result<String, Error> {
+        usedFastPathOnly = true
+        endedIncomplete = true
+        eventContinuation.yield(.stopped(reason: reason))
+        return .failure(AgentSessionError.stopped(reason))
+    }
+
+    /// Only this list's badges: numbers that another request puts up meanwhile stay on the screen.
+    private func eraseNumbers(_ list: Set<ScreenAnnotation.ID>?) {
+        for id in list ?? [] { eventContinuation.yield(.annotationErased(id: id)) }
     }
 
     /// Tells the window that shows what Zeus just did, such as the page it opened, from one the person opened.
@@ -932,7 +1127,17 @@ public actor AgentSession {
         var completed = false
     }
 
-    static func goalOutputFilePaths(from goal: String) -> [String] {
+    /// "~/Desktop/a.txt" and "save a.txt to my Desktop" with their whole path, as the checks need it.
+    static func withWholePaths(_ goal: String) -> String {
+        let home = NSHomeDirectory()
+        return goal.replacing(/(^|[\s"'`(\[>])~\//) { "\($0.1)\(home)/" }
+            .replacing(/(?i)\b((?:save|write|create|export|make)(?:\s+(?:it|this|them|that|the\s+(?:file|result|text|list|answer)))?(?:\s+(?:to|as|named|called|a|the|new|text|file))*)\s+["'“”`]?([\w-]+\.[a-z0-9]{2,5})["'“”`]?\s+(?:to|on|onto|in|into)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)\b(?:\s+folder)?/) {
+                "\($0.1) file named \"\(home)/\($0.3.capitalized)/\($0.2)\""
+            }
+    }
+
+    static func goalOutputFilePaths(from original: String) -> [String] {
+        let goal = withWholePaths(original)
         let pathPattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
         let writeVerbPattern = #/\b(write|create|save|export|generate|produce|output|make(?=\s+a\s+new\s+(?:[\w-]+\s+){0,3}file\s+at\s*$))\b/#.ignoresCase()
         let nonOutputBridgeWords: Set<String> = [
@@ -992,7 +1197,8 @@ public actor AgentSession {
         )
     }
 
-    static func goalInputPaths(from goal: String, excluding outputPaths: [String]) -> [String] {
+    static func goalInputPaths(from original: String, excluding outputPaths: [String]) -> [String] {
+        let goal = withWholePaths(original)
         let pattern = #/(?:"(/[^"\n]+)"|'(/[^'\n]+)'|`(/[^`\n]+)`|(?:^|[\s(\[])(/[^\s]+))/#
         let sentenceBreak = #/(?:[.!?](?:\s+|$)|[;\n])/#
         let verbPattern = #/\b(read|reconcile|review|inspect|check|compare|verify|analyze|analyse|summarize|summarise|extract|parse|process|open|audit|count|scan|delete|remove|trash|erase|move|rename|copy|duplicate|attach|upload|write|create|save|export|generate|produce|output)\b/#.ignoresCase()
@@ -1104,7 +1310,7 @@ public actor AgentSession {
         return head == Data("{\\rtf".utf8)
     }
 
-    private struct OutputState: Equatable {
+    struct OutputState: Equatable {
         let exists: Bool
         let mtime: Date?
         let size: UInt64?
@@ -1117,7 +1323,7 @@ public actor AgentSession {
         }
     }
 
-    private struct CompletionEvidence {
+    struct CompletionEvidence {
         let outputs: [(path: String, before: OutputState)]
         let wrongExtensionBaselines: [String: OutputState]
         let needsDraft: Bool
@@ -1127,7 +1333,8 @@ public actor AgentSession {
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
-        var remindedToUndo = false
+        /// The step with the last input at the time of the reminder.
+        var remindedToUndo: Int?
         var performedMailAttachAction = false
         var confirmedMailAttach = false
         var pendingTerminalMailAttach = false
@@ -1138,9 +1345,15 @@ public actor AgentSession {
         /// Only asked once: a short answer without figures can be complete.
         var showAnswerReminders = 0
         private var askedTooEarly = false
+        /// What a booking or order form held when it was last compared with the request, and when it was sent.
+        var orderReviews = 0
+        var straysHeldBack = 0
+        var reviewedFields: [String] = []
+        var sentFields: [String] = []
+        var remindedToShowEntry = false
         /// The compose window changed after the last Cmd+S; Mail saves on its own only now and then.
         var hasUnsavedMailDraft = false
-        var remindedToSaveDraft = false
+        var remindedToSaveDraft: Int?
         /// The last thing said about the draft's header, so that it is not repeated on every step.
         var lastDraftProblem: MailDraftCheck.Problem?
         var remindedNotToGuess = false
@@ -1316,6 +1529,16 @@ public actor AgentSession {
             }
         }
 
+        /// "Draft an email to Anna" and "Write an e-mail", when it is to stay in Mail. A mail that is sent is no draft afterwards.
+        private static func asksToWriteMail(_ goal: String, savesFile: Bool) -> Bool {
+            let asks = goal.contains(/\b(?:draft|write|compose|create|make|prepare)\s+(?:(?:me|us)\s+)?(?:(?:an?|the|this)\s+)?(?:new\s+)?(?:short\s+)?(?:mail\s+)?(?:draft\s+)?(?:e-?mail|mail)\b(?!\s+(?:address|account|signature|rule|folder|mailbox|template|list|filter|client|app|merge))/)
+            guard asks else { return false }
+            let namesMail = goal.contains(/\b(?:in|with|using|open|to)\s+(?:the\s+)?(?:apple\s+)?mail\b|\bmail\s+app\b/)
+            let elsewhere = savesFile || goal.contains(/\b(?:textedit|notes|pages|word|terminal|google docs)\b/) || goal.contains(/mail\s+(?:in|into|to|as)\s+[~\/]/)
+            let sends = goal.replacing(/(?:\bdon['\u2019]?t|\bdo not|\bnot|\bnever|\bwithout|\bbefore)\s+(?:actually\s+)?send(?:ing)?\b/, with: "").contains(/\bsend\b/)
+            return !sends && (namesMail || !elsewhere)
+        }
+
         init(goal: String) {
             let paths = AgentSession.goalOutputFilePaths(from: goal)
             forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
@@ -1337,14 +1560,21 @@ public actor AgentSession {
                 "outlook", "gmail", "thunderbird", "spark", "airmail", "superhuman",
                 "fastmail", "protonmail", "proton mail", "webmail", "chrome", "safari", "firefox", "arc",
             ]
-            let targetsOtherClient = otherClients.contains(where: lower.contains) && !lower.contains("apple mail")
+            let words = " " + lower.split { !$0.isLetter }.joined(separator: " ") + " "
+            let targetsOtherClient = otherClients.contains { words.contains(" \($0) ") } && !lower.contains("apple mail")
             needsDraft = !targetsOtherClient && (
                 lower.contains("draft email")
                     || lower.contains(/\b(?:create|compose|make|prepare)\s+(?:a\s+)?(?:new\s+)?(?:mail\s+)?draft\b/)
+                    || Self.asksToWriteMail(lower, savesFile: !paths.isEmpty)
             )
             let clauseBreak = CharacterSet(charactersIn: ".!?,;\n\r")
             let negatedAttachTokens: Set<String> = ["without", "no", "never", "not", "don't", "dont", "don\u{2019}t", "skip", "omit", "avoid"]
             let negationBreakers: Set<String> = ["but", "instead", "however", "yet", "and"]
+            wantedAttachments = paths.isEmpty
+                ? goal.matches(of: /[^\s"'“”`,;:()\/]+\.[A-Za-z0-9]{2,5}\b/).map { String($0.output) }.filter { name in
+                    !goal.contains("@\(name)") && !name.contains("@") && !lower.contains("//\(name.lowercased())")
+                }
+                : paths.map { ($0 as NSString).lastPathComponent }
             needsAttachment = needsDraft && lower.matches(of: /\battach(?:ed|ing|ments?)?\b/).contains { match in
                 let prefix = lower[..<match.range.lowerBound]
                 let clauseStart = prefix.rangeOfCharacter(from: clauseBreak, options: .backwards)?.upperBound ?? lower.startIndex
@@ -1401,6 +1631,24 @@ public actor AgentSession {
             }
         }
 
+        /// New mail, answering, forwarding, pasting, saving a draft and attaching a file.
+        private static let composingKeys: Set<Set<String>> = [
+            ["cmd", "n"], ["cmd", "r"], ["cmd", "shift", "r"], ["cmd", "shift", "f"], ["cmd", "v"], ["cmd", "s"], ["cmd", "shift", "a"],
+        ]
+
+        /// The names of the files that belong in the mail.
+        var wantedAttachments: [String] = []
+
+        /// Compares what the draft really holds with the file that was asked for. Nil when it fits or cannot be told.
+        func attachmentProblem(_ attachments: [String]?) -> String? {
+            guard needsAttachment, let attachments else { return nil }
+            guard !attachments.isEmpty else { return Self.mailAttachMissingReason }
+            guard !wantedAttachments.isEmpty,
+                  !attachments.contains(where: { shown in wantedAttachments.contains { shown.localizedCaseInsensitiveContains($0) } }) else { return nil }
+            return "The Mail draft holds \(attachments.joined(separator: ", ")), but \(wantedAttachments.joined(separator: " or ")) belongs in it. "
+                + "Remove the wrong file from the draft, attach the right one, look at it, press Cmd+S, and then call done."
+        }
+
         mutating func record(
             _ action: DesktopAction,
             in context: WindowContextSnapshot,
@@ -1411,6 +1659,12 @@ public actor AgentSession {
             guard needsDraft || !outputs.isEmpty || (forbidsTerminal && !inputPaths.isEmpty) else { return }
             let mail = context.frontmostBundleID == "com.apple.mail" || context.frontmostAppName == "Mail"
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
+            // A mail can also be started by a link or a command.
+            switch action {
+            case let .openURL(link) where link.lowercased().hasPrefix("mailto:"): performedMailComposeAction = true
+            case let .typeText(text, _) where terminal && text.contains(/mailto:|outgoing message/): performedMailComposeAction = true
+            default: break
+            }
             let textEdit = context.frontmostBundleID == "com.apple.TextEdit"
                 || context.frontmostAppName.lowercased() == "textedit"
             if textEdit {
@@ -1443,21 +1697,19 @@ public actor AgentSession {
                 default: break
                 }
             }
-            if mail {
+            // Searching the mailbox is not writing a mail.
+            if mail, context.focusedRole != "AXSearchField" {
                 let sheetOpen = Self.mailAttachSheetIsOpen(in: context, elements: elements)
                 switch action {
                 case .typeText, .paste:
                     performedMailComposeAction = true
                     hasUnsavedMailDraft = true
-                case .rightClick:
-                    performedMailComposeAction = true
                 case let .hotkey(keys):
-                    performedMailComposeAction = true
-                    let lowerKeys = Set(keys.map { $0.lowercased() })
-                    if lowerKeys == ["cmd", "s"] || lowerKeys == ["command", "s"] { hasUnsavedMailDraft = false }
-                    if lowerKeys.contains("a"), lowerKeys.contains("shift"), !lowerKeys.isDisjoint(with: ["cmd", "command"]) {
-                        performedMailAttachAction = true
-                    } else if sheetOpen && !lowerKeys.isDisjoint(with: ["return", "enter"]) {
+                    let lowerKeys = Set(keys.map { $0.lowercased() == "command" ? "cmd" : $0.lowercased() })
+                    if Self.composingKeys.contains(lowerKeys) { performedMailComposeAction = true }
+                    if lowerKeys == ["cmd", "s"] { hasUnsavedMailDraft = false }
+                    // Cmd+Shift+A only opens the file chooser; nothing is attached before a file is chosen there.
+                    if sheetOpen && !lowerKeys.isDisjoint(with: ["return", "enter"]) {
                         performedMailAttachAction = true
                         hasUnsavedMailDraft = true
                     } else if sheetOpen && !confirmedMailAttach && !lowerKeys.isDisjoint(with: ["esc", "escape"]) {
@@ -1476,12 +1728,8 @@ public actor AgentSession {
                         hasUnsavedMailDraft = true
                         performedMailAttachAction = true
                         confirmedMailAttach = true
-                    } else if labels.contains(where: { $0.contains("attach") }) {
-                        performedMailAttachAction = true
                     } else if sheetOpen && !confirmedMailAttach && labels.contains("cancel") {
                         performedMailAttachAction = false
-                    } else if sheetOpen {
-                        performedMailAttachAction = true
                     }
                 case .drag:
                     performedMailComposeAction = true
@@ -1491,7 +1739,11 @@ public actor AgentSession {
             if terminal {
                 switch action {
                 case let .typeText(text, submit):
-                    if Self.matchesTerminalMailAttach(text) {
+                    let isAttaching = Self.matchesTerminalMailAttach(text)
+                    if isAttaching, !submit, !text.contains(where: \.isNewline) {
+                        // Only written so far. Return runs it.
+                        pendingTerminalMailAttach = true
+                    } else if isAttaching {
                         performedMailComposeAction = true
                         performedMailAttachAction = true
                         confirmedMailAttach = true
@@ -1529,8 +1781,8 @@ public actor AgentSession {
                 let redirect = #/(?:>>?|\btee\s+(?:-a\s+)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/#
                 for match in text.matches(of: redirect) {
                     if let target = match.1 ?? match.2 ?? match.3,
-                       outputs.contains(where: { $0.path == target }) {
-                        writeTargets.insert(String(target))
+                       case let path = NSString(string: String(target)).expandingTildeInPath, outputs.contains(where: { $0.path == path }) {
+                        writeTargets.insert(path)
                     }
                 }
             }
@@ -1705,11 +1957,32 @@ public actor AgentSession {
             return nil
         }
 
+        /// True when the summary says that something could not be found, unless everything the goal names is there.
+        private func admitsMissing(_ summary: String) -> Bool {
+            if !namedInputs.isEmpty, namedInputs.allSatisfy(FileManager.default.fileExists) { return false }
+            return ["does not exist", "not found", "missing file", "cannot find"].contains(where: summary.lowercased().contains)
+        }
+
         func failure(summary: String, windowContext: WindowContextSnapshot? = nil, elements: [UIElementSummary] = []) -> String? {
             let lower = summary.lowercased()
-            guard !["does not exist", "not found", "missing file", "cannot find"].contains(where: lower.contains) else {
-                return nil
+            guard !admitsMissing(summary) else { return nil }
+            if let failure = outputFailure(summary: summary, windowContext: windowContext) { return failure }
+            if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
+                let draftClause = needsDraft ? ", and attach it to a fresh Mail draft" : ""
+                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly\(draftClause) before calling done."
             }
+            if needsDraft && !performedMailComposeAction {
+                return "You called done although a Mail draft was asked for, without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
+            }
+            if needsDraft && !confirmedMailAttach && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
+                return Self.mailAttachSheetOpenReason
+            }
+            return nil
+        }
+
+        /// A file the goal asks for that is missing, empty, unchanged or in the wrong format.
+        func outputFailure(summary: String, windowContext: WindowContextSnapshot?) -> String? {
+            guard !admitsMissing(summary) else { return nil }
             for (path, before) in outputs {
                 let current = OutputState(path: path)
                 if !current.exists || (current.size ?? 0) == 0 || (before.exists && current == before && !writeTargets.contains(path)) {
@@ -1736,19 +2009,6 @@ public actor AgentSession {
                     return formatHint
                 }
             }
-            if forbidsTerminal && !inputPaths.isEmpty && !openedOrReferencedInputPath {
-                let draftClause = needsDraft ? ", and attach it to a fresh Mail draft" : ""
-                return "Goal inputs \(inputPaths.joined(separator: ", ")) were never opened or read in this session. Do not rely on pre-existing open windows from earlier runs. Use Cmd+O → Cmd+Shift+G in TextEdit to read all inputs, rewrite the output file freshly\(draftClause) before calling done."
-            }
-            if needsDraft && lower.contains("draft") && !performedMailComposeAction {
-                return "You called done claiming a Mail draft was created without composing a new draft (Cmd+N), filling fields, or attaching a file in this session. Do not treat a pre-existing Mail draft from an earlier run as completed work—press Cmd+N to create a fresh draft for this task."
-            }
-            if needsDraft && !confirmedMailAttach && Self.mailAttachSheetIsOpen(in: windowContext, elements: elements) {
-                return Self.mailAttachSheetOpenReason
-            }
-            if needsAttachment && !performedMailAttachAction {
-                return Self.mailAttachMissingReason
-            }
             return nil
         }
     }
@@ -1772,12 +2032,44 @@ public actor AgentSession {
                     #/\b(?:(?:don't|do not)(?:\s+(?:make|create|write|compose|prepare|draft|do|need|want|bother\s+with))?|no|without|skip|forget|cancel|drop|leave\s+out|never\s+mind)\s+(?:(?:about|the|an?|any|that|this)\s+)*(?:e-?mails?|mail|drafts?|attach(?:ing|ments?)?)\b/#
                 )
             }
-            if text.contains(#/^\W*(?:(?:ok|okay|no|wait|please|zeus)\W+)*(?:stop|never\s*mind|forget|cancel)(?:\s+(?:it|that|this|everything|all|now|here|please|the\s+(?:task|rest)))*\W*$/#)
-                || text.contains(#/\b(?:just|only)\s+(?:show|tell|give|list|read)\b(?!\s+(?:me\s+)?(?:when|if|once|after))|\b(?:show|tell|give|list)\s+(?:me\s+)?(?:just|only)\b/#) {
-                return true
-            }
+            if steeringEndsTask(directive) { return true }
         }
         return false
+    }
+
+    /// True when a later instruction takes back the files the goal asked for, or puts others in their place.
+    /// Anything else, such as "also add a total" or "be quick", leaves them wanted.
+    static func steeringReplacesFiles(_ directives: [String]) -> Bool {
+        directives.contains { directive in
+            let text = directive.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            if text.contains(#/\b(?:don't|do not|no|without|skip|forget|cancel|drop|never\s+mind|no\s+need\s+(?:to|for))\s+(?:(?:to|about|the|an?|any|that|this|it|make|making|create|creating|write|writing|save|saving|export|exporting)\s+)*(?:files?|csv|json|report|document|spreadsheet|output|save|saving|write|writing|create|export|[^\s\/]+\.[a-z0-9]{2,5})\b/#) {
+                return true
+            }
+            // Another name or place for the result.
+            return text.contains(#/(?:\.[a-z0-9]{2,5}["']?\s+instead|\b(?:call\s+(?:it|the\s+file)|name\s+(?:it|the\s+file)|rename|save\s+(?:it|that|this|the\s+\w+)\s+(?:as|to|in)|write\s+(?:it|that|this)\s+to))\b/#)
+        } || steeringEndsTask(directives.last ?? "")
+    }
+
+    /// The same as long as the names and values of the window and its controls are the same.
+    private static func contentHash(of snapshot: AccessibilitySnapshot) -> Int {
+        var hasher = Hasher()
+        hasher.combine(snapshot.windowContext.windowNumber)
+        hasher.combine(snapshot.windowContext.windowTitle)
+        hasher.combine(snapshot.windowContext.focusedValuePreview)
+        for element in snapshot.elements {
+            hasher.combine(element.role)
+            hasher.combine(element.title)
+            hasher.combine(element.label)
+            hasher.combine(element.value)
+        }
+        return hasher.finalize()
+    }
+
+    /// "Stop", "never mind", "just tell me the total".
+    private static func steeringEndsTask(_ directive: String) -> Bool {
+        let text = directive.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        return text.contains(#/^\W*(?:(?:ok|okay|no|wait|please|zeus)\W+)*(?:stop|never\s*mind|forget|cancel)(?:\s+(?:it|that|this|everything|all|now|here|please|the\s+(?:task|rest)))*\W*$/#)
+            || text.contains(#/\b(?:just|only)\s+(?:show|tell|give|list|read)\b(?!\s+(?:me\s+)?(?:when|if|once|after))|\b(?:show|tell|give|list)\s+(?:me\s+)?(?:just|only)\b/#)
     }
 
     static func goalRequiresSubstantiveAnswer(_ goal: String) -> Bool {
@@ -1883,6 +2175,9 @@ public actor AgentSession {
         try await Task.sleep(for: OwnPages.newTabDelay)
     }
 
+    /// After that the point may be meant, however odd it looks.
+    private static let maxStraysHeldBack = 3
+
     private static func isPointerPress(_ action: DesktopAction) -> Bool {
         switch action {
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
@@ -1909,7 +2204,7 @@ public actor AgentSession {
         guard lastSentInputStep >= lastLookStep else { return }
         for look in 0..<Self.stepsToShowResult {
             if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
-            noteResultWindow(contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext)
+            noteResultWindow(windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()))
             guard openedURLInSession else { return }
         }
     }
@@ -2074,6 +2369,14 @@ public actor AgentSession {
             }
         }
 
+        if config.fastCommandRoutingEnabled, pendingSteering.isEmpty, let summary = await runNumberCommand() {
+            if chosenNumberIsGone { return nothingPressed(summary) }
+            completedExplicitly = true
+            usedFastPathOnly = true
+            eventContinuation.yield(.completed(summary: summary))
+            return .success(summary)
+        }
+
         if config.fastCommandRoutingEnabled && interactionMode == .act && pendingSteering.isEmpty {
             let fastStart = ContinuousClock.now
             if let fastAction = FastCommandRouter.match(
@@ -2082,21 +2385,35 @@ public actor AgentSession {
                 appExists: appExistsProvider
             ) {
             let fastContext: WindowContextSnapshot = Self.requiresLiveWindowContextOnFastPath(fastAction)
-                ? contextProvider(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                ? windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry())
                 : WindowContextSnapshot()
             let fastReport = SafetyGate.reportingAction(fastAction, context: fastContext)
             eventContinuation.yield(.planned(step: 1, action: fastReport, thought: "Fast-path local command routing (0ms VLM overhead)"))
             let safetyStart = ContinuousClock.now
-            let risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
-            let verdict = SafetyGate.evaluate(
-                action: fastAction,
-                context: fastContext,
-                interactionMode: interactionMode,
-                reviewMode: reviewMode,
-                resolvedTargetLabel: nil,
-                sessionApprovedElevated: sessionApprovedElevated,
-                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
-            )
+            let risk: RiskLevel
+            let verdict: SafetyVerdict
+            let checksWindow = SafetyGate.targetsFocusedWindow(fastAction)
+            if reviewMode != .dryRun && checksWindow
+                && SafetyGate.isProtectedWindow(
+                    Self.requiresLiveWindowContextOnFastPath(fastAction)
+                        ? fastContext : windowContextReader(ScreenCaptureKitDriver.currentPrimaryGeometry()),
+                    blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled
+                ) {
+                risk = .destructive
+                verdict = .block(reason: "Protected app is in front — desktop input is blocked.")
+            } else {
+                risk = SafetyGate.classifyRisk(action: fastAction, context: fastContext, resolvedTargetLabel: nil)
+                verdict = SafetyGate.evaluate(
+                    action: fastAction,
+                    context: fastContext,
+                    interactionMode: interactionMode,
+                    reviewMode: reviewMode,
+                    resolvedTargetLabel: nil,
+                    sessionApprovedElevated: sessionApprovedElevated,
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                )
+            }
             let fastSafetyMs = safetyStart.elapsedMilliseconds
 
             switch verdict {
@@ -2165,7 +2482,8 @@ public actor AgentSession {
                     _ = try await executeResolvedAction(
                         action: fastAction,
                         resolution: ResolvedTargets(primaryPoint: nil, secondaryPoint: nil, boxRect: nil, resolvedLabel: nil),
-                        step: 1, expected: fastContext, observedHit: nil
+                        step: 1, expected: fastContext, observedHit: nil,
+                        checkProtectedWindow: checksWindow
                     )
                     let fastDispatchMs = dispatchStart.elapsedMilliseconds
                     let fastFirstActionMs = fastStart.elapsedMilliseconds
@@ -2245,6 +2563,7 @@ public actor AgentSession {
             let frame: CapturedFrame
             let captureMs: Double
             var precomputedAXSnapshot: AccessibilitySnapshot?
+            var precomputedRawWindowContext: WindowContextSnapshot?
             let canAttemptAXZeroCapture = config.preferAXFirstOnDemandVision
                 && !needsVisionImage
                 && !stepUseGrid
@@ -2271,6 +2590,7 @@ public actor AgentSession {
                     )
                     captureMs = 0
                     precomputedAXSnapshot = candidateFiltered
+                    precomputedRawWindowContext = candidateRaw.windowContext
                 } else {
                     do {
                         frame = try await capturer.capture(
@@ -2346,10 +2666,13 @@ public actor AgentSession {
 
             let axStart = ContinuousClock.now
             let axSnapshot: AccessibilitySnapshot
+            let rawStepWindowContext: WindowContextSnapshot
             if let precomputedAXSnapshot {
                 axSnapshot = precomputedAXSnapshot
+                rawStepWindowContext = precomputedRawWindowContext ?? precomputedAXSnapshot.windowContext
             } else {
                 let rawAXSnapshot = observeAXSnapshot(geometry: frame.geometry)
+                rawStepWindowContext = rawAXSnapshot.windowContext
                 axSnapshot = AccessibilityInspector.privacyFilteredSnapshot(
                     rawAXSnapshot,
                     blackoutBundleIDs: config.privacyBlackoutBundleIDs,
@@ -2415,7 +2738,8 @@ public actor AgentSession {
             let diffMs = diffStart.elapsedMilliseconds
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
-                hasPreviousFrame: previousFrame != nil
+                hasPreviousFrame: previousFrame != nil,
+                content: axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot)
             )
 
             if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
@@ -2429,28 +2753,33 @@ public actor AgentSession {
                 evidence.lastDraftProblem = problem
                 pendingOverrideHint = problem.message
             }
-            let recoveryHint: String?
+            // Another hint does not change that Zeus is stuck, so both are said.
+            let stuckHint = reviewMode == .dryRun ? nil : stuckLoop.recoveryHint
+            let otherHint: String?
             if let overrideHint = pendingOverrideHint {
-                recoveryHint = overrideHint
+                otherHint = overrideHint
                 pendingOverrideHint = nil
             } else if consecutiveAnnotationSteps >= 2 {
-                recoveryHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
+                otherHint = PlannerPrompt.guideFinishHint(activeCount: activeAnnotations.count)
             } else if reviewMode == .dryRun, let lastPreview = dryRunPreviewedSummaries.last {
-                recoveryHint = PlannerPrompt.dryRunFinishHint(
+                otherHint = PlannerPrompt.dryRunFinishHint(
                     previewedActionSummary: lastPreview,
                     previewCount: dryRunPreviewedSummaries.count
                 )
             } else if let extHint = evidence.wrongExtensionHint(
                 windowContext: axSnapshot.windowContext
             ) {
-                recoveryHint = extHint
+                otherHint = extHint
             } else if evidence.forbidsTerminal, let formatHint = evidence.csvFormatHint() {
-                recoveryHint = formatHint
+                otherHint = formatHint
             } else if let missingHint = evidence.missingOutputRecoveryHint(
                 windowContext: axSnapshot.windowContext
             ) {
-                recoveryHint = missingHint
-            } else if let stuckHint = stuckLoop.recoveryHint {
+                otherHint = missingHint
+            } else {
+                otherHint = nil
+            }
+            if stuckHint != nil {
                 hadStuckLoopRecovery = true
                 needsVisionImage = true
                 if config.escalateModelOnStuck, !didEscalateModel, let escalated = escalationPlannerProvider?() {
@@ -2461,13 +2790,12 @@ public actor AgentSession {
                     eventContinuation.yield(.fallbackActivated(
                         from: config.model,
                         to: escalated.label,
-                        reason: "Escalated after \(stuckLoop.consecutiveUnchangedCount) unchanged steps"
+                        reason: "Escalated after \(stuckLoop.repeatCount) steps without effect"
                     ))
                 }
-                recoveryHint = stuckHint
-            } else {
-                recoveryHint = nil
             }
+            let hints = [otherHint, stuckHint].compactMap { $0 }
+            let recoveryHint = hints.isEmpty ? nil : hints.joined(separator: "\n")
 
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
                 // Before the launch checks: they must know which windows are the person's.
@@ -2507,6 +2835,12 @@ public actor AgentSession {
 
             let steeringNow = pendingSteering
             pendingSteering.removeAll()
+            // The number is meant for the first click only. Later clicks have their own checks.
+            // A bare number means nothing to an AI, so without a correction an unused one ends the request.
+            if step > 1, steeringNow.isEmpty, let numberedChoice, !pressedNumberedChoice {
+                return .failure(AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number)))
+            }
+            if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
             for directive in steeringNow where !directive.isEmpty {
                 guard !InteractionMode.allCases.contains(where: {
@@ -2707,7 +3041,17 @@ public actor AgentSession {
 
             let fastPathHit: (action: DesktopAction, thought: String, model: String)?
             if step == 1 && config.fastCommandRoutingEnabled && steeringNow.isEmpty {
-                if let localAction = FastCommandRouter.matchContextual(
+                if let numberedChoice {
+                    let control = numberedChoice.control
+                    guard numberedChoice.isReached(by: clickTargetIdentityInspector(control.center)) else {
+                        return nothingPressed(NumberedControls.Choice.gone(numberedChoice.number))
+                    }
+                    let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
+                    fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
+                } else if let command = PointerCommand(goal, interactionMode: interactionMode),
+                          let place = pointerReader().flatMap({ PointerCommand.place(of: $0, on: frame.geometry) }) {
+                    fastPathHit = (command.action(at: place), "The place the pointer is at", "fast-path")
+                } else if let localAction = FastCommandRouter.matchContextual(
                     goal: goal,
                     interactionMode: interactionMode,
                     windowContext: axSnapshot.windowContext,
@@ -2843,7 +3187,9 @@ public actor AgentSession {
                             mappedAction = .hotkey(keys: ["return"])
                         } else if verdict.targetAction == "step_complete",
                                   !Self.goalRequiresSubstantiveAnswer(goal),
-                                  // This judge is shown buttons and fields, not the display, so it cannot tell a wrong sum.
+                                  // This judge is shown names of buttons and fields, not what is in them, so it cannot tell a wrong
+                                  // result from a right one. Only the display of Calculator can be read in its place.
+                                  axSnapshot.windowContext.frontmostBundleID == CalculatorCheck.bundleID,
                                   CalculatorCheck.resultIsShown(
                                       after: lastSentAction, context: axSnapshot.windowContext, display: calculatorDisplayReader
                                   ) {
@@ -3156,7 +3502,7 @@ public actor AgentSession {
                     stepUsage = response.usage
                     stepModelUsed = response.modelUsed
                     break
-                } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty {
+                } catch ActionParseError.missingActionName where attempt == 2 && !activeAnnotations.isEmpty && asksOnlyToPoint {
                     let summary = "Highlighted \(activeAnnotations.count) target(s) on screen."
                     completedExplicitly = true
                     await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
@@ -3283,6 +3629,8 @@ public actor AgentSession {
             var openedAppName: String?
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
             var sentInputInTurn = false
+            /// Something was clicked, typed or pressed in this turn, and the screen was not looked at since.
+            var inputToLookAt = false
             var containsSecureInput = false
             let mailTurn = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
             var executedCommands: [String] = []
@@ -3522,7 +3870,7 @@ public actor AgentSession {
                 let actionSteering = isFirstActionInTurn ? steeringNow : []
                 var safetyContext = axSnapshot.windowContext
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let live = contextProvider(frame.geometry).windowContext
+                    let live = windowContextReader(frame.geometry)
                     if live.isSecureTextFieldFocused || live.focusedRole == "AXSecureTextField"
                         || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
                             && safetyContext.focusedRole != "AXSecureTextField") {
@@ -3547,6 +3895,12 @@ public actor AgentSession {
                     pendingOverrideHint = "VERIFICATION FAILED: \(reason)"
                     history.append("Step \(step): Did not show the card \"\(label)\" — \(reason)")
                     planInvalidated = true
+                    break turnLoop
+                }
+
+                // Written before the result could be seen. What Zeus sent may have gone wrong, so look first.
+                if case .done = action, inputToLookAt, step < totalSteps {
+                    history.append("Step \(step): Did not finish yet — look at the result of the last action first, and call `done` if it is right.")
                     break turnLoop
                 }
 
@@ -3587,7 +3941,7 @@ public actor AgentSession {
                     let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
                         ? observeAXSnapshot(geometry: frame.geometry)
                         : axSnapshot
-                    let verificationFailureReason: String?
+                    var verificationFailureReason: String?
                     if interactionMode == .act, reviewMode != .dryRun, !endedIncomplete {
                         if activeSteeringDirectives.isEmpty {
                             verificationFailureReason = evidence.failure(
@@ -3595,6 +3949,9 @@ public actor AgentSession {
                                 windowContext: doneSnapshot.windowContext,
                                 elements: doneSnapshot.elements
                             )
+                        } else if !Self.steeringReplacesFiles(activeSteeringDirectives),
+                                  let missing = evidence.outputFailure(summary: effectiveSummary, windowContext: doneSnapshot.windowContext) {
+                            verificationFailureReason = missing
                         } else if evidence.needsDraft, !Self.steeringDropsMailDraft(activeSteeringDirectives),
                                   !evidence.confirmedMailAttach,
                                   CompletionEvidence.mailAttachSheetIsOpen(
@@ -3602,14 +3959,18 @@ public actor AgentSession {
                                       elements: doneSnapshot.elements
                                   ) {
                             verificationFailureReason = CompletionEvidence.mailAttachSheetOpenReason
-                        } else if evidence.needsAttachment && !evidence.performedMailAttachAction,
-                                  !Self.steeringDropsMailDraft(activeSteeringDirectives) {
-                            verificationFailureReason = CompletionEvidence.mailAttachMissingReason
                         } else {
                             verificationFailureReason = nil
                         }
                     } else {
                         verificationFailureReason = nil
+                    }
+                    if verificationFailureReason == nil, interactionMode == .act, reviewMode != .dryRun, !endedIncomplete, evidence.needsAttachment,
+                       !Self.steeringDropsMailDraft(activeSteeringDirectives) {
+                        // What the draft holds decides. What Zeus did only counts when the draft cannot be read.
+                        let attachments = draftAttachments(in: doneSnapshot.windowContext)
+                        verificationFailureReason = attachments != nil ? evidence.attachmentProblem(attachments)
+                            : evidence.performedMailAttachAction ? nil : CompletionEvidence.mailAttachMissingReason
                     }
                     var madeUp = endedIncomplete ? nil : unreadInputs(rawEffectiveSummary)
                     // A reminder needs a step in which to follow it, and must not turn a finished task into a failed one.
@@ -3639,13 +4000,15 @@ public actor AgentSession {
                         evidence.remindedToGiveVerdict = true
                         madeUp = "The person asked whether something is correct, and the summary does not say. Start it with yes or no, then what the sources say."
                     }
-                    if madeUp == nil, verificationFailureReason == nil, canRemind, evidence.needsDraft, evidence.hasUnsavedMailDraft, !evidence.remindedToSaveDraft,
+                    // Saying the same again without having done anything does not make it right.
+                    func mustAct(since reminded: Int?) -> Bool { reminded.map { $0 == lastSentInputStep && !endedIncomplete } ?? canRemind }
+                    if madeUp == nil, verificationFailureReason == nil, evidence.needsDraft, evidence.hasUnsavedMailDraft, mustAct(since: evidence.remindedToSaveDraft),
                        !Self.steeringDropsMailDraft(activeSteeringDirectives) {
-                        evidence.remindedToSaveDraft = true
+                        evidence.remindedToSaveDraft = lastSentInputStep
                         madeUp = "The Mail draft changed after it was last saved. With the compose window in front, press Cmd+S, check that everything is in it, then call done."
                     }
-                    if madeUp == nil, canRemind, !evidence.remindedToUndo, AnswerSummary.admitsUnaskedChange(rawEffectiveSummary) {
-                        evidence.remindedToUndo = true
+                    if madeUp == nil, reviewMode != .dryRun, mustAct(since: evidence.remindedToUndo), AnswerSummary.admitsUnaskedChange(rawEffectiveSummary) {
+                        evidence.remindedToUndo = lastSentInputStep
                         madeUp = "Your own summary says that something was changed which the person did not ask for. Put that part back as it was, save again if needed, look that everything else is right, and then call done."
                     }
                     let draftProblem = endedIncomplete ? nil
@@ -3655,8 +4018,33 @@ public actor AgentSession {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
                     }
-                    if !endedIncomplete, leavesEditUnsaved(in: doneSnapshot.windowContext, instructions: instructions) {
-                        madeUp = UnsavedEditCheck.message(bundleID: doneSnapshot.windowContext.frontmostBundleID)
+                    var uncheckedNote: String?
+                    if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
+                        madeUp = UnsavedEditCheck.message(bundleID: app)
+                    } else if madeUp == nil, !endedIncomplete {
+                        switch await savedEntryResult() {
+                        case .right, .nothingToCompare: break
+                        case let .wrong(text): madeUp = SavedEntryCheck.message(wrong: text)
+                        case let .unseen(app):
+                            if canRemind, !evidence.remindedToShowEntry {
+                                evidence.remindedToShowEntry = true
+                                madeUp = SavedEntryCheck.message(unseen: app)
+                            } else {
+                                uncheckedNote = SavedEntryCheck.note(unseen: app)
+                            }
+                        }
+                    }
+                    if madeUp == nil, !endedIncomplete, isOrder {
+                        let page = pageText(doneSnapshot.windowContext)
+                        let result = orderFindings(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
+                        if let wrong = result.wrong {
+                            madeUp = OrderCheck.message(wrong: wrong)
+                        } else if canRemind, evidence.orderReviews == 0, !page.fields.isEmpty {
+                            evidence.orderReviews += 1
+                            madeUp = OrderCheck.reviewAfterwards(fields: page.fields, request: instructions)
+                        } else if !result.unseen.isEmpty {
+                            uncheckedNote = OrderCheck.note(unseen: result.unseen)
+                        }
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
@@ -3698,7 +4086,7 @@ public actor AgentSession {
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
-                                + (draftProblem.map { " " + $0.note } ?? "")
+                                + (draftProblem.map { " " + $0.note } ?? "") + (uncheckedNote.map { " " + $0 } ?? "")
                         )
                     }
                     completedExplicitly = !endedIncomplete
@@ -3939,6 +4327,40 @@ public actor AgentSession {
                         verdict = .confirm(reason: "Decision 2 flagged this action as destructive or external: \(safeSummary)")
                     }
                 }
+                if interactionMode != .guide && reviewMode != .dryRun
+                    && SafetyGate.targetsFocusedWindow(judgedAction) {
+                    let rawEvalContext = Self.requiresLiveWindowContextOnFastPath(action)
+                        ? windowContextReader(frame.geometry)
+                        : rawStepWindowContext
+                    if SafetyGate.isProtectedWindow(
+                        rawEvalContext,
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled
+                    ) {
+                        let stepBeganProtected = SafetyGate.isProtectedWindow(
+                            rawStepWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        )
+                        // The person may open a protected app while Zeus works. That pauses the task and does not end it.
+                        if !stepBeganProtected || Self.personOpenedProtectedApp(after: stuckLoop.lastExecutedAction?.action) {
+                            stepSafetyMs += safetyStart.elapsedMilliseconds
+                            let fromApp = rawStepWindowContext.frontmostBundleID.isEmpty ? "unknown" : rawStepWindowContext.frontmostBundleID
+                            await pause(reason: stepBeganProtected
+                                ? "A protected app is in front; paused for safety."
+                                : "Active app switched from \(fromApp) to a protected app before acting; paused for safety.")
+                            await waitIfPaused()
+                            if let stopped = stopReason {
+                                return .failure(AgentSessionError.stopped(stopped))
+                            }
+                            planInvalidated = true
+                            history.append("Step \(step): A protected app came forward before acting — re-observing after resume.")
+                            break turnLoop
+                        }
+                        risk = .destructive
+                        verdict = .block(reason: "Protected app is in front — desktop input is blocked.")
+                    }
+                }
                 stepSafetyMs += safetyStart.elapsedMilliseconds
                 if let refusedShellPart {
                     containedShellHints += 1
@@ -3955,6 +4377,49 @@ public actor AgentSession {
                     history.append("Step \(step): Not run — \(hint)")
                     planInvalidated = true
                     break turnLoop
+                }
+
+                if step < totalSteps, evidence.straysHeldBack < Self.maxStraysHeldBack, reviewMode != .dryRun, Self.isPointerPress(action),
+                   !isMouseHeldInTurn, !isMouseHeldAcrossTurns, case .point? = action.primaryTarget, let point = resolution.primaryPoint,
+                   safetyContext.frontmostPID > 0, let other = windowBehindReader(safetyContext.frontmostPID, point),
+                   other.bundleID != safetyContext.frontmostBundleID {
+                    evidence.straysHeldBack += 1
+                    let duration = elapsedMs(since: stepStart)
+                    // A protected or hidden app is not named, as this goes to the AI and into the log.
+                    let isUnnamed = isHiddenApp(other.bundleID) || SafetyGate.isVaultWindow(windowTitle: "", appName: other.name, bundleID: other.bundleID)
+                    let name = isUnnamed ? nil : other.name
+                    let rejection = "aim again, that is a window of \(name ?? "another app"): \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    let hint = PlannerPrompt.strayClickHint(action: safeSummary, front: safetyContext.frontmostAppName, other: name)
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): Not clicked — \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if isOrder, step < totalSteps,
+                   let button = orderButton(for: action, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
+                    let fields = pageText(axSnapshot.windowContext).fields
+                    if !fields.isEmpty, fields != evidence.reviewedFields, evidence.orderReviews < OrderCheck.maxReviews {
+                        evidence.orderReviews += 1
+                        evidence.reviewedFields = fields
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = "compare the form with the request before: \(safeSummary)"
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                        ))
+                        pendingOverrideHint = OrderCheck.review(fields: fields, button: button, request: instructions)
+                        history.append("Step \(step): \(button) was not pressed yet — the form is compared with the request first.")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                    evidence.sentFields = fields
                 }
 
                 if !evidence.remindedNotToGuess, step < totalSteps, reviewMode != .dryRun, GuessCheck.applies(to: instructions),
@@ -4117,8 +4582,24 @@ public actor AgentSession {
                     } else {
                         liveWindowContext = observeAXSnapshot(geometry: frame.geometry).windowContext
                     }
+                    if SafetyGate.targetsFocusedWindow(action)
+                        && SafetyGate.isProtectedWindow(
+                            liveWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        ) {
+                        await pause(reason: "A protected app is in front; paused for safety.")
+                        await waitIfPaused()
+                        if let stopped = stopReason {
+                            return .failure(AgentSessionError.stopped(stopped))
+                        }
+                        if interruptionEpoch != planEpoch {
+                            history.append("Step \(step): A protected app was in front before acting — after resuming, re-observing the screen before planning again.")
+                            break
+                        }
+                    }
                     if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
-                        expected: axSnapshot.windowContext,
+                        expected: rawStepWindowContext,
                         current: liveWindowContext
                     ) {
                         if let expected = expectedLaunchedAppName,
@@ -4130,12 +4611,17 @@ public actor AgentSession {
                         }
                         expectedLaunchedAppName = nil
                         // Pause reasons are saved, so a protected app must not be named.
-                        let isProtected = AccessibilityInspector.privacyFilteredSnapshot(
-                            AccessibilitySnapshot(windowContext: liveWindowContext, elements: []),
+                        let isProtected = SafetyGate.isProtectedWindow(
+                            liveWindowContext,
                             blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                             incognitoShieldEnabled: config.incognitoShieldEnabled
-                        ).windowContext.frontmostBundleID.isEmpty
-                        await pause(reason: "Active app switched from \(fromApp) to \(isProtected ? "a protected app" : toApp) before acting; paused for safety.")
+                        )
+                        let safeFromApp = SafetyGate.isProtectedWindow(
+                            rawStepWindowContext,
+                            blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                            incognitoShieldEnabled: config.incognitoShieldEnabled
+                        ) ? "a protected app" : fromApp
+                        await pause(reason: "Active app switched from \(safeFromApp) to \(isProtected ? "a protected app" : toApp) before acting; paused for safety.")
                         await waitIfPaused()
                         if let stopped = stopReason {
                             return .failure(AgentSessionError.stopped(stopped))
@@ -4496,6 +4982,10 @@ public actor AgentSession {
                     default: observeInput(axSnapshot.windowContext, clicked: clickedOwner)
                     }
                     sentInputInTurn = true
+                    switch action {
+                    case .openApp, .openURL, .spotlight, .openNotificationCenter, .scroll, .glideScroll, .move: break
+                    default: inputToLookAt = interactionMode == .act && reviewMode != .dryRun
+                    }
                     // The actions of one turn are looked at together.
                     let mayOpenWindow = AwaitedResult.mayOpenWindow(action, in: axSnapshot.windowContext.frontmostBundleID)
                         || (lastSentInputStep == step && awaitedResult?.mayOpenWindow == true)
@@ -4591,7 +5081,7 @@ public actor AgentSession {
                 completedExplicitly = true
                 recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds, usedFastPathOverride: true)
                 let summary = dryRunPreviewedSummaries.isEmpty
-                    ? "Fast-path: \(localStep.actionSummary)"
+                    ? numberedChoice?.pressed(naming: config.includeAccessibilityContext) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
                 eventContinuation.yield(.completed(summary: summary))
                 return .success(summary)
@@ -5195,7 +5685,7 @@ public actor AgentSession {
         expected: WindowContextSnapshot, observedHit: String?,
         initialMailClick: MailClickTarget? = nil, pendingMailClick: MailClickTarget? = nil,
         allowMidBatchSameAppReobserve: Bool = false, lookAgainWhenFocusMoved: Bool = false,
-        lookAgainWhenClickMoved: Bool = false
+        lookAgainWhenClickMoved: Bool = false, checkProtectedWindow: Bool = true
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
@@ -5204,6 +5694,7 @@ public actor AgentSession {
         let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
             && !inputDriver.spotlightHasKeys ? keyboardFocusEnsurer : nil
         var sentInput = false
+        let driver = inputDriver
         func runLockedInput(
             backgroundAX: (@Sendable () -> Bool)? = nil,
             _ operation: @escaping @Sendable () async throws -> Void
@@ -5213,14 +5704,18 @@ public actor AgentSession {
             let hitTest = closeButtonInspector
             let inspectIdentity = clickTargetIdentityInspector
             let useLiveWindowInspector = lightweightWindowContextProvider != nil
-            let readContext = contextProvider
+            let readContext = windowContextReader
+            let windowsInSight = windowsInSightReader
+            let blackoutBundleIDs = config.privacyBlackoutBundleIDs
+            let incognitoShieldEnabled = config.incognitoShieldEnabled
             let point = resolution.primaryPoint
+            let numberedChoice = numberedChoice
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 // Waits first, so every check below describes the screen as it is when input is sent.
                 if Self.movesPointer(action), try await PersonPointer.waitForGap() {
                     guard await self.isInputCurrent(epoch: epoch) else { throw InputNotSentError.superseded }
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     // A direct shortcut starts without having looked at the screen, so there is nothing to compare.
                     guard expected.frontmostBundleID.isEmpty
                         || SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
@@ -5236,8 +5731,24 @@ public actor AgentSession {
                     try Task.checkCancellation()
                     guard reached else { throw InputNotSentError.keyboardFocusLost(appName: expected.frontmostAppName) }
                 }
+                // After the wait for the keyboard, in which the person may have opened a protected app.
+                if checkProtectedWindow && SafetyGate.targetsFocusedWindow(action) {
+                    func isProtected(_ context: WindowContextSnapshot) -> Bool {
+                        SafetyGate.isProtectedWindow(
+                            context, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled
+                        )
+                    }
+                    if isProtected(readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())) {
+                        // Someone went there just now. Nothing was sent, so look again instead of ending the task.
+                        if !expected.frontmostBundleID.isEmpty, !isProtected(expected) { throw InputNotSentError.targetChanged }
+                        throw AgentSessionError.blocked("Protected app is in front — desktop input is blocked.")
+                    }
+                    if SafetyGate.takesScreenshot(action), windowsInSight().contains(where: isProtected) {
+                        throw AgentSessionError.blocked("A protected window can be seen, and a screenshot would show it. Hide it first.")
+                    }
+                }
                 if Self.requiresLiveWindowContextOnFastPath(action) {
-                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                    let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                     guard SafetyGate.targetIsStable(action: action, expected: expected, current: current) else {
                         // Classifying Return with only a title invokes SafetyGate's private
                         // destructive-dialog check even if the new focus is a text field.
@@ -5261,19 +5772,20 @@ public actor AgentSession {
                 }
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
+                    // The person may have been asked first, or have used the mouse meanwhile.
                     let finalHit = point.flatMap(hitTest)
                     // Recovered clicks must prove identity even when both label reads agree.
                     if finalHit != observedHit || pendingMailClick != nil {
                         var blocked: Error = AgentSessionError.blocked("Click target changed before input.")
                         // Zeus's own earlier actions in this turn moved the layout. Nothing was sent: look again.
                         if allowMidBatchSameAppReobserve, pendingMailClick == nil {
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = MidBatchFocusShiftError(appName: current.frontmostAppName)
                             }
                         } else if lookAgainWhenClickMoved, pendingMailClick == nil {
                             // A window Zeus worked in earlier was still settling, or was saved or resized since. Also nothing sent.
-                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                             if !current.frontmostBundleID.isEmpty, current.frontmostBundleID == expected.frontmostBundleID {
                                 blocked = InputNotSentError.targetChanged
                             }
@@ -5293,7 +5805,7 @@ public actor AgentSession {
                         }
                         let live = useLiveWindowInspector
                             ? AccessibilityInspector.captureWindowContext(includeFocusedValue: false)
-                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry()).windowContext
+                            : readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
                         let hasFocus = [live.focusedRole, live.focusedElementLabel].contains {
                             let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                             return !value.isEmpty && value != SafetyGate.unavailableControlLabel
@@ -5311,9 +5823,33 @@ public actor AgentSession {
                 default: break
                 }
                 try Task.checkCancellation()
+                // Last, as two controls can have the same name.
+                @Sendable func requireChosenControl() throws {
+                    guard let numberedChoice else { return }
+                    guard let point, numberedChoice.isReached(by: inspectIdentity(point)) else {
+                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                    }
+                }
+                try requireChosenControl()
                 if backgroundAX?() == true { return .backgroundAX }
+                if numberedChoice != nil, let point {
+                    try await driver.move(to: point) // Hovering can change a window.
+                    try requireChosenControl()
+                }
                 let destination = focusEnsurer != nil && expected.frontmostPID > 0 ? expected.frontmostPID : nil
-                do { try await KeyDestination.$pid.withValue(destination, operation: operation) } catch InputExecutionError.spotlightUnavailable {
+                // The way there can take a moment. What was judged safe must not have become something else meanwhile.
+                let beforePress: @Sendable () throws -> Void = {
+                    try requireChosenControl()
+                    guard let point, let observedHit, let now = hitTest(point), now != observedHit else { return }
+                    let judged = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: observedHit)
+                    let current = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: now)
+                    guard current == .low || current == judged || judged == .destructive else { throw InputNotSentError.targetChanged }
+                }
+                do {
+                    try await KeyDestination.$pid.withValue(destination) {
+                        try await ClickCheck.$beforePress.withValue(beforePress) { try await operation() }
+                    }
+                } catch InputExecutionError.spotlightUnavailable {
                     throw InputNotSentError.spotlightUnavailable
                 }
                 return .driver
@@ -5341,6 +5877,7 @@ public actor AgentSession {
                 throw error
             }
             sentInput = true
+            if numberedChoice != nil { pressedNumberedChoice = true }
             noteAppEffect(of: action)
             ownPages.noteSent(action, in: expected)
             // Only the driver releases a recorded physical hold before clicking, dragging or drawing.
@@ -5352,14 +5889,15 @@ public actor AgentSession {
             default: break
             }
         }
-        let driver = inputDriver
         switch action {
         case let .click(_, button, clicks):
             guard let pt = resolution.primaryPoint else { return (nil, false) }
             let tryBackgroundPress = config.reviewMode != .dryRun && config.preferBackgroundAXClicks && button == .left && clicks == 1
             let bgPress = backgroundPressProvider
             let resolvedLabel = resolution.resolvedLabel
-            try await runLockedInput(backgroundAX: { tryBackgroundPress && bgPress(pt, resolvedLabel) }) {
+            // A point can lead to another control, so a chosen one is pressed itself.
+            let chosen = numberedChoice
+            try await runLockedInput(backgroundAX: { tryBackgroundPress && (chosen.map { $0.press() } ?? bgPress(pt, resolvedLabel)) }) {
                 try await driver.click(at: pt, button: button, clicks: clicks)
             }
         case .doubleClick:
@@ -5540,9 +6078,18 @@ public actor AgentSession {
     }
 
     private func waitIfPaused() async {
-        guard isPaused && stopReason == nil else { return }
-        await withCheckedContinuation { continuation in
-            pauseWaiters.append(continuation)
+        guard isPaused && stopReason == nil && !Task.isCancelled else { return }
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if !isPaused || stopReason != nil || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                pauseWaiters.append((id: waiterID, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelPauseWaiter(waiterID) }
         }
     }
 
@@ -5555,8 +6102,18 @@ public actor AgentSession {
     }
 
     private func awaitUserConfirmation() async -> ConfirmationChoice {
-        await withCheckedContinuation { continuation in
-            confirmationContinuation = continuation
+        guard !Task.isCancelled, stopReason == nil else { return .deny }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || stopReason != nil {
+                    continuation.resume(returning: .deny)
+                    return
+                }
+                confirmationContinuation = (id: waiterID, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelConfirmationWaiter(waiterID) }
         }
     }
 

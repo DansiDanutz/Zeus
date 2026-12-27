@@ -4,6 +4,54 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.0] — Choose any AI model, and a window that fits you
+
+- **Connect your AI services once and switch when you want.** Zeus finds the services on your Mac by itself: ChatGPT and Claude through their apps, Ollama, LM Studio and FreeLLMAPI. For the others you add a key once. Settings → AI Models shows what is connected, with a "Sign in" or "Add key" button for what is not. Switching keeps every other service connected, and Zeus remembers the last model you used with each.
+- **Switch from anywhere**: from the Zeus bar, the menu bar or Settings. The list shows the models your own account or Mac has, and you can search it.
+- **A server address stays with its service.** After switching away from a custom server, its address was kept, so the next service's key could be sent there. Each service now has its own address.
+- **Close Zeus with one click.** The new × in the bar hides or quits Zeus, and Settings has a Quit button.
+- **Every window changes size.** Drag the edges of the bar, Settings, History and the welcome window, and Zeus remembers the size. "Larger" and "Smaller" in the × menu also change the text and buttons.
+- **Settings in plain words.** Every page is rewritten, and switches that few people need are under "Advanced". The mode button in the bar now says Act, Quiet or Guide.
+- **The command line and other AI apps get the same Zeus.** `zeus run` and tasks sent by Claude Code, Codex or Cursor did not switch to a stronger model when stuck, as the app does. Now they do.
+- **A clearer closing sentence** when a quick check finds that a task is finished: "Done. The screen shows what you asked for."
+- **Stays out of protected apps.** Zeus no longer clicks or types while a password manager, a private browser window or an app you hide from it is in front. This also counts for the remote view, live voice and tasks from other AI apps. If you open such an app during a task, Zeus pauses and does not name it.
+- **"Click 2" presses only that control.** Also with "click without moving your pointer", which could reach another control in the same place. If the number is no longer valid, the request ends there.
+- **Asks before more shortcuts** that send or delete: ⌘⏎ in messaging apps, ⇧⌘D in Mail, and ⌘⌫ in Mail, Notes and Photos.
+- **Local only stays local.** Another AI app can no longer move a task to a cloud service when you chose a model on your own Mac.
+- **Safer connections.** Keys and pictures of your screen are not sent over an unencrypted connection to another computer. Unencrypted Ollama and LM Studio servers without a key still work. The remote view cannot be put inside another website.
+- **Pasted text stays on this Mac**: it is kept from clipboard managers and your other Apple devices.
+- **Stopping works while Zeus waits**, also when it is paused, asking you something, or listening. The voice and AI helpers end when Zeus quits.
+- **Talk uses your chosen microphone and echo setting** with Fish Audio as well.
+- **A changed shortcut counts at once**: pressing your own shortcut for Zeus no longer pauses the running task.
+- **Updates check that the download is Zeus itself**, next to the signature checks.
+- **Looks before it says "done".** Zeus could click and finish in the same breath, without seeing what the click did. It now looks at the result first.
+- **Checks bookings, orders, events and reminders** against what you asked for: time, date, number of people and name. A form is compared before it is sent. If the saved entry differs, or cannot be found, Zeus says so and does not report success.
+- **"Write an email to Anna" makes a real draft in Mail**, and files in your home folder ("~/", "on the Desktop") are checked like others. "Attached" counts only when the draft holds that file.
+- **A mistake Zeus admits has to be put right**, not only the first time it is told.
+- **When stuck, never switches to a weaker model**, and passes over a service that is not running.
+- **Asks before Return in a chat**, as Return sends the message there. Also before "Send draft", "Discard changes" and similar buttons.
+- **No protected window in a screenshot**, also when it is behind the window in front, and shortcuts such as "copy" or "scroll down" stop at one too.
+- **Does not click another app's window by mistake.** If the AI aims beside the window it works in, Zeus holds the click back and tells it so, up to three times in a task; after that, and in the last step, the click goes through.
+- **Notices going round in circles** also when two steps repeat in turn, such as opening an app and clicking beside it.
+- **"Tomorrow" means the day after you said it**, also when a task runs past midnight, and "one hour later" moves the time you gave before. When you gave a start and an end, or after a change such as "in the evening instead" or "a week later", the old time or day is no longer checked, and neither is the new one.
+- **Keeps your new windows**: in an app that Zeus started, it closes only the windows it worked in.
+- **"Show numbers" goes up to 99**, and each number lies inside its own button.
+- **Helper programs end** when you cancel or quit, also when they do not react.
+- **The remote view stops clicking at once** when the connection ends.
+- **The remote view no longer hangs** when it is switched off just as it starts.
+- **The bar keeps the height you gave it.**
+- **Removed**: the Dexter robot card and an unused "Conversation ID" field in Settings.
+
+## [2.7.33] — Sees the whole window, and more commands without an AI
+
+- **More everyday commands run at once, without an AI.** "Hey Zeus, can you open Chrome, please?" now works like "open Chrome". New: open your own folders ("open downloads"), scroll by an amount ("scroll down 400", "scroll up a bit"), tabs by number, moving and selecting text, bold, italic and underline, and arrow keys.
+- **Commands for where the pointer is.** "Click here", "right click", "double click" and "label Budget", which writes that text there. Also new: "switch apps" goes to the app you used before, and "screenshot to clipboard" uses the Mac's own shortcut and copies everything on the screen, also apps you hide from Zeus.
+- **Press things by number.** "Show numbers" puts a number on each named button and field of the window in front, and "click 2" presses that one, without an AI. If the window has changed meanwhile, nothing is pressed.
+- **Open Zeus at login**, in Settings.
+- **An API key is not saved for the wrong company.** Zeus recognizes keys from Anthropic, OpenAI, OpenRouter and Gemini, and says which one to choose.
+- **Basic commands in 66 more languages.** Scrolling, the calculator and the browser, for example "Derulează în jos" or "向下滚动". The phrases come from Opensky (MIT License).
+- **Sees the whole window.** Zeus read an app's controls for at most 20 ms and passed on 25 of them. Apps answer slowly at first, so in System Settings it often saw none and had to guess positions from a picture. It now takes up to 250 ms and passes on 60. If "include accessibility context" is on, those names and values go to your AI service, as before with 25; blocked and private windows stay out.
+
 ## [2.7.32] — The Mail draft goes to the right person
 
 - **No more wrong recipient**: Mail could replace the address Zeus had just typed with a suggestion of its own, and Zeus then reported a draft to the right person. Zeus now gives Mail a moment to drop the old suggestion, and reads To, Cc and Subject from Mail itself to compare them with your request. If a wrong address or subject stays, the task is reported as not completed. If Mail shows only a name, the summary asks you to check it. One requested Cc address is compared; several Cc addresses and Bcc are not.

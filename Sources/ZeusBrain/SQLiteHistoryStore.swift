@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 import ZeusCore
 
@@ -56,8 +57,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             throw SQLiteHistoryError.openFailed(message)
         }
         self.db = handle
-        try execute("PRAGMA journal_mode=WAL;")
         try execute("PRAGMA busy_timeout=2500;")
+        try execute("PRAGMA journal_mode=WAL;")
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         try execute("""
         CREATE TABLE IF NOT EXISTS sessions (
@@ -78,7 +79,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             pauses TEXT
         );
         """)
-        try ensureSessionColumns()
+        try ensureColumns(["matched_workflow_id", "matched_workflow_name", "pauses"], in: "sessions")
         try execute("""
         CREATE TABLE IF NOT EXISTS entries (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,7 +93,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             logical_y REAL,
             frame_changed INTEGER NOT NULL DEFAULT 0,
             latency_ms INTEGER NOT NULL DEFAULT 0,
-            steering TEXT
+            steering TEXT,
+            frame_file TEXT
         );
         """)
         try execute("""
@@ -102,6 +104,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             modified_at REAL NOT NULL
         );
         """)
+        try ensureColumns(["frame_file"], in: "entries")
         try execute("CREATE INDEX IF NOT EXISTS idx_entries_session ON entries(session_id);")
         try execute("CREATE INDEX IF NOT EXISTS idx_sessions_modified ON sessions(modified_at DESC);")
         Self.restrictPermissions(for: url)
@@ -168,8 +171,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
 
                 let entrySQL = """
                 INSERT INTO entries
-                (session_id, step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (session_id, step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering, frame_file)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 let entryStatement = try prepare(entrySQL)
                 defer { sqlite3_finalize(entryStatement) }
@@ -187,6 +190,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                     sqlite3_bind_int(entryStatement, 9, entry.frameChanged ? 1 : 0)
                     sqlite3_bind_int(entryStatement, 10, Int32(entry.latencyMs))
                     bindText(entryStatement, 11, entry.steeringDirectives.joined(separator: "\n"))
+                    if let frameFile = entry.frameFile { bindText(entryStatement, 12, frameFile) } else { sqlite3_bind_null(entryStatement, 12) }
                     try step(entryStatement, db: db)
                 }
                 try execute("COMMIT;")
@@ -317,7 +321,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             } ?? []
 
             let entrySQL = """
-            SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering
+            SELECT step, timestamp, action, risk, verdict, logical_x, logical_y, frame_changed, latency_ms, steering, frame_file
             FROM entries WHERE session_id = ? ORDER BY step ASC, id ASC;
             """
             let entryStatement = try prepare(entrySQL)
@@ -337,7 +341,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
                     logicalY: sqlite3_column_type(entryStatement, 6) == SQLITE_NULL ? nil : sqlite3_column_double(entryStatement, 6),
                     frameChanged: sqlite3_column_int(entryStatement, 7) != 0,
                     latencyMs: Int(sqlite3_column_int(entryStatement, 8)),
-                    steeringDirectives: steering
+                    steeringDirectives: steering,
+                    frameFile: text(entryStatement, 10)
                 ))
             }
             _ = db
@@ -361,24 +366,51 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         }
     }
 
-    private func ensureSessionColumns() throws {
-        let stmt = try prepare("PRAGMA table_info(sessions);")
-        defer { sqlite3_finalize(stmt) }
-        var existing = Set<String>()
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let col = text(stmt, 1) {
-                existing.insert(col)
+    /// Adds the columns that an earlier version did not have. Looks again once nobody else can write, as the app and the
+    /// command line may open the same old file together.
+    private func ensureColumns(_ names: [String], in table: String) throws {
+        guard try !columns(of: table).isSuperset(of: names) else { return }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let existing = try columns(of: table)
+            for name in names where !existing.contains(name) { try execute("ALTER TABLE \(table) ADD COLUMN \(name) TEXT;") }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func columns(of table: String) throws -> Set<String> {
+        let statement = try prepare("PRAGMA table_info(\(table));")
+        defer { sqlite3_finalize(statement) }
+        var names = Set<String>()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = text(statement, 1) { names.insert(name) }
+        }
+        return names
+    }
+
+    /// 1: the entries know their pictures.
+    private static let indexVersion: Int32 = 1
+
+    /// Reads what is new, and everything once in an index from an earlier version. A file that cannot be read stays
+    /// open and is tried again at the next start.
+    func updateIndex(from directory: URL) throws {
+        let isOld = try lock.withLock {
+            let stmt = try prepare("PRAGMA user_version;")
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) != SQLITE_ROW || sqlite3_column_int(stmt, 0) < Self.indexVersion
+        }
+        if isOld {
+            try lock.withLock {
+                do { try execute("BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version = \(Self.indexVersion); COMMIT;") } catch {
+                    try? execute("ROLLBACK;")
+                    throw error
+                }
             }
         }
-        if !existing.contains("matched_workflow_id") {
-            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_id TEXT;")
-        }
-        if !existing.contains("matched_workflow_name") {
-            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_name TEXT;")
-        }
-        if !existing.contains("pauses") {
-            try execute("ALTER TABLE sessions ADD COLUMN pauses TEXT;")
-        }
+        try reindex(from: directory)
     }
 
     // MARK: - SQL Helpers
@@ -474,8 +506,8 @@ public struct HistoryIndex: Sendable {
             guard let store else { return nil }
             if autoIndex && !didAutoIndex {
                 didAutoIndex = true
-                if store.count() == 0 {
-                    _ = try? store.reindex(from: transcriptDirectory)
+                do { try store.updateIndex(from: transcriptDirectory) } catch {
+                    Logger(subsystem: "dev.danslab.zeus", category: "history").error("History index not updated: \(error.localizedDescription)")
                 }
             }
             return store
@@ -547,15 +579,23 @@ public struct HistoryIndex: Sendable {
         case .jsonl:
             return try HistoryStore(directory: transcriptDirectory).transcript(sessionID: sessionID)
         case .sqlite:
-            if let store = sqliteStore(autoIndex: true), let transcript = try? store.transcript(sessionID: sessionID) {
-                return transcript
-            }
-            return try HistoryStore(directory: transcriptDirectory).transcript(sessionID: sessionID)
+            // The saved file is the source. An earlier version of Zeus may have written less into the index.
+            let saved = HistoryStore(directory: transcriptDirectory)
+            if let transcript = try? saved.transcript(sessionID: sessionID) { return transcript }
+            if let store = sqliteStore(autoIndex: true), let transcript = try? store.transcript(sessionID: sessionID) { return transcript }
+            return try saved.transcript(sessionID: sessionID)
         }
     }
 
     public func totalSessions() -> Int {
-        HistoryStore(directory: transcriptDirectory).totalSessions()
+        switch backend {
+        case .jsonl:
+            return HistoryStore(directory: transcriptDirectory).totalSessions()
+        case .sqlite:
+            // A file that is not in the index yet counts as well.
+            let saved = HistoryStore(directory: transcriptDirectory).totalSessions()
+            return max(saved, sqliteStore(autoIndex: true)?.count() ?? 0)
+        }
     }
 
     /// Closes the cached SQLite connection (optional; deinit also closes it).

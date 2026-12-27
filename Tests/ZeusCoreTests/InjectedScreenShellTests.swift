@@ -152,7 +152,8 @@ private actor InterruptedCapture: ScreenCapturing {
             ["cd \($0) && ls -la", "cat a.txt", "cat a.txt", "printf 'id\n' > result.csv && cat result.csv"]
         }
         #expect(result.typed.contains { $0.contains("> result.csv") })
-        #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) })
+        // The commands only go to a stand-in for the keyboard, so the file never comes and `done` is refused.
+        #expect(!result.steps.contains { ["rejected", "denied"].contains($0.verdict) && !$0.actionSummary.contains("which does not exist") })
     }
 
     @Test func textThatWasCutShortIsNotRunWithTheNextCommand() async throws {

@@ -195,11 +195,6 @@ public enum VoiceTranscriber {
             "\(home)/.cache/whisper",
             "/opt/homebrew/share/whisper-cpp",
         ])
-        if let volumes = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") {
-            for volume in volumes.sorted() {
-                directories.append("/Volumes/\(volume)/Models/whisper-cpp")
-            }
-        }
         var found: [String] = []
         let preferredNames = [
             "ggml-large-v3-turbo-q5_0.bin",
@@ -235,12 +230,13 @@ public enum VoiceTranscriber {
         return filename.contains(".en.") ? "en" : "auto"
     }
 
-    private static func runWhisperCLI(
+    static func runWhisperCLI(
         executablePath: String,
         modelPath: String,
         audioPath: String
     ) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        // A detached task does not notice that the request was cancelled, so it is told.
+        let work = Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executablePath)
             // Fixed argument vector — never pass shell-interpolated strings.
@@ -261,25 +257,89 @@ public enum VoiceTranscriber {
             process.standardOutput = stdout
             process.standardError = stderr
 
-            try process.run()
+            let outBuffer = OSAllocatedUnfairLock(initialState: Data())
+            let errBuffer = OSAllocatedUnfairLock(initialState: Data())
+            stdout.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    outBuffer.withLock { $0.append(chunk) }
+                }
+            }
+            stderr.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    errBuffer.withLock { $0.append(chunk) }
+                }
+            }
+            defer {
+                stdout.fileHandleForReading.readabilityHandler = nil
+                stderr.fileHandleForReading.readabilityHandler = nil
+            }
+
+            try ChildProcesses.shared.run(process)
+            defer { ChildProcesses.shared.end(process) }
             let deadline = Date().addingTimeInterval(30.0)
             while process.isRunning && Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
             }
             if process.isRunning {
-                process.terminate()
                 throw VoiceTranscriptionError.transcriptionFailed("whisper-cli timed out after 30s")
             }
 
-            let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-            let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+            stdout.fileHandleForReading.readabilityHandler = nil
+            stderr.fileHandleForReading.readabilityHandler = nil
+            let outTail = stdout.fileHandleForReading.readDataToEndOfFile()
+            let errTail = stderr.fileHandleForReading.readDataToEndOfFile()
+            let outData = outBuffer.withLock { $0 + outTail }
+            let errData = errBuffer.withLock { $0 + errTail }
             guard process.terminationStatus == 0 else {
                 let errText = String(data: errData, encoding: .utf8) ?? ""
                 throw VoiceTranscriptionError.transcriptionFailed(errText)
             }
             let raw = String(data: outData, encoding: .utf8) ?? ""
             return Self.cleanWhisperOutput(raw)
-        }.value
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    /// Ends one recognition exactly once: with a result, an error, after a timeout or when cancelled.
+    final class SpeechGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        private var continuation: CheckedContinuation<String, Error>?
+        private var stopWork: (() -> Void)?
+
+        func begin(_ continuation: CheckedContinuation<String, Error>) {
+            let isLate = lock.withLock { () -> Bool in
+                if !finished { self.continuation = continuation }
+                return finished
+            }
+            if isLate { continuation.resume(throwing: CancellationError()) }
+        }
+
+        /// Runs `stop` at once if the recognition has already ended.
+        func setStopWork(_ stop: @escaping () -> Void) {
+            let isLate = lock.withLock { () -> Bool in
+                if !finished { stopWork = stop }
+                return finished
+            }
+            if isLate { stop() }
+        }
+
+        func finish(_ result: Result<String, Error>) {
+            let (waiting, stop) = lock.withLock { () -> (CheckedContinuation<String, Error>?, (() -> Void)?) in
+                guard !finished else { return (nil, nil) }
+                finished = true
+                defer { continuation = nil; stopWork = nil }
+                return (continuation, stopWork)
+            }
+            stop?()
+            waiting?.resume(with: result)
+        }
     }
 
     private static func transcribeWithAppleSpeech(audioFileURL: URL) async throws -> String {
@@ -299,20 +359,28 @@ public enum VoiceTranscriber {
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         request.shouldReportPartialResults = false
 
-        return try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            recognizer.recognitionTask(with: request) { result, error in
-                if resumed { return }
-                if let error {
-                    resumed = true
-                    continuation.resume(throwing: VoiceTranscriptionError.transcriptionFailed(error.localizedDescription))
-                    return
+        let gate = SpeechGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.begin(continuation)
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(30))
+                    gate.finish(.failure(VoiceTranscriptionError.transcriptionFailed("Apple Speech recognition timed out after 30s")))
                 }
-                if let result, result.isFinal {
-                    resumed = true
-                    continuation.resume(returning: result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines))
+                let recognition = recognizer.recognitionTask(with: request) { result, error in
+                    if let error {
+                        gate.finish(.failure(VoiceTranscriptionError.transcriptionFailed(error.localizedDescription)))
+                    } else if let result, result.isFinal {
+                        gate.finish(.success(result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    }
+                }
+                gate.setStopWork {
+                    timeout.cancel()
+                    recognition.cancel()
                 }
             }
+        } onCancel: {
+            gate.finish(.failure(CancellationError()))
         }
     }
 }
@@ -341,9 +409,7 @@ private actor WhisperServerPool {
             current = nil
             return old
         }
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
+        if let proc { ChildProcesses.shared.end(proc) }
         return proc
     }
 
@@ -383,7 +449,8 @@ private actor WhisperServerPool {
         }
 
         do {
-            try proc.run()
+            // Known from the start, so that quitting right now ends it too.
+            try ChildProcesses.shared.run(proc)
         } catch {
             return nil
         }
@@ -399,6 +466,8 @@ private actor WhisperServerPool {
 
         let deadline = Date().addingTimeInterval(6.0)
         while proc.isRunning && Date() < deadline {
+            // The server goes on loading for the next request.
+            if Task.isCancelled { return nil }
             var req = URLRequest(url: healthURL)
             req.httpMethod = "GET"
             req.timeoutInterval = 0.5

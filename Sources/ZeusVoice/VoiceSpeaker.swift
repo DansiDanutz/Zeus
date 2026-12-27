@@ -218,6 +218,11 @@ public final class VoiceSpeaker {
         await instantBackend.shutdown()
     }
 
+    public nonisolated func shutdownSync() {
+        mlxBackend.shutdownSync()
+        instantBackend.shutdownSync()
+    }
+
     public func stop() {
         generation += 1
         speechTask?.cancel()

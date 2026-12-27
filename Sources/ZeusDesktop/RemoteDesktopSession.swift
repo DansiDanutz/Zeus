@@ -75,6 +75,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     private let interactionMode: InteractionMode
     private let reviewMode: ReviewMode
     private let allowDestructiveInNeverMode: Bool
+    private let privacyBlackoutBundleIDs: [String]
+    private let incognitoShieldEnabled: Bool
     private let auditLogger: AuditLogger
     private let sessionID: String
 
@@ -86,6 +88,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         interactionMode: InteractionMode = .act,
         reviewMode: ReviewMode = .safe,
         allowDestructiveInNeverMode: Bool = false,
+        privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool = true,
         auditLogger: AuditLogger = AuditLogger(),
         sessionID: String = "remote"
     ) {
@@ -96,6 +100,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         self.interactionMode = interactionMode
         self.reviewMode = reviewMode
         self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
+        self.privacyBlackoutBundleIDs = privacyBlackoutBundleIDs
+        self.incognitoShieldEnabled = incognitoShieldEnabled
         self.auditLogger = auditLogger
         self.sessionID = sessionID
     }
@@ -136,7 +142,9 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             resolvedTargetLabel: targetLabel,
             interactionMode: interactionMode,
             reviewMode: reviewMode,
-            allowDestructiveInNeverMode: allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: allowDestructiveInNeverMode,
+            privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled
         )
         let report = SafetyGate.reportingAction(decision.action, context: context)
         let start = ContinuousClock.now
@@ -178,7 +186,9 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
                 resolvedTargetLabel: targetLabel,
                 interactionMode: interactionMode,
                 reviewMode: reviewMode,
-                allowDestructiveInNeverMode: allowDestructiveInNeverMode
+                allowDestructiveInNeverMode: allowDestructiveInNeverMode,
+                privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: incognitoShieldEnabled
             )
             guard !Task.isCancelled, finalDecision.shouldExecute,
                   SafetyGate.targetIsStable(action: decision.action, expected: originalContext, current: context,
@@ -255,9 +265,26 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         resolvedTargetLabel: String? = nil,
         interactionMode: InteractionMode,
         reviewMode: ReviewMode,
-        allowDestructiveInNeverMode: Bool
+        allowDestructiveInNeverMode: Bool,
+        privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool = true
     ) -> RemoteInputSafetyDecision {
         let action = desktopAction(for: event, point: point)
+        if event.kind != .move,
+           interactionMode != .guide,
+           reviewMode != .dryRun,
+           SafetyGate.isProtectedWindow(
+               context,
+               blackoutBundleIDs: privacyBlackoutBundleIDs,
+               incognitoShieldEnabled: incognitoShieldEnabled
+           ) {
+            return RemoteInputSafetyDecision(
+                action: action,
+                risk: .destructive,
+                verdict: .block(reason: "Protected app is in front — remote input is blocked."),
+                shouldExecute: false
+            )
+        }
         let riskAction: DesktopAction
         if event.kind == .key, context.isSecureTextFieldFocused || context.focusedRole == "AXSecureTextField" {
             riskAction = .typeText(text: event.key ?? "", submit: false)
@@ -392,6 +419,7 @@ public final class RemoteDesktopSession: @unchecked Sendable {
     private let inputDriver: RemoteDesktopInputDriver
     private let server: RemoteDesktopServer
     private let blackoutBundleIDs: [String]
+    private let incognitoShieldEnabled: Bool
     private let lock = NSLock()
     private var streamTask: Task<Void, Never>?
     private var forceKeyFrame = false
@@ -403,7 +431,8 @@ public final class RemoteDesktopSession: @unchecked Sendable {
         inputDriver: RemoteDesktopInputDriver = RemoteDesktopInputDriver(),
         pairingCode: RemotePairingCode = .generate(),
         sessionName: String = "Zeus on this Mac",
-        blackoutBundleIDs: [String] = []
+        blackoutBundleIDs: [String] = [],
+        incognitoShieldEnabled: Bool = true
     ) {
         let effective = configuration.effective
         self.configuration = effective
@@ -411,6 +440,7 @@ public final class RemoteDesktopSession: @unchecked Sendable {
         self.capturer = capturer
         self.inputDriver = inputDriver
         self.blackoutBundleIDs = blackoutBundleIDs
+        self.incognitoShieldEnabled = incognitoShieldEnabled
         self.server = RemoteDesktopServer(configuration: effective, pairingCode: pairingCode, sessionName: sessionName)
         self.server.onInput = { event in
             await inputDriver.handle(event)
@@ -470,7 +500,8 @@ public final class RemoteDesktopSession: @unchecked Sendable {
         let scale = maxDimension ?? configuration.remoteScale
         guard let frame = try? await capturer.capture(
             maxDimension: scale,
-            blackoutBundleIDs: blackoutBundleIDs
+            blackoutBundleIDs: blackoutBundleIDs,
+            incognitoShieldEnabled: incognitoShieldEnabled
         ) else { return }
         await encodeAndBroadcast(frame: frame)
     }
@@ -491,7 +522,8 @@ public final class RemoteDesktopSession: @unchecked Sendable {
             }
             guard let frame = try? await capturer.capture(
                 maxDimension: configuration.remoteScale,
-                blackoutBundleIDs: blackoutBundleIDs
+                blackoutBundleIDs: blackoutBundleIDs,
+                incognitoShieldEnabled: incognitoShieldEnabled
             ) else {
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 continue

@@ -377,6 +377,18 @@ func isCancellation(_ error: Error) -> Bool {
 enum HTTPTransportHelper {
     static let retryableStatusCodes: Set<Int> = [429, 502, 503, 504]
 
+    static func validateEndpointURL(_ url: URL, hasCredentials: Bool, isLocalOnly: Bool) throws {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw ProviderClientError.invalidEndpoint(url.absoluteString)
+        }
+        if scheme == "http" && !ProviderKind.isLoopbackEndpoint(url.absoluteString)
+            && (hasCredentials || !isLocalOnly) {
+            throw ProviderClientError.invalidEndpoint(
+                "Refusing insecure http:// endpoint on non-loopback host (\(url.host ?? url.absoluteString)). Use https://."
+            )
+        }
+    }
+
     static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let elapsed = start.duration(to: .now)
         return max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
@@ -682,6 +694,7 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: !(apiKey ?? "").isEmpty, isLocalOnly: provider.isLocalOnly)
 
         let start = ContinuousClock.now
         var urlRequest = URLRequest(url: url)
@@ -806,6 +819,8 @@ public final class OpenAICompatibleClient: VisionPlannerClient, @unchecked Senda
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        let hasCreds = apiKey.map { !$0.isEmpty } ?? false
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: hasCreds, isLocalOnly: provider.isLocalOnly)
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
@@ -1132,6 +1147,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         guard let url = URL(string: "\(baseURL)/messages") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: true, isLocalOnly: false)
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
@@ -1206,6 +1222,7 @@ public final class AnthropicClient: VisionPlannerClient, @unchecked Sendable {
         guard let url = URL(string: "\(baseURL)/messages") else {
             throw ProviderClientError.invalidEndpoint(baseURL)
         }
+        try HTTPTransportHelper.validateEndpointURL(url, hasCredentials: true, isLocalOnly: false)
         let start = ContinuousClock.now
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
@@ -1421,6 +1438,16 @@ public enum ProviderFactory {
         }
     }
 
+    /// What a session asks for a stronger model when it is stuck, or nil when the person switched that off.
+    /// The app, the command line and MCP all use this.
+    public static func escalation(
+        for config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> (@Sendable () -> (label: String, client: VisionPlannerClient)?)? {
+        guard config.escalateModelOnStuck, config.provider != .demo else { return nil }
+        return { buildEscalatedClient(from: config, keychain: keychain) }
+    }
+
     public static func buildEscalatedClient(
         from config: ZeusConfig,
         keychain: KeychainStore = KeychainStore()
@@ -1440,8 +1467,10 @@ public enum ProviderFactory {
         // A local-only setup promises that nothing leaves this Mac (SECURITY.md). Getting stuck
         // may move it to another local model, never to a cloud one or a subscription CLI.
         let mustStayLocal = config.provider.isLocalOnly
+        var candidates: [(provider: ProviderKind, model: String, client: VisionPlannerClient)] = []
         for entry in config.fallbackChain where entry.enabled && (entry.provider != config.provider || entry.model != config.model) {
             if mustStayLocal && !entry.provider.isLocalOnly { continue }
+            if entry.provider == config.provider, strength(of: entry.model) < strength(of: config.model) { continue }
             let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
                 ? nil
                 : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
@@ -1449,16 +1478,26 @@ public enum ProviderFactory {
             let client = buildSingleClient(
                 provider: entry.provider,
                 model: entry.model,
-                // Another model on the configured provider lives on the configured server.
-                baseURL: entry.provider == config.provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL,
+                baseURL: config.resolvedBaseURL(for: entry.provider),
                 apiKey: credential?.apiKey,
                 session: WarmHTTPTransport.shared,
                 useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
                 useWarmCLISessions: config.useWarmCLISessions
             )
-            return ("\(entry.provider.displayName) · \(entry.model)", client)
+            candidates.append((entry.provider, entry.model, client))
         }
-        return nil
+        guard let first = candidates.first else { return nil }
+        let label = "\(first.provider.displayName) · \(first.model)"
+        // A service that is not running or refuses must not use up the only chance: the next one gets the request.
+        return (label, candidates.count == 1 ? first.client
+            : FallbackVisionPlannerClient(primaryName: label, primary: first.client, fallbacks: Array(candidates.dropFirst())))
+    }
+
+    /// Compares models of one service by the names they give their sizes. Getting stuck must not lead to a smaller one.
+    static func strength(of model: String) -> Int {
+        let words = Set(model.lowercased().split { !$0.isLetter }.map(String.init))
+        if !words.isDisjoint(with: ["nano", "mini", "lite", "haiku", "luna", "flash", "small", "tiny"]) { return 0 }
+        return words.isDisjoint(with: ["opus", "fable", "pro", "max", "ultra", "terra", "reasoner"]) ? 1 : 2
     }
 
     public static func makeClient(
@@ -1484,7 +1523,7 @@ public enum ProviderFactory {
                 ? nil
                 : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
             guard !entry.provider.requiresAPIKey || credential?.isPresent == true else { continue }
-            let url = entry.provider == provider ? config.resolvedBaseURL() : entry.provider.defaultBaseURL
+            let url = config.resolvedBaseURL(for: entry.provider)
             let client = buildSingleClient(
                 provider: entry.provider,
                 model: entry.model,
@@ -1513,6 +1552,7 @@ public enum FreeLLMAPIDiscovery {
         var request = URLRequest(url: url)
         request.timeoutInterval = 1.8
         if let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard (try? HTTPTransportHelper.validateEndpointURL(url, hasCredentials: true, isLocalOnly: false)) != nil else { return (false, []) }
             request.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         }
         do {

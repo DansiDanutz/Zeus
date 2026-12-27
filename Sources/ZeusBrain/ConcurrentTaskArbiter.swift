@@ -83,6 +83,10 @@ public actor ConcurrentTaskArbiter {
             let id = UUID()
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     inputWaiters.append((id, laneID, continuation))
                 }
             } onCancel: {

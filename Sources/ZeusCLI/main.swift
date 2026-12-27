@@ -138,8 +138,7 @@ struct ZeusCLI {
         let configStore = ConfigStore()
         var config = configStore.load()
         if let provStr = flagValue("--provider", in: args), let prov = ProviderKind(rawValue: provStr) {
-            config.provider = prov
-            config.model = prov.defaultModel
+            config = config.using(prov)
         }
         if let modelStr = flagValue("--model", in: args) {
             config.model = modelStr
@@ -311,24 +310,45 @@ struct ZeusCLI {
 
     private static func runTask(args: [String]) async {
         var seen = Set<String>()
-        for (index, flag) in args.enumerated() where flag.hasPrefix("--") {
-            let value = index + 1 < args.count ? args[index + 1] : ""
-            let valid: Bool
-            switch flag {
-            case "--provider": valid = ProviderKind(rawValue: value) != nil
-            case "--model": valid = !value.isEmpty && !value.hasPrefix("--")
-            case "--mode": valid = InteractionMode(rawValue: value) != nil
-            case "--review": valid = ReviewMode(rawValue: value) != nil
-            case "--max-steps": valid = (Int(value) ?? 0) > 0
-            case "--fake", "--dry-run", "--yes": valid = true
-            default: valid = false
+        var positional: [String] = []
+        let valuedFlags: Set<String> = ["--provider", "--model", "--mode", "--review", "--max-steps"]
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            if arg.hasPrefix("--") {
+                let flag: String
+                let value: String
+                if let eq = arg.firstIndex(of: "=") {
+                    flag = String(arg[..<eq])
+                    value = String(arg[arg.index(after: eq)...])
+                } else {
+                    flag = arg
+                    if valuedFlags.contains(flag) {
+                        value = idx + 1 < args.count ? args[idx + 1] : ""
+                        idx += 1
+                    } else {
+                        value = ""
+                    }
+                }
+                let valid: Bool
+                switch flag {
+                case "--provider": valid = ProviderKind(rawValue: value) != nil
+                case "--model": valid = !value.isEmpty && !value.hasPrefix("--")
+                case "--mode": valid = InteractionMode(rawValue: value) != nil
+                case "--review": valid = ReviewMode(rawValue: value) != nil
+                case "--max-steps": valid = (Int(value) ?? 0) > 0
+                case "--fake", "--dry-run", "--yes": valid = !arg.contains("=")
+                default: valid = false
+                }
+                guard valid, seen.insert(flag).inserted else {
+                    fputs("Invalid or duplicate run option \(flag). No action taken.\n", stderr)
+                    exit(2)
+                }
+            } else {
+                positional.append(arg)
             }
-            guard valid, seen.insert(flag).inserted else {
-                fputs("Invalid or duplicate run option \(flag). No action taken.\n", stderr)
-                exit(2)
-            }
+            idx += 1
         }
-        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
         guard let goal = positional.first, !goal.isEmpty else {
             fputs("Usage: zeus run \"<goal>\" [options]\n", stderr)
             exit(2)
@@ -336,8 +356,7 @@ struct ZeusCLI {
 
         var config = ConfigStore().load()
         if let provStr = flagValue("--provider", in: args), let prov = ProviderKind(rawValue: provStr) {
-            config.provider = prov
-            config.model = prov.defaultModel
+            config = config.using(prov)
         }
         if let modelStr = flagValue("--model", in: args) {
             config.model = modelStr
@@ -394,6 +413,7 @@ struct ZeusCLI {
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
+            escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
             matchedWorkflowID: matchedWorkflow?.id,
             matchedWorkflowName: matchedWorkflow?.name
         )
@@ -503,14 +523,18 @@ struct ZeusCLI {
         var confirmation: MCPServer.TaskConfirmation?
         if args.contains("--interactive") {
             confirmation = { reason in
-                // Keep stdio exclusively for JSON-RPC. Only the local alternate button approves.
-                var response: CFOptionFlags = 0
-                let status = CFUserNotificationDisplayAlert(
-                    45, CFOptionFlags(kCFUserNotificationCautionAlertLevel), nil, nil, nil,
-                    "Zeus MCP • Review action" as CFString, reason as CFString,
-                    "Deny" as CFString, "Allow Once" as CFString, nil, &response
-                )
-                return status == 0 && response == CFOptionFlags(kCFUserNotificationAlternateResponse)
+                // Keep stdio exclusively for JSON-RPC and avoid blocking Swift's cooperative pool.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        var response: CFOptionFlags = 0
+                        let status = CFUserNotificationDisplayAlert(
+                            45, CFOptionFlags(kCFUserNotificationCautionAlertLevel), nil, nil, nil,
+                            "Zeus MCP • Review action" as CFString, reason as CFString,
+                            "Deny" as CFString, "Allow Once" as CFString, nil, &response
+                        )
+                        continuation.resume(returning: status == 0 && response == CFOptionFlags(kCFUserNotificationAlternateResponse))
+                    }
+                }
             }
         }
         guard args.allSatisfy({ ["--dry-run", "--interactive"].contains($0) }) else {
@@ -1270,12 +1294,15 @@ struct ZeusCLI {
     private static func runSpeak(args: [String]) async {
         let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
         guard let text = positional.first, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            fputs("Usage: zeus speak \"<text>\" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]\n", stderr)
+            fputs("Usage: zeus speak \"<text>\" [--engine fish-s2|kokoro|chatterbox|fish-cloud] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]\n", stderr)
             exit(2)
         }
 
         let config = ConfigStore().load()
         let engine = parseVoiceEngineFlag(flagValue("--engine", in: args)) ?? config.voiceEngine
+        if engine == .systemApple {
+            fputs("Note: Apple system voice is no longer supported; using local Kokoro neural voice instead.\n", stderr)
+        }
         let voice = flagValue("--voice", in: args) ?? config.voiceName
         let rate = flagValue("--rate", in: args).flatMap(Double.init) ?? config.voiceSpeechRate
         let outPath = flagValue("--out", in: args)
@@ -1659,7 +1686,8 @@ struct ZeusCLI {
                 maxDimension: max(1280, remote.remoteScale),
                 blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                 frameRate: max(12, remote.fps),
-                compressionQuality: 0.7
+                compressionQuality: 0.7,
+                incognitoShieldEnabled: config.incognitoShieldEnabled
             )
             let session = RemoteDesktopSession(
                 configuration: remote,
@@ -1670,10 +1698,13 @@ struct ZeusCLI {
                     interactionMode: config.interactionMode,
                     reviewMode: config.reviewMode,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                    incognitoShieldEnabled: config.incognitoShieldEnabled,
                     auditLogger: AuditLogger(),
                     sessionID: "cli-remote"
                 ),
-                blackoutBundleIDs: config.privacyBlackoutBundleIDs
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled
             )
             do {
                 let info = try await session.start()

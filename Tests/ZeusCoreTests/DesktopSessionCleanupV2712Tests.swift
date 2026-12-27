@@ -134,8 +134,9 @@ struct DesktopSessionCleanupV2712Tests {
         let plan = DesktopCleanupPlan.build(before: snapshot(Array(apps.prefix(3)), [1]),
             after: snapshot(apps, [1, 2]), observedBundleIDs: Set(apps.dropFirst(5).map(\.bundleID)),
             observedAppNames: ["terminal", "TEXTEDIT", "Safari", "Music"], launchedAppNames: ["preview"],
-            preserveBundleIDs: ["com.apple.mail"], worked: worked(titles: [], numbers: [12, 22, 32]))
-        #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 52, 61, 62])
+            preserveBundleIDs: ["com.apple.mail"], worked: worked(titles: [], numbers: [12, 22, 32, 41, 42, 51, 61]))
+        // 52 and 62 are in apps that were not running before, but Zeus did not work in them.
+        #expect(plan.windowsToClose.map(\.windowNumber) == [12, 22, 32, 41, 42, 51, 61])
         // Music was started after baseline and observed, but NOT launched by Zeus -> never terminated.
         #expect(plan.appsToTerminate == [apps[3]])
     }

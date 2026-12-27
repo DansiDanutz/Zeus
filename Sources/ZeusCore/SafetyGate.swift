@@ -127,17 +127,43 @@ public enum SafetyGate {
         guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
         let folded = foldForMatching(trimmed)
         let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if ["pay", "buy", "send", "discard", "sign out", "move to trash"].contains(exact) { return true }
+        if isSendOrDiscardLabel(exact) { return true }
         return foldedDestructiveUILabels.contains { label in
             let pattern = #"(?<!\w)"# + NSRegularExpression.escapedPattern(for: label.trimmingCharacters(in: .whitespaces)) + #"(?!\w)"#
             return folded.range(of: pattern, options: .regularExpression) != nil
         }
     }
 
+    /// "Send", "Send Message", "Discard Draft" and "Move 2 Items to Trash", but not "Sender" or "Recently sent".
+    private static func isSendOrDiscardLabel(_ label: String) -> Bool {
+        if ["pay", "buy", "sign out", "enviar", "envoyer", "senden", "trimite"].contains(label) { return true }
+        return label.contains(/^(?:send|discard)(?:$|\s+(?:an?\s+|the\s+|this\s+|all\s+|my\s+)?(?:e-?mail|mail|message|reply|now|anyway|later|draft|drafts|changes|text|invite|invitation)s?\b)/)
+            || label.contains(/^move\b.*\bto (?:the )?(?:trash|bin)$/)
+    }
+
+    /// Apps and pages in which Return sends what was written. In mail it only starts a new line.
+    private static let chatAppBundleIDs = messagingAppBundleIDs.subtracting([
+        "com.apple.mail", "com.readdle.smartemail-macos", "com.mimestream.mimestream", "com.superhuman.electron",
+    ])
+    private static let webChatBrandWords: Set<String> = ["slack", "discord", "whatsapp", "telegram", "messenger"]
+
+    private static func returnSendsMessage(in context: WindowContextSnapshot) -> Bool {
+        let bundle = context.frontmostBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let label = context.focusedElementLabel.lowercased()
+        // Looking something up sends nothing.
+        guard context.focusedRole != "AXSearchField", !label.contains("search"), !label.contains("address") else { return false }
+        if chatAppBundleIDs.contains(bundle) { return true }
+        guard browserBundleIDs.contains(bundle) else { return false }
+        let words = titleWords(in: context.windowTitle)
+        // The address bar is a plain field, the place to write a message is a text area.
+        return context.focusedRole != "AXTextField"
+            && (words.contains(where: webChatBrandWords.contains) || containsWordSequence(words, ["microsoft", "teams"]) || containsWordSequence(words, ["google", "chat"]))
+    }
+
     private static func containsDestructiveUILabel(_ candidate: String) -> Bool {
         let folded = foldForMatching(candidate)
         let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if ["pay", "buy", "send", "discard", "sign out", "move to trash"].contains(exact) { return true }
+        if isSendOrDiscardLabel(exact) { return true }
         return foldedDestructiveUILabels.contains { folded.contains($0) }
     }
 
@@ -195,7 +221,7 @@ public enum SafetyGate {
 
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isSafeSpotifyURI(trimmed) {
+            if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {
                 return .elevated
             }
             guard let parsed = URL(string: trimmed),
@@ -210,6 +236,7 @@ public enum SafetyGate {
             if submit && (canSubmitToShell(context) || isDestructiveActivation(context, targetLabel: resolvedTargetLabel)) {
                 return .destructive
             }
+            if submit || text.contains(where: \.isNewline), returnSendsMessage(in: context) { return .destructive }
             return textRisk(text, context: context)
 
         case let .paste(text):
@@ -226,6 +253,10 @@ public enum SafetyGate {
             if canSubmitToShell(context) && isTerminalSubmission(keys) {
                 return .destructive
             }
+            // Shift+Return starts a new line.
+            if modifiers.isEmpty, nonModifiers.contains(where: { ["return", "enter", "keypadenter"].contains($0) }), returnSendsMessage(in: context) {
+                return .destructive
+            }
             var candidates: [String] = []
             if !nonModifiers.isEmpty {
                 candidates.append((modifiers + nonModifiers).joined(separator: "+"))
@@ -239,7 +270,16 @@ public enum SafetyGate {
                 if destructiveHotkeyChords.contains(candidate) {
                     return .destructive
                 }
-                if candidate == "cmd+backspace" && (context.frontmostBundleID.isEmpty || context.frontmostBundleID == "com.apple.finder") {
+                let lowerBundle = context.frontmostBundleID.lowercased()
+                if candidate == "cmd+backspace" && (lowerBundle.isEmpty
+                    || ["com.apple.finder", "com.apple.mail", "com.apple.notes", "com.apple.photos"].contains(lowerBundle)) {
+                    return .destructive
+                }
+                if candidate == "cmd+shift+d" && lowerBundle == "com.apple.mail" {
+                    return .destructive
+                }
+                if (candidate == "cmd+return" || candidate == "cmd+enter")
+                    && isEstablishedMessagingSurface(title: context.windowTitle, bundleID: context.frontmostBundleID) {
                     return .destructive
                 }
                 if candidate == "cmd+v",
@@ -256,6 +296,9 @@ public enum SafetyGate {
             let candidate = (resolvedTargetLabel ?? target.queryText ?? "").lowercased()
             if candidate == unavailableControlLabel.lowercased() { return .destructive }
             if !candidate.isEmpty && (containsDestructiveUILabel(candidate) || isWindowCloseLabel(candidate)) {
+                return .destructive
+            }
+            if candidate.isEmpty && isDestructiveDialogTitle(context.windowTitle) {
                 return .destructive
             }
             return .low
@@ -317,6 +360,12 @@ public enum SafetyGate {
         "com.microsoft.edgemac",
         "com.operasoftware.opera",
         "com.vivaldi.vivaldi",
+        "com.kagi.kagimacos",
+        "com.openai.atlas",
+        "ai.perplexity.comet",
+        "com.sigmaos.sigmaos.macos",
+        "org.mozilla.librewolf",
+        "net.waterfox.waterfox",
     ]
 
     private static let webMessagingBrandWords: Set<String> = [
@@ -556,6 +605,51 @@ public enum SafetyGate {
         AuditLogger.redactSecrets(reportingAction(action, context: context).summary)
     }
 
+    /// Returns `true` when the given raw window context belongs to a privacy-blacked-out app,
+    /// password manager/vault, or (when enabled) a private/incognito browser window.
+    public static func isProtectedWindow(
+        _ context: WindowContextSnapshot,
+        blackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
+        incognitoShieldEnabled: Bool = true
+    ) -> Bool {
+        let lowerBundle = context.frontmostBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerBundle.isEmpty {
+            let blocked = Set(blackoutBundleIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if blocked.contains(lowerBundle) {
+                return true
+            }
+        }
+        if isVaultWindow(windowTitle: context.windowTitle, appName: context.frontmostAppName, bundleID: context.frontmostBundleID) {
+            return true
+        }
+        if incognitoShieldEnabled && isPrivateBrowserWindow(windowTitle: context.windowTitle, bundleID: context.frontmostBundleID) {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `true` for mutating desktop actions directed at the currently focused screen/window
+    /// (excluding launchers/navigation that switch away from a protected window).
+    public static func targetsFocusedWindow(_ action: DesktopAction) -> Bool {
+        guard action.isMutating else { return false }
+        switch action {
+        case .openApp, .openURL, .spotlight, .openNotificationCenter:
+            return false
+        case .click, .doubleClick, .tripleClick, .rightClick, .drag, .drawPath, .drawArc,
+             .scroll, .glideScroll, .holdMouse, .releaseMouse, .typeText, .paste, .hotkey:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The Mac's own screenshot keys. They capture every window, also one that Zeus itself would leave out.
+    public static func takesScreenshot(_ action: DesktopAction) -> Bool {
+        guard case let .hotkey(keys) = action else { return false }
+        let (modifiers, others) = normalizedChordParts(keys)
+        return modifiers.contains("cmd") && modifiers.contains("shift") && !Set(others).isDisjoint(with: ["3", "4", "5"])
+    }
+
     /// Compare frontmost app identity before moving the cursor.
     public static func checkPreFlightStability(
         expected: WindowContextSnapshot,
@@ -565,6 +659,9 @@ public enum SafetyGate {
             return .unchanged
         }
         if expected.frontmostBundleID != current.frontmostBundleID {
+            return .appChanged(from: expected.frontmostBundleID, to: current.frontmostBundleID)
+        }
+        if expected.frontmostPID > 0 && current.frontmostPID > 0 && expected.frontmostPID != current.frontmostPID {
             return .appChanged(from: expected.frontmostBundleID, to: current.frontmostBundleID)
         }
         return .unchanged
@@ -610,35 +707,57 @@ public enum SafetyGate {
         if lowerBundle == "org.torproject.torbrowser" {
             return true
         }
-        let lowerTitle = windowTitle.lowercased()
-        let markers = [
-            "private browsing",
-            "inprivate",
-            "incognito",
-            "private window",
-            "private session",
-            "tor browser",
-        ]
-        return markers.contains { lowerTitle.contains($0) }
+        // Only a browser has private windows. In an app that is not known as one, only its unmistakable marks count.
+        let isBrowser = lowerBundle.isEmpty || browserBundleIDs.contains(lowerBundle) || lowerBundle.contains("browser")
+            || ["firefox", "chrome", "chromium", "safari", "edge", "opera"].contains(where: lowerBundle.contains)
+        let parts = titleParts(windowTitle)
+        // The browser's own part comes last and may hold more, such as "Google Chrome Incognito Work".
+        // Its full name, the mark, and at most one word: "Chrome incognito mode explained" is a page.
+        if parts.count > 1, let own = parts.last,
+           own.contains(/^(?:mozilla firefox|google chrome|microsoft edge|brave|opera|vivaldi|arc|chromium|safari) (?:private browsing|inprivate|incognito|private window|private session)(?: (?!mode\b)\S+)?$/) { return true }
+        return parts.contains { part in
+            // "New Incognito tab", "Private Browsing" or "Mozilla Firefox Private Browsing", but not a page about them.
+            let words = part.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { !windowWords.contains($0) }
+            let mark = words.joined(separator: " ")
+            return privateMarkers.contains(mark) && (isBrowser || !["private", "tor"].contains(mark))
+        }
+    }
+
+    private static let privateMarkers: Set<String> = [
+        "private browsing", "inprivate", "inprivate browsing", "incognito", "private", "private session", "tor", "tor private",
+    ]
+    /// Words a browser puts beside its own mark, which a page title seldom consists of alone.
+    private static let windowWords: Set<String> = [
+        "new", "tab", "window", "start", "page", "mozilla", "firefox", "google", "chrome", "microsoft", "edge", "safari", "brave", "browser",
+        "opera", "vivaldi", "arc", "chromium", "nightly", "developer", "edition",
+    ]
+
+    /// Browsers separate the page's title, their own name and their mark with dashes or brackets.
+    private static func titleParts(_ title: String) -> [String] {
+        title.lowercased().replacingOccurrences(of: #"\s[-–—|·•:]\s|\s*[()\[\]]\s*"#, with: "\u{1}", options: .regularExpression)
+            .split(separator: "\u{1}").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
     /// Identifies password managers and credential vaults that stay excluded even
     /// if the optional Incognito browser shield is turned off.
     public static func isVaultWindow(windowTitle: String, appName: String = "", bundleID: String = "") -> Bool {
-        let combined = "\(appName) \(bundleID) \(windowTitle)".lowercased()
-        let markers = [
-            "1password",
-            "bitwarden",
-            "keychain",
-            "passwords",
-            "keepass",
-            "private vault",
-            "vault backup",
-            "authenticator",
-            "credential manager",
-        ]
-        return markers.contains { combined.contains($0) }
+        let app = "\(appName) \(bundleID)".lowercased()
+        if vaultMarkers.contains(where: app.contains) { return true }
+        // A title alone counts when it names the vault itself or a file of passwords, not when it is about them.
+        return titleParts(windowTitle).contains { part in
+            let isFile = part.contains(/\.[a-z0-9]{2,6}$/)
+            return vaultMarkers.contains { marker in
+                if isFile || part == marker { return part.contains(marker) }
+                let isProduct = !["passwords", "authenticator", "keychain"].contains(marker)
+                return isProduct && part.hasPrefix(marker) && part.split(separator: " ").count <= 4
+            }
+        }
     }
+
+    private static let vaultMarkers = [
+        "1password", "bitwarden", "keychain", "passwords", "keepass", "private vault", "vault backup", "authenticator",
+        "credential manager", "password manager", "google password manager",
+    ]
 
     /// Fast local indirect prompt-injection detector run on untrusted screen text.
     public static func detectPromptInjection(in text: String) -> String? {

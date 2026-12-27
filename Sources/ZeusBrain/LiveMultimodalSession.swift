@@ -1182,8 +1182,11 @@ public actor LiveMultimodalCoordinator {
         }
     }
 
-    private func filteredSnapshot(_ geometry: DisplayGeometry) -> AccessibilitySnapshot {
-        let raw = snapshotProvider(geometry)
+    private func rawSnapshot(_ geometry: DisplayGeometry) -> AccessibilitySnapshot {
+        snapshotProvider(geometry)
+    }
+
+    private func filtered(_ raw: AccessibilitySnapshot) -> AccessibilitySnapshot {
         let filtered = AccessibilityInspector.privacyFilteredSnapshot(
             raw,
             blackoutBundleIDs: config.privacyBlackoutBundleIDs,
@@ -1256,7 +1259,8 @@ public actor LiveMultimodalCoordinator {
             return
         }
         let geom = frame?.geometry ?? ScreenCaptureKitDriver.currentPrimaryGeometry()
-        let ax = filteredSnapshot(geom)
+        let rawAX = rawSnapshot(geom)
+        let ax = filtered(rawAX)
 
         switch toolName {
         case "find":
@@ -1330,7 +1334,7 @@ public actor LiveMultimodalCoordinator {
                 let myActGen = actStateGeneration
                 setActingState(true, generation: myActGen)
                 defer { setActingState(false, generation: myActGen) }
-                await executeBatch(call, frame: frame, ax: ax)
+                await executeBatch(call, frame: frame, ax: ax, observed: rawAX.windowContext)
             }
 
         default:
@@ -1348,7 +1352,8 @@ public actor LiveMultimodalCoordinator {
         if Task.isCancelled || isStopped { throw CancellationError() }
     }
 
-    private func executeBatch(_ call: LiveToolCallPayload, frame: CapturedFrame, ax: AccessibilitySnapshot) async {
+    private func executeBatch(_ call: LiveToolCallPayload, frame: CapturedFrame, ax: AccessibilitySnapshot,
+                              observed: WindowContextSnapshot) async {
         let initialFP = call.lines.count > 1 ? frame.cgImage.map(FrameLumaFingerprint.compute) : nil
         var executed = 0
         for (index, line) in call.lines.enumerated() {
@@ -1392,6 +1397,8 @@ public actor LiveMultimodalCoordinator {
                 }
 
                 var context = ax.windowContext
+                // As seen when the step was planned, so that a change since then stops it.
+                var rawContext = observed
                 var observedHit: String?
                 var label = action.primaryTarget?.queryText
                 switch action {
@@ -1416,8 +1423,20 @@ public actor LiveMultimodalCoordinator {
                         label = hit
                     }
                 case .typeText, .paste, .hotkey:
-                    context = filteredSnapshot(frame.geometry).windowContext
+                    let live = rawSnapshot(frame.geometry)
+                    rawContext = live.windowContext
+                    context = filtered(live).windowContext
                 default: break
+                }
+                if config.interactionMode != .guide && config.reviewMode != .dryRun
+                    && SafetyGate.targetsFocusedWindow(action)
+                    && SafetyGate.isProtectedWindow(
+                        rawContext,
+                        blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                        incognitoShieldEnabled: config.incognitoShieldEnabled
+                    ) {
+                    risk = .destructive
+                    throw BatchFailure(message: "Protected app is in front — desktop input is blocked.", blocked: true)
                 }
                 risk = SafetyGate.classifyRisk(action: action, context: context, resolvedTargetLabel: label)
                 let verdict = SafetyGate.evaluate(
@@ -1435,9 +1454,9 @@ public actor LiveMultimodalCoordinator {
                     throw BatchFailure(message: reason, blocked: true)
                 }
 
-                let operation: @Sendable () async throws -> Bool = { [context, observedHit] in
+                let operation: @Sendable () async throws -> Bool = { [context, rawContext, observedHit] in
                     try await self.dispatch(action, at: point, geometry: frame.geometry, approvedVerdict: verdict,
-                                            expected: context, observedHit: observedHit)
+                                            expected: context, expectedRaw: rawContext, observedHit: observedHit)
                 }
                 let performed: Bool
                 if let taskArbiter {
@@ -1483,12 +1502,24 @@ public actor LiveMultimodalCoordinator {
 
     private func dispatch(
         _ action: DesktopAction, at point: CGPoint?, geometry: DisplayGeometry, approvedVerdict: SafetyVerdict,
-        expected: WindowContextSnapshot, observedHit: String?
+        expected: WindowContextSnapshot, expectedRaw: WindowContextSnapshot, observedHit: String?
     ) async throws -> Bool {
         try checkActive()
+        let currentRaw = rawSnapshot(geometry)
+        let currentRawContext = currentRaw.windowContext
+        if SafetyGate.targetsFocusedWindow(action)
+            && SafetyGate.isProtectedWindow(
+                currentRawContext,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+                incognitoShieldEnabled: config.incognitoShieldEnabled
+            ) {
+            throw BatchFailure(message: "Protected app is in front — desktop input is blocked.", blocked: true)
+        }
         // Focus may have changed again while awaiting confirmation or the input lock.
-        let currentContext = filteredSnapshot(geometry).windowContext
-        guard SafetyGate.targetIsStable(action: action, expected: expected, current: currentContext,
+        let currentContext = filtered(currentRaw).windowContext
+        let stabilityExpected = expectedRaw.frontmostBundleID.isEmpty ? expected : expectedRaw
+        let stabilityCurrent = expectedRaw.frontmostBundleID.isEmpty ? currentContext : currentRawContext
+        guard SafetyGate.targetIsStable(action: action, expected: stabilityExpected, current: stabilityCurrent,
                                         originalLabel: observedHit, currentLabel: point.flatMap(closeButtonInspector)) else {
             throw BatchFailure(message: "Target changed before dispatch", blocked: true)
         }

@@ -234,6 +234,8 @@ public final class AppController: ObservableObject {
             // Every removal path (erase, expiry, eviction, clear) lands here.
             let retained = questionAnnotationIDs.intersection(annotations.map(\.id))
             if retained != questionAnnotationIDs { questionAnnotationIDs = retained }
+            let goneNumbers = Set(oldValue.filter(\.isControlNumber).map(\.id)).subtracting(annotations.map(\.id))
+            if !goneNumbers.isEmpty { NumberedControls.shared.withdraw(goneNumbers) }
         }
     }
     /// Annotations drawn as the 40pt answer card, fixed when each card is added.
@@ -274,8 +276,6 @@ public final class AppController: ObservableObject {
     @Published public var lastVoiceTestMessage: String?
     @Published public var lastAnswerCardText: String?
     @Published public var availableAudioInputs: [AudioInputDevice] = []
-    @Published public var dexterStatusMessage: String?
-    @Published public var isTestingDexter: Bool = false
     @Published public var updateStatus: UpdateCheckStatus = .idle
     @Published public var lastUpdateErrorMessage: String?
     @Published public var isConfirmationAllowArmed: Bool = false
@@ -397,7 +397,9 @@ public final class AppController: ObservableObject {
             for: sessions,
             holdWhile: { [weak self] in
                 guard let self else { return false }
-                return !self.inputText.isEmpty || (self.showingParallelPrompt && !self.parallelPrompt.isEmpty)
+                if !self.inputText.isEmpty || (self.showingParallelPrompt && !self.parallelPrompt.isEmpty) { return true }
+                // Reading a password or a private message is not a break.
+                return await self.protectedWindowIsInFront(self.config)
             },
             onQuiet: { [weak self] ready in
                 guard let self else { return }
@@ -787,7 +789,19 @@ public final class AppController: ObservableObject {
             || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    public var preferredPillWidth: CGFloat {
+    /// How much larger or smaller than usual the person made the Zeus bar and its cards.
+    @Published public private(set) var barScale = BarScale.saved
+
+    public func setBarScale(_ scale: BarScale) {
+        barScale = scale.limited
+        barScale.save()
+    }
+
+    public var preferredPillWidth: CGFloat { min((naturalPillWidth * barScale.width).rounded(), widestBar()) }
+    /// What fits on the screen the bar is on.
+    var widestBar: () -> CGFloat = { .infinity }
+
+    var naturalPillWidth: CGFloat {
         if isShowingQuestionAnswerCard { return CommandBarView.questionAnswerCardWidth }
         if hasExpandedSheet {
             return 410
@@ -886,7 +900,7 @@ public final class AppController: ObservableObject {
             }
             if !isRunning && !isPaused && config.useStreamingCommands && (config.provider != .deepseek || config.deepSeekFastMode),
                let stableClause = partialClauseDetector.ingest(partial: trimmed),
-               FastCommandRouter.match(goal: stableClause, interactionMode: config.interactionMode) == nil {
+               !FastCommandRouter.isInstant(stableClause, interactionMode: config.interactionMode) {
                 launchSpeculativePreplan(for: stableClause)
             }
             if !isRunning && !isPaused && config.fastCommandRoutingEnabled && earlyLaunchedAppInUtterance == nil,
@@ -1052,9 +1066,25 @@ public final class AppController: ObservableObject {
         }()
         appendLog("Auto-scroll \(direction) (\(lowerSpeed)) — Esc or \"stop scrolling\" to stop")
         let driver = CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
-        beginGlideScroll {
+        beginGlideScroll { [weak self] in
+            guard let self, await !self.inputIsBlocked() else { self?.stopGlideScroll(); return }
             try? await driver.scroll(at: nil, deltaX: 0, deltaY: stepDeltaY)
         }
+    }
+
+    /// True while a protected app is in front or the screen is locked: then Zeus sends no input at all.
+    private func inputIsBlocked() async -> Bool {
+        if ScreenLockInspector.isScreenLocked() { return true }
+        return await protectedWindowIsInFront(config)
+    }
+
+    /// Reads the window in front away from the main thread, as a busy app can take long to answer.
+    var protectedWindowIsInFront: @Sendable (ZeusConfig) async -> Bool = { config in
+        await Task.detached {
+            SafetyGate.isProtectedWindow(
+                AccessibilityInspector.captureSnapshot(geometry: ScreenCaptureKitDriver.currentPrimaryGeometry(), maxElements: 0).windowContext,
+                blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+        }.value
     }
 
     func beginGlideScroll(step: @escaping @MainActor () async -> Void) {
@@ -1071,6 +1101,8 @@ public final class AppController: ObservableObject {
             self?.appendLog("Auto-scroll stopped after the 2-minute safety limit")
         }
     }
+
+    var isGlideScrolling: Bool { glideScrollTask != nil }
 
     public func stopGlideScroll() {
         glideScrollTask?.cancel()
@@ -1226,9 +1258,7 @@ public final class AppController: ObservableObject {
 
     public func switchToReadyFallbackBackend() {
         guard let suggestion = readyFallbackSuggestion else { return }
-        config.provider = suggestion.provider
-        config.model = suggestion.model
-        config.customBaseURL = ""
+        config = config.using(suggestion.provider, model: suggestion.model)
         saveConfig()
         appendLog("Switched to ready zero-key backend: \(suggestion.displayLabel) (\(suggestion.model))")
         Task { [weak self] in
@@ -1448,13 +1478,17 @@ public final class AppController: ObservableObject {
         }
     }
 
+    public private(set) lazy var modelSwitcher = ModelSwitcher(controller: self)
+
     public func selectProvider(_ provider: ProviderKind) {
-        config.provider = provider
-        if provider == .ollama, let firstVision = ollamaModels.first(where: \.supportsVision) {
-            config.model = firstVision.name
-        } else {
-            config.model = provider.defaultModel
-        }
+        let firstVision = provider == .ollama ? ollamaModels.first(where: \.supportsVision)?.name : nil
+        config = config.using(provider, model: config.rememberedModels[provider.rawValue] ?? firstVision)
+        saveConfig()
+    }
+
+    public func setBaseURL(_ address: String, for provider: ProviderKind) {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider == config.provider { config.customBaseURL = address } else { config.rememberedBaseURLs[provider.rawValue] = address.isEmpty ? nil : address }
         saveConfig()
     }
 
@@ -1514,19 +1548,6 @@ public final class AppController: ObservableObject {
         pb.clearContents()
         pb.setString(text, forType: .string)
         statusLabel = "Answer copied"
-    }
-
-    public func probeDexterServer() async {
-        isTestingDexter = true
-        dexterStatusMessage = nil
-        defer { isTestingDexter = false }
-        let res = await DexterMotorClient.probe(rawURL: config.dexterServerURL)
-        switch res {
-        case let .success(msg):
-            dexterStatusMessage = "✓ \(msg)"
-        case let .failure(err):
-            dexterStatusMessage = "Error: \(err.localizedDescription)"
-        }
     }
 
     public func interruptSpeaking() {
@@ -1595,11 +1616,7 @@ public final class AppController: ObservableObject {
         liveSpeechRecognizer.stop()
         voiceSpeaker.stop()
         isSpeakingVoice = false
-        let speaker = voiceSpeaker
-        Task { @MainActor in
-            await speaker.shutdown()
-            await VoiceTranscriber.shutdownServer()
-        }
+        voiceSpeaker.shutdownSync()
         VoiceTranscriber.shutdownServerSync()
     }
 
@@ -1895,7 +1912,8 @@ public final class AppController: ObservableObject {
             : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed)
 
         // Exact half-delta / full-delta RelativeScrollMemory fast path (0 AI calls, 0 capture).
-        if activeLanes.isEmpty && !useFakeDemo && runConfig.fastCommandRoutingEnabled,
+        // With "ask before every step" the request takes the usual way, which asks.
+        if activeLanes.isEmpty && !useFakeDemo && runConfig.fastCommandRoutingEnabled && runConfig.reviewMode != .always,
            let followUp = relativeScrollMemory.matchFollowUp(goal, now: Date().timeIntervalSince1970),
            case let .scroll(_, dx, dy) = followUp {
             stopGlideScroll()
@@ -1904,13 +1922,14 @@ public final class AppController: ObservableObject {
             liveActionVerb = label
             appendLog("Fast scroll follow-up: dx=\(Int(dx)) dy=\(Int(dy))")
             Task {
-                try? await driver.scroll(at: nil, deltaX: dx, deltaY: dy)
-                await MainActor.run {
-                    if self.activeLanes.isEmpty {
-                        self.isRunning = false
-                        self.liveActionVerb = ""
-                        self.statusLabel = self.isLiveVoiceMode ? "Live Voice…" : "Done"
-                    }
+                let isBlocked = runConfig.reviewMode == .dryRun ? false : await self.inputIsBlocked()
+                if !isBlocked { try? await driver.scroll(at: nil, deltaX: dx, deltaY: dy) }
+                await AuditLogger().append(sessionID: "scroll", step: 1, action: followUp.summary, risk: .low, verdict: isBlocked ? "blocked" : "executed", durationMs: 0)
+                if isBlocked { self.appendLog("Did not scroll: a protected app is in front") }
+                if self.activeLanes.isEmpty {
+                    self.isRunning = false
+                    self.liveActionVerb = ""
+                    self.statusLabel = self.isLiveVoiceMode ? "Live Voice…" : (isBlocked ? "Protected app" : "Done")
                 }
             }
             return
@@ -1989,9 +2008,7 @@ public final class AppController: ObservableObject {
         let laneID = "lane-\(UUID().uuidString.prefix(8))"
         let store = keychainStore
         let escalationConfig = runConfig
-        let escalationProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = runConfig.escalateModelOnStuck
-            ? { @Sendable in ProviderFactory.buildEscalatedClient(from: escalationConfig, keychain: store) }
-            : nil
+        let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
         let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
@@ -2026,7 +2043,7 @@ public final class AppController: ObservableObject {
 
         let isInstantFastPath = !useFakeDemo &&
             runConfig.fastCommandRoutingEnabled &&
-            FastCommandRouter.match(goal: goal, interactionMode: runConfig.interactionMode) != nil
+            FastCommandRouter.isInstant(goal, interactionMode: runConfig.interactionMode)
         let useLiveStream = !useFakeDemo && !isInstantFastPath
         let task = Task { [weak self] in
             guard let self else { return }
@@ -2612,7 +2629,14 @@ public final class AppController: ObservableObject {
             }
         }
         let voiceID = (voiceIDOverride ?? config.fishAudioVoiceID).trimmingCharacters(in: .whitespacesAndNewlines)
-        voiceSessionManager.connectFish(client, apiKey: apiKey, voiceID: voiceID, createResponse: createResponse) { [weak self] reason in
+        voiceSessionManager.connectFish(
+            client,
+            apiKey: apiKey,
+            voiceID: voiceID,
+            createResponse: createResponse,
+            inputDeviceUID: config.voiceInputDeviceUID,
+            enableHardwareAEC: Self.effectiveHardwareAECEnabled(config: config)
+        ) { [weak self] reason in
             self?.appendLog("Fish Realtime unavailable (\(reason)) — switching to local Live VAD.")
             self?.startLocalContinuousVAD()
         }
@@ -4052,6 +4076,7 @@ public final class AppController: ObservableObject {
             showReticle(x: lx, y: ly, label: label, isDryRun: isDry, mode: activeRunMode)
 
         case let .annotated(annotation):
+            guard !NumberedControls.shared.isOutdated(annotation) else { break }
             let isQuestion = isQuestionSession(session)
             if let session, isQuestion, annotation.style == .card {
                 let trimmed = annotation.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4491,13 +4516,13 @@ public final class AppController: ObservableObject {
             annotations.removeAll { ScreenAnnotation.normalizeOptionalID($0.annotationID) == named }
         }
         annotations.append(annotation)
-        if annotations.count > 12 {
-            let overflow = annotations.count - 12
-            for evicted in annotations.prefix(overflow) {
-                annotationExpirationTasks[evicted.id]?.cancel()
-                annotationExpirationTasks.removeValue(forKey: evicted.id)
+        let overflow = ScreenAnnotation.overflow(in: annotations)
+        if !overflow.isEmpty {
+            for id in overflow {
+                annotationExpirationTasks[id]?.cancel()
+                annotationExpirationTasks.removeValue(forKey: id)
             }
-            annotations.removeFirst(overflow)
+            annotations.removeAll { overflow.contains($0.id) }
         }
         refreshLastAnswerCardText()
         if annotation.style == .card && (isQuestionAnswer ?? isActiveGoalQuestion) {

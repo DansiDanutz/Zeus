@@ -816,7 +816,7 @@ public final class AudioRecorder: @unchecked Sendable {
             vadGeneration &+= 1
             return vadGeneration
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMicrophoneAccess() else {
             throw AudioRecorderError.permissionDenied
         }
         let request = VADRecoveryRequest(

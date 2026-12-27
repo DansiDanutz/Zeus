@@ -201,7 +201,7 @@ struct LearningAndSteeringV278Tests {
         let store = SelfLearningStore(memoryURL: dir.appendingPathComponent("memory.json"))
         let planner = PivotPlanner(script: .terminal(command))
         let transcript = try await run("Create a draft email", dir, store, planner)
-        #expect(transcript.outcome == (command.contains("report.csv") ? "completed" : "stopped"))
+        #expect(transcript.outcome == (command.contains("report.csv") ? "completed" : "stopped"), "\(transcript.finalSummary ?? "")")
     }
 
     @Test func codexReviewEdgeCasesV278() async throws {
@@ -241,6 +241,8 @@ struct LearningAndSteeringV278Tests {
         config.useStreamingCommands = false
         config.enableVisualActionVerifier = false
         config.maxSteps = 4
+        // Opening an app with a command asks first, and nobody is there to answer.
+        if case .terminal = planner.script { config.allowDestructiveInNeverMode = true }
         let id = UUID().uuidString
         let session = AgentSession(sessionID: id, goal: task, config: config, planner: planner,
             capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
@@ -296,7 +298,7 @@ private actor PivotPlanner: VisionPlannerClient {
             if request.step == 2, let file { try Data("new".utf8).write(to: file) }
             call = ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"CSV written"}"#)
         case .terminal(let command):
-            let arguments = try JSONEncoder().encode(["text": command])
+            let arguments = try JSONSerialization.data(withJSONObject: ["text": command, "submit": true] as [String: Any])
             call = request.step == 1
                 ? ToolCallPayload(name: "type_text", argumentsJSON: String(decoding: arguments, as: UTF8.self))
                 : ToolCallPayload(name: "done", argumentsJSON: #"{"summary":"Draft email created"}"#)

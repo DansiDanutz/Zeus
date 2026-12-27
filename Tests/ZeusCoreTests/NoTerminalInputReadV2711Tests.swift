@@ -721,7 +721,7 @@ extension NoTerminalInputReadV2711Tests {
             }
 
             var config = ZeusConfig()
-            config.maxSteps = 5
+            config.maxSteps = 8
             config.interactionMode = .act
             config.provider = .demo
             config.reviewMode = .never
@@ -799,7 +799,7 @@ extension NoTerminalInputReadV2711Tests {
         let openSheet = try await runAttachCase("openSheet")
         let openSheetRejection = try #require(openSheet.steps.first { $0.verdict == "rejected" })
         #expect(openSheetRejection.actionSummary.contains("Choose File"))
-        #expect(openSheet.outcome == "completed")
+        #expect(openSheet.outcome == "completed", "\(openSheet.steps.map(\.actionSummary)) \(openSheet.finalSummary ?? "")")
 
         let steeredOpenSheet = try await runAttachCase("steeredOpenSheet")
         let steeredRejection = try #require(steeredOpenSheet.steps.first { $0.verdict == "rejected" })
@@ -893,6 +893,9 @@ private actor MailAttachGuardPlanner: VisionPlannerClient {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         if let stepMarker {
             try? Data("\(request.step)".utf8).write(to: stepMarker)
+        }
+        if request.recoveryHint?.contains("after it was last saved") == true {
+            return PlannerResponse(toolCalls: [ToolCallPayload(name: "hotkey", argumentsJSON: #"{"keys":["cmd","s"]}"#)], assistantText: nil, modelUsed: "test", latencyMs: 1)
         }
         let call: ToolCallPayload
         switch scenario {

@@ -327,7 +327,7 @@ struct SkydivePhase7Tests {
             .click(target: .point(PointSpec(x: 200, y: 200, unit: .grid1000)), button: .left, clicks: 1),
             .typeText(text: "allowed", submit: false),
             .done(summary: "Batched"),
-        ]])
+        ], [.done(summary: "Batched")]])
         let batch2Temp = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-p7-batch2-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: batch2Temp) }
         let sessionMinor = AgentSession(

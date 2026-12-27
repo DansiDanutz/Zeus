@@ -55,6 +55,8 @@ public actor LocalMLXVoiceBackend {
 
     private let pythonOverride: String?
     private let workerOverride: String?
+    private let activeProcessLock = NSLock()
+    private nonisolated(unsafe) var activeProcess: Process?
     private var process: Process?
     private var input: FileHandle?
     private var syntheses: [String: Synthesis] = [:]
@@ -85,13 +87,6 @@ public actor LocalMLXVoiceBackend {
             chatterboxCached: isModelCached("mlx-community/chatterbox-8bit"),
             fishCloudKeyPresent: fishCloudKeyPresent
         )
-    }
-
-    private static func mountedVolumeSubpaths(_ relativePath: String) -> [String] {
-        guard let volumes = try? FileManager.default.contentsOfDirectory(atPath: "/Volumes") else {
-            return []
-        }
-        return volumes.sorted().map { "/Volumes/\($0)/\(relativePath)" }
     }
 
     public static func locatePythonExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
@@ -129,7 +124,9 @@ public actor LocalMLXVoiceBackend {
         candidates.append("\(home)/.local/share/zeus-voice/zeus_tts_worker.py")
         candidates.append("\(home)/Library/Application Support/Zeus/voice/zeus_tts_worker.py")
         // Never auto-execute worker scripts from arbitrary mounted /Volumes/* paths (CWE-426).
+        #if DEBUG
         candidates.append(FileManager.default.currentDirectoryPath + "/scripts/zeus_tts_worker.py")
+        #endif
         return candidates.first { FileManager.default.fileExists(atPath: $0) }
     }
 
@@ -145,7 +142,7 @@ public actor LocalMLXVoiceBackend {
             return [hfHome]
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["\(home)/.cache/huggingface"] + mountedVolumeSubpaths("Cache/huggingface")
+        return ["\(home)/.cache/huggingface"]
     }
 
     public static func resolveLocalSnapshotPath(
@@ -291,7 +288,24 @@ public actor LocalMLXVoiceBackend {
             running.terminate()
             await Self.waitForExit(running, timeout: .seconds(1))
         }
-        if running.isRunning {
+        if running.isRunning, running.processIdentifier > 0 {
+            kill(running.processIdentifier, SIGKILL)
+        }
+    }
+
+    public nonisolated func shutdownSync() {
+        let running = activeProcessLock.withLock { () -> Process? in
+            let current = activeProcess
+            activeProcess = nil
+            return current
+        }
+        guard let running else { return }
+        if running.isRunning { running.terminate() }
+        let deadline = Date().addingTimeInterval(0.35)
+        while running.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if running.isRunning, running.processIdentifier > 0 {
             kill(running.processIdentifier, SIGKILL)
         }
     }
@@ -311,7 +325,7 @@ public actor LocalMLXVoiceBackend {
 
         let child = Process()
         child.executableURL = URL(fileURLWithPath: python)
-        child.arguments = ["-u", script]
+        child.arguments = ["-I", "-X", "utf8", "-u", script] // -I ignores PYTHONUTF8.
         child.environment = Self.workerEnvironment(preferredModelID: preferredModelID)
         let stdin = Pipe()
         let stdout = Pipe()
@@ -336,13 +350,15 @@ public actor LocalMLXVoiceBackend {
         }
 
         do {
-            try child.run()
+            // Known from the start, so that quitting ends it however early it comes.
+            try ChildProcesses.shared.run(child)
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
             throw LocalMLXVoiceError.synthesisFailed("Could not start worker: \(error.localizedDescription)")
         }
 
         process = child
+        activeProcessLock.withLock { activeProcess = child }
         input = stdin.fileHandleForWriting
         let token = ObjectIdentifier(child)
         Task { [weak self] in
@@ -375,14 +391,16 @@ public actor LocalMLXVoiceBackend {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let processEnv = ProcessInfo.processInfo.environment
         let defaultHFHome = resolveHFHome(for: preferredModelID, environment: processEnv)
-        let defaultVoicesDir = (
-            ["\(home)/.local/share/zeus-voice/voices", "\(home)/Library/Application Support/Zeus/voices"]
-                + mountedVolumeSubpaths("Models/zeus-voice/voices")
-        ).first { FileManager.default.fileExists(atPath: $0) }
+        let defaultVoicesDir = [
+            "\(home)/.local/share/zeus-voice/voices",
+            "\(home)/Library/Application Support/Zeus/voices",
+        ].first { FileManager.default.fileExists(atPath: $0) }
             ?? "\(home)/Library/Application Support/Zeus/voices"
 
         var env: [String: String] = [
             "HF_HOME": defaultHFHome,
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
             "ZEUS_VOICES_DIR": defaultVoicesDir,
             "PYTHONUTF8": "1",
         ]
@@ -412,6 +430,7 @@ public actor LocalMLXVoiceBackend {
     /// Forgets the current process and fails everything that was waiting on it.
     private func discardProcess(reason: Error) {
         process = nil
+        activeProcessLock.withLock { activeProcess = nil }
         input = nil
         warmedModels = []
         lastRequestedModel = nil

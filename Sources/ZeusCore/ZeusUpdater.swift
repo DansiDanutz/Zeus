@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 public struct SemanticVersion: Comparable, Sendable, Equatable, Hashable, CustomStringConvertible {
     public let major: Int
@@ -372,6 +373,7 @@ public final class ZeusUpdater: @unchecked Sendable {
         }
 
         let verifiedVersion = try Self.verifyBundleVersion(at: extractedApp, expectedVersion: release.version)
+        try Self.verifyBundleIdentity(at: extractedApp, expectedBundleID: zeusBundleIdentifier)
 
         onProgress?(.installing(version: release.version))
 
@@ -395,6 +397,29 @@ public final class ZeusUpdater: @unchecked Sendable {
         }
 
         return try Self.installStagedBundle(from: stagingURL, to: resolvedTarget, expectedVersion: verifiedVersion)
+    }
+
+    public static func readBundleIdentifier(at bundleURL: URL) -> String? {
+        let plistURL = bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let bundleID = plist["CFBundleIdentifier"] as? String else {
+            return nil
+        }
+        return bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func verifyBundleIdentity(at bundleURL: URL, expectedBundleID: String = zeusBundleIdentifier) throws {
+        guard let actualID = readBundleIdentifier(at: bundleURL), !actualID.isEmpty else {
+            throw ZeusUpdaterError.verificationFailed("Extracted bundle is missing CFBundleIdentifier.")
+        }
+        guard actualID == expectedBundleID else {
+            throw ZeusUpdaterError.verificationFailed(
+                "Extracted bundle identifier '\(actualID)' does not match expected '\(expectedBundleID)'."
+            )
+        }
     }
 
     public static func readBundleShortVersion(at bundleURL: URL) -> String? {
@@ -563,13 +588,29 @@ public final class ZeusUpdater: @unchecked Sendable {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
         try proc.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let outBox = OSAllocatedUnfairLock(initialState: Data())
+        let errBox = OSAllocatedUnfairLock(initialState: Data())
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outBox.withLock { $0 = data }
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errBox.withLock { $0 = data }
+            group.leave()
+        }
+        group.wait()
         proc.waitUntilExit()
+        let finalOut = outBox.withLock { $0 }
+        let finalErr = errBox.withLock { $0 }
         return (
             proc.terminationStatus,
-            String(data: outData, encoding: .utf8) ?? "",
-            String(data: errData, encoding: .utf8) ?? ""
+            String(data: finalOut, encoding: .utf8) ?? "",
+            String(data: finalErr, encoding: .utf8) ?? ""
         )
     }
 }

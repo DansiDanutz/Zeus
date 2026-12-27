@@ -29,11 +29,12 @@ public struct AXClickTargetIdentity: Sendable {
     public let timedOut: Bool
     public let elementIdentityHash: Int?
     public let matchesFocusedWindow: Bool
+    public let frame: CGRect?
     fileprivate var native: NativeHit?
 
     public init(label: String? = nil, role: String? = nil, subrole: String? = nil,
                 pid: pid_t? = nil, windowTitle: String? = nil, timedOut: Bool = false,
-                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false) {
+                elementIdentityHash: Int? = nil, matchesFocusedWindow: Bool = false, frame: CGRect? = nil) {
         self.label = label
         self.role = role
         self.subrole = subrole
@@ -42,6 +43,42 @@ public struct AXClickTargetIdentity: Sendable {
         self.timedOut = timedOut
         self.elementIdentityHash = elementIdentityHash
         self.matchesFocusedWindow = matchesFocusedWindow
+        self.frame = frame
+    }
+
+    /// Presses this element itself, without the pointer. False when that is not possible and nothing was sent.
+    public func press() -> Bool {
+        // Asking Zeus's own windows from here would wait for this very process.
+        guard let native, let pid, pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        return native.press()
+    }
+
+    /// False when the two hits are in different windows.
+    public func isInSameWindow(as other: Self) -> Bool {
+        if let native, let theirs = other.native { return native.matches(theirs, windowOnly: true) }
+        return pid == other.pid && windowTitle == other.windowTitle
+    }
+
+    /// True when this hit is `control` itself or something without a function of its own inside it, such as its text.
+    /// False when another control lies over it, also one of the same size.
+    public func belongs(to control: UIElementSummary) -> Bool {
+        guard let frame else { return false }
+        let place = CGRect(x: control.frameX, y: control.frameY, width: control.frameWidth, height: control.frameHeight)
+        guard place.insetBy(dx: -2, dy: -2).contains(frame) else { return false }
+        guard let role, AccessibilityInspector.interactiveRoles.contains(role) else { return true }
+        return abs(place.width - frame.width) <= 2 && abs(place.height - frame.height) <= 2
+            && AccessibilityInspector.secureAwareRole(role: role, subrole: subrole ?? "") == control.role
+            && hasName(of: control)
+    }
+
+    private func hasName(of control: UIElementSummary) -> Bool {
+        let name = control.title.isEmpty ? control.label : control.title
+        // A summary keeps only the start of a long name. Role and place have to match as well.
+        let isCut = name.count == AccessibilityInspector.maxNameLength
+        let start = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let label, isCut ? label.hasPrefix(start) : label == start { return true }
+        // Switches and fields can be named by a text beside them, which a hit does not know.
+        return control.title.isEmpty && (RowLabel.roles.contains(control.role) || control.role.hasPrefix("AXText"))
     }
 
     /// The hash is a prefilter. Live hits also require equality of both AX objects.
@@ -58,23 +95,43 @@ public struct AXClickTargetIdentity: Sendable {
         }
     }
 
+    /// The same live control in the same focused window. Unlike `isSameControl` it also works in windows without a title.
+    public func isSameElement(as other: Self) -> Bool {
+        guard !timedOut, !other.timedOut, matchesFocusedWindow, other.matchesFocusedWindow,
+              let elementIdentityHash, elementIdentityHash == other.elementIdentityHash, let pid, pid == other.pid else { return false }
+        switch (native, other.native) {
+        case let (lhs?, rhs?): return lhs.matches(rhs)
+        case (nil, nil): return true // Explicitly injected identities.
+        default: return false
+        }
+    }
+
     /// Keep non-Sendable AX references isolated and transient across the input lock.
     fileprivate final class NativeHit: Sendable {
         private let handles: Mutex<(element: AXUIElement, window: AXUIElement)>
 
         init(_ pair: sending (AXUIElement, AXUIElement)) { handles = Mutex(pair) }
 
+        func press() -> Bool {
+            handles.withLock { hit in
+                guard AccessibilityInspector.supportsPressAction(hit.element) else { return false }
+                let result = AXUIElementPerformAction(hit.element, kAXPressAction as CFString)
+                // No answer in time, as when a dialog opens: it was sent, and a second press could undo it.
+                return result == .success || result == .cannotComplete
+            }
+        }
+
         func matches(element: AXUIElement, window: AXUIElement) -> Bool {
             handles.withLock { CFEqual($0.element, element) && CFEqual($0.window, window) }
         }
 
-        func matches(_ other: NativeHit) -> Bool {
+        func matches(_ other: NativeHit, windowOnly: Bool = false) -> Bool {
             if self === other { return true }
             // Always acquire the two locks in the same order.
-            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self) }
+            if ObjectIdentifier(self) > ObjectIdentifier(other) { return other.matches(self, windowOnly: windowOnly) }
             return handles.withLock { a in
                 other.handles.withLock { b in
-                    CFEqual(a.element, b.element) && CFEqual(a.window, b.window)
+                    (windowOnly || CFEqual(a.element, b.element)) && CFEqual(a.window, b.window)
                 }
             }
         }
@@ -117,7 +174,7 @@ public enum AccessibilityInspector {
         return snapshot
     }
 
-    private static let interactiveRoles: Set<String> = [
+    fileprivate static let interactiveRoles: Set<String> = [
         "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea",
         "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXTabButton",
         "AXPopUpButton", "AXComboBox", "AXSlider", "AXSwitch", "AXDisclosureTriangle",
@@ -284,7 +341,7 @@ public enum AccessibilityInspector {
         var identity = AXClickTargetIdentity(
             label: label, role: role.value, subrole: subrole.value, pid: pid,
             windowTitle: title.value, timedOut: title.status == .cannotComplete,
-            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true
+            elementIdentityHash: Int(bitPattern: CFHash(element)), matchesFocusedWindow: true, frame: copyFrame(element)
         )
         identity.native = AXClickTargetIdentity.NativeHit((element, hitWindow))
         return identity
@@ -363,7 +420,7 @@ public enum AccessibilityInspector {
         return false
     }
 
-    private static func supportsPressAction(_ element: AXUIElement) -> Bool {
+    fileprivate static func supportsPressAction(_ element: AXUIElement) -> Bool {
         var namesRef: CFArray?
         guard AXUIElementCopyActionNames(element, &namesRef) == .success,
               let names = namesRef as? [String] else {
@@ -480,11 +537,17 @@ public enum AccessibilityInspector {
         return joined.count > 180 ? String(joined.prefix(180)) : joined
     }
 
+    /// Most windows have fewer controls than this.
+    public static let defaultMaxElements = 60
+    /// Apps answer slowly when first asked: in 20 ms System Settings gave none of its 31 controls, and Mail 5 of 41.
+    public static let defaultTimeLimit = Duration.milliseconds(250)
+
     /// `sharesWebPages` lets a browser hand over the controls of its page; see `WebPageControls.endUse`.
     public static func captureSnapshot(
         geometry: DisplayGeometry,
-        maxElements: Int = 25,
-        sharesWebPages: Bool = false
+        maxElements: Int = defaultMaxElements,
+        sharesWebPages: Bool = false,
+        timeLimit: Duration = defaultTimeLimit
     ) -> AccessibilitySnapshot {
         guard let targetApp = resolveTargetApplication() else {
             return AccessibilitySnapshot(windowContext: WindowContextSnapshot(), elements: [])
@@ -534,14 +597,14 @@ public enum AccessibilityInspector {
 
         let root = focusedWindow ?? appElement
         let page: [UIElementSummary]
-        if WebPageControls.isBrowser(bundleID), let focusedWindow {
+        if maxElements > 0, WebPageControls.isBrowser(bundleID), let focusedWindow {
             if sharesWebPages { WebPageControls.wake(pid: targetApp.processIdentifier, bundleID: bundleID) }
             page = WebPageControls.visible(in: focusedWindow, geometry: geometry)
         } else {
             page = []
         }
         let collected = traverseInteractiveElements(
-            root: root, geometry: geometry, maxElements: maxElements,
+            root: root, geometry: geometry, maxElements: maxElements, timeLimit: timeLimit,
             mailWindow: bundleID == "com.apple.mail" ? actualFocus : nil
         )
         guard page.isEmpty else {
@@ -828,7 +891,106 @@ public enum AccessibilityInspector {
         }
         guard let toNames = recipients(to), let subject = fields["Subject"].map(text) ?? "" else { return nil }
         guard let ccNames = fields["Cc"].map(recipients) ?? [] else { return nil }
-        return MailDraftFields(to: toNames, cc: ccNames, subject: subject)
+        return MailDraftFields(to: toNames, cc: ccNames, subject: subject, attachments: mailAttachments(in: window))
+    }
+
+    /// What is attached to the draft, such as "report.csv, 2 KB". Nil when that cannot be told.
+    private static func mailAttachments(in window: AXUIElement) -> [String]? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        var level = [window], body: AXUIElement?
+        for _ in 0..<6 where body == nil {
+            level = level.flatMap { copyElementArray($0, attribute: "AXChildren") ?? [] }
+                .filter { ["AXGroup", "AXScrollArea", "AXWebArea"].contains(copyString($0, attribute: "AXRole") ?? "") }
+            body = level.first { copyString($0, attribute: "AXRole") == "AXWebArea" }
+        }
+        guard let body else { return nil }
+        var found: [String] = [], isComplete = true
+        /// Nil when Mail did not answer, which does not mean that there is nothing.
+        func parts(of element: AXUIElement) -> [AXUIElement]? {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, "AXChildren" as CFString, &value)
+            return [.success, .noValue, .attributeUnsupported].contains(status) ? value as? [AXUIElement] ?? [] : nil
+        }
+        func look(at element: AXUIElement, depth: Int) {
+            guard depth < 12, ContinuousClock.now < deadline else { isComplete = false; return }
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            switch copyString(element, attribute: "AXRole") {
+            case nil: isComplete = false
+            case "AXButton":
+                guard let name = copyString(element, attribute: "AXDescription") ?? copyString(element, attribute: "AXTitle") else { isComplete = false; return }
+                found.append(name)
+            case "AXImage":
+                // A picture is shown itself, and not always with its name.
+                let name = copyString(element, attribute: "AXDescription") ?? ""
+                if name.contains(".") { found.append(name) } else { isComplete = false }
+            case "AXStaticText": break
+            default:
+                guard let parts = parts(of: element) else { isComplete = false; return }
+                parts.forEach { look(at: $0, depth: depth + 1) }
+            }
+        }
+        look(at: body, depth: 0)
+        return isComplete ? found : nil
+    }
+
+    /// The events or reminders that Calendar or Reminders shows, each with its date and time. Nil when it cannot be read.
+    public static func shownEntries(bundleID: String) -> [String]? {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+              canInspect(pid: pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let entryRole = bundleID == "com.apple.iCal" ? "AXStaticText" : "AXCell"
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
+        var found: [String] = []
+        func look(at element: AXUIElement, depth: Int) {
+            guard depth < 10, ContinuousClock.now < deadline else { return }
+            if copyString(element, attribute: "AXRole") == entryRole {
+                // Reminders lists its lists in cells too; only entries have a date or a state in front.
+                if let text = copyString(element, attribute: "AXDescription"), !text.isEmpty { found.append(text) }
+                return
+            }
+            (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1) }
+        }
+        (copyElementArray(app, attribute: "AXWindows") ?? []).forEach { look(at: $0, depth: 0) }
+        return found
+    }
+
+    /// The text of the front window and its fields as "name: value", as a page with a form or its confirmation shows them.
+    public static func windowText(pid: Int32) -> WindowText {
+        guard canInspect(pid: pid) else { return WindowText() }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = copyElement(app, attribute: "AXFocusedWindow") else { return WindowText() }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
+        var result = WindowText(), texts: [String] = []
+        func look(at element: AXUIElement, depth: Int, onPage: Bool) {
+            guard depth < 40, ContinuousClock.now < deadline, texts.count < 600 else { return }
+            let role = copyString(element, attribute: "AXRole") ?? ""
+            let isPage = onPage || role == "AXWebArea"
+            switch role {
+            case "AXStaticText":
+                if let text = copyString(element, attribute: "AXValue") ?? copyString(element, attribute: "AXDescription"), !text.isEmpty { texts.append(text) }
+                return
+            case secureTextFieldRole, "AXMenuBar", "AXToolbar": return
+            // The address bar is not part of a form.
+            case "AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXDateTimeArea", "AXIncrementor":
+                guard isPage, copyString(element, attribute: "AXSubrole") != secureTextFieldRole else { return }
+                let name = [copyString(element, attribute: "AXTitle"), copyString(element, attribute: "AXDescription"),
+                            copyElement(element, attribute: "AXTitleUIElement").flatMap { copyString($0, attribute: "AXValue") }]
+                    .compactMap { $0 }.first { !$0.isEmpty } ?? "field without a name"
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, "AXValue" as CFString, &value)
+                var shown = value.map { "\($0)" } ?? ""
+                if ["AXCheckBox", "AXRadioButton"].contains(role) { shown = shown == "1" ? "on" : "off" }
+                result.fields.append("\(name.prefix(maxNameLength)): \(shown.isEmpty ? "empty" : String(shown.prefix(120)))")
+                return
+            default:
+                (copyElementArray(element, attribute: "AXChildren") ?? []).forEach { look(at: $0, depth: depth + 1, onPage: isPage) }
+            }
+        }
+        look(at: window, depth: 0, onPage: false)
+        result.texts = texts
+        return result
     }
 
     /// True while an event or reminder is open for editing, and its app has not saved the change yet.
@@ -875,6 +1037,8 @@ public enum AccessibilityInspector {
 
     // MARK: - Private AX Helpers
 
+    fileprivate static let maxNameLength = 80
+
     private static func makeSummary(
         id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry
     ) -> UIElementSummary {
@@ -883,8 +1047,8 @@ public enum AccessibilityInspector {
         return UIElementSummary(
             elementID: id,
             role: role,
-            title: String(title.prefix(80)),
-            label: String(label.prefix(80)),
+            title: String(title.prefix(maxNameLength)),
+            label: String(label.prefix(maxNameLength)),
             value: role == secureTextFieldRole ? "" : String(value.prefix(40)),
             frameX: Double(frame.origin.x),
             frameY: Double(frame.origin.y),
@@ -912,6 +1076,7 @@ public enum AccessibilityInspector {
         root: AXUIElement,
         geometry: DisplayGeometry,
         maxElements: Int,
+        timeLimit: Duration = defaultTimeLimit,
         mailWindow: AXUIElement? = nil
     ) -> (elements: [UIElementSummary], identities: [Int: AXClickTargetIdentity]) {
         guard maxElements > 0 else { return ([], [:]) }
@@ -924,7 +1089,7 @@ public enum AccessibilityInspector {
         var head = 0
         var visited = 0
         let visitBudget = 240
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(20))
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
         let collectionCap = max(maxElements, min(visitBudget, maxElements * 2))
 
         while head < queue.count && collected.count < collectionCap && visited < visitBudget {
@@ -1028,19 +1193,26 @@ public enum AccessibilityInspector {
     }
 
     private static func copyElementResult(_ element: AXUIElement, attribute: String) -> (value: AXUIElement?, status: AXError) {
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return (nil, status)
         }
-        return (unsafeDowncast(value, to: AXUIElement.self), status)
+        let child = unsafeDowncast(value, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(child, 0.25)
+        return (child, status)
     }
 
     static func copyElementArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         guard status == .success, let array = value as? [AXUIElement] else {
             return nil
+        }
+        for child in array {
+            AXUIElementSetMessagingTimeout(child, 0.25)
         }
         return array
     }
@@ -1273,14 +1445,28 @@ public enum WindowGeometryContext {
 }
 
 /// Who a Mail draft is addressed to and what it is about, as Mail itself has it.
+public struct WindowText: Sendable, Equatable {
+    public var texts: [String]
+    /// The fields of a form on a page, each as "name: value".
+    public var fields: [String]
+
+    public init(texts: [String] = [], fields: [String] = []) {
+        self.texts = texts
+        self.fields = fields
+    }
+}
+
 public struct MailDraftFields: Sendable, Equatable {
     public let to: [String]
     public let cc: [String]
     public let subject: String
+    /// Such as "report.csv, 2 KB". Nil when they could not be read, which does not mean that there are none.
+    public let attachments: [String]?
 
-    public init(to: [String], cc: [String] = [], subject: String) {
+    public init(to: [String], cc: [String] = [], subject: String, attachments: [String]? = nil) {
         self.to = to
         self.cc = cc
         self.subject = subject
+        self.attachments = attachments
     }
 }

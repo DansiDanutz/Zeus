@@ -1,6 +1,7 @@
 import AVFoundation
 import Darwin
 import Foundation
+import ZeusCore
 
 public struct ParakeetStatus: Sendable, Equatable {
     public let pythonPath: String?
@@ -36,7 +37,8 @@ public actor ParakeetTranscriber {
     private let statusProvider: @Sendable () -> ParakeetStatus
     private let launchAttemptsLimit: Int
     private let writeQueue = DispatchQueue(label: "zeus.parakeet.stdin-writer")
-
+    private let activeProcessLock = NSLock()
+    private nonisolated(unsafe) var activeProcess: Process?
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
@@ -116,8 +118,12 @@ public actor ParakeetTranscriber {
             snapshotsDirs.append("\(hfHome)/hub/\(modelDirName)/snapshots")
         }
         snapshotsDirs.append("\(home)/.cache/huggingface/hub/\(modelDirName)/snapshots")
-        var snapshot: String?
-        for dir in snapshotsDirs {
+        // The one the setup script fetched, which can be a chosen revision.
+        let chosen = [voiceHome ?? "", "\(home)/.local/share/zeus-voice"].filter { !$0.isEmpty }
+            .compactMap { try? String(contentsOfFile: "\($0)/parakeet-snapshot", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && fm.fileExists(atPath: $0) }
+        var snapshot = chosen
+        for dir in snapshotsDirs where snapshot == nil {
             if let entries = try? fm.contentsOfDirectory(atPath: dir),
                let first = entries.sorted().first(where: { !$0.hasPrefix(".") }) {
                 snapshot = "\(dir)/\(first)"
@@ -188,13 +194,17 @@ public actor ParakeetTranscriber {
         guard process != nil else { return false }
         let waiterID = UUID()
         let timeout = max(0, timeoutSeconds)
-        return await withCheckedContinuation { continuation in
-            readyWaiters[waiterID] = continuation
-            readyWaiterTimeouts[waiterID] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled else { return }
-                await self?.resolveReadyWaiter(waiterID, value: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                readyWaiters[waiterID] = continuation
+                readyWaiterTimeouts[waiterID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    guard !Task.isCancelled else { return }
+                    await self?.resolveReadyWaiter(waiterID, value: false)
+                }
             }
+        } onCancel: {
+            Task { await self.resolveReadyWaiter(waiterID, value: false) }
         }
     }
 
@@ -238,6 +248,7 @@ public actor ParakeetTranscriber {
         generation += 1
         let proc = process
         process = nil
+        activeProcessLock.withLock { activeProcess = nil }
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil
         proc?.terminate()
@@ -250,11 +261,26 @@ public actor ParakeetTranscriber {
         resolveAllReadyWaiters(false)
     }
 
-    public static func shutdownSync() {
-        let task = Task {
-            await ParakeetTranscriber.shared.shutdown()
+    public nonisolated func shutdownSync() {
+        let proc = activeProcessLock.withLock { () -> Process? in
+            let current = activeProcess
+            activeProcess = nil
+            return current
         }
-        _ = task
+        if let proc {
+            if proc.isRunning { proc.terminate() }
+            let deadline = Date().addingTimeInterval(0.35)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if proc.isRunning, proc.processIdentifier > 0 {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+    }
+
+    public static func shutdownSync() {
+        shared.shutdownSync()
     }
 
     private func ensureLaunched() {
@@ -299,13 +325,16 @@ public actor ParakeetTranscriber {
         }
 
         do {
-            try proc.run()
+            // Known from the start, so that quitting ends it however early it comes.
+            try ChildProcesses.shared.run(proc)
             process = proc
+            activeProcessLock.withLock { activeProcess = proc }
             stdinHandle = stdinPipe.fileHandleForWriting
             stdoutHandle = stdoutPipe.fileHandleForReading
         } catch {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             process = nil
+            activeProcessLock.withLock { activeProcess = nil }
             stdinHandle = nil
             stdoutHandle = nil
         }
@@ -317,14 +346,18 @@ public actor ParakeetTranscriber {
         let reqID = nextID
         let frame = Self.packFrame(id: reqID, samples: samples)
         let timeout = max(0, timeoutSeconds)
-        return await withCheckedContinuation { continuation in
-            pending[reqID] = continuation
-            pendingTimeouts[reqID] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled else { return }
-                await self?.requestTimedOut(reqID)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending[reqID] = continuation
+                pendingTimeouts[reqID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    guard !Task.isCancelled else { return }
+                    await self?.requestTimedOut(reqID)
+                }
+                writeFrame(frame, to: stdinHandle, failureRequestID: reqID)
             }
-            writeFrame(frame, to: stdinHandle, failureRequestID: reqID)
+        } onCancel: {
+            Task { await self.completePending(reqID, text: nil) }
         }
     }
 
@@ -420,6 +453,7 @@ public actor ParakeetTranscriber {
     private func handleProcessExit(generation exitGeneration: Int) {
         guard exitGeneration == generation else { return }
         process = nil
+        activeProcessLock.withLock { activeProcess = nil }
         stdinHandle = nil
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil

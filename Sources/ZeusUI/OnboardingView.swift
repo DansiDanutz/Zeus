@@ -42,21 +42,23 @@ public struct OnboardingView: View {
             OnboardingMediaBanner(step: Self.mediaStep(for: uiState.step))
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
-            Group {
-                switch uiState.step {
-                case 1: step1Provider
-                case 2: step2Connect
-                case 3: step3Permissions
-                default: step4Launch
+            ScrollView {
+                Group {
+                    switch uiState.step {
+                    case 1: step1Provider
+                    case 2: step2Connect
+                    case 3: step3Permissions
+                    default: step4Launch
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Divider()
                 .overlay(ZeusTheme.obsidianBorder)
             footer
         }
         .padding(24)
-        .frame(width: 700, height: 690)
+        .frame(minWidth: 600, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
         .background(ZeusTheme.obsidianNight)
         .preferredColorScheme(.dark)
         .tint(ZeusTheme.electricGold)
@@ -91,7 +93,7 @@ public struct OnboardingView: View {
                 Text("Zeus Setup — Step \(uiState.step) of 4")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ZeusTheme.textPrimary)
-                Text("Skydive-grade desktop control, DeepSeek-first vision, and local privacy.")
+                Text("Tell Zeus what you want done on this Mac, and it does it.")
                     .font(.system(size: 13))
                     .foregroundStyle(ZeusTheme.textSecondary)
             }
@@ -249,6 +251,10 @@ public struct OnboardingView: View {
                         SecureField("Paste \(controller.config.provider.displayName) API key", text: $uiState.apiKeyInput)
                             .textFieldStyle(.roundedBorder)
                         Button("Save Key") {
+                            if let mismatch = APIKeyOwner.mismatch(key: uiState.apiKeyInput, provider: controller.config.provider) {
+                                uiState.keySavedMessage = mismatch
+                                return
+                            }
                             do {
                                 try controller.keychainStore.saveKey(uiState.apiKeyInput, for: controller.config.provider)
                                 uiState.keySavedMessage = "Saved in Keychain."
@@ -394,7 +400,7 @@ public struct OnboardingView: View {
 
     private var step4Launch: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Ready for Safe Dry-Run & Skydive Overlays")
+            Text("Ready for a safe first try")
                 .font(.headline)
                 .foregroundStyle(ZeusTheme.textPrimary)
 

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ZeusBrain
 import ZeusCore
 
 public struct ReticleOverlayView: View {
@@ -389,6 +390,7 @@ public struct ReticleOverlayView: View {
         case .step:
             let pt = toViewPoint(logicalX: annotation.logicalX, logicalY: annotation.logicalY, in: screenSize)
             stepBadgeAnnotation(annotation, fallbackStep: index + 1, accent: accent, pulse: pulse, at: pt, in: screenSize)
+                .scaleEffect(NumberedControls.isBadge(annotation) ? NumberedControls.badgeSize / Self.stepBadgeSize : 1)
                 .position(pt)
 
         case .circle, .ellipse, .box, .highlight, .arrow, .label, .text:
@@ -772,6 +774,8 @@ public struct ReticleOverlayView: View {
     }
 
     // MARK: - 7: Numbered Step Badge Annotation (① ② ③)
+
+    private static let stepBadgeSize: CGFloat = 30
 
     private func stepBadgeAnnotation(
         _ annotation: ScreenAnnotation,

@@ -99,6 +99,11 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         defer { lock.unlock() }
 
         var raw = rawHotKeysLocked()
+        let initialRawSnapshot = raw.reduce(into: [String: Int]()) { acc, pair in
+            if let entry = pair.value as? [String: Any] {
+                acc[pair.key] = Self.isEnabled(entry) ? 1 : 0
+            }
+        }
         let active = readBorrowedLocked()
 
         // Re-enable every shortcut we currently borrow before evaluating conflicts,
@@ -128,7 +133,7 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         let restored = borrowSystemConflicts
             ? active.filter { !eligibleIDs.contains($0.symbolID) }
             : active
-        var changed = !active.isEmpty
+        var changed = false
 
         var newlyBorrowed: [HelperBorrowedShortcut] = []
         if borrowSystemConflicts {
@@ -140,7 +145,6 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
                 guard var entry = raw[key] as? [String: Any], Self.isEnabled(entry) else { continue }
                 entry["enabled"] = 0
                 raw[key] = entry
-                changed = true
                 let borrowed = HelperBorrowedShortcut(
                     symbolID: conflict.symbolID,
                     name: conflict.systemOwner,
@@ -156,8 +160,13 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
                 if var entry = raw[key] as? [String: Any], Self.isEnabled(entry) {
                     entry["enabled"] = 0
                     raw[key] = entry
-                    changed = true
                 }
+            }
+        }
+        for (key, before) in initialRawSnapshot {
+            if let entry = raw[key] as? [String: Any], (Self.isEnabled(entry) ? 1 : 0) != before {
+                changed = true
+                break
             }
         }
 

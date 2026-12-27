@@ -105,6 +105,7 @@ final class VoiceSessionManager {
 
     func connectFish(
         _ client: FishRealtimeClient, apiKey: String, voiceID: String, createResponse: Bool,
+        inputDeviceUID: String? = nil, enableHardwareAEC: Bool = true,
         onFailure: @escaping @MainActor @Sendable (String) -> Void
     ) {
         fishRealtimeClient?.disconnect()
@@ -117,7 +118,9 @@ final class VoiceSessionManager {
                     apiKey: apiKey,
                     instructions: "You are Zeus, a concise macOS desktop assistant. Acknowledge commands briefly and clearly.",
                     voiceReferenceID: voiceID.isEmpty ? nil : voiceID,
-                    createResponse: createResponse
+                    createResponse: createResponse,
+                    inputDeviceUID: inputDeviceUID,
+                    enableHardwareAEC: enableHardwareAEC
                 )
             } catch {
                 guard self.modeGeneration == generation, self.fishRealtimeClient === client else { return }

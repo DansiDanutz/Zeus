@@ -141,8 +141,8 @@ struct SharedDesktopTests {
             screenLockChecker: { false }, accessibilityTrustChecker: { true }, eventPoster: { _ in posted.withLock { $0 += 1 } }
         )
         // Four key events are one or two characters; then app 2 takes over.
-        try await KeyDestination.$frontPID.withValue({ posted.withLock { $0 } < 4 ? 1 : 2 }) {
-            try await KeyDestination.$pid.withValue(1) {
+        await KeyDestination.$frontPID.withValue({ posted.withLock { $0 } < 4 ? 1 : 2 }) {
+            await KeyDestination.$pid.withValue(1) {
                 await #expect(throws: InputExecutionError.self) { try await driver.typeText(text, submit: true) }
                 #expect(posted.withLock { $0 } == 4)
                 await #expect(throws: InputExecutionError.self) { try await driver.hotkey(["return"]) }
