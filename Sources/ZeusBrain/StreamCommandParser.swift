@@ -218,9 +218,14 @@ public enum StreamCommandParser {
         if let semantic = extractAtQuotedTarget(from: args.rawRest) {
             target = .query(semantic.query)
             modifiers = Arguments.tokens(semantic.remainder[...])
+        } else if let label = args.text, !args.head.isEmpty {
+            // `click 458 656 "Save"`: a place, and what is there.
+            guard let values = coordinates(args.head, count: 2) else { return nil }
+            target = point(values[0], values[1]).named(label)
+            modifiers = args.tail
         } else if let label = args.text {
             let query = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard args.head.isEmpty, !query.isEmpty else { return nil }
+            guard !query.isEmpty else { return nil }
             target = .query(query)
             modifiers = args.tail
         } else if let first = args.head.first, first.hasPrefix("#") {

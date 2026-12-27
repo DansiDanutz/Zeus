@@ -4,6 +4,11 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Enter no longer sends a half-filled form.** After choosing from a list, Zeus pressed Enter, and Safari sent the form although fields were still missing. On a page with a longer form, Zeus now goes on without Enter and uses the button at the end.
+- **A long form is looked over once before it is saved or sent.** Zeus compares every field with your request and with what it read, and empties what nobody gave a value for.
+- **Clicks say what they click.** When the position misses the named control by a little, Zeus moves onto it. When another control is there, such as "Don't Allow" for "Allow", nothing is clicked. The idea comes from [Kalino](https://github.com/anycua/kalino).
+- **A click with a position and a name is understood.** Before, such a line stopped the rest of that step.
+
 ## [2.8.2] — Marks in the right place, scenes in videos, and your privacy answers
 
 - **A mark is only drawn on what you see now.** When a window opens while the AI is still thinking, Zeus looks again first. Before, the mark could be around something that was already gone.

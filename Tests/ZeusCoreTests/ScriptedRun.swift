@@ -10,6 +10,7 @@ indirect enum ScriptedCall {
     case done(String), click, rightClick, type(String), keys([String]), wait, annotate, shortMark, longWait, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
+    case namedClick(x: Int, y: Int, String)
     case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -23,6 +24,7 @@ indirect enum ScriptedCall {
         case .longWait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":3.2}"#)
         case .shortMark: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total","duration_seconds":3}"#)
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
+        case let .namedClick(x, y, name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"point\":{\"x\":\(x),\"y\":\(y),\"unit\":\"px\"}},\"name\":\"\(name)\"}")
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")

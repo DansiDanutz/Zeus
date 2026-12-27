@@ -100,19 +100,19 @@ public enum ActionParser {
         let name = normalizeActionName(rawName)
         switch name {
         case "click", "left_click":
-            let target = try extractTarget(from: args)
+            let target = try extractTarget(from: args).named(args["name"] as? String)
             let button = MouseButton(rawValue: (args["button"] as? String)?.lowercased() ?? "left") ?? .left
             let clicks = max(1, min(3, intValue(args["clicks"]) ?? 1))
             return .click(target: target, button: button, clicks: clicks)
 
         case "double_click", "doubleclick":
-            return .doubleClick(target: try extractTarget(from: args))
+            return .doubleClick(target: try extractTarget(from: args).named(args["name"] as? String))
 
         case "triple_click", "tripleclick":
             return .tripleClick(target: try extractTarget(from: args))
 
         case "right_click", "rightclick", "context_click":
-            return .rightClick(target: try extractTarget(from: args))
+            return .rightClick(target: try extractTarget(from: args).named(args["name"] as? String))
 
         case "move", "hover", "mouse_move":
             return .move(target: try extractTarget(from: args))

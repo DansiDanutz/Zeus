@@ -1508,6 +1508,8 @@ public actor AgentSession {
         private var askedTooEarly = false
         /// What a booking or order form held when it was last compared with the request, and when it was sent.
         var orderReviews = 0
+        var reviewedForms: Set<[String]> = []
+        var formsWithReturn: Set<[String]> = []
         var remindedToConfirm = false
         var remindedToMark = false
         var remindedOfCalendar = false
@@ -4463,7 +4465,7 @@ public actor AgentSession {
                 }
 
                 // Resolve target coordinates/labels before safety evaluation & execution.
-                let resolution: ResolvedTargets
+                var resolution: ResolvedTargets
                 do {
                     resolution = try await targetResolver.resolveActionTargets(
                         action: action,
@@ -4515,6 +4517,17 @@ public actor AgentSession {
                 if interruptionEpoch != planEpoch {
                     history.append("Step \(step): User steered or paused while the target was being resolved — discarded the stale action.")
                     break
+                }
+
+                var otherControl: String?
+                if reviewMode != .dryRun, Self.isPointerPress(action), case let .point(spec)? = action.primaryTarget, let name = spec.name, let point = resolution.primaryPoint {
+                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements, screenWidth: frame.geometry.logicalWidth, labelAt: closeButtonInspector) {
+                    case .keep: break
+                    case let .move(element):
+                        resolution = ResolvedTargets(primaryPoint: CGPoint(x: element.logicalCenterX, y: element.logicalCenterY), secondaryPoint: nil,
+                                                     boxRect: nil, resolvedLabel: element.bestLabel)
+                    case let .other(label): otherControl = label
+                    }
                 }
 
                 let mailElement: UIElementSummary?
@@ -4705,6 +4718,44 @@ public actor AgentSession {
                     history.append("Step \(step): Not clicked — \(hint)")
                     planInvalidated = true
                     break turnLoop
+                }
+
+                if let otherControl, case let .point(spec)? = action.primaryTarget {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "aim again, another control is there: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    let hint = SessionTranscript.sanitize(NamedClick.hint(action: safeSummary, name: spec.name ?? "", other: otherControl))
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): Not clicked — \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps, max(evidence.reviewedForms.count, evidence.formsWithReturn.count) < FormCheck.maxReviews {
+                    let button: String? = if case .click = action, let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
+                    let sendsWithReturn = button == nil && FormCheck.mayBeSent(by: action, focusedRole: safetyContext.focusedRole)
+                        && !searchFieldReader(safetyContext.frontmostPID)
+                    let fields = button != nil || sendsWithReturn ? pageText(axSnapshot.windowContext).fields : []
+                    let names = FormCheck.names(of: fields)
+                    if FormCheck.applies(to: fields),
+                       sendsWithReturn ? evidence.formsWithReturn.insert(names).inserted : evidence.reviewedForms.insert(names).inserted {
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = "look the form over before: \(safeSummary)"
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                        ))
+                        pendingOverrideHint = button.map { FormCheck.review(fields: fields, button: "\"\($0)\"", request: instructions) }
+                            ?? FormCheck.returnHint(action: safeSummary, fields: fields)
+                        history.append("Step \(step): Not done — \(safeSummary): the form is looked over first.")
+                        planInvalidated = true
+                        break turnLoop
+                    }
                 }
 
                 if isOrder, step < totalSteps,
