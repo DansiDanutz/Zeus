@@ -1402,6 +1402,8 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
     public let frameHeight: Double
     public let normalizedCenterX: Double
     public let normalizedCenterY: Double
+    /// On the page, but scrolled out of the window.
+    public let isOutOfView: Bool?
 
     public init(
         elementID: Int,
@@ -1414,7 +1416,8 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
         frameWidth: Double,
         frameHeight: Double,
         normalizedCenterX: Double,
-        normalizedCenterY: Double
+        normalizedCenterY: Double,
+        isOutOfView: Bool? = nil
     ) {
         self.elementID = elementID
         self.role = role
@@ -1427,6 +1430,13 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
         self.frameHeight = frameHeight
         self.normalizedCenterX = normalizedCenterX
         self.normalizedCenterY = normalizedCenterY
+        self.isOutOfView = isOutOfView
+    }
+
+    /// The same control, marked as scrolled away.
+    public var outOfView: UIElementSummary {
+        UIElementSummary(elementID: elementID, role: role, title: title, label: label, value: value, frameX: frameX, frameY: frameY, frameWidth: frameWidth,
+                         frameHeight: frameHeight, normalizedCenterX: normalizedCenterX, normalizedCenterY: normalizedCenterY, isOutOfView: true)
     }
 
     public var logicalCenterX: Double { frameX + frameWidth / 2.0 }
@@ -1902,6 +1912,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var commandHotkey: String
     public var borrowSystemShortcuts: Bool
     public var maxSteps: Int
+    /// Saved from 2.8.3 on, so that a limit of 20 is known to be the person's own choice.
+    public private(set) var hasChosenStepLimit = true
     public var includeAccessibilityContext: Bool
     public var includeOCRContext: Bool
     public var showSetOfMarksOverlay: Bool
@@ -2137,6 +2149,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         commandHotkey = try container.decodeIfPresent(String.self, forKey: .commandHotkey) ?? "opt+space"
         borrowSystemShortcuts = try container.decodeIfPresent(Bool.self, forKey: .borrowSystemShortcuts) ?? false
         maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 30
+        // 20 was the default up to 2.7.9 and was saved with the settings, so a later default never reached them.
+        if maxSteps == 20, try container.decodeIfPresent(Bool.self, forKey: .hasChosenStepLimit) != true { maxSteps = 30 }
+        hasChosenStepLimit = true
         includeAccessibilityContext = try container.decodeIfPresent(Bool.self, forKey: .includeAccessibilityContext) ?? true
         includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
         showSetOfMarksOverlay = try container.decodeIfPresent(Bool.self, forKey: .showSetOfMarksOverlay) ?? false

@@ -467,7 +467,11 @@ public enum ActionParser {
                 }
             }
         }
-        return [try parseAction(name: rawName, args: args)]
+        let action = try parseAction(name: rawName, args: args)
+        if case .typeText = action, let target = args["target"] ?? args["element_id"].map({ ["element_id": $0] }) {
+            return [.click(target: try parseTarget(from: target), button: .left, clicks: 1), action]
+        }
+        return [action]
     }
 
     private static func extractTarget(

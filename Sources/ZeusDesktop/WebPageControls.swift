@@ -8,7 +8,8 @@ public enum WebPageControls {
     /// Room for a long form beside the browser's own buttons.
     static let pageLimit = 45
     static let toolbarLimit = 12
-    public static let totalLimit = pageLimit + toolbarLimit
+    private static let outOfViewLimit = 30
+    public static let totalLimit = pageLimit + toolbarLimit + outOfViewLimit
     private static let searchLimit = 160
 
     private static let chromiumBundleIDs: Set<String> = [
@@ -35,14 +36,7 @@ public enum WebPageControls {
     /// The page's visible controls, or nothing when the window shows no page or keeps it to itself.
     static func visible(in window: AXUIElement, geometry: DisplayGeometry) -> [UIElementSummary] {
         guard let page = page(in: window), let windowFrame = AccessibilityInspector.copyFrame(window) else { return [] }
-        let query: [String: Any] = [
-            "AXDirection": "AXDirectionNext", "AXImmediateDescendantsOnly": false, "AXVisibleOnly": true, "AXResultsLimit": searchLimit,
-            "AXSearchKey": ["AXControlSearchKey", "AXTextFieldSearchKey", "AXButtonSearchKey", "AXCheckBoxSearchKey", "AXLinkSearchKey"],
-        ]
-        var found: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-            page, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &found) == .success,
-            let controls = found as? [AXUIElement] else { return [] }
+        let controls = search(page, for: formKeys + ["AXLinkSearchKey"], visibleOnly: true)
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(60))
         var summaries: [UIElementSummary] = []
         for control in controls {
@@ -52,7 +46,84 @@ public enum WebPageControls {
             else { continue }
             summaries.append(summary)
         }
-        return summaries
+        return summaries + outOfView(on: page, window: windowFrame, geometry: geometry, seen: summaries)
+    }
+
+    private static let formKeys = ["AXControlSearchKey", "AXTextFieldSearchKey", "AXButtonSearchKey", "AXCheckBoxSearchKey"]
+
+    private static func search(_ page: AXUIElement, for keys: [String], visibleOnly: Bool) -> [AXUIElement] {
+        let query: [String: Any] = [
+            "AXDirection": "AXDirectionNext", "AXImmediateDescendantsOnly": false, "AXVisibleOnly": visibleOnly, "AXResultsLimit": searchLimit,
+            "AXSearchKey": keys,
+        ]
+        var found: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            page, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &found) == .success else { return [] }
+        return found as? [AXUIElement] ?? []
+    }
+
+    // MARK: - The rest of a form
+
+    /// Fewer fields than this are no form that goes on below the window.
+    private static let leastFormFields = 3
+    static let fieldRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXDateTimeArea"]
+    private static let formRoles = fieldRoles.union(["AXCheckBox", "AXRadioButton", "AXButton"])
+
+    /// The part of a form that is scrolled away. A planner that sees only half of it scrolls back and forth, or sends it half filled.
+    private static func outOfView(on page: AXUIElement, window: CGRect, geometry: DisplayGeometry, seen: [UIElementSummary]) -> [UIElementSummary] {
+        guard seen.contains(where: { fieldRoles.contains($0.role) }) else { return [] }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(80))
+        var rest: [UIElementSummary] = []
+        for control in search(page, for: formKeys, visibleOnly: false) {
+            guard ContinuousClock.now < deadline, rest.count < outOfViewLimit else { break }
+            guard let frame = AccessibilityInspector.copyFrame(control), frame.width >= 4, frame.height >= 4, !isOnScreen(frame, window: window),
+                  let summary = AccessibilityInspector.summary(of: control, id: 0, frame: frame, geometry: geometry), formRoles.contains(summary.role)
+            else { continue }
+            rest.append(summary.outOfView)
+        }
+        return keepsRest(rest, seen: seen) ? rest : []
+    }
+
+    static func keepsRest(_ rest: [UIElementSummary], seen: [UIElementSummary]) -> Bool {
+        (rest + seen).count { fieldRoles.contains($0.role) } >= leastFormFields
+    }
+
+    /// Scrolls the page to a control that was listed earlier and says where it is now. Nil when it is gone, is there
+    /// more than once, or something else covers it.
+    public static func reveal(_ wanted: UIElementSummary, pid: Int32) async -> CGPoint? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard AccessibilityInspector.canInspect(pid: pid), let window = AccessibilityInspector.copyElement(app, attribute: "AXFocusedWindow"),
+              let windowFrame = AccessibilityInspector.copyFrame(window), let page = page(in: window) else { return nil }
+        let matches = search(page, for: formKeys + ["AXLinkSearchKey"], visibleOnly: false).filter { control in
+            (AccessibilityInspector.copyString(control, attribute: "AXTitle") ?? "") == wanted.title
+                && (AccessibilityInspector.copyString(control, attribute: "AXDescription") ?? "") == wanted.label
+                && AccessibilityInspector.copyString(control, attribute: "AXRole") == wanted.role
+        }
+        guard matches.count == 1, let control = matches.first, !(wanted.title + wanted.label).isEmpty else { return nil }
+        if let frame = AccessibilityInspector.copyFrame(control), isOnScreen(frame, window: windowFrame), isHit(control, at: frame) {
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        AXUIElementPerformAction(control, "AXScrollToVisible" as CFString)
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if let frame = AccessibilityInspector.copyFrame(control), isOnScreen(frame, window: windowFrame), isHit(control, at: frame) {
+                return CGPoint(x: frame.midX, y: frame.midY)
+            }
+        }
+        return nil
+    }
+
+    /// A bar that stays at the edge of the page can cover what was scrolled there.
+    private static func isHit(_ control: AXUIElement, at frame: CGRect) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(frame.midX), Float(frame.midY), &hit) == .success else { return false }
+        for _ in 0..<6 {
+            guard let element = hit else { return false }
+            if CFEqual(element, control) { return true }
+            hit = AccessibilityInspector.copyElement(element, attribute: "AXParent")
+        }
+        return false
     }
 
     /// Parts of a page that are scrolled away have a place, but nothing can be clicked there.
@@ -72,7 +143,8 @@ public enum WebPageControls {
         let own = toolbar.filter { control in !page.contains { isSame($0, control) } }
         let fields = own.filter { $0.role == "AXTextField" }
         let others = own.filter { $0.role != "AXTextField" }
-        return firstOnes(page, limit: pageLimit, last: "AXLink") + firstOnes(fields + others, limit: toolbarLimit, last: "AXRadioButton")
+        let (seen, rest) = (page.filter { $0.isOutOfView != true }, page.filter { $0.isOutOfView == true })
+        return firstOnes(seen, limit: pageLimit, last: "AXLink") + rest + firstOnes(fields + others, limit: toolbarLimit, last: "AXRadioButton")
     }
 
     private static func page(in window: AXUIElement) -> AXUIElement? {

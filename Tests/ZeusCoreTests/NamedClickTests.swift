@@ -92,6 +92,54 @@ struct NamedClickTests {
         #expect(meant.operations.contains { $0.hasPrefix("hotkey") }, "pressed again on purpose")
     }
 
+    @Test func theTextIsTypedWithoutTheReturn() async throws {
+        var run = ScriptedRun(goal: "Fill in the application form from my CV", page: { _ in WindowText(fields: Self.filled) })
+        run.focusedRole = "AXIncrementor"
+        let outcome = try await run.start([.write("05012027"), .done("Filled in.")])
+        #expect(outcome.operations.contains { $0.contains("05012027") && !$0.lowercased().contains("submit=true") }, "\(outcome)")
+        #expect(outcome.hints.contains { $0.contains("Return can send") })
+    }
+
+    @Test func aFieldIsFilledByItsNumber() async throws {
+        #expect(StreamCommandParser.parseAll(line: "type #12 \"Ana Pop\"").map(\.summary) == ["click #12", "type \"Ana Pop\""])
+        #expect(StreamCommandParser.parseAll(line: "type @\"First name\" \"Ana\" +enter").map(\.summary) == ["click \"First name\"", "type \"Ana\" + Enter"])
+        #expect(StreamCommandParser.parseAll(line: "type \"Ana\"").count == 1 && StreamCommandParser.parseAll(line: "type #x \"Ana\"").isEmpty)
+        #expect(StreamCommandParser.isMalformedCommand(line: "type #x \"Ana\"") && !StreamCommandParser.isMalformedCommand(line: "type #1 \"Ana\""))
+    }
+
+    /// A form that goes on below the window is filled in one turn; places read before the scrolling are not used again.
+    @Test func thePageScrollsToAFieldOutOfView() async throws {
+        func field(_ id: Int, _ title: String, y: Double, hidden: Bool) -> UIElementSummary {
+            let field = UIElementSummary(elementID: id, role: "AXTextField", title: title, frameX: 300, frameY: y, frameWidth: 200, frameHeight: 20, normalizedCenterX: 400, normalizedCenterY: 500)
+            return hidden ? field.outOfView : field
+        }
+        var run = ScriptedRun(goal: "Fill in the form", elements: [field(1, "Name", y: 300, hidden: false), field(2, "City", y: 1900, hidden: true), field(3, "School", y: 400, hidden: false)])
+        run.revealed = { $0.title == "City" ? CGPoint(x: 400, y: 700) : $0.title == "School" ? CGPoint(x: 400, y: 110) : nil }
+        let outcome = try await run.start([.turn([.fill(1, "Ana"), .fill(2, "Cluj"), .fill(3, "UBB")]), .done("Filled in.")])
+        #expect(outcome.operations.filter { $0.hasPrefix("click") }.map { $0.prefix(15) } == ["click(400, 310,", "click(400, 700,", "click(400, 110,"], "\(outcome)")
+        run.revealed = { _ in nil }
+        let blocked = try await run.start([.fill(2, "Cluj"), .done("Filled in.")])
+        #expect(blocked.clicks == 0 && blocked.hints.contains { $0.contains("out of view") } && !blocked.operations.contains { $0.contains("Cluj") }, "\(blocked)")
+    }
+
+    @Test func thePlannerSeesTheWholeForm() throws {
+        func control(_ role: String, _ id: Int) -> UIElementSummary {
+            UIElementSummary(elementID: id, role: role, title: "T\(id)", frameX: 0, frameY: 0, frameWidth: 9, frameHeight: 9, normalizedCenterX: 1, normalizedCenterY: 1)
+        }
+        #expect(WebPageControls.keepsRest([control("AXTextField", 1), control("AXPopUpButton", 2)], seen: [control("AXTextField", 3)]))
+        #expect(!WebPageControls.keepsRest([control("AXButton", 1), control("AXTextField", 2)], seen: [control("AXTextField", 3)]))
+        #expect(WebPageControls.choose(page: [control("AXTextField", 1), control("AXTextField", 2).outOfView], toolbar: []).map(\.isOutOfView) == [nil, true])
+    }
+
+    @Test func anOldStepLimitFollowsTheDefault() throws {
+        func limit(_ json: String) throws -> Int { try JSONDecoder().decode(ZeusConfig.self, from: Data(json.utf8)).maxSteps }
+        #expect(try limit(#"{"maxSteps":20}"#) == 30 && limit(#"{"maxSteps":12}"#) == 12)
+        #expect(try limit(#"{"maxSteps":20,"hasChosenStepLimit":true}"#) == 20)
+        var chosen = ZeusConfig()
+        chosen.maxSteps = 20
+        #expect(try JSONDecoder().decode(ZeusConfig.self, from: JSONEncoder().encode(chosen)).maxSteps == 20)
+    }
+
     @Test func returnInASearchFieldOrShortPageIsLeftAlone() async throws {
         var search = ScriptedRun(goal: "Look for flights", page: { _ in WindowText(fields: Self.filled) })
         (search.focusedRole, search.typesInSearch) = ("AXTextField", true)

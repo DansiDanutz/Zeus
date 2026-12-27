@@ -4,6 +4,8 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **Fills a form in one go, also the part below the window.** Zeus now sees the fields that are scrolled away, types into a field by its number, and the page scrolls there by itself. Before, it scrolled back and forth and ran out of steps.
+- **30 steps for everyone.** The old limit of 20 was saved with the settings, so the newer default never reached you. A limit you choose yourself stays.
 - **Enter no longer sends a half-filled form.** After choosing from a list, Zeus pressed Enter, and Safari sent the form although fields were still missing. On a page with a longer form, Zeus now goes on without Enter and uses the button at the end.
 - **A long form is looked over once before it is saved or sent.** Zeus compares every field with your request and with what it read, and empties what nobody gave a value for.
 - **Clicks say what they click.** When the position misses the named control by a little, Zeus moves onto it. When another control is there, such as "Don't Allow" for "Allow", nothing is clicked. The idea comes from [Kalino](https://github.com/anycua/kalino).

@@ -810,7 +810,8 @@ public enum AccessibilityInspector {
                 frameWidth: el.frameWidth,
                 frameHeight: el.frameHeight,
                 normalizedCenterX: el.normalizedCenterX,
-                normalizedCenterY: el.normalizedCenterY
+                normalizedCenterY: el.normalizedCenterY,
+                isOutOfView: el.isOutOfView
             )
         }
     }
@@ -1218,7 +1219,7 @@ public enum AccessibilityInspector {
         return RowLabel.dateFieldName(for: frame, among: texts, switches: switches)
     }
 
-    private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+    static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
         copyElementResult(element, attribute: attribute).value
     }
 

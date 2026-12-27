@@ -98,11 +98,20 @@ public enum StreamCommandParser {
         }
     }
 
+    /// `type #12 "Ana"` is a click on the field and the text; every other line is one action.
+    static func parseAll(line: String) -> [DesktopAction] {
+        if let action = parse(line: line) { return [action] }
+        guard let command = Command(line: line), command.verb == "type",
+              let parts = command.rest.wholeMatch(of: #/(#\d+|@"[^"]+")\s+(".*)/#),
+              let click = parse(line: "click \(parts.1)"), let text = parse(line: "type \(parts.2)") else { return [] }
+        return [click, text]
+    }
+
     /// True when a line names a desktop-input verb but cannot be parsed. Later commands in the
     /// same batch usually depend on it, so the caller must stop executing the batch.
     public static func isMalformedCommand(line: String) -> Bool {
         guard let command = Command(line: line), inputVerbs.contains(command.verb) else { return false }
-        return parse(line: line) == nil
+        return parseAll(line: line).isEmpty
     }
 
     // MARK: - Line Structure
@@ -808,12 +817,13 @@ public struct StreamCommandDecoder: Sendable {
     private mutating func decode(_ completeLines: [String]) -> [DesktopAction] {
         var actions: [DesktopAction] = []
         for line in completeLines where !isHalted {
-            guard let action = StreamCommandParser.parse(line: line) else {
+            let parsed = StreamCommandParser.parseAll(line: line)
+            guard !parsed.isEmpty else {
                 isHalted = StreamCommandParser.isMalformedCommand(line: line)
                 continue
             }
-            actions.append(action)
-            switch action {
+            actions += parsed
+            switch parsed.last {
             case .done, .askUser: isHalted = true
             default: break
             }

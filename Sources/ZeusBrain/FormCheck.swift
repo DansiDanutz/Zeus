@@ -10,26 +10,29 @@ enum FormCheck {
     /// Each page of a long form once, but not without end.
     static let maxReviews = 4
 
+    /// Enough fields that Return can do harm, also before much is filled in.
+    static func isForm(_ fields: [String]) -> Bool { fields.count >= leastFields }
+
     static func applies(to fields: [String]) -> Bool {
-        fields.count >= leastFields && fields.count(where: { !$0.hasSuffix(": empty") && !$0.hasSuffix(": off") }) >= leastFilled
+        isForm(fields) && fields.count(where: { !$0.hasSuffix(": empty") && !$0.hasSuffix(": off") }) >= leastFilled
     }
 
     static func saves(_ label: String) -> Bool {
         OrderCheck.sends(label) || (label.count <= 60 && label.lowercased().contains(#/\b(?:save|apply|next|done)\b/#))
     }
 
-    /// Return in a field, on a box or on a closed list sends the whole form. In an open menu it chooses, and in a text area it starts a line.
+    /// Return in a field, a date, on a box or on a closed list sends the whole form. In an open menu it chooses, and in a text area it starts a line.
     static func mayBeSent(by action: DesktopAction, focusedRole: String) -> Bool {
         switch action {
-        case let .hotkey(keys): OrderCheck.isReturn(keys) && ["AXTextField", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXRadioButton"].contains(focusedRole)
+        case let .hotkey(keys): OrderCheck.isReturn(keys) && !["AXTextArea", "AXMenu", "AXMenuItem", "AXList", "AXButton", "AXLink"].contains(focusedRole)
         // Typing in a list chooses an entry, and Return takes it.
-        case .typeText(_, submit: true): focusedRole == "AXTextField"
+        case .typeText(_, submit: true): !["AXTextArea", "AXMenu", "AXMenuItem", "AXList", "AXPopUpButton", "AXComboBox"].contains(focusedRole)
         default: false
         }
     }
 
     static func returnHint(action: String, fields: [String]) -> String {
-        "Return can send the whole form, so (\(action)) was not done and nothing was typed. The form now holds: \(fields.joined(separator: " · ")). "
+        "Return can send the whole form, so Return was left out of (\(action)). The form now holds: \(fields.joined(separator: " · ")). "
             + "A list that shows its choice needs no Return. Fill in what is missing without Return; go on with a click or Tab, and send the form with its button at the end. "
             + "If Return is really what you want here, do it again."
     }

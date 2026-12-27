@@ -111,6 +111,7 @@ public actor AgentSession {
     private let privacyPromptReader: @Sendable (CGPoint) -> Bool
     private let videoStillsMaker: @Sendable (URL) async -> VideoStills?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
+    private let pageRevealer: @Sendable (UIElementSummary, Int32) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
@@ -221,6 +222,7 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        pageRevealer: @escaping @Sendable (UIElementSummary, Int32) async -> CGPoint? = { await WebPageControls.reveal($0, pid: $1) },
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
@@ -324,6 +326,7 @@ public actor AgentSession {
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
+        self.pageRevealer = pageRevealer
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
@@ -1022,6 +1025,14 @@ public actor AgentSession {
         return WindowText(texts: page.texts, fields: fields)
     }
 
+    /// Whether Return would send the form in front, and was not just held back for that.
+    private func mayBeSentWithReturn(_ action: DesktopAction, context: WindowContextSnapshot, step: Int, heldAt: Int?) -> Bool {
+        let field = context.focusedElementLabel.lowercased()
+        return interactionMode == .act && reviewMode != .dryRun && heldAt != step - 1
+            && FormCheck.mayBeSent(by: action, focusedRole: context.focusedRole)
+            && !field.contains("address") && !field.contains("search") && !searchFieldReader(context.frontmostPID)
+    }
+
     /// The button that would send the order now, or nil when this action does not send it.
     private func orderButton(for action: DesktopAction, label: String?, in context: WindowContextSnapshot) -> String? {
         switch action {
@@ -1509,7 +1520,8 @@ public actor AgentSession {
         /// What a booking or order form held when it was last compared with the request, and when it was sent.
         var orderReviews = 0
         var reviewedForms: Set<[String]> = []
-        var formsWithReturn: Set<[String]> = []
+        /// The last step in which Return was held back; the next one may send it on purpose.
+        var returnHeldAt: Int?
         var remindedToConfirm = false
         var remindedToMark = false
         var remindedOfCalendar = false
@@ -2404,6 +2416,15 @@ public actor AgentSession {
         }
     }
 
+    /// The listed control that an action names by number or text; a bare position names none.
+    static func control(at point: CGPoint, for action: DesktopAction, in elements: [UIElementSummary]) -> UIElementSummary? {
+        switch action.primaryTarget {
+        case let .elementID(id): elements.first { $0.elementID == id }
+        case .query: elements.first { abs($0.logicalCenterX - point.x) < 1 && abs($0.logicalCenterY - point.y) < 1 }
+        default: nil
+        }
+    }
+
     private static func isPointerPress(_ action: DesktopAction) -> Bool {
         switch action {
         case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
@@ -2894,7 +2915,7 @@ public actor AgentSession {
                 frameEpochCounter &+= 1
                 frameEpoch = frameEpochCounter
             }
-            let turnBaselineEpoch = frame.epoch
+            var turnBaselineEpoch = frame.epoch
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
@@ -3875,6 +3896,8 @@ public actor AgentSession {
             var refusedOrBlockedActionsInStep = 0
             var actionIndex = -1
             var openedAppInTurn = false
+            /// Zeus scrolled to a control in this turn, so every place read before is out of date.
+            var pageMovedInTurn = false
             var lastMutatingOpenedApp = false
             var openedAppName: String?
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
@@ -4125,6 +4148,16 @@ public actor AgentSession {
                         || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
                             && safetyContext.focusedRole != "AXSecureTextField") {
                         safetyContext = live
+                    }
+                }
+                if case let .typeText(text, submit: true) = action, !isOrder, step < totalSteps,
+                   mayBeSentWithReturn(action, context: safetyContext, step: step, heldAt: evidence.returnHeldAt) {
+                    let fields = pageText(axSnapshot.windowContext).fields
+                    if FormCheck.isForm(fields) {
+                        evidence.returnHeldAt = step
+                        action = .typeText(text: text, submit: false)
+                        pendingOverrideHint = FormCheck.returnHint(action: "the text and Return", fields: fields)
+                        history.append("Step \(step): Typed without Return, which can send the whole form.")
                     }
                 }
                 let report = SafetyGate.reportingAction(action, context: safetyContext)
@@ -4519,6 +4552,27 @@ public actor AgentSession {
                     break
                 }
 
+                if reviewMode != .dryRun, Self.isPointerPress(action), let point = resolution.primaryPoint {
+                    let element = Self.control(at: point, for: action, in: axSnapshot.elements)
+                    if pageMovedInTurn || element?.isOutOfView == true {
+                        guard let element, let now = await pageRevealer(element, safetyContext.frontmostPID) else {
+                            // Without its new place only a look at the page helps. A control that cannot be scrolled to gets the hint below.
+                            if pageMovedInTurn {
+                                history.append("Step \(step): The page has scrolled, so \(SessionTranscript.sanitize(report.summary)) was not done yet.")
+                                planInvalidated = true
+                                break turnLoop
+                            }
+                            pendingOverrideHint = PlannerPrompt.unreachableHint(action: SessionTranscript.sanitize(report.summary))
+                            history.append("Step \(step): Not clicked — \(pendingOverrideHint ?? "")")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                        resolution = ResolvedTargets(primaryPoint: now, secondaryPoint: nil, boxRect: nil, resolvedLabel: element.bestLabel)
+                        pageMovedInTurn = true
+                        turnBaselineEpoch = await capturer.currentFrameEpoch()
+                    }
+                }
+
                 var otherControl: String?
                 if reviewMode != .dryRun, Self.isPointerPress(action), case let .point(spec)? = action.primaryTarget, let name = spec.name, let point = resolution.primaryPoint {
                     switch NamedClick.check(name: name, at: point, in: axSnapshot.elements, screenWidth: frame.geometry.logicalWidth, labelAt: closeButtonInspector) {
@@ -4735,14 +4789,14 @@ public actor AgentSession {
                     break turnLoop
                 }
 
-                if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps, max(evidence.reviewedForms.count, evidence.formsWithReturn.count) < FormCheck.maxReviews {
+                if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps {
                     let button: String? = if case .click = action, let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
-                    let sendsWithReturn = button == nil && FormCheck.mayBeSent(by: action, focusedRole: safetyContext.focusedRole)
-                        && !searchFieldReader(safetyContext.frontmostPID)
+                    let sendsWithReturn = button == nil && mayBeSentWithReturn(action, context: safetyContext, step: step, heldAt: evidence.returnHeldAt)
                     let fields = button != nil || sendsWithReturn ? pageText(axSnapshot.windowContext).fields : []
                     let names = FormCheck.names(of: fields)
-                    if FormCheck.applies(to: fields),
-                       sendsWithReturn ? evidence.formsWithReturn.insert(names).inserted : evidence.reviewedForms.insert(names).inserted {
+                    if sendsWithReturn ? FormCheck.isForm(fields)
+                        : FormCheck.applies(to: fields) && evidence.reviewedForms.count < FormCheck.maxReviews && evidence.reviewedForms.insert(names).inserted {
+                        if sendsWithReturn { evidence.returnHeldAt = step }
                         let duration = elapsedMs(since: stepStart)
                         let rejection = "look the form over before: \(safeSummary)"
                         await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
