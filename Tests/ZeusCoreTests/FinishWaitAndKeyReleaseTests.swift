@@ -26,6 +26,18 @@ struct FinishWaitAndKeyReleaseTests {
         #expect(!quick.isSettled(by: display("102")))
     }
 
+    @Test("A check is not waited for once the field shows the typed text", .timeLimit(.minutes(1)))
+    func shownTextSettlesTheCheck() async throws {
+        let slow = LateVerification(step: 1, typed: "Yellow field") { try? await Task.sleep(for: .seconds(30)); return nil }
+        #expect(slow.isSettled(byFieldText: "Notes↵Yellow field"))
+        #expect(!slow.isSettled(byFieldText: "Yellow"))
+        #expect(!LateVerification(step: 1, typed: "ab") { nil }.isSettled(byFieldText: "cab"))
+        #expect(!LateVerification(step: 1) { nil }.isSettled(byFieldText: "Yellow field"))
+        let quick = LateVerification(step: 1, typed: "Yellow field") { .contradicted(reason: "wrong window") }
+        while !quick.isDone { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!quick.isSettled(byFieldText: "Yellow field"))
+    }
+
     @Test("Reading text on screen gives up when macOS never answers", .timeLimit(.minutes(1)))
     func stalledReadEnds() async throws {
         let release = DispatchSemaphore(value: 0)

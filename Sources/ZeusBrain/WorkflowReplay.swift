@@ -19,7 +19,7 @@ struct WorkflowReplay {
         "AXButton", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXMenuBarItem", "AXRadioButton", "AXCheckBox", "AXTabButton",
         "AXDisclosureTriangle", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSwitch",
     ]
-    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
 
     let workflow: LearnedWorkflow
     let goal: String

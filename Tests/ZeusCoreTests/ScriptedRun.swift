@@ -69,6 +69,16 @@ private final class ScriptedPlanner: VisionPlannerClient {
     func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "mock", latencyMs: 1, message: "OK") }
 }
 
+/// Wants the same control clicked every time.
+struct ClickingJudge: Decision2Judging {
+    let id: Int
+    func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot, previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
+        Decision2StepVerdict(targetAction: "el_\(id)", confidence: 1, isDestructiveOrExternal: 0, promptInjectionDetected: 0,
+                             previousStepSucceeded: 1, clarityScore: 2, usage: Decision2Usage(inputTokens: 1, outputTokens: 1, costUSD: 0), latencyMs: 1)
+    }
+    func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict { throw CancellationError() }
+}
+
 struct CompletingJudge: Decision2Judging {
     private var usage: Decision2Usage { Decision2Usage(inputTokens: 1, outputTokens: 1, costUSD: 0) }
     func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot, previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
@@ -155,6 +165,7 @@ struct ScriptedRun {
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
     var menu: [AppMenuCommand] = []
+    var menuNow: (@Sendable () -> [AppMenuCommand])?
     var pressesMenu: @Sendable (String) -> Bool = { _ in true }
     /// Set to let Zeus learn from this run and use what it learned.
     var memory: SelfLearningStore?
@@ -188,7 +199,7 @@ struct ScriptedRun {
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu] _ in menu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
+            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },

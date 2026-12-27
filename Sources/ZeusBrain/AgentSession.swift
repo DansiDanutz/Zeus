@@ -825,15 +825,16 @@ public actor AgentSession {
     private var typedTexts: [String] = []
     private var replay: WorkflowReplay?
     private var replayedWorkflow: LearnedWorkflow?
-    private var shownMenu: (pid: Int32, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
+    private var shownMenu: (pid: Int32, window: UInt32, title: String, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
     private static let menuStaysFresh = Duration.seconds(30)
 
     /// How to work in the tool in front, and the commands its own menus offer.
     private func appSections(for context: WindowContextSnapshot) -> String? {
         guard interactionMode == .act, !context.frontmostBundleID.isEmpty, !isShielded(context) else { return nil }
         let request = ([goal] + activeSteeringDirectives).joined(separator: "\n")
-        if shownMenu.map({ $0.pid != context.frontmostPID || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
-            shownMenu = (context.frontmostPID, .now, menuReader(context.frontmostPID))
+        // A dialog greys out most commands, so another window means other commands.
+        if shownMenu.map({ $0.pid != context.frontmostPID || $0.window != context.windowNumber || $0.title != context.windowTitle || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
+            shownMenu = (context.frontmostPID, context.windowNumber, context.windowTitle, .now, menuReader(context.frontmostPID))
         }
         let guide = AppGuides.section(bundleID: context.frontmostBundleID, windowTitle: context.windowTitle, request: request)
         let menu = AppMenu.section(app: context.frontmostAppName, commands: shownMenu?.commands ?? [], request: request)
@@ -3029,7 +3030,8 @@ public actor AgentSession {
                     pid: axSnapshot.windowContext.frontmostPID,
                     lines: calculatorDisplayReader(axSnapshot.windowContext.frontmostPID))
                 : nil
-            lateVerifications.removeAll { $0.check.step == step - 1 && $0.check.isSettled(by: displayed) }
+            let fieldText = axSnapshot.windowContext.focusedValuePreview
+            lateVerifications.removeAll { $0.check.step == step - 1 && ($0.check.isSettled(by: displayed) || $0.check.isSettled(byFieldText: fieldText)) }
             let windowGeometryText: String? = WindowGeometryContext.shouldInjectWindowList(forGoal: goal)
                 ? WindowGeometryContext.formatPromptLines(
                     WindowGeometryContext.enumerateVisibleWindows(
@@ -3553,7 +3555,10 @@ public actor AgentSession {
                             }
                         } else if verdict.targetAction.hasPrefix("el_"),
                                   let id = Int(verdict.targetAction.dropFirst(3)) {
-                            mappedAction = .click(target: .elementID(id), button: .left, clicks: 1)
+                            // The judge knows names, not where the keyboard is. A second click into the same field does nothing.
+                            let isAgain = lastSentAction == .click(target: .elementID(id), button: .left, clicks: 1)
+                                && axSnapshot.elements.contains { $0.elementID == id && WorkflowReplay.textRoles.contains($0.role) && $0.role == axSnapshot.windowContext.focusedRole }
+                            mappedAction = isAgain ? nil : .click(target: .elementID(id), button: .left, clicks: 1)
                         } else if verdict.targetAction == "scroll_down" {
                             mappedAction = .scroll(target: nil, deltaX: 0, deltaY: -360)
                         } else if verdict.targetAction == "scroll_up" {
@@ -5837,7 +5842,9 @@ public actor AgentSession {
                     actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
                 )
                 if case let .unclear(context) = effect {
-                    let verification = LateVerification(step: step, shown: displayed) { await settler.judge(context) }
+                    let verification = LateVerification(
+                        step: step, shown: displayed, typed: lastSentAction.flatMap(Self.textToEnter).flatMap { fieldText.contains($0) ? nil : $0 }
+                    ) { await settler.judge(context) }
                     await verification.waitBriefly()
                     lateVerifications.append((verification, planEpoch))
                 }

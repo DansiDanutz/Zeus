@@ -10,15 +10,20 @@ final class LateVerification: Sendable {
     /// How long finishing a task waits for checks that could still contradict it. The local model only
     /// advises, so a task is not failed because the model is slow.
     static let closingMs = 3_000
+    /// A shorter text can stand in a field by chance.
+    private static let shortestTyped = 3
 
     let step: Int
     private let shown: AppText?
+    /// Text this step typed, when the field did not show it before.
+    private let typed: String?
     private let result = Mutex<(isDone: Bool, verdict: ActionVerificationVerdict?)>((false, nil))
     private let work = Mutex<Task<Void, Never>?>(nil)
 
-    init(step: Int, shown: AppText? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
+    init(step: Int, shown: AppText? = nil, typed: String? = nil, check: @escaping @Sendable () async -> ActionVerificationVerdict?) {
         self.step = step
         self.shown = shown
+        self.typed = typed
         let task = Task { [weak self] in
             let verdict = await check()
             self?.result.withLock { $0 = (true, verdict) }
@@ -41,6 +46,12 @@ final class LateVerification: Sendable {
         guard let shown, let now, shown.pid == now.pid, !shown.lines.isEmpty, !now.lines.isEmpty else { return false }
         // Asked last, so an objection that arrives meanwhile is not dropped unread.
         return shown.lines != now.lines && !isDone
+    }
+
+    /// Whether the field shows what this step typed. Then there is nothing left to look at in the picture.
+    func isSettled(byFieldText text: String) -> Bool {
+        guard let typed = typed?.trimmingCharacters(in: .whitespacesAndNewlines), typed.count >= Self.shortestTyped else { return false }
+        return text.contains(typed) && !isDone
     }
 
     var isDone: Bool { result.withLock { $0.isDone } }

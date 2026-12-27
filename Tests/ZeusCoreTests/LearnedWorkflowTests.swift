@@ -189,6 +189,26 @@ struct LearnedWorkflowTests {
         #expect(try await typed("In Notes, please", [talk[0], ConversationTurn(role: .assistant, text: "Where should I write?")]))
     }
 
+    @Test func theQuickHelperClicksAFieldOnlyOnce() async throws {
+        var run = ScriptedRun(goal: "Write Plan into the page", elements: [Self.title])
+        run.focusedRole = "AXTextField"
+        run.judge = ClickingJudge(id: 4)
+        let outcome = try await run.start([.type("Plan"), .done("The page has Plan in it.")])
+        #expect(outcome.clicks == 2 && outcome.hints.count >= 1, "\(outcome.operations)")
+        #expect(outcome.operations.contains { $0.contains("Plan") })
+    }
+
+    @Test func theMenuIsReadAgainInAnotherWindow() async throws {
+        let isDialogOpen = Mutex(true)
+        var run = ScriptedRun(goal: "Make a new page and turn on Wrap to Page")
+        run.menuNow = { [AppMenuCommand(path: ["Format", "Wrap to Page"], isEnabled: !isDialogOpen.withLock { $0 }), AppMenuCommand(path: ["File", "New"], keys: ["cmd", "n"])] }
+        run.titleNow = { isDialogOpen.withLock { $0 } ? "Open" : "Untitled" }
+        run.onHint = { _ in isDialogOpen.withLock { $0 = false } }
+        let outcome = try await run.start([.keys(["cmd", "n"]), .wait, .done("Wrap to Page is on.")])
+        #expect(outcome.memorySections.first??.contains("Wrap to Page") != true)
+        #expect(outcome.memorySections.dropFirst().contains { $0?.contains("Wrap to Page") == true })
+    }
+
     @Test func anAppThatIsNotThereDoesNotEndTheTask() async throws {
         var run = ScriptedRun(goal: "In Paintbox draw a line")
         run.driver = NoSuchAppDriver()
