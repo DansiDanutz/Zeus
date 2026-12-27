@@ -4464,7 +4464,7 @@ public actor AgentSession {
                 }
 
                 if let text = Self.textToEnter(action), text.contains(HiddenText.marker),
-                   !HiddenText.isAskedFor(text, in: [instructions] + conversationContext.filter { $0.role == .user }.map(\.text)) {
+                   !HiddenText.isAskedFor(text, in: conversationContext.filter { $0.role == .user }.map(\.text) + [instructions]) {
                     let duration = elapsedMs(since: stepStart)
                     let rejection = "not typed, as a part is hidden: \(safeSummary)"
                     await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)

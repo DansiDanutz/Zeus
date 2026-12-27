@@ -929,7 +929,7 @@ public final class SelfLearningStore: @unchecked Sendable {
             // A value after "?" or "#" is no path.
             let isPath = isAddress && !text[start..<match.range.lowerBound].contains { "?#".contains($0) }
             // The name of the server stays. A key can only be there before an "@".
-            let nameStart = text[start...].firstRange(of: "://")?.upperBound ?? start
+            let nameStart = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/)?/#)?.range.upperBound ?? start
             let name = text[nameStart...].prefix { !"/?#".contains($0) && !$0.isWhitespace }
             let kept = isPath ? text[match.range].split(separator: "/", omittingEmptySubsequences: false).map { part in
                 let isInName = part.startIndex >= name.startIndex && part.startIndex < name.endIndex && !name.contains("@")

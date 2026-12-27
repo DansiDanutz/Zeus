@@ -198,6 +198,7 @@ struct SkydiveUsesTests {
         #expect(SelfLearningStore.redactSecrets("docs.google.com/presentation/d/\(id)/edit") == "docs.google.com/presentation/d/[REDACTED]/edit")
         #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("https://example.com/reset/" + String(repeating: "abcdefghij", count: 5)) == "https://example.com/reset/[REDACTED]")
+        #expect(SelfLearningStore.redactSecrets("example.com/reset/http://" + String(repeating: "abcdefghij", count: 4) + "/finish") == "example.com/reset/http://[REDACTED]/finish")
         #expect(SelfLearningStore.redactSecrets("https://example.com/?code=abcDEF123/ghiJKL456+mnoPQR789/stuVWX012==") == "https://example.com/?code=[REDACTED]")
         let server = "https://" + String(repeating: "abcdefghij", count: 4) + ".example.com/docs"
         #expect(SelfLearningStore.redactSecrets(server) == server)
@@ -226,6 +227,20 @@ struct SkydiveUsesTests {
         #expect(!HiddenText.isAskedFor("[REDACTED_KEY]", in: ["Use [REDACTED] as the marker, not [REDACTED_KEY]"]))
         #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["Don't write [REDACTED]"]) && !HiddenText.isAskedFor("[REDACTED]", in: ["Is [REDACTED] what I should use?"]))
         #expect(HiddenText.isAskedFor("[REDACTED]", in: ["Do not type the name, use [REDACTED]"]))
+        let address = "https://example.com/[REDACTED]"
+        #expect(HiddenText.isAskedFor(address, in: ["Write the exact text \"\(address)\" in the note"]))
+        #expect(!HiddenText.isAskedFor(address + "/edit", in: ["Write \(address)."]) && !HiddenText.isAskedFor(address, in: used))
+        #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["Use [REDACTED] as the marker. Do not type [REDACTED]"]))
+        #expect(!HiddenText.isAskedFor("[REDACTED]", in: used + ["Leave out [REDACTED]"]) && HiddenText.isAskedFor("[REDACTED]", in: ["Never type [REDACTED]"] + used))
+        #expect(HiddenText.isAskedFor("[REDACTED]", in: used + ["Why does this link contain [REDACTED]?"]))
+        #expect(HiddenText.isAskedFor("[REDACTED]", in: ["When writing the note, use [REDACTED] for each name"]))
+        #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["When did you write [REDACTED]?", "Should I use [REDACTED]?"]))
+        for text in ["Do not write, paste, or use [REDACTED]", "Do not write, paste or use [REDACTED]", "Never type, insert, paste, or add [REDACTED]"] {
+            #expect(!HiddenText.isAskedFor("[REDACTED]", in: [text]), "\(text)")
+        }
+        var corrected = ScriptedRun(goal: "Fill in the note. Do not type [REDACTED]")
+        corrected.conversation = [ConversationTurn(role: .user, text: "Use [REDACTED] as the marker")]
+        #expect(try await !corrected.start([.type("[REDACTED]"), .done("Done.")]).operations.contains { $0.contains("REDACTED") })
         let asked = try await ScriptedRun(goal: "Replace every name with [REDACTED] in the note").start([.type("[REDACTED]"), .done("Done."), .done("Done.")])
         #expect(asked.operations.contains { $0.contains("REDACTED") })
     }
