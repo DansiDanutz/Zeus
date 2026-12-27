@@ -58,6 +58,17 @@ struct ThirdReviewV290Tests {
         #expect(hints.withLock { $0.contains { $0.contains("Wrap to Window") && $0.contains("done already") } })
     }
 
+    @Test func aClickBesideTheMenuIsNotExplainedWithTheMenu() async throws {
+        let hints = OSAllocatedUnfairLock(initialState: [String]())
+        let button = UIElementSummary(elementID: 1, role: "AXButton", title: "Delete", frameX: 600, frameY: 400, frameWidth: 100, frameHeight: 40, normalizedCenterX: 650, normalizedCenterY: 420)
+        var run = ScriptedRun(goal: "Save it", elements: [button], onHint: { hint in hints.withLock { $0.append(hint) } })
+        run.hit = { _ in nil }
+        run.openMenu = OpenMenu(items: Self.items(["Bold"]), names: ["Bold"])
+        let outcome = try await run.start([.namedClick(x: 580, y: 372, "Save"), .done("Done.")])
+        #expect(outcome.clicks == 0)
+        #expect(hints.withLock { $0.contains { $0.contains("would press \"Delete\"") } && !$0.contains { $0.contains("open menu") } })
+    }
+
     /// Live, 27 December: the list of commands was up to 30 seconds old, so the AI switched it on, off and on again.
     @Test func theAIHearsThatASwitchIsOn() async throws {
         let isOn = OSAllocatedUnfairLock(initialState: false)

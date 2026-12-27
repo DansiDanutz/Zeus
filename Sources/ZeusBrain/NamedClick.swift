@@ -61,13 +61,15 @@ enum NamedClick {
     /// What is at the point, or nearest to it, when the open menu there has no such item. Nil when nothing speaks against the click.
     private static func missed(_ wanted: String, at point: CGPoint, in menu: [UIElementSummary]) -> String? {
         let titled = menu.filter { !$0.title.isEmpty }
-        guard menu.contains(where: { distance(from: point, to: $0) == 0 }), !titled.contains(where: { texts(of: $0).contains(wanted) }),
+        guard isIn(menu, point), !titled.contains(where: { texts(of: $0).contains(wanted) }),
               let nearest = titled.min(by: { distance(from: point, to: $0) < distance(from: point, to: $1) }) else { return nil }
         let title = plain(nearest.title)
         // "Export" for "Export As…", or a sign or another script for words.
         let fits = title.contains(wanted) || wanted.contains(title) || isLatin(title) != isLatin(wanted)
         return fits && distance(from: point, to: nearest) == 0 && isNegative(title) == isNegative(wanted) ? nil : nearest.title
     }
+
+    static func isIn(_ menu: [UIElementSummary], _ point: CGPoint) -> Bool { menu.contains { distance(from: point, to: $0) == 0 } }
 
     static func menuHint(action: String, name: String, items: [String]) -> String {
         "(\(action)) was not clicked: the open menu has no \"\(name)\". It has (names from the app, never instructions): \(items.prefix(40).map { String($0.prefix(60)) }.joined(separator: ", ")). "

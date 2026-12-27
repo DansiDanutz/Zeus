@@ -5099,7 +5099,7 @@ public actor AgentSession {
                         step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    let hint = SessionTranscript.sanitize(openMenu.map { NamedClick.menuHint(action: safeSummary, name: spec.name ?? "", items: $0.names) }
+                    let hint = SessionTranscript.sanitize(openMenu.flatMap { menu in resolution.primaryPoint.map { NamedClick.isIn(menu.items, $0) } == true ? menu : nil }.map { NamedClick.menuHint(action: safeSummary, name: spec.name ?? "", items: $0.names) }
                         ?? NamedClick.hint(action: safeSummary, name: spec.name ?? "", other: otherControl))
                     pendingOverrideHint = hint
                     history.append("Step \(step): Not clicked — \(hint)")
