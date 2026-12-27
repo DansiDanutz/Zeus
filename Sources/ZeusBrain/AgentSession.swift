@@ -1162,7 +1162,8 @@ public actor AgentSession {
     private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool, waiting: String?) {
         let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
         let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
-                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives))
+                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives),
+                                   isAccountEnough: OrderCheck.isAccountEnough([goal] + activeSteeringDirectives))
         if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false, nil) }
         let waiting: String? = if case let .pending(words) = outcome.status { words } else { nil }
         let isConfirmed = outcome.status == .confirmed
@@ -1171,12 +1172,14 @@ public actor AgentSession {
             return nil
         }
         if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed, waiting) }
+        let fields = page.fields.isEmpty ? sent : page.fields
+        let place = OrderPlace.finding(asked: OrderPlace.asked(in: [goal] + activeSteeringDirectives + pendingSteering),
+                                       confirming: outcome.confirming, details: outcome.details, fields: fields).map { [$0] } ?? []
         // What the page says counts more than a form that is still filled in.
-        let said = OrderCheck.findings(asked: request, shown: outcome.details)
+        let said = OrderCheck.findings(asked: request, shown: outcome.details) + place
         if let problem = wrong(in: said) { return (problem, [], isConfirmed, waiting) }
         guard !said.isEmpty else { return (nil, [], isConfirmed, waiting) }
-        let fields = page.fields.isEmpty ? sent : page.fields
-        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields)
+        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields) + place
         if let problem = wrong(in: held) { return (problem, [], isConfirmed, waiting) }
         return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
     }
@@ -1617,6 +1620,8 @@ public actor AgentSession {
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
+        /// What was written for the draft, for when Mail does not let it be read. A new message alone is still empty.
+        var mailTexts: [String] = []
         /// The step with the last input at the time of the reminder.
         var remindedToUndo: Int?
         var performedMailAttachAction = false
@@ -1976,8 +1981,13 @@ public actor AgentSession {
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
             // A mail can also be started by a link or a command.
             switch action {
-            case let .openURL(link) where link.lowercased().hasPrefix("mailto:"): performedMailComposeAction = true
-            case let .typeText(text, _) where terminal && text.contains(/mailto:|outgoing message/): performedMailComposeAction = true
+            case let .openURL(link) where link.lowercased().hasPrefix("mailto:"):
+                performedMailComposeAction = true
+                mailTexts.append(link)
+            case let .typeText(text, _) where terminal:
+                mailTexts.append(text)
+                if text.contains(/mailto:|outgoing message/) { performedMailComposeAction = true }
+            case let .paste(text) where terminal: mailTexts.append(text)
             default: break
             }
             let textEdit = context.frontmostBundleID == "com.apple.TextEdit"
@@ -2023,8 +2033,9 @@ public actor AgentSession {
                     }
                 }
                 switch action {
-                case .typeText, .paste:
+                case let .typeText(text, _), let .paste(text):
                     hasUnsavedMailDraft = true
+                    mailTexts.append(text)
                 case let .hotkey(keys):
                     let lowerKeys = Set(keys.map { $0.lowercased() == "command" ? "cmd" : $0.lowercased() })
                     if Self.composingKeys.contains(lowerKeys) { performedMailComposeAction = true }
@@ -4489,6 +4500,10 @@ public actor AgentSession {
                     if !endedIncomplete, hasDraft, isMailInFront, !hasReadMailDraft {
                         try? await Task.sleep(for: MailDraftCheck.secondReadDelay)
                         draftProblem = mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: hasDraft, isFinished: true)
+                    }
+                    if madeUp == nil, verificationFailureReason == nil, !endedIncomplete, hasDraft, interactionMode == .act, reviewMode != .dryRun, !hasReadMailDraft {
+                        madeUp = MailDraftCheck.unwritten(goal: goal, corrections: activeSteeringDirectives + pendingSteering, entered: evidence.mailTexts,
+                                                          hasAttachment: evidence.performedMailAttachAction, isInFront: isMailInFront)
                     }
                     if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
                         evidence.lastDraftProblem = draftProblem

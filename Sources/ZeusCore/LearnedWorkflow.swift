@@ -27,12 +27,41 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         public let hasTitle: Bool
         /// False when the step came right after another one, while the window was still changing. Then only the app is certain.
         public let isSettled: Bool?
+        /// The request names this document, so the step belongs to no other one.
+        public private(set) var isNamed: Bool?
+        /// Only until the steps are learned; never kept.
+        private var document = ""
+
+        private enum CodingKeys: String, CodingKey { case app, focusedRole, hasTitle, isSettled, isNamed }
 
         public init(_ context: WindowContextSnapshot, isSettled: Bool = true) {
             self.isSettled = isSettled
+            document = Self.document(in: context)
             app = context.frontmostBundleID.lowercased()
             focusedRole = context.focusedRole
             hasTitle = !context.windowTitle.isEmpty
+        }
+
+        /// "Budget" for "Budget.xlsx — Edited". Empty when the window only shows the name of its app.
+        private static func document(in context: WindowContextSnapshot) -> String {
+            let name = (context.windowTitle.split(separator: #/\s+[—–-]\s+/#).first.map(String.init) ?? "").replacing(#/\.\p{L}\w{1,5}$/#, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.count < 2 || name.caseInsensitiveCompare(context.frontmostAppName) == .orderedSame ? "" : name
+        }
+
+        /// Whether the request names the document in front, other than in the text to type.
+        public func isNamed(in goal: String, typing texts: [String]) -> Bool {
+            let request = texts.filter { !$0.isEmpty }.reduce(goal) { $0.replacingOccurrences(of: $1, with: " ") }
+            guard !document.isEmpty, let range = request.range(of: document, options: [.caseInsensitive, .diacriticInsensitive]) else { return false }
+            return (range.lowerBound == request.startIndex || !request[request.index(before: range.lowerBound)].isWordCharacter)
+                && (range.upperBound == request.endIndex || !request[range.upperBound].isWordCharacter)
+        }
+
+        func learned(from goal: String, typing texts: [String]) -> Place {
+            var place = self
+            place.isNamed = isNamed(in: goal, typing: texts) ? true : nil
+            place.document = ""
+            return place
         }
     }
 
@@ -131,6 +160,9 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
         guard (2...maxSteps).contains(done.count), !changesByDay(goal), preparesItsPlace(done) else { return nil }
         let request = Request(goal)
         let typed = typedTexts(in: done.map(\.step))
+        let places = done.map { $0.place.learned(from: goal, typing: typed) }
+        // Bold or Save in "the Budget document" must not happen in another one.
+        guard !namesADocument(goal) || places.contains(where: { $0.isNamed == true }) || done.contains(where: { opensAPlace($0.step, in: $0.place.app) }) else { return nil }
         var steps: [Step] = []
         for (step, _) in done {
             switch step {
@@ -150,7 +182,11 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
                 steps.append(.type(slot, submit: submit))
             }
         }
-        return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, places: done.map(\.place))
+        return LearnedWorkflow(key: request.key(changing: quotes(in: steps)), steps: steps, places: places)
+    }
+
+    private static func namesADocument(_ goal: String) -> Bool {
+        goal.contains(#/(?i)\b(?:the|my|our)\s+(?!(?:new|whole|entire|open|front|active)\b)["“”]?[\p{L}\d][^,.;\n]{0,40}?["“”]?\s+(?:document|file|note|spreadsheet|sheet|workbook|presentation|project|page)\b/#)
     }
 
     static func typedTexts(in done: [Done]) -> [String] {
@@ -185,6 +221,11 @@ public struct LearnedWorkflow: Codable, Sendable, Equatable {
             let characters = Array(request.text)
             return 0 <= start && start < end && end <= characters.count ? String(characters[start..<end]) : nil
         }
+    }
+
+    /// Every text the steps type for this request.
+    public func typedTexts(for goal: String) -> [String] {
+        steps.compactMap { if case let .type(slot, _) = $0 { text(for: slot, goal: goal) } else { nil } }
     }
 
     /// The quotes that may differ next time: none when another step takes its text from a place in the request, which would move.

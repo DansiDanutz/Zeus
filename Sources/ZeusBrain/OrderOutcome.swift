@@ -19,8 +19,8 @@ struct OrderOutcome: Equatable {
     private(set) var confirming: [String] = []
 
     /// Each list holds the texts of the page in their order, as read in one way. `isPaymentEnough`: a purchase or a payment
-    /// is done when it is paid, a reservation is not.
-    init(_ lists: [[String]], isPaymentEnough: Bool = true) {
+    /// is done when it is paid, a reservation is not. `isAccountEnough`: a new account is what was asked for.
+    init(_ lists: [[String]], isPaymentEnough: Bool = true, isAccountEnough: Bool = true) {
         var failure: String?, setback: String?, waiting: String?, progress: String?
         for texts in lists {
             var isOffer = false
@@ -35,7 +35,7 @@ struct OrderOutcome: Equatable {
                 } else if Self.isPending(lower) {
                     waiting = waiting ?? sentence
                     isOffer = false
-                } else if Self.confirms(lower), isPaymentEnough || !Self.isOnlyPayment(lower) {
+                } else if Self.confirms(isAccountEnough ? lower : Self.withoutAccount(lower)), isPaymentEnough || !Self.isOnlyPayment(lower) {
                     confirming.append(Self.withoutConditions(sentence))
                     isOffer = false
                 } else if Self.isInProgress(lower) {
@@ -77,6 +77,14 @@ struct OrderOutcome: Equatable {
     private static var payment: Regex<Substring> { /\b(?:payments?|paid|card|deposit|transactions?|checkout|plat[aă]|zahlung|paiement|pago|pagamento|betaling)\b/ }
     private static var condition: Regex<Substring> {
         /\b(?:if|in\s+case|unless|once|until|may|might|policy|terms|previous(?:ly)?|earlier|first\s+attempt|last\s+attempt)\b/
+    }
+
+    /// Many sites make an account on the way to a booking, and that books nothing yet.
+    private static func withoutAccount(_ text: String) -> String {
+        guard text.contains(/\b(?:accounts?|profile|membership|registration|registered|log-?in|sign-?(?:in|up))\b/) else { return text }
+        let rest = text.replacing(/\b(?:successful(?:ly)?|registration|registered|created|completed?)\b/, with: " ")
+        // Only words that are about the booking itself are left to confirm it.
+        return rest.contains(/\b(?:bookings?|booked|reserv\w+|orders?|purchased?|tables?|rooms?|seats?|tickets?|appointments?)\b/) ? rest : ""
     }
 
     private static func isOnlyPayment(_ text: String) -> Bool { text.contains(payment) && !text.contains(subject) }

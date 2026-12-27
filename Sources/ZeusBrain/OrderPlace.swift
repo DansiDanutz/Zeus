@@ -1,0 +1,90 @@
+import Foundation
+
+/// The restaurant, hotel or shop named in the request, compared with the one on the confirmation. The right time at
+/// another place is still the wrong booking.
+enum OrderPlace {
+    /// The latest instruction that names a place counts. Nil when none does.
+    static func asked(in requests: [String]) -> String? { requests.lazy.reversed().compactMap(named).first }
+
+    /// `confirming`: the sentences that say it went through. `details`: the page without its other offers.
+    static func finding(asked: String?, confirming: [String], details: [String], fields: [String] = []) -> OrderCheck.Finding? {
+        guard let asked else { return nil }
+        let wanted = ownWords(asked)
+        func shows(_ texts: [String]) -> Bool { texts.contains { contains(wanted, in: words($0)) } }
+        let stated = (confirming.flatMap(booked) + details.flatMap(labelled)).filter { !ownWords($0).isEmpty }
+        if stated.contains(where: { contains(wanted, in: words($0)) }) { return nil }
+        // "Continental Hotel" may well be the "Continental Bucharest", so only a name with nothing in common is another place.
+        let others = stated.filter { Set(ownWords($0)).isDisjoint(with: wanted) }
+        if !others.isEmpty, others.count == stated.count, !shows(confirming + details) {
+            return .wrong("the page shows the place \(others[0]), but the person asked for \(asked)")
+        }
+        return stated.isEmpty && shows(confirming + details + fields) ? nil : .unseen("the place \(asked)")
+    }
+
+    // MARK: - Reading
+
+    /// "Bistro Red" in "book a table at Bistro Red for 4 people".
+    private static func named(_ request: String) -> String? {
+        let order = #/(?i:\b(?:book|reserve|order|buy|purchase|rent|table|room|reservation|booking|make\s+it|change\s+it|instead|no|not)\b)(?:(?!(?i:\b(?:and|then|remind)\b))[^.;!?\n])*?\b(?i:at|from)\s+(?i:the\s+(?:restaurant|hotel|place|shop)\s+)?/#
+        for match in request.matches(of: order) {
+            let rest = request[match.range.upperBound...]
+            if let quoted = rest.prefixMatch(of: #/["“]([^"“”\n]{2,60})["”]/#) { return usable(String(quoted.1)) }
+            if let name = rest.prefixMatch(of: capitals), let place = usable(String(name.0)) { return place }
+            // Spoken requests come without capitals. Then only a word such as "bistro" shows that this is a name.
+            if let name = rest.prefixMatch(of: #/(?i)(?:[\p{L}'’&]+\s+){0,3}?[\p{L}'’&]+(?=\s+(?:for|on|at|from|tomorrow|today|tonight|next|this|with|and|please|instead|under)\b|\s*(?:[,.;!?\n]|$))/#),
+               !Set(words(String(name.0))).isDisjoint(with: kinds), !String(name.0).lowercased().contains(#/^(?:an?|any|some|my|our|this|that|another|which)\b|\b(?:near|nearby|in|by|best|same|cheapest|nearest|closest)\b/#),
+               let place = usable(String(name.0)) { return place }
+        }
+        return nil
+    }
+
+    private static var capitals: Regex<Substring> {
+        #/(?:The\s+|the\s+(?=\p{Lu}))?\p{Lu}[\p{L}\d'’&.\-]*(?:\s+(?:(?:de|la|le|du|del|di|da|of|the|and|y|&|and\s+the)\s+)?(?:\p{Lu}|&)[\p{L}\d'’&\-]*)*/#
+    }
+
+    private static func usable(_ name: String) -> String? {
+        let name = name.replacing(#/(?i)\s+(?:on\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow|tonight|january|february|march|april|may|june|july|august|september|october|november|december)$/#, with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " .,"))
+        // An address on the web names a site, and "Noon" or "Christmas" a time.
+        guard !name.contains(#/\.\p{L}{2,}$/#), !name.lowercased().contains(#/^(?:noon|midnight|night|christmas|easter|new\s+year.*|home|once|least|\w+day)$/#),
+              !ownWords(name).isEmpty, !Set(words(name)).isSubset(of: kinds) else { return nil }
+        return name
+    }
+
+    /// "Restaurant: Bistro Red"
+    private static func labelled(_ sentence: String) -> [String] {
+        sentence.matches(of: #/(?i)\b(?:restaurant|venue|hotel|property|shop|store|salon|clinic)(?:\s+name)?\s*:\s*([^:;|,\n]{2,60})/#).map { trimmed(String($0.1)) }
+    }
+
+    /// "Your table at Bistro Red is confirmed"
+    private static func booked(_ sentence: String) -> [String] {
+        sentence.matches(of: #/(?i:\b(?:confirmed|booked|reserved|reservation|booking|table|room|people|guests|order)\b)\s+(?i:at|with|from)\s+/#).compactMap { match in
+            sentence[match.range.upperBound...].prefixMatch(of: capitals).flatMap { usable(String($0.0)) }
+        }
+    }
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: CharacterSet(charactersIn: " .,")) }
+
+    /// Says what kind of place it is, not which one.
+    private static let kinds: Set<String> = [
+        "the", "restaurant", "bistro", "hotel", "cafe", "bar", "grill", "pub", "pizzeria", "trattoria", "brasserie", "tavern", "inn", "resort",
+        "hostel", "salon", "spa", "clinic", "shop", "store", "house", "kitchen", "diner", "steakhouse", "bakery", "theatre", "theater", "cinema",
+    ]
+
+    private static func words(_ text: String) -> [String] {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).replacing(#/['’]/#, with: "")
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    private static func ownWords(_ name: String) -> [String] {
+        let all = words(name), own = all.filter { !kinds.contains($0) }
+        return own.isEmpty ? all : own
+    }
+
+    /// One after the other, except for words such as "hotel" between them.
+    private static func contains(_ wanted: [String], in text: [String]) -> Bool {
+        let plain = Set(wanted).isDisjoint(with: kinds) ? text.filter { !kinds.contains($0) } : text
+        guard !wanted.isEmpty, plain.count >= wanted.count else { return false }
+        return (0...(plain.count - wanted.count)).contains { Array(plain[$0..<($0 + wanted.count)]) == wanted }
+    }
+}

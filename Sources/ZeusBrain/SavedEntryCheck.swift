@@ -16,15 +16,17 @@ enum SavedEntryCheck {
     static func check(request: String, corrections: [String], typed: [String], shown: [String], bundleID: String, now: Date = Date(),
                       heardAt: ((String) -> Date)? = nil) -> Result {
         guard !([request] + corrections).contains(where: removes) else { return .nothingToCompare }
-        let titles = ([request] + corrections).flatMap(quoted)
+        let named = titles(in: [request] + corrections)
         let heard = heardAt ?? { _ in now }
         let asked = corrections.reduce(details(of: request, now: heard(request))) { $0.updated(by: details(of: $1, now: heard($1)), saying: withoutNames($1)) }
         let moves = ([request] + corrections).compactMap { Move(withoutNames($0), now: heard($0)) }
         guard !asked.times.isEmpty || !asked.days.isEmpty else { return .nothingToCompare }
         let app = bundleID == "com.apple.iCal" ? "Calendar" : "Reminders"
-        let named = shown.filter { line in titles.contains { line.localizedCaseInsensitiveContains($0) } }
+        let known = Set(([request] + corrections).flatMap(Self.words))
+        let fitting = shown.filter { line in named.texts.contains { isEntry(line, called: $0, bundleID: bundleID, known: known) } }
         let words = Set(([request] + corrections + typed).flatMap(Self.words))
-        let own = !named.isEmpty ? named : shown.filter { line in
+        // "Dentist follow-up" is not the event "Dentist", also when that one is not in sight.
+        let own = !fitting.isEmpty || named.areCertain ? fitting : shown.filter { line in
             let name = Self.words(Self.name(of: line, bundleID: bundleID))
             return !name.isEmpty && words.isSuperset(of: name)
         }
@@ -154,13 +156,42 @@ enum SavedEntryCheck {
         text.matches(of: #/"([^"\n]+)"|“([^”\n]+)”/#).compactMap { ($0.1 ?? $0.2).map(String.init) }
     }
 
+    /// The texts in quotes that name the entry. Not certain when they may be something else, such as a note or a calendar.
+    private static func titles(in requests: [String]) -> (texts: [String], areCertain: Bool) {
+        let naming = #/(?i)\b(?:called|named|titled|title|name|event|reminder|appointment|entry|meeting|task|call\s+it)\s*(?:it|is|to|as|of|:)?\s*$|\b(?:create|add|schedule)\s+$|\brename\b.*\bto\s+$/#
+        // The latest name counts, and of "rename A to B" the second one.
+        for request in requests.reversed() {
+            let found = request.matches(of: #/"([^"\n]+)"|“([^”\n]+)”/#)
+                .filter { String(request[..<$0.range.lowerBound].suffix(120)).contains(naming) && !request[$0.range.upperBound...].contains(#/^\s+(?i:calendar|list)\b/#) }
+                .compactMap { ($0.1 ?? $0.2).map(String.init) }
+            if request.contains(#/(?i)\brename\b/#), let last = found.last { return ([last], true) }
+            if !found.isEmpty { return (found, true) }
+        }
+        return (requests.flatMap(quoted), false)
+    }
+
+    /// The whole name, not a part of a longer one. A place may follow it when the request names that too.
+    private static func isEntry(_ line: String, called title: String, bundleID: String, known: Set<String>) -> Bool {
+        func plain(_ text: String) -> String { text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+        let title = plain(title)
+        if bundleID != "com.apple.iCal" {
+            let rest = plain(line.range(of: ", ").map { String(line[$0.upperBound...]) } ?? line)
+            return rest == title || rest.hasPrefix(title + ",")
+        }
+        let name = plain(name(of: line, bundleID: bundleID))
+        if name == title { return true }
+        guard name.hasPrefix(title) else { return false }
+        let more = String(name.dropFirst(title.count))
+        return more.contains(#/^(?:,|\s+(?:at|in|@))\s/#) && known.union(["at", "in"]).isSuperset(of: words(more))
+    }
+
     static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     /// "Dentist. Starts on 12 January …" or "Incomplete, Call the accountant, 4 Jan 2027 at 09:00".
     private static func name(of line: String, bundleID: String) -> String {
-        if bundleID == "com.apple.iCal" { return line.range(of: ". ").map { String(line[..<$0.lowerBound]) } ?? "" }
+        if bundleID == "com.apple.iCal" { return (line.range(of: ". Starts ") ?? line.range(of: ". ")).map { String(line[..<$0.lowerBound]) } ?? "" }
         let parts = line.components(separatedBy: ", ")
         return parts.count > 1 ? parts[1] : ""
     }

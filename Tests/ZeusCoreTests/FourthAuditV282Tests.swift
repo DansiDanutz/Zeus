@@ -112,10 +112,11 @@ struct FourthAuditV282Tests {
         func run(_ title: String, _ calls: [ScriptedCall], draft: MailDraftFields? = nil) async throws -> Bool {
             try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test", app: "com.apple.mail", elements: [Self.button(title)], draft: draft).start(calls + [.done("The draft is ready.")]).succeeded
         }
+        let written: [ScriptedCall] = [.type("ana@example.test"), .keys(["cmd", "s"])]
         for title in ["Inbox", "Drafts", "Get Mail", "New Mailbox…"] { #expect(try await !run(title, [.click]), "\(title)") }
         for calls in [[.keys(["cmd", "s"])], [.type("Hello")], [.keys(["cmd", "v"])]] as [[ScriptedCall]] { #expect(try await !run("Inbox", calls), "\(calls)") }
-        for title in ["New Message", "Reply All", "Compose"] { #expect(try await run(title, [.click]), "\(title)") }
-        #expect(try await run("Inbox", [.keys(["cmd", "n"])]))
+        for title in ["New Message", "Reply All", "Compose"] { #expect(try await run(title, [.click] + written), "\(title)") }
+        #expect(try await run("Inbox", [.keys(["cmd", "n"])] + written))
         // Seen as an open compose window, whatever opened it.
         #expect(try await run("E-Mail schreiben", [.click], draft: MailDraftFields(to: ["ana@example.test"], subject: "Hello")))
     }

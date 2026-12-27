@@ -790,6 +790,8 @@ extension NoTerminalInputReadV2711Tests {
                 },
                 ocrProvider: { _, _ in [] },
                 sessionsDirectory: dir,
+                // These are only about the attachment; the draft itself is addressed.
+                mailDraftReader: { _ in scenario.hasPrefix("negated") || scenario == "cancelThenDoneSameTurn" ? MailDraftFields(to: ["finance@example.test"], subject: "") : nil },
                 screenLockChecker: { false }
             )
             await planner.configure(session: session, sheetClosedMarker: sheetClosedMarker, stepMarker: stepMarker)

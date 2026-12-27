@@ -32,6 +32,12 @@ enum OrderCheck {
         !requests.contains { $0.lowercased().contains(/\b(?:book|reserve|reservation|booking|register|rent)\b/) }
     }
 
+    /// "Register for the newsletter" is done with the account; a table is not booked by making one.
+    static func isAccountEnough(_ requests: [String]) -> Bool {
+        requests.contains { $0.lowercased().contains(/\b(?:register|registration|sign\s+(?:me\s+)?up|enrol\w*|(?:create|open|make)\s+(?:me\s+)?an?\s+(?:\w+\s+)?account)\b/) }
+            && !requests.contains { $0.lowercased().contains(/\b(?:book|reserve|reservation|booking|order|buy|purchase|rent)\b/) }
+    }
+
     /// Buttons that send a form.
     static func sends(_ label: String) -> Bool {
         label.count <= 60 && label.lowercased().contains(
