@@ -57,8 +57,8 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             throw SQLiteHistoryError.openFailed(message)
         }
         self.db = handle
-        try execute("PRAGMA journal_mode=WAL;")
         try execute("PRAGMA busy_timeout=2500;")
+        try execute("PRAGMA journal_mode=WAL;")
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         try execute("""
         CREATE TABLE IF NOT EXISTS sessions (
@@ -79,7 +79,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             pauses TEXT
         );
         """)
-        try ensureSessionColumns()
+        try ensureColumns(["matched_workflow_id", "matched_workflow_name", "pauses"], in: "sessions")
         try execute("""
         CREATE TABLE IF NOT EXISTS entries (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,7 +104,7 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
             modified_at REAL NOT NULL
         );
         """)
-        try ensureEntryColumns()
+        try ensureColumns(["frame_file"], in: "entries")
         try execute("CREATE INDEX IF NOT EXISTS idx_entries_session ON entries(session_id);")
         try execute("CREATE INDEX IF NOT EXISTS idx_sessions_modified ON sessions(modified_at DESC);")
         Self.restrictPermissions(for: url)
@@ -366,38 +366,29 @@ public final class SQLiteHistoryStore: @unchecked Sendable {
         }
     }
 
-    private func ensureSessionColumns() throws {
-        let stmt = try prepare("PRAGMA table_info(sessions);")
-        defer { sqlite3_finalize(stmt) }
-        var existing = Set<String>()
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let col = text(stmt, 1) {
-                existing.insert(col)
-            }
-        }
-        if !existing.contains("matched_workflow_id") {
-            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_id TEXT;")
-        }
-        if !existing.contains("matched_workflow_name") {
-            try execute("ALTER TABLE sessions ADD COLUMN matched_workflow_name TEXT;")
-        }
-        if !existing.contains("pauses") {
-            try execute("ALTER TABLE sessions ADD COLUMN pauses TEXT;")
+    /// Adds the columns that an earlier version did not have. Looks again once nobody else can write, as the app and the
+    /// command line may open the same old file together.
+    private func ensureColumns(_ names: [String], in table: String) throws {
+        guard try !columns(of: table).isSuperset(of: names) else { return }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let existing = try columns(of: table)
+            for name in names where !existing.contains(name) { try execute("ALTER TABLE \(table) ADD COLUMN \(name) TEXT;") }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
         }
     }
 
-    private func ensureEntryColumns() throws {
-        let stmt = try prepare("PRAGMA table_info(entries);")
-        defer { sqlite3_finalize(stmt) }
-        var existing = Set<String>()
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let col = text(stmt, 1) {
-                existing.insert(col)
-            }
+    private func columns(of table: String) throws -> Set<String> {
+        let statement = try prepare("PRAGMA table_info(\(table));")
+        defer { sqlite3_finalize(statement) }
+        var names = Set<String>()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = text(statement, 1) { names.insert(name) }
         }
-        if !existing.contains("frame_file") {
-            try execute("ALTER TABLE entries ADD COLUMN frame_file TEXT;")
-        }
+        return names
     }
 
     /// 1: the entries know their pictures.

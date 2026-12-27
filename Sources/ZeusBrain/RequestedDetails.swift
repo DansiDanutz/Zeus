@@ -37,8 +37,9 @@ struct RequestedDetails: Equatable {
         if !later.times.isEmpty {
             next.times = later.times
         } else if let minutes = Self.shift(in: text) {
-            let moved = times.map { $0 + minutes }
-            next.times = moved.allSatisfy((0..<24 * 60).contains) ? moved : []
+            // With a start and an end, it is not clear which one moves.
+            let moved = times.count == 1 ? times[0] + minutes : -1
+            next.times = (0..<24 * 60).contains(moved) ? [moved] : []
         } else if text.contains(Self.movesTime) {
             next.times = []
         }

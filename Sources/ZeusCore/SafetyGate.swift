@@ -712,8 +712,9 @@ public enum SafetyGate {
             || ["firefox", "chrome", "chromium", "safari", "edge", "opera"].contains(where: lowerBundle.contains)
         let parts = titleParts(windowTitle)
         // The browser's own part comes last and may hold more, such as "Google Chrome Incognito Work".
-        if parts.count > 1, let own = parts.last, browserNames.contains(where: own.hasPrefix),
-           ["private browsing", "inprivate", "incognito", "private window", "private session"].contains(where: own.contains) { return true }
+        // Its full name, the mark, and at most one word: "Chrome incognito mode explained" is a page.
+        if parts.count > 1, let own = parts.last,
+           own.contains(/^(?:mozilla firefox|google chrome|microsoft edge|brave|opera|vivaldi|arc|chromium|safari) (?:private browsing|inprivate|incognito|private window|private session)(?: (?!mode\b)\S+)?$/) { return true }
         return parts.contains { part in
             // "New Incognito tab", "Private Browsing" or "Mozilla Firefox Private Browsing", but not a page about them.
             let words = part.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { !windowWords.contains($0) }
@@ -725,7 +726,6 @@ public enum SafetyGate {
     private static let privateMarkers: Set<String> = [
         "private browsing", "inprivate", "inprivate browsing", "incognito", "private", "private session", "tor", "tor private",
     ]
-    private static let browserNames = ["mozilla firefox", "firefox", "google chrome", "chrome", "chromium", "microsoft edge", "safari", "brave", "opera", "vivaldi", "arc "]
     /// Words a browser puts beside its own mark, which a page title seldom consists of alone.
     private static let windowWords: Set<String> = [
         "new", "tab", "window", "start", "page", "mozilla", "firefox", "google", "chrome", "microsoft", "edge", "safari", "brave", "browser",

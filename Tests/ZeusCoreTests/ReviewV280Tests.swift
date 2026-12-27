@@ -64,6 +64,8 @@ struct ReviewV280Tests {
         #expect(moved.days.isEmpty && moved.times == [19 * 60])
         #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 at 15:00", corrections: ["one hour later"], typed: ["Dentist"],
                                       shown: ["Dentist. Starts on 12 January 2027 at 16:00 and ends at 17:00."], bundleID: "com.apple.iCal") == .right)
+        #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 from 15:00 to 17:00", corrections: ["make it start one hour later"],
+                                      typed: ["Dentist"], shown: ["Dentist. Starts on 12 January 2027 at 16:00 and ends at 17:00."], bundleID: "com.apple.iCal") == .right)
         // The entry that was not moved is noticed.
         #expect(SavedEntryCheck.check(request: "Add the dentist on 12 January 2027 at 15:00", corrections: ["one hour later"], typed: ["Dentist"],
                                       shown: ["Dentist. Starts on 12 January 2027 at 15:00 and ends at 15:30."], bundleID: "com.apple.iCal") != .right)
@@ -181,7 +183,9 @@ struct ReviewV280Tests {
         for title in ["Bank - Google Chrome Incognito Work", "Bank — Mozilla Firefox Private Browsing 2", "Bank - Microsoft Edge InPrivate Work"] {
             #expect(SafetyGate.isPrivateBrowserWindow(windowTitle: title, bundleID: "com.google.Chrome"), "\(title)")
         }
-        #expect(!SafetyGate.isPrivateBrowserWindow(windowTitle: "What incognito mode hides - Google Chrome", bundleID: "com.google.Chrome"))
+        for title in ["What incognito mode hides - Google Chrome", "Guide - Chrome incognito mode explained", "Guide - Google Chrome incognito mode"] {
+            #expect(!SafetyGate.isPrivateBrowserWindow(windowTitle: title, bundleID: "com.apple.Safari"), "\(title)")
+        }
     }
 
     @Test func aWindowBehindASeeThroughOneIsInSight() {
@@ -263,6 +267,23 @@ struct ReviewV280Tests {
         #expect(sqlite3_exec(db, "UPDATE sessions SET goal = 'kept'", nil, nil, nil) == SQLITE_OK)
         try store.updateIndex(from: sessions)
         #expect(goal() == "kept")
+    }
+
+    @Test func twoProgramsCanOpenAnOldHistoryTogether() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for n in 0..<20 {
+            let url = root.appendingPathComponent("\(n).sqlite")
+            try SQLiteHistoryStore(url: url).close()
+            var db: OpaquePointer?
+            #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "ALTER TABLE entries DROP COLUMN frame_file; ALTER TABLE sessions DROP COLUMN pauses;", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<4 { group.addTask { try SQLiteHistoryStore(url: url).close() } }
+                try await group.waitForAll()
+            }
+        }
     }
 
     @Test func aFailedHistoryUpgradeLeavesNothingOpen() throws {
