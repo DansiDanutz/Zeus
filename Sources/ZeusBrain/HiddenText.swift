@@ -23,9 +23,9 @@ enum HiddenText {
     /// Exactly this marker, not a similar one such as "[REDACTED_KEY]". In an address it always stands for a part
     /// that was hidden, so there the whole address counts.
     private static func markers(in text: some StringProtocol) -> [Substring] {
-        Substring(text).matches(of: /[^\s"'\u201C\u201D\u2018\u2019<>(),;]*\[REDACTED[^\s"'\u201C\u201D\u2018\u2019<>(),;]*/).flatMap { word in
+        Substring(text).matches(of: /[^\s"'\u201C\u201D\u2018\u2019<>(]*\[REDACTED[^\s"'\u201C\u201D\u2018\u2019<>]*/).flatMap { word in
             if word.output.contains(/(?:\w:\/\/|www\.|\w\.\w)\S*\[REDACTED/) {
-                let end = word.output.lastIndex { !".!?:".contains($0) } ?? word.output.startIndex
+                let end = word.output.lastIndex { !".!?:,;)".contains($0) } ?? word.output.startIndex
                 return [word.output[...end]]
             }
             return word.output.matches(of: /\[REDACTED[^\]\s]*\]?/).map(\.output)
@@ -44,16 +44,18 @@ enum HiddenText {
         guard let verb, !sentence[marker.endIndex...].contains(/^["'\u201D\u2019)]*\s+(?:is|are|was|were|means|stands)\b/.ignoresCase()) else { return nil }
         // "Use [A] as the marker; [B] is a key" asks for A only, "replace names with [A] and keys with [B]" for both.
         guard let earlier = markers(in: words[verb.range.upperBound...]).last else { return true }
-        let between = words[earlier.endIndex...]
-        let isListed = between.contains(/\b(?:and|or|then)\b/.ignoresCase()) && !between.contains { ";:".contains($0) }
-        return isListed || !between.contains(where: \.isLetter) ? true : nil
+        let isListed = words[earlier.endIndex...].contains(/^["'\u201D\u2019]*(?:\s*,)?\s*(?:(?:and|or|then)\s+(?:(?:\w+\s+){1,4}(?:with|as|by|to)\s+)?)?["'\u201C\u2018]*$/.ignoresCase())
+        return isListed ? true : nil
     }
 
     /// In "do not write, paste, or use" the three verbs belong together; "do not type the name, use" has two clauses.
     private static func clauseStart(in words: Substring, before end: Substring.Index) -> Substring.Index {
         var parts = words[..<end].split(omittingEmptySubsequences: false) { ",;:".contains($0) }
         guard var part = parts.popLast() else { return words.startIndex }
-        guard part.contains(/\b(?:or|nor)\b/.ignoresCase()) else { return part.startIndex }
+        // "Paste, and use" goes on with a list of verbs, "the name, and use" begins something else.
+        let continuesList = part.contains(/^\W*\w+\s+and\W*$/.ignoresCase())
+            || part.contains(/^\W*and\W*$/.ignoresCase()) && parts.last?.contains(/^\W*\w+\W*$/) == true
+        guard continuesList || part.contains(/\b(?:or|nor)\b/.ignoresCase()) else { return part.startIndex }
         while let earlier = parts.popLast() {
             part = earlier
             guard part.contains(/^\W*\w+\W*$/) else { break }

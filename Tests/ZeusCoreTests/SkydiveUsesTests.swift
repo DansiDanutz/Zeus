@@ -199,6 +199,9 @@ struct SkydiveUsesTests {
         #expect(SelfLearningStore.redactSecrets("https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/a1B2c3D4e5F6g7H8i9J0k1L2") == "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("https://example.com/reset/" + String(repeating: "abcdefghij", count: 5)) == "https://example.com/reset/[REDACTED]")
         #expect(SelfLearningStore.redactSecrets("example.com/reset/http://" + String(repeating: "abcdefghij", count: 4) + "/finish") == "example.com/reset/http://[REDACTED]/finish")
+        let long = String(repeating: "abcdefghij", count: 4)
+        #expect(SelfLearningStore.redactSecrets("https://user@\(long).example.com/docs") == "https://user@\(long).example.com/docs")
+        #expect(!SelfLearningStore.redactSecrets("https://\(long)@example.com/docs").contains(long))
         #expect(SelfLearningStore.redactSecrets("https://example.com/?code=abcDEF123/ghiJKL456+mnoPQR789/stuVWX012==") == "https://example.com/?code=[REDACTED]")
         let server = "https://" + String(repeating: "abcdefghij", count: 4) + ".example.com/docs"
         #expect(SelfLearningStore.redactSecrets(server) == server)
@@ -235,7 +238,10 @@ struct SkydiveUsesTests {
         #expect(HiddenText.isAskedFor("[REDACTED]", in: used + ["Why does this link contain [REDACTED]?"]))
         #expect(HiddenText.isAskedFor("[REDACTED]", in: ["When writing the note, use [REDACTED] for each name"]))
         #expect(!HiddenText.isAskedFor("[REDACTED]", in: ["When did you write [REDACTED]?", "Should I use [REDACTED]?"]))
-        for text in ["Do not write, paste, or use [REDACTED]", "Do not write, paste or use [REDACTED]", "Never type, insert, paste, or add [REDACTED]"] {
+        #expect(!HiddenText.isAskedFor(address + "/a,more", in: ["Write the exact text \"\(address)/a\" in the note"]))
+        #expect(!HiddenText.isAskedFor("[REDACTED_KEY]", in: ["Use [REDACTED] as the marker and the page contains [REDACTED_KEY]"]))
+        #expect(HiddenText.isAskedFor("[REDACTED] [REDACTED_KEY]", in: ["Write [REDACTED], and [REDACTED_KEY]"]) && HiddenText.isAskedFor("[REDACTED]", in: ["Do not type the name, and use [REDACTED]"]))
+        for text in ["Do not write, paste, and use [REDACTED]", "Do not write, paste and use [REDACTED]", "Do not write, paste, or use [REDACTED]", "Do not write, paste or use [REDACTED]", "Never type, insert, paste, or add [REDACTED]"] {
             #expect(!HiddenText.isAskedFor("[REDACTED]", in: [text]), "\(text)")
         }
         for text in ["Use [REDACTED] as the marker; [REDACTED_KEY] is a hidden key", "Use [REDACTED] as the marker, [REDACTED_KEY] was in the page",

@@ -931,8 +931,9 @@ public final class SelfLearningStore: @unchecked Sendable {
             // The name of the server stays. A key can only be there before an "@".
             let nameStart = text[start...].prefixMatch(of: #/[("'<\[]*(?:https?:\/\/)?/#)?.range.upperBound ?? start
             let name = text[nameStart...].prefix { !"/?#".contains($0) && !$0.isWhitespace }
+            let host = name.lastIndex(of: "@").map(name.index(after:)) ?? name.startIndex
             let kept = isPath ? text[match.range].split(separator: "/", omittingEmptySubsequences: false).map { part in
-                let isInName = part.startIndex >= name.startIndex && part.startIndex < name.endIndex && !name.contains("@")
+                let isInName = part.startIndex >= host && part.startIndex < name.endIndex
                 return part.count >= shortestKeyInAddress && !isInName ? "[REDACTED]" : String(part)
             }.joined(separator: "/") : "[REDACTED]"
             result.replaceSubrange(match.range, with: kept)
