@@ -6,6 +6,12 @@ import Testing
 @testable import ZeusCore
 @testable import ZeusDesktop
 
+private final class Counter: Sendable {
+    private let count = Mutex(0)
+    var value: Int { count.withLock { $0 } }
+    func add() { count.withLock { $0 += 1 } }
+}
+
 /// What went wrong in the ten things people use Skydive for.
 @Suite("Skydive uses")
 struct SkydiveUsesTests {
@@ -121,8 +127,10 @@ struct SkydiveUsesTests {
     }
 
     @Test func aCalendarChangedAndClosedInOneTurnIsNoticed() async throws {
-        let shown = Mutex(["zeus test", "zeus test", "Home"])
-        let run = Self.calendarRun { _ in shown.withLock { $0.isEmpty ? nil : CalendarEventBox(title: "Review", calendar: $0.removeFirst()) } }
+        // The first click chooses another calendar, the second one closes the event.
+        let clicks = Counter()
+        var run = Self.calendarRun { _ in clicks.value < 2 ? CalendarEventBox(title: "Review", calendar: clicks.value == 0 ? "zeus test" : "Home") : nil }
+        run.driver = SlowDriver { clicks.add() }
         let result = try await run.start([.type("Review"), .turn([.rightClick, .rightClick]), .done("Added.")])
         #expect(!result.succeeded && result.hints.contains { $0.contains(#"in the calendar "Home""#) })
     }
