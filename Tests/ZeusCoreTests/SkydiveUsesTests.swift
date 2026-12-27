@@ -164,10 +164,16 @@ struct SkydiveUsesTests {
         run.eventBox = { _ in CalendarEventBox(title: "Review", calendar: "Home") }
         let result = try await run.start([.type("Review"), .done("It is on Monday."), .done("It is on Monday.")])
         #expect(!result.hints.contains { $0.contains("calendar \"") })
+        // Whatever the wording: a search enters nothing.
+        run.goal = "Add nothing, only see if the Review is in my Work calendar"
+        run.typesInSearch = true
+        #expect(try await !run.start([.type("Review"), .done("It is not."), .done("It is not.")]).hints.contains { $0.contains("calendar \"") })
+        run.typesInSearch = false
+        #expect(try await run.start([.type("Review"), .done("It is not."), .done("It is not.")]).hints.contains { $0.contains("calendar \"") })
         for goal in ["Add lunch to my Work calendar", "Please find the mail and add it to my Work calendar", "Schedule lunch in my Work calendar",
                      "Don’t forget to add lunch to my Work calendar", "Add lunch to my Work calendar, but do not invite anyone"] { #expect(NamedCalendar.addsEvent(goal)) }
         for goal in ["Look into my Work calendar for the Review event", "Go to my Work calendar and open the Review", "Switch to my Work calendar",
-                     "Find the Review event, but do not add a copy to my Work calendar", "Find the Review without moving it to my Work calendar"] { #expect(!NamedCalendar.addsEvent(goal)) }
+                     "Find the Review event, but do not add a copy to my Work calendar", "Find the Review event, but do not add, copy, or move it to my Work calendar", "Find the Review without moving it to my Work calendar"] { #expect(!NamedCalendar.addsEvent(goal)) }
     }
 
     @Test(arguments: [(#"Put it in my "Zeus Test" calendar"#, "Zeus Test"), ("Add lunch to the calendar called “Private”", "Private"), ("Add it to my Work calendar", "Work"),

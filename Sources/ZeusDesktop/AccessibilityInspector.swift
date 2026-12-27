@@ -1013,6 +1013,14 @@ public enum AccessibilityInspector {
         }
     }
 
+    /// What is typed there looks for something and enters nothing.
+    public static func isInSearchField(pid: Int32) -> Bool {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return copyElement(app, attribute: "AXFocusedUIElement").flatMap { copyString($0, attribute: "AXSubrole") } == "AXSearchField"
+    }
+
     /// The text cursor is in a line of a list, and not in a search field.
     private static func isEditingInList(pid: Int32) -> Bool {
         guard canInspect(pid: pid) else { return false }

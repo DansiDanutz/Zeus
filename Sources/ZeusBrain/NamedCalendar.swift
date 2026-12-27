@@ -14,8 +14,8 @@ enum NamedCalendar {
 
     /// Someone who looks for an event names the calendar to look in.
     static func addsEvent(_ goal: String) -> Bool {
-        // What should not be done says nothing about what should.
-        let text = goal.lowercased().replacing("’", with: "'").replacing(#/\b(?:don't|do not|never|without)\b(?! forget)[^.,;!?\n]*/#, with: "")
+        // What should not be done says nothing about what should. In doubt the rest of the sentence goes too: then nothing is changed.
+        let text = goal.lowercased().replacing("’", with: "'").replacing(#/\b(?:don't|do not|never|without)\b(?! forget)[^.;!?\n]*/#, with: "")
         if text.contains(/\b(?:add|put|move|copy|save|send|transfer) [^.;!?\n]{1,60}\b(?:in)?to (?:my|the|our) [^.;!?\n]{1,40}calendar\b/) { return true }
         return text.contains(/\b(?:add|put|create|schedule|book|make|enter|plan|set up|save|block|arrange|organi[sz]e|copy)\b/)
             && !text.contains(/^\W*(?:(?:please|can you|could you) )?(?:find|search|look|open|go|switch|show|list|check|which|when|what|is|do)\b/)

@@ -109,6 +109,7 @@ public actor AgentSession {
     private let windowOwnerReader: @Sendable (CGPoint) -> WindowOwner?
     private let windowBehindReader: @Sendable (Int32, CGPoint) -> WindowOwner?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
+    private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
     private let windowsInSightReader: @Sendable () -> [WindowContextSnapshot]
@@ -217,6 +218,7 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
         windowsInSightReader: (@Sendable () -> [WindowContextSnapshot])? = nil,
@@ -317,6 +319,7 @@ public actor AgentSession {
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
+        self.searchFieldReader = searchFieldReader ?? { synthetic ? false : AccessibilityInspector.isInSearchField(pid: $0) }
         self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
             guard !synthetic else { return nil }
@@ -998,7 +1001,7 @@ public actor AgentSession {
         switch action {
         case .typeText, .paste:
             typedWindows.insert(context.windowNumber)
-            if UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID) {
+            if UnsavedEditCheck.bundleIDs.contains(context.frontmostBundleID), !searchFieldReader(context.frontmostPID) {
                 let text = switch action {
                 case let .typeText(text, _), let .paste(text): text
                 default: ""
