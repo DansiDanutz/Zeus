@@ -4,6 +4,10 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+- **The more you use it, the faster it gets.** After a task has worked twice in the same way, Zeus does those steps again without asking the AI at each one, and asks only once at the end to check the result. A request with another text in quotes uses the same steps. Each step is looked up on the live screen; when something is not as before, the AI goes on from there and the old way is forgotten. Sending, deleting and paying are always decided anew. What you typed is not saved.
+- **Uses the menus of any app.** Zeus reads the menu commands and shortcuts of the app in front, also in programs it was never prepared for, and can run one by name: `menu "File > Export"`. A greyed-out or missing command is explained instead of tried.
+- **Knows the tools for coding and video.** Short guides for T3 Code, Claude, ChatGPT and Codex, Claude Code, Codex, Gemini, opencode and Antigravity in a terminal, VS Code and editors built on it, ZCode, Xcode, Final Cut Pro, iMovie, DaVinci Resolve, Premiere Pro, After Effects, CapCut, Blender and ffmpeg. Each is only sent while its tool is in use. Zeus lets running agents work and does not press Escape in them, as that stops them.
+- **Remembers buttons by name.** Learned steps said "click #17", a number that means another control next time.
 - **Fills a form in one go, also the part below the window.** Zeus now sees the fields that are scrolled away, types into a field by its number, and the page scrolls there by itself. Before, it scrolled back and forth and ran out of steps.
 - **30 steps for everyone.** The old limit of 20 was saved with the settings, so the newer default never reached you. A limit you choose yourself stays.
 - **Enter no longer sends a half-filled form.** After choosing from a list, Zeus pressed Enter, and Safari sent the form although fields were still missing. On a page with a longer form, Zeus now goes on without Enter and uses the button at the end.

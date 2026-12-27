@@ -181,6 +181,13 @@ public enum ActionParser {
             }
             return .openApp(name: app.trimmingCharacters(in: .whitespacesAndNewlines))
 
+        case "menu", "menu_command", "select_menu":
+            guard let path = (args["path"] as? String) ?? (args["command"] as? String),
+                  !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ActionParseError.missingRequiredArgument("path")
+            }
+            return .menu(path: path.trimmingCharacters(in: .whitespacesAndNewlines))
+
         case "open_url", "open_link", "navigate":
             guard let raw = (args["url"] as? String) ?? (args["value"] as? String),
                   let url = URL(string: raw), let scheme = url.scheme?.lowercased(),

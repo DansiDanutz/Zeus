@@ -12,7 +12,7 @@ indirect enum ScriptedCall {
     case turn([ScriptedCall])
     case fill(Int, String)
     case namedClick(x: Int, y: Int, String)
-    case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
+    case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
         switch self {
@@ -30,6 +30,7 @@ indirect enum ScriptedCall {
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
+        case let .menu(path): ToolCallPayload(name: "menu", argumentsJSON: "{\"path\":\"\(path)\"}")
         case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
@@ -50,6 +51,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
     let hints = Mutex([String]())
     let pictureNotes = Mutex([String]())
     let fileTexts = Mutex([String?]())
+    let memorySections = Mutex([String?]())
     let onHint: @Sendable (String) -> Void
     init(_ calls: [ScriptedCall], onHint: @escaping @Sendable (String) -> Void) { self.calls = calls; self.onHint = onHint }
 
@@ -57,6 +59,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         hints.withLock { $0.append(request.recoveryHint ?? "") }
         fileTexts.withLock { $0.append(request.namedFileText) }
+        memorySections.withLock { $0.append(request.learnedMemorySection) }
         if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
         let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
@@ -151,8 +154,12 @@ struct ScriptedRun {
     var driver: (any DesktopInputDriver)?
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
+    var menu: [AppMenuCommand] = []
+    var pressesMenu: @Sendable (String) -> Bool = { _ in true }
+    /// Set to let Zeus learn from this run and use what it learned.
+    var memory: SelfLearningStore?
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -160,7 +167,7 @@ struct ScriptedRun {
         var config = ZeusConfig()
         config.interactionMode = .act
         config.reviewMode = reviewMode
-        config.selfLearningEnabled = false
+        config.selfLearningEnabled = memory != nil
         config.maxSteps = maxSteps
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
@@ -177,9 +184,11 @@ struct ScriptedRun {
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
                     frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
+            menuReader: { [menu] _ in menu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
@@ -194,7 +203,7 @@ struct ScriptedRun {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 },
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
                        clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
     }
 }

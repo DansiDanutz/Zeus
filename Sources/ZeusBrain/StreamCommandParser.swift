@@ -56,6 +56,9 @@ public enum StreamCommandParser {
             return args.isUnquoted ? hotkeyAction(command.rest) : nil
         case "open", "launch":
             return openAction(args)
+        case "menu":
+            guard args.head.isEmpty, let path = args.text, !path.isEmpty else { return nil }
+            return .menu(path: path)
         case "spotlight":
             return spotlightAction(args)
         case "paste":
@@ -118,7 +121,7 @@ public enum StreamCommandParser {
 
     private static let inputVerbs: Set<String> = [
         "click", "double", "double-click", "right", "right-click", "move", "drag", "draw_path", "draw_circle", "draw_arc",
-        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "spotlight",
+        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
         "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
         "pen7", "eraser", "bg", "selection", "up", "text1",

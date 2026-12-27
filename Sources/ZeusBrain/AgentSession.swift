@@ -113,6 +113,8 @@ public actor AgentSession {
     private let offScreenReader: @Sendable (CGPoint) -> Bool
     private let pageRevealer: @Sendable (UIElementSummary, Int32) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
+    private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
+    private let menuPresser: @Sendable (String, Int32) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
@@ -226,6 +228,8 @@ public actor AgentSession {
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
+        menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
+        menuPresser: @escaping @Sendable (String, Int32) -> Bool = { AppMenuReader.press($0, pid: $1) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
@@ -327,6 +331,8 @@ public actor AgentSession {
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.pageRevealer = pageRevealer
+        self.menuReader = menuReader
+        self.menuPresser = menuPresser
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
@@ -672,6 +678,10 @@ public actor AgentSession {
         spotlightQuery = nil
         lastSentAction = nil
         hadStuckLoopRecovery = false
+        doneSteps = []
+        replay = nil
+        replayedWorkflow = nil
+        shownMenu = nil
         usedFastPathOnly = false
         activePlanner = planner
         didEscalateModel = false
@@ -785,7 +795,10 @@ public actor AgentSession {
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
                 appBundleIDs: observedApps.map(\.id),
                 appNames: observedApps.map(\.name),
-                sourceSessionID: sessionID
+                sourceSessionID: sessionID,
+                workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone
+                    ? LearnedWorkflow.learn(from: doneSteps, goal: goal, appBundleIDs: observedApps.map(\.id)) : nil,
+                replayed: replayedWorkflow
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
             }
@@ -799,6 +812,73 @@ public actor AgentSession {
 
     private var observedApps: [(id: String, name: String)] = []
     private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
+    /// What was carried out, in words that still mean the same on another day.
+    private var doneSteps: [LearnedWorkflow.Done] = []
+    private var replay: WorkflowReplay?
+    private var replayedWorkflow: LearnedWorkflow?
+    private var shownMenu: (pid: Int32, readAt: ContinuousClock.Instant, commands: [AppMenuCommand])?
+    private static let menuStaysFresh = Duration.seconds(30)
+
+    /// How to work in the tool in front, and the commands its own menus offer.
+    private func appSections(for context: WindowContextSnapshot) -> String? {
+        guard interactionMode == .act, !context.frontmostBundleID.isEmpty, !isShielded(context) else { return nil }
+        let request = ([goal] + activeSteeringDirectives).joined(separator: "\n")
+        if shownMenu.map({ $0.pid != context.frontmostPID || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
+            shownMenu = (context.frontmostPID, .now, menuReader(context.frontmostPID))
+        }
+        let guide = AppGuides.section(bundleID: context.frontmostBundleID, windowTitle: context.windowTitle, request: request)
+        let menu = AppMenu.section(app: context.frontmostAppName, commands: shownMenu?.commands ?? [], request: request)
+        let sections = [guide, menu].compactMap { $0 }
+        return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+    }
+
+    /// A menu command with a shortcut is pressed as that shortcut, so all the checks made for keys hold for it too.
+    private func resolvedMenuCommand(_ path: String, in context: WindowContextSnapshot) -> (action: DesktopAction?, hint: String?) {
+        guard !isShielded(context) else { return (.menu(path: path), nil) }
+        let match = AppMenu.find(path, in: menuReader(context.frontmostPID))
+        guard case let .found(command) = match else { return (nil, AppMenu.hint(for: match, asked: path)) }
+        let menu = DesktopAction.menu(path: command.pathText)
+        guard let keys = command.keys else { return (menu, nil) }
+        let chord = DesktopAction.hotkey(keys: keys)
+        let losesRisk = SafetyGate.classifyRisk(action: menu, context: context) == .destructive
+            && SafetyGate.classifyRisk(action: chord, context: context) != .destructive
+        return (losesRisk ? menu : chord, nil)
+    }
+
+    private func isShielded(_ context: WindowContextSnapshot) -> Bool {
+        SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+    }
+
+    /// A workflow is only for a request that says everything itself.
+    private var goalStandsAlone: Bool { conversationContext.isEmpty || !goal.contains(/\b(?:it|that|those|these|this|again|same)\b/.ignoresCase()) }
+
+    /// The next remembered step, or nil when the AI is to plan. `isClear` is false when anything unusual was noticed.
+    private func nextReplayAction(step: Int, snapshot: AccessibilitySnapshot, lastVerdict: String?, isClear: Bool) -> (action: DesktopAction?, note: String?) {
+        if step == 1, isClear, interactionMode == .act, reviewMode != .dryRun, config.fastCommandRoutingEnabled, config.selfLearningEnabled, goalStandsAlone,
+           let workflow = learningStore.provenWorkflow(for: goal) {
+            replay = WorkflowReplay(workflow: workflow, goal: goal)
+            replayedWorkflow = workflow
+        }
+        guard var current = replay else { return (nil, nil) }
+        func stop(_ reason: String) -> (DesktopAction?, String?) {
+            replay = nil
+            return (nil, "Step \(step): The remembered way stopped after \(current.index) step(s): \(reason). Go on from what the screen shows now.")
+        }
+        guard isClear, !isShielded(snapshot.windowContext) else { return stop("something changed") }
+        if step > 1, lastVerdict != "executed" { return stop("the last step was not carried out") }
+        let next = current.next(elements: snapshot.elements, context: snapshot.windowContext) {
+            Self.isAppAlreadyFrontmost(requested: $0, context: snapshot.windowContext)
+        }
+        replay = current
+        switch next {
+        case let .act(action): return (action, nil)
+        case .wait: return (.wait(seconds: WorkflowReplay.waitSeconds), nil)
+        case let .giveUp(reason): return stop(reason)
+        case .finished:
+            replay = nil
+            return (nil, "Step \(step): All steps that worked before were done again. Check on the screen that the request is fulfilled, then done; otherwise do only what is missing.")
+        }
+    }
     private var pendingOpenedApp: String?
     private var expectedLaunchedAppName: String?
     private var expectedLaunchThroughStep = 0
@@ -3206,6 +3286,8 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
+                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext)].compactMap { $0 }
+                let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
                     ocrLines = stepOCRItems.prefix(40).compactMap { item in
@@ -3231,7 +3313,7 @@ public actor AgentSession {
                     correctionFeedback: correctionFeedback,
                     recoveryHint: recoveryHint,
                     activeAnnotations: marks.items(),
-                    learnedMemorySection: combinedMemorySection,
+                    learnedMemorySection: learnedMemorySection,
                     reviewMode: reviewMode,
                     useCoordinateGrid: stepUseGrid,
                     deepSeekFastMode: config.deepSeekFastMode,
@@ -3366,6 +3448,12 @@ public actor AgentSession {
                 fastPathHit = nil
             }
 
+            let replayStep = fastPathHit == nil && queuedActions.isEmpty
+                ? nextReplayAction(step: step, snapshot: axSnapshot, lastVerdict: transcript.steps.last?.verdict,
+                                   isClear: steeringNow.isEmpty && activeSteeringDirectives.isEmpty && localInjectionHit == nil && recoveryHint == nil)
+                : (action: nil, note: nil)
+            if let note = replayStep.note { history.append(note) }
+
             var decision2FlaggedDestructive = false
             if queuedActions.isEmpty, let hit = fastPathHit {
                 queuedActions = [hit.action]
@@ -3374,6 +3462,12 @@ public actor AgentSession {
                 usedFastPathOnly = true
                 firstActionMs = stepStart.elapsedMilliseconds
                 stepModelUsed = hit.model
+            } else if queuedActions.isEmpty, let action = replayStep.action {
+                queuedActions = [action]
+                turnThought = "Doing it the way that worked before"
+                usedPlaybookLaunchFastPath = true
+                firstActionMs = stepStart.elapsedMilliseconds
+                stepModelUsed = "learned-workflow"
             } else if queuedActions.isEmpty,
                       step == 1,
                       config.fastCommandRoutingEnabled,
@@ -4006,6 +4100,24 @@ public actor AgentSession {
                 actionIndex += 1
                 let precedingAction = previousMutation
                 previousMutation = nil // Consume once, even if this action is refused or skipped.
+
+                if case let .menu(path) = action {
+                    let menu = resolvedMenuCommand(path, in: axSnapshot.windowContext)
+                    guard let command = menu.action else {
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = SessionTranscript.sanitize("not in the menu: \(action.summary)")
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: .low, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: RiskLevel.low.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: steeringNow
+                        ))
+                        pendingOverrideHint = menu.hint
+                        history.append("Step \(step): Not done — \(menu.hint ?? rejection)")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                    action = command
+                }
 
                 switch action {
                 case .holdMouse:
@@ -5523,6 +5635,14 @@ public actor AgentSession {
                    !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
                     recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
                 }
+                if stepVerdict == "executed", reviewMode != .dryRun,
+                   let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
+                    doneSteps.append(done)
+                    // A number such as #17 is another control next time; the name is not.
+                    if case let .click(_, name) = done, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
+                        recordedClickLabelsByTranscriptIndex[transcript.steps.count] = name
+                    }
+                }
                 let changed = frameChangedSincePreviousCapture
                 transcript.append(TranscriptStep(
                     step: step,
@@ -6114,6 +6234,7 @@ public actor AgentSession {
         case anotherAppInFront(expected: String)
         case appMayHaveChanged(from: String, to: String)
         case unfilledPlaceholder
+        case menuCommandGone
 
         /// The person acted meanwhile; nothing about the action itself is wrong.
         var isDueToThePerson: Bool {
@@ -6134,6 +6255,7 @@ public actor AgentSession {
                 "Another app is in front of \(expected.isEmpty ? "the app in use" : expected). Bring the right app forward with open_app before using the keyboard."
             case let .appMayHaveChanged(from, to):
                 "\(to.isEmpty ? "Another app" : to) is now in front instead of \(from). If your last action opened it, send the same keys again; otherwise use open_app for the right app first."
+            case .menuCommandGone: "The menu command could not be used just now."
             case .unfilledPlaceholder: "It contains a placeholder from a remembered example. Use the real text for this task."
             }
         }
@@ -6447,6 +6569,11 @@ public actor AgentSession {
             }
             try await runLockedInput {
                 try await driver.openApp(name)
+            }
+        case let .menu(path):
+            let press = menuPresser
+            try await runLockedInput {
+                guard press(path, expected.frontmostPID) else { throw InputNotSentError.menuCommandGone }
             }
         case let .openURL(url):
             try await runLockedInput {

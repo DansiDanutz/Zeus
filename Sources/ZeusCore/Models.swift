@@ -1103,6 +1103,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case glideScroll(direction: String, speed: String)
     case openNotificationCenter
     case openApp(name: String)
+    /// A command of the front app's menu bar, such as "File > Export".
+    case menu(path: String)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1159,7 +1161,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             false
         case .confirmPause, .hangup, .ink:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .menu, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
             true
         case let .glideScroll(_, speed):
             speed.lowercased() != "stop"
@@ -1184,6 +1186,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .glideScroll: "glide_scroll"
         case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
+        case .menu: "menu"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1267,6 +1270,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "open Notification Center"
         case let .openApp(name):
             return "open app \"\(name)\""
+        case let .menu(path):
+            return "menu \"\(path)\""
         case let .openURL(url):
             return "open URL \"\(url)\""
         case let .spotlight(query):

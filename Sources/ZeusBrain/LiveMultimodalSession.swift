@@ -1564,6 +1564,8 @@ public actor LiveMultimodalCoordinator {
             try await inputDriver.hotkey(keys)
         case let .openApp(name):
             try await inputDriver.openApp(name)
+        case let .menu(path):
+            return AppMenuReader.press(path, pid: currentRawContext.frontmostPID)
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):

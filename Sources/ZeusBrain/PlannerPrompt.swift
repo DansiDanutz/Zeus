@@ -664,6 +664,15 @@ public enum PlannerPrompt {
                 ]
             ),
             (
+                "menu",
+                "Run a command of the front app's menu bar by its path, without opening the menu.",
+                [
+                    "type": "object",
+                    "properties": ["path": ["type": "string", "description": "For example File > Export > PDF"]],
+                    "required": ["path"],
+                ]
+            ),
+            (
                 "spotlight",
                 "Open Spotlight (Cmd+Space) and search for a query, then submit it.",
                 [
