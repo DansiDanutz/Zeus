@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -42,5 +43,28 @@ struct SixthAuditV290Tests {
         #expect(check("Helvetica", listed: "", value: "Helvetica", live: "Format bar") == .keep, "Only its value has that name")
         let long = String(repeating: "word ", count: 15)
         #expect(check(long, listed: long, live: long + "and more") == .keep, "The list cuts long names")
+    }
+
+    // MARK: - Fifth review
+
+    @Test(arguments: ["Rename the calendar to \"Health\"", "Rename the calendar to Health", "rename my Work calendar to \"Health\"", "Change the calendar's name to \"Health\"", "Put it in the calendar called \"Health\""])
+    func aNewNameOfTheCalendarIsNotThatOfTheEntry(correction: String) {
+        #expect(entry("Dentist. Starts at 16:00.", after: correction) == .right, "\(correction)")
+    }
+
+    @Test(arguments: ["Rename the event in the Work calendar to \"Checkup\"", "Rename the event to Checkup"])
+    func aNewNameOfTheEntryStillCounts(correction: String) {
+        #expect(entry("Checkup. Starts at 16:00.", after: correction) == .right, "\(correction)")
+    }
+
+    private func entry(_ shown: String, after correction: String) -> SavedEntryCheck.Result {
+        SavedEntryCheck.check(request: "Add an event called \"Dentist\" at 16:00", corrections: [correction], typed: [], shown: [shown], bundleID: "com.apple.iCal")
+    }
+
+    @Test func aMenuCommandStaysWithItsWindow() {
+        func window(_ pid: pid_t, _ title: String) -> AppMenuReader.FrontWindow { .init(element: AXUIElementCreateApplication(pid), title: title) }
+        #expect(AppMenuReader.isSame(window(1, "Letter"), window(1, "Letter")))
+        #expect(!AppMenuReader.isSame(window(1, "Letter"), window(2, "Letter")) && !AppMenuReader.isSame(window(1, "Letter"), window(1, "Budget")))
+        #expect(!AppMenuReader.isSame(window(1, ""), .init(element: nil, title: "")) && AppMenuReader.isSame(.init(element: nil, title: ""), .init(element: nil, title: "")))
     }
 }

@@ -45,12 +45,29 @@ public enum AppMenuReader {
     /// Presses the command with exactly this path, as it was found and checked before. False when it is no longer there
     /// or cannot be used now. `isStopped` is asked last.
     public static func press(_ path: String, pid: pid_t, isStopped: () -> Bool = { false }) -> Bool {
+        // Reading takes a moment. A command such as Delete belongs to the window that was checked, not to one that came forward since.
+        let window = frontWindow(pid: pid)
         let (entries, isComplete) = read(pid: pid, within: .seconds(2), atMost: maxCommandsToChooseFrom)
         guard isComplete, let command = AppMenu.exact(path, in: entries.map(\.command)),
               let entry = entries.first(where: { $0.command == command }) else { return false }
         // The person may have stopped Zeus while the menus were read.
-        guard !Task.isCancelled, !isStopped() else { return false }
+        guard isSame(window, frontWindow(pid: pid)), !Task.isCancelled, !isStopped() else { return false }
         return AXUIElementPerformAction(entry.element, kAXPressAction as CFString) == .success
+    }
+
+    struct FrontWindow { let element: AXUIElement?, title: String }
+
+    private static func frontWindow(pid: pid_t) -> FrontWindow {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, answerTimeout)
+        let window = AccessibilityInspector.copyElement(app, attribute: kAXFocusedWindowAttribute as String)
+        return FrontWindow(element: window, title: window.flatMap { AccessibilityInspector.copyString($0, attribute: kAXTitleAttribute as String) } ?? "")
+    }
+
+    static func isSame(_ one: FrontWindow, _ other: FrontWindow) -> Bool {
+        guard one.title == other.title else { return false }
+        guard let first = one.element, let second = other.element else { return one.element == nil && other.element == nil }
+        return CFEqual(first, second)
     }
 
     /// Does the slow reading away from the caller, so that an actor can still be told to stop. Cancelling the task that

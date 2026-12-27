@@ -12,7 +12,7 @@ All notable changes to Zeus are documented in this file.
 - **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first, and stops when you paused Zeus in between.
 - **A learned task stays in the document you named.** Shortcuts such as Bold or Save are not repeated when another document is in front.
 - **Another branch is not yours either.** A confirmation for "Bistro Red West" is no booking at "Bistro Red East".
-- **A button that changed is not clicked.** When "Next Page" has become "Previous Page" or "Next Chapter" in the meantime, Zeus looks again.
+- **A button that changed is not clicked.** When "Next Page" has become "Previous Page" or "Next Chapter" by the time Zeus checks it just before the click, Zeus looks again.
 - **A new account is no booking, and another restaurant is not yours.** Zeus compares the place you named with the confirmation, and says so when the page does not show it.
 - **Calendar entries and reminders are checked by their whole name.** "Dentist follow-up" no longer counts as "Dentist".
 - **An empty new message is no finished draft.** When Mail does not let Zeus read the draft, the recipient and subject you asked for must at least have been typed.
