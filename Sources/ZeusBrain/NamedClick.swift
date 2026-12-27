@@ -39,7 +39,9 @@ enum NamedClick {
         if let listed = named.first(where: { distance(from: point, to: $0) == 0 }) {
             // The control may have become another one since the list was read.
             guard let live, live != SafetyGate.unavailableControlLabel, !plain(live).isEmpty,
-                  !texts(of: listed).contains(where: { isAlike($0, plain(live)) }) else { return .keep }
+                  // Known by its value alone, such as a font menu: then the live label is that of the bar around it.
+                  !plain(listed.title + listed.label).isEmpty,
+                  !texts(of: listed).contains(where: { isSame($0, plain(live)) }) else { return .keep }
             return .other(live)
         }
 
@@ -88,8 +90,18 @@ enum NamedClick {
         guard label.contains(where: \.isLetter), name.contains(where: \.isLetter), isLatin(label) == isLatin(name) else { return true }
         let (short, long) = label.count < name.count ? (label, name) : (name, label)
         if long.contains(short), short.count * leastShare >= long.count { return true }
-        return !words(label).isDisjoint(with: words(name))
+        // "trash icon" for "Move to Trash", but not "Next Page" for "Previous Page".
+        let (one, other) = (words(label), words(name))
+        return !one.isEmpty && !other.isEmpty && (one.isSubset(of: other) || other.isSubset(of: one))
     }
+
+    /// Whether a control still has the name it was listed with. "Next Page" and "Previous Page" are two controls, and so are "Delete" and "Delete All".
+    private static func isSame(_ listed: String, _ live: String) -> Bool {
+        func bare(_ text: String) -> String { text.replacing(#/\s+(?:button|link|tab|icon|menu\s+item|check\s?box)$/#, with: "") }
+        // The list holds only the start of a long name.
+        return bare(listed) == bare(live) || listed.count >= longName && live.hasPrefix(listed)
+    }
+    private static let longName = 70
 
     private static func isNegative(_ text: String) -> Bool {
         text.contains(#/\b(?:don't|do not|not|never|no|deny|cancel|nu|nicht|kein|ne|pas|non)\b/#)

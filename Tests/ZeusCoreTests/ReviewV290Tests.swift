@@ -111,7 +111,7 @@ struct ReviewV290Tests {
             NamedClick.check(name: "Save", at: CGPoint(x: 120, y: 110), in: [save], screenWidth: 1000) { _ in live }
         }
         #expect(check("Cancel") == .other("Cancel"))
-        #expect(check("Save") == .keep && check("Save document") == .keep && check(nil) == .keep && check(SafetyGate.unavailableControlLabel) == .keep)
+        #expect(check("Save") == .keep && check("Save document") == .other("Save document") && check(nil) == .keep && check(SafetyGate.unavailableControlLabel) == .keep)
     }
 
     @Test func aDoubleOrRightClickOnTheDesktopIsMeant() async throws {

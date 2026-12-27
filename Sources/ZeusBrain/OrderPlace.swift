@@ -13,12 +13,30 @@ enum OrderPlace {
         func shows(_ texts: [String]) -> Bool { texts.contains { contains(wanted, in: words($0)) } }
         let stated = (confirming.flatMap(booked) + details.flatMap(labelled)).filter { !ownWords($0).isEmpty }
         if stated.contains(where: { contains(wanted, in: words($0)) }) { return nil }
+        // "Bistro Red West" is another branch than "Bistro Red East": each has a word that the other lacks.
+        let branches = stated.filter { isOtherBranch(Set(ownWords($0)), than: Set(wanted)) }
+        if !branches.isEmpty, branches.count == stated.count {
+            return .wrong("the page shows the place \(branches[0]), but the person asked for \(asked)")
+        }
         // "Continental Hotel" may well be the "Continental Bucharest", so only a name with nothing in common is another place.
         let others = stated.filter { Set(ownWords($0)).isDisjoint(with: wanted) }
         if !others.isEmpty, others.count == stated.count, !shows(confirming + details) {
             return .wrong("the page shows the place \(others[0]), but the person asked for \(asked)")
         }
         return stated.isEmpty && shows(confirming + details + fields) ? nil : .unseen("the place \(asked)")
+    }
+
+    private static func isOtherBranch(_ shown: Set<String>, than wanted: Set<String>) -> Bool {
+        let extra = shown.subtracting(wanted), missing = wanted.subtracting(shown)
+        guard !shown.isDisjoint(with: wanted), !extra.isEmpty, !missing.isEmpty else { return false }
+        // A name that was heard or typed with one wrong letter is still that name.
+        return !missing.allSatisfy { word in extra.contains { isMisspelt(word, $0) } }
+    }
+
+    private static func isMisspelt(_ one: String, _ other: String) -> Bool {
+        guard min(one.count, other.count) >= 5, abs(one.count - other.count) <= 1, !(one + other).contains(where: \.isNumber) else { return false }
+        let start = zip(one, other).prefix { $0 == $1 }.count, end = zip(one.reversed(), other.reversed()).prefix { $0 == $1 }.count
+        return start + end >= max(one.count, other.count) - 1
     }
 
     // MARK: - Reading
