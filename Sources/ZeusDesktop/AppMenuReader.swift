@@ -13,6 +13,20 @@ public enum AppMenuReader {
         read(pid: pid, within: limit).map(\.command)
     }
 
+    /// The titles in the menu bar with their places, so that a click beside one can be put right.
+    public static func titles(pid: pid_t) -> [UIElementSummary] {
+        guard pid > 0, AXIsProcessTrusted() else { return [] }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, answerTimeout)
+        guard let bar = value(of: app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
+        return children(of: unsafeDowncast(bar, to: AXUIElement.self)).compactMap { item in
+            guard let title = value(of: item, kAXTitleAttribute) as? String, !title.isEmpty,
+                  let frame = AccessibilityInspector.copyFrame(item) else { return nil }
+            return UIElementSummary(elementID: 0, role: "AXMenuBarItem", title: title, frameX: frame.minX, frameY: frame.minY,
+                                    frameWidth: frame.width, frameHeight: frame.height, normalizedCenterX: 0, normalizedCenterY: 0)
+        }
+    }
+
     /// Presses the one command `path` leads to. False when it is not there or cannot be used now.
     public static func press(_ path: String, pid: pid_t) -> Bool {
         let entries = read(pid: pid, within: .seconds(2))

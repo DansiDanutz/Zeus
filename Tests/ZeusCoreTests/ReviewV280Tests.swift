@@ -168,6 +168,9 @@ struct ReviewV280Tests {
         #expect(behind(100, 100, [dock, front, other]) == nil)
         #expect(behind(500, 400, [dock, front, other]) == 8)
         #expect(behind(500, 400, [menu, dock, front, other]) == nil)
+        // Beside every window is the desktop.
+        func desktop(front pid: Int32) -> Int32? { WindowOwner.pidBehind(front: pid, at: CGPoint(x: 2000, y: 1000), rows: [dock, front, other], screen: screen, desktop: 5) }
+        #expect(desktop(front: 7) == 5 && desktop(front: 5) == nil)
         #expect(behind(2000, 1000, [dock, front, other]) == nil)
     }
 

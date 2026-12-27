@@ -114,6 +114,7 @@ public actor AgentSession {
     private let pageRevealer: @Sendable (UIElementSummary, Int32) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
+    private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
     private let menuPresser: @Sendable (String, Int32) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
@@ -229,6 +230,7 @@ public actor AgentSession {
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
+        menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
         menuPresser: @escaping @Sendable (String, Int32) -> Bool = { AppMenuReader.press($0, pid: $1) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
@@ -332,6 +334,7 @@ public actor AgentSession {
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.pageRevealer = pageRevealer
         self.menuReader = menuReader
+        self.menuTitleReader = menuTitleReader
         self.menuPresser = menuPresser
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
@@ -4737,7 +4740,9 @@ public actor AgentSession {
 
                 var otherControl: String?
                 if reviewMode != .dryRun, Self.isPointerPress(action), case let .point(spec)? = action.primaryTarget, let name = spec.name, let point = resolution.primaryPoint {
-                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements, screenWidth: frame.geometry.logicalWidth, labelAt: closeButtonInspector) {
+                    let isNearMenuBar = Double(point.y) - frame.geometry.logicalOriginY <= NamedClick.reach * frame.geometry.logicalWidth
+                    let menuTitles = isNearMenuBar && !isShielded(safetyContext) ? menuTitleReader(safetyContext.frontmostPID) : []
+                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements + menuTitles, screenWidth: frame.geometry.logicalWidth, labelAt: closeButtonInspector) {
                     case .keep: break
                     case let .move(element):
                         resolution = ResolvedTargets(primaryPoint: CGPoint(x: element.logicalCenterX, y: element.logicalCenterY), secondaryPoint: nil,
@@ -4955,8 +4960,10 @@ public actor AgentSession {
                     break turnLoop
                 }
                 let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
-                let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
+                let ownerBehind = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
                     ? resolution.primaryPoint.flatMap { windowBehindReader(safetyContext.frontmostPID, $0) } : nil
+                // A double or right click on something on the desktop is meant; a single one there is a miss.
+                let strayOwner = ownerBehind.flatMap { $0.bundleID != "com.apple.finder" || Self.isSinglePress(action) ? $0 : nil }
                 if isOffScreen || (strayOwner.map { $0.bundleID != safetyContext.frontmostBundleID } ?? false), let point = resolution.primaryPoint {
                     let duration = elapsedMs(since: stepStart)
                     // A protected or hidden app is not named, as this goes to the AI and into the log.

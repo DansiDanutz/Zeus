@@ -16,7 +16,7 @@ enum NamedClick {
     }
 
     /// How far a click may be moved, as a share of the screen's width.
-    private static let reach = 0.04
+    static let reach = 0.04
     /// A second control of the same name has to be this much farther away.
     private static let clearLead = 1.5
     /// A shorter text says enough about a longer one from this share of its length.

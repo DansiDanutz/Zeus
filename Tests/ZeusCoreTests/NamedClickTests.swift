@@ -123,6 +123,21 @@ struct NamedClickTests {
         #expect(blocked.clicks == 0 && blocked.hints.contains { $0.contains("out of view") } && !blocked.operations.contains { $0.contains("Cluj") }, "\(blocked)")
     }
 
+    /// A click that just missed "Format" in the menu bar hit the desktop and brought the Finder to the front.
+    @Test func aMissedMenuTitleIsStillReached() async throws {
+        var run = ScriptedRun(goal: "Open the Format menu")
+        run.hit = { $0.y < 25 ? "Format" : nil }
+        run.menuTitles = [UIElementSummary(elementID: 0, role: "AXMenuBarItem", title: "Format", frameX: 90, frameY: 0, frameWidth: 40, frameHeight: 24, normalizedCenterX: 0, normalizedCenterY: 0)]
+        let near = try await run.start([.namedClick(x: 100, y: 30, "Format"), .done("Open.")])
+        #expect(near.operations.contains { $0.hasPrefix("click(110, 12,") }, "\(near)")
+
+        run.menuTitles = []
+        run.behind = { _ in WindowOwner(bundleID: "com.apple.finder", name: "Finder", windowNumber: 0) }
+        let missed = try await run.start([.namedClick(x: 100, y: 30, "Format"), .done("Open.")])
+        #expect(missed.clicks == 0, "\(missed)")
+        #expect(try await run.start([.rightClick, .done("Done.")]).operations.contains { $0.lowercased().contains("click") })
+    }
+
     /// Scrolling changes the person's page: never in Guide mode, and not when another window came in front.
     @Test func thePageOnlyScrollsWhenInputIsAllowed() async throws {
         let field = UIElementSummary(elementID: 2, role: "AXTextField", title: "City", frameX: 300, frameY: 1900, frameWidth: 200, frameHeight: 20, normalizedCenterX: 400, normalizedCenterY: 500).outOfView

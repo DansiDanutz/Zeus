@@ -166,6 +166,7 @@ struct ScriptedRun {
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
     var menu: [AppMenuCommand] = []
+    var menuTitles: [UIElementSummary] = []
     var menuNow: (@Sendable () -> [AppMenuCommand])?
     var pressesMenu: @Sendable (String) -> Bool = { _ in true }
     /// Set to let Zeus learn from this run and use what it learned.
@@ -200,7 +201,7 @@ struct ScriptedRun {
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
+            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, menuTitleReader: { [menuTitles] _ in menuTitles }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
