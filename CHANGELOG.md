@@ -4,7 +4,9 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
-Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.
+## [3.0.0] — Background browser tasks, native Mac operations and missions
+
+See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.
 
 - **Works in web pages while you work elsewhere.** A small extension for Chrome, Edge, Brave, Vivaldi and Chromium reads and fills in the sites you allow, without the pointer, the keyboard or a window in front. Passwords, codes and card numbers stay with you.
 - **Calendar, reminders, Mail drafts, files and documents without a window.** Zeus adds and changes them directly and reads the result again. It reads PDF, Word, Excel, PowerPoint and CSV files, and changes cells and words in the simple ones. What is replaced goes to the Trash.

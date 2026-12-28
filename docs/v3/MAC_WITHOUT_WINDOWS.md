@@ -6,7 +6,7 @@ Zeus does these directly, then reads the result again before it says that it is 
 |---|---|---|
 | Calendar and Reminders | find, add, change: title, calendar or list, start, end, time zone, all-day, place, notes, due date, completed | delete, invite, set up repeats or alerts |
 | Contacts | find people | add, change |
-| Mail | write a draft with To, Cc, Bcc, subject, text, attachments; change a draft Zeus wrote since it was opened, while it is open | send, reply, format, change any other draft |
+| Mail | list, read, reply, send, write a draft with To, Cc, Bcc, subject, text, attachments; change a draft Zeus wrote since it was opened, while it is open | format, change any other draft |
 | Files | list, copy, move, rename, write text files | delete, hidden files, `~/Library`, programs |
 | PDF | read text by page | change, scanned pages |
 | Excel `.xlsx` | read; set values of cells | formulas, merged or protected cells, `.xls` |
@@ -34,7 +34,7 @@ macOS asks the first time a task needs it: Calendar, Reminders, Contacts, Automa
 <key>com.apple.security.personal-information.addressbook</key><true/>
 ```
 
-They are not in this version, because signing settings were not to be changed. Until they are, Zeus uses those apps through the screen.
+The release includes both entitlements. You still control access in System Settings.
 
 ## Not tested
 
