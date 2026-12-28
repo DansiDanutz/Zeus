@@ -11,6 +11,7 @@ final class ToolProcess: @unchecked Sendable {
         var output = Data()
         var errors = Data()
         var openPipes = 2
+        var ending: Ending?
     }
 
     /// More than this is never kept, so a program that prints forever cannot fill the memory.
@@ -75,8 +76,18 @@ final class ToolProcess: @unchecked Sendable {
 
     /// Waits until `isEnough` or the program ends. Nil when it was enough.
     func wait(until deadline: ContinuousClock.Instant, isEnough: () -> Bool = { false }) async -> Ending? {
+        // The cooperative executor can stall for seconds while the child keeps running.
+        // Each MCP exchange shares the same absolute deadline.
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        timer.schedule(deadline: .now() + max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18))
+        timer.setEventHandler { [weak self] in self?.end(reason: .timedOut) }
+        timer.resume()
+        defer { timer.cancel() }
         while true {
-            if isEnough() { return nil }
+            let enough = isEnough()
+            if let ending = state.withLock({ $0.ending }) { return ending }
+            if enough { return nil }
             guard process.isRunning else { break }
             if Task.isCancelled { return .cancelled }
             if ContinuousClock.now >= deadline { return .timedOut }
@@ -87,11 +98,18 @@ final class ToolProcess: @unchecked Sendable {
         while state.withLock({ $0.openPipes > 0 }), ContinuousClock.now < drained, !Task.isCancelled {
             try? await Task.sleep(for: Self.pollInterval)
         }
+        if let ending = state.withLock({ $0.ending }) { return ending }
         return isEnough() ? nil : .exited(process.terminationStatus)
     }
 
     /// Ends the program together with everything it started. Each one has a group of its own.
-    func end() {
+    func end(reason: Ending = .cancelled) {
+        let shouldEnd = state.withLock { state in
+            guard state.ending == nil, reason != .timedOut || process.isRunning else { return false }
+            state.ending = reason
+            return true
+        }
+        guard shouldEnd else { return }
         let group = process.processIdentifier
         if process.isRunning, group > 0, getpgid(group) == group {
             kill(-group, SIGTERM)

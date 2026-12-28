@@ -101,6 +101,26 @@ struct ToolOrchestratorTests {
         #expect(result.ok && result.output == "ok")
     }
 
+    @Test func timeoutStopsChildrenWhileTheWaiterIsBusy() async throws {
+        defer { clean() }
+        let mark = folder.appendingPathComponent("late").path
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "(sleep 1; touch late); true"],
+                                folder: folder.path, environment: ["PATH": "/bin:/usr/bin"])
+        try child.start()
+        defer { child.end() }
+        child.closeInput()
+        var first = true
+        let ending = await child.wait(until: .now + .milliseconds(300)) {
+            if first {
+                first = false
+                usleep(1_500_000)
+            }
+            return false
+        }
+        #expect(ending == .timedOut)
+        #expect(!FileManager.default.fileExists(atPath: mark))
+    }
+
     @Test func whatTakesTooLongIsEndedWithEverythingItStarted() async throws {
         defer { clean() }
         let mark = folder.appendingPathComponent("late").path

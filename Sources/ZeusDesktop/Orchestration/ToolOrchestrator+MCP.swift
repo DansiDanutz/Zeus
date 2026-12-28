@@ -78,7 +78,7 @@ private final class MCPTalk {
             readNewLines()
             return answers[id] != nil
         }
-        guard let answer = answers[id] else {
+        guard ending != .timedOut, let answer = answers[id] else {
             let said = String(decoding: process.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = switch ending {
             case .timedOut: "The MCP server did not answer in time. What was asked may still have been done."
