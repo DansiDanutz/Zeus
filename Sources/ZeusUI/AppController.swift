@@ -4445,6 +4445,8 @@ public final class AppController: ObservableObject {
             return "Using the menu…"
         case .page:
             return "Working in the web page…"
+        case let .mac(command):
+            return command.operation.changesSomething ? "Making the change…" : "Looking it up…"
         case .openURL:
             return "Opening link…"
         case .spotlight:

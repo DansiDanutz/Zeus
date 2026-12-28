@@ -1769,6 +1769,7 @@ public struct SettingsView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             BrowserConnectionsView()
+            NativeCapabilitiesView()
             settingsCard(title: "Use Zeus from other AI apps", subtitle: "Copy these settings into Claude Code, Codex, Cursor, OpenCode or another app that supports MCP.") {
                 ScrollView {
                     Text(genericJSON)

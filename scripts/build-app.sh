@@ -186,7 +186,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Zeus captures your screen (excluding Zeus HUD and Privacy Blackout apps) so your selected vision model can inspect and guide or automate tasks.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Zeus launches and focuses desktop applications requested by your tasks.</string>
+	<string>Zeus opens the apps your tasks need, and writes Mail drafts for you. It never sends one by itself.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Zeus finds, adds and changes events when a task asks for it.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Zeus finds, adds and changes reminders when a task asks for it.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Zeus looks up the address or number of a person your task names.</string>
 </dict>
 </plist>
 EOF

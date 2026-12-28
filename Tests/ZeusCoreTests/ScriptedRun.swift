@@ -15,6 +15,8 @@ indirect enum ScriptedCall {
     case pointClick(button: String, clicks: Int)
     /// A page step on the control with this name, or on the first tab for "use".
     case page(String, String, String? = nil)
+    /// A step through macOS itself. "$id" stands for the identifier found last.
+    case mac(String, [String: String])
     case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -34,6 +36,8 @@ indirect enum ScriptedCall {
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .page(operation, target, value):
             ToolCallPayload(name: "page", argumentsJSON: String(decoding: try! JSONEncoder().encode(["operation": operation, "target": target].merging(value.map { ["value": $0] } ?? [:]) { $1 }), as: UTF8.self))
+        case let .mac(operation, fields):
+            ToolCallPayload(name: "mac", argumentsJSON: String(decoding: try! JSONEncoder().encode(fields.merging(["operation": operation]) { $1 }), as: UTF8.self))
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
         case let .menu(path): ToolCallPayload(name: "menu", argumentsJSON: "{\"path\":\"\(path)\"}")
@@ -54,6 +58,9 @@ indirect enum ScriptedCall {
                 if let number = words.first, number.contains(#/^[PT]\d/#), words.count == 2, words[1].contains("\"\(name)\"") { return .page(operation, String(number), value) }
             }
             return self
+        case let .mac(operation, fields):
+            guard let id = section.matches(of: #/ id: (\S+)/#).last.map({ String($0.1) }) else { return self }
+            return .mac(operation, fields.mapValues { $0 == "$id" ? id : $0 })
         default: return self
         }
     }
@@ -199,6 +206,7 @@ struct ScriptedRun {
     var memory: SelfLearningStore?
     var browser: (any BrowserLinking)?
     var frontPID: Int32 = 7
+    var desk = NativeDesk([])
 
     struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
@@ -229,7 +237,7 @@ struct ScriptedRun {
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            browserLink: browser ?? NoBrowserLink(), menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
+            browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },

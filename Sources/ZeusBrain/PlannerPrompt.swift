@@ -691,6 +691,16 @@ public enum PlannerPrompt {
                 ]
             ),
             (
+                "mac",
+                "Calendar, reminders, contacts, mail drafts, files and documents, done by macOS itself without a window. Fields as listed under [WITHOUT A WINDOW].",
+                [
+                    "type": "object",
+                    "properties": ["operation": ["type": "string", "enum": NativeCommand.Operation.allCases.map(\.rawValue)]]
+                        .merging(NativeCommand.Operation.allFields.map { ($0, ["type": "string"]) }) { $1 },
+                    "required": ["operation"],
+                ]
+            ),
+            (
                 "spotlight",
                 "Open Spotlight (Cmd+Space) and search for a query, then submit it.",
                 [

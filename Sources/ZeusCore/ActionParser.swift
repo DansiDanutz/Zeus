@@ -196,6 +196,9 @@ public enum ActionParser {
             }
             return .page(command)
 
+        case "mac", "native":
+            return .mac(try NativeCommand(arguments: args))
+
         case "open_url", "open_link", "navigate":
             guard let raw = (args["url"] as? String) ?? (args["value"] as? String),
                   let url = URL(string: raw), let scheme = url.scheme?.lowercased(),

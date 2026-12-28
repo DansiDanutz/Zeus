@@ -103,6 +103,8 @@ struct BrowserBridgeTests {
         let isEnded = Mutex(false)
         Thread.detachNewThread { try? host.serve(); isEnded.withLock { $0 = true } }
         let reading = toBrowser.fileHandleForReading, writing = fromBrowser.fileHandleForWriting
+        // The host ignores broken pipes for its whole process, which is this one here.
+        for end in [writing, toBrowser.fileHandleForWriting] { _ = fcntl(end.fileDescriptor, F_SETNOSIGPIPE, 1) }
         Thread.detachNewThread {
             var buffer = Data()
             while case let data = reading.availableData, !data.isEmpty {

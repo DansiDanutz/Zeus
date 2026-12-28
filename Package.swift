@@ -96,7 +96,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeusCoreTests",
-            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP", "ZeusUI"]
+            dependencies: ["ZeusCore", "ZeusDesktop", "ZeusBrain", "ZeusVoice", "ZeusMCP", "ZeusUI"],
+            exclude: ["Fixtures"]
         ),
     ]
 )

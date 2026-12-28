@@ -1605,6 +1605,9 @@ public actor LiveMultimodalCoordinator {
         case .page:
             // Live voice does not read pages through the browser yet, so it has no numbers to use.
             throw BatchFailure(message: "Web page commands are not available in live voice; use the controls on the screen")
+        case .mac:
+            // Its results are read back by a task, which live voice hands over to.
+            throw BatchFailure(message: "This is not available in live voice; use the controls on the screen")
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):

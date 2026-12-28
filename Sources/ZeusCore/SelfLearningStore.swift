@@ -1371,6 +1371,7 @@ extension SelfLearningStore {
         case let .typeText(typed, _): text = typed
         case let .paste(pasted): text = pasted
         case let .page(command): text = command.value ?? ""
+        case let .mac(command): text = command.fields.values.joined(separator: "\n")
         default: return false
         }
         // Real XML can use the same names, but closes each of them.

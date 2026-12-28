@@ -22,6 +22,8 @@ struct ZeusCLI {
         switch subcommand {
         case "browser":
             exit(await BrowserCommand.run(args: rest, program: browserProgram, extensionFolder: browserExtensionFolder))
+        case "mac":
+            exit(NativeCommandLine.run(args: rest))
         case "doctor":
             await runDoctor(args: rest)
         case "run":
@@ -1675,6 +1677,7 @@ struct ZeusCLI {
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
           zeus eval [--live] [--audio-hw] [--local-grounder] [--speaker-to-mic] [--provider <p>] [--model <m>] [--json]
+          zeus mac [status]                             (calendar, contacts, drafts, files and documents without a window)
           zeus browser [status|install [<browser>]|tabs|uninstall]     (work inside web pages, in the background)
           zeus models [--provider <p>] [--all]
           zeus update [--check] [--install] [--json]

@@ -8,7 +8,15 @@ import ZeusCore
 public enum StreamCommandParser {
     public static let answerCardPoint = PointSpec(x: 500, y: 260, unit: .grid1000)
 
+    /// `mac create_event {"title":"Dentist","start":"2027-01-12T15:00"}`
+    private static func nativeAction(_ line: String) -> DesktopAction? {
+        guard let match = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/mac\s+([a-z_]+)\s*(\{.*\})?/#),
+              let fields = try? JSONSerialization.jsonObject(with: Data((match.2 ?? "{}").utf8)) as? [String: Any] else { return nil }
+        return (try? NativeCommand(arguments: fields.merging(["operation": String(match.1)]) { $1 })).map { .mac($0) }
+    }
+
     public static func parse(line: String) -> DesktopAction? {
+        if let native = nativeAction(line) { return native }
         guard let command = Command(line: line), let args = Arguments(command.rest) else { return nil }
 
         if let ink = inkAction(verb: command.verb, rest: command.rest) {

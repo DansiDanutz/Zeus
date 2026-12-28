@@ -1107,6 +1107,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case menu(path: String)
     /// A step inside a web page, done by the browser itself.
     case page(PageCommand)
+    /// A step that macOS or a file itself carries out, without a window.
+    case mac(NativeCommand)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1169,6 +1171,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             speed.lowercased() != "stop"
         case let .page(command):
             command.operation != .use
+        case let .mac(command):
+            command.operation.changesSomething
         }
     }
 
@@ -1192,6 +1196,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .openApp: "open_app"
         case .menu: "menu"
         case .page: "page"
+        case .mac: "mac"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1278,6 +1283,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case let .menu(path):
             return "menu \"\(path)\""
         case let .page(command):
+            return command.summary
+        case let .mac(command):
             return command.summary
         case let .openURL(url):
             return "open URL \"\(url)\""

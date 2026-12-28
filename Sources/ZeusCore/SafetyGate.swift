@@ -228,6 +228,11 @@ public enum SafetyGate {
             // Nobody can say what a button without a name does.
             return label.isEmpty ? .elevated : containsDestructiveUILabel(label) ? .destructive : .low
 
+        case let .mac(command):
+            // Nothing here deletes or sends. Replacing a file and writing to guests is for the person to decide.
+            guard command.operation.changesSomething else { return .low }
+            return command.effect == .ordinary ? .elevated : .destructive
+
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {

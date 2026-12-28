@@ -119,6 +119,8 @@ public actor AgentSession {
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
     let browserLink: any BrowserLinking
     var web = WebWork()
+    let nativeDesk: NativeDesk
+    var native = NativeWork()
     /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
     private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
     private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
@@ -239,6 +241,7 @@ public actor AgentSession {
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
         browserLink: (any BrowserLinking)? = nil,
+        nativeDesk: NativeDesk? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -347,6 +350,7 @@ public actor AgentSession {
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.pageRevealer = pageRevealer
         self.browserLink = browserLink ?? (synthetic ? NoBrowserLink() : BrowserLink())
+        self.nativeDesk = nativeDesk ?? (synthetic ? NativeDesk([]) : .standard)
         self.menuReader = menuReader
         self.wholeMenuReader = wholeMenuReader
         self.menuTitleReader = menuTitleReader
@@ -682,6 +686,7 @@ public actor AgentSession {
         endedIncomplete = false
         endedByAskUser = false
         sentWrite = nil
+        native = NativeWork()
         ending = Ending()
         observedApps = []
         launchedAppNames = []
@@ -1724,6 +1729,21 @@ public actor AgentSession {
         func hasUnopenedInputs(goal: String) -> Bool {
             !namedInputs.isEmpty && firstOpeningStep == nil && !AgentSession.goalForbidsReading(goal)
                 && namedInputs.contains { FileManager.default.fileExists(atPath: $0) }
+        }
+
+        /// Files that macOS read for Zeus count as opened.
+        mutating func recordReading(_ files: [String], step: Int) {
+            guard !files.isEmpty else { return }
+            firstOpeningStep = firstOpeningStep ?? step
+            openedOrReferencedInputPath = true
+        }
+
+        mutating func recordNative(_ command: NativeCommand, step: Int) {
+            lastInputStep = step
+            guard [.createDraft, .updateDraft].contains(command.operation) else { return }
+            performedMailComposeAction = true
+            // Whether they are really there was read from the draft.
+            if !command.list("attachments").isEmpty { performedMailAttachAction = true }
         }
 
         mutating func recordOpening(_ action: DesktopAction, inTerminal: Bool, step: Int) {
@@ -3157,7 +3177,7 @@ public actor AgentSession {
                     if let hit = SafetyGate.detectPromptInjection(in: element.value) { return hit }
                 }
                 // The page is only read by the planner.
-                for words in web.page?.words ?? [] {
+                for words in (web.page?.words ?? []) + native.words {
                     if let hit = SafetyGate.detectPromptInjection(in: words) { return hit }
                 }
                 guard decision2Judge == nil else { return nil }
@@ -3402,7 +3422,7 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
+                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
                 let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
@@ -4242,14 +4262,27 @@ public actor AgentSession {
                     menuTitle = AppMenu.title(of: path)
                 }
                 var pageStep: PageStep?
+                var nativeStep: NativeStep?
+                var settled: (record: String, verdict: String, hint: String)?
                 if case let .page(command) = action {
-                    let (record, verdict, hint): (String, String, String?)
                     switch await resolvePage(command) {
-                    case let .step(step): (pageStep, record, verdict, hint) = (step, "", "", nil)
-                    case let .moved(note): (record, verdict, hint) = (command.summary, "executed", note)
-                    case let .refused(reason): (record, verdict, hint) = ("not on the page: \(command.summary)", "rejected", reason)
+                    case let .step(step): pageStep = step
+                    case let .moved(note): settled = (command.summary, "executed", note)
+                    case let .refused(reason): settled = ("not on the page: \(command.summary)", "rejected", reason)
                     }
-                    if pageStep == nil {
+                } else if case let .mac(command) = action {
+                    switch await resolveNative(command) {
+                    case let .step(step): (nativeStep, action) = (step, .mac(step.command))
+                    case let .found(note):
+                        settled = (command.summary, "executed", note)
+                        evidence.recordReading(native.readings.last?.files ?? [], step: step)
+                    case let .refused(reason): settled = ("not possible: \(command.summary)", "rejected", reason)
+                    }
+                }
+                /// The pointer, the keyboard and the front window have no part in it.
+                let isWindowless = pageStep != nil || nativeStep != nil
+                do {
+                    if let (record, verdict, hint) = settled {
                         let duration = elapsedMs(since: stepStart), summary = SessionTranscript.sanitize(record)
                         await auditLogger.append(sessionID: sessionID, step: step, action: summary, risk: .low, verdict: verdict, durationMs: duration)
                         transcript.append(TranscriptStep(
@@ -4257,7 +4290,7 @@ public actor AgentSession {
                             frameChanged: false, latencyMs: duration, steeringDirectives: steeringNow
                         ))
                         if verdict == "rejected" { pendingOverrideHint = hint }
-                        history.append("Step \(step): \(summary) — \(hint ?? "")")
+                        history.append("Step \(step): \(summary) — \(SessionTranscript.sanitize(hint))")
                         planInvalidated = true
                         break turnLoop
                     }
@@ -4603,6 +4636,12 @@ public actor AgentSession {
                                 unverified.append(SavedEntryCheck.unverified(app))
                             }
                         }
+                    }
+                    if madeUp == nil, !endedIncomplete {
+                        let report = nativeReport()
+                        madeUp = report.wrong
+                        unverified += report.unverified
+                        checked += report.checked
                     }
                     if madeUp == nil, !endedIncomplete, isOrder {
                         await refreshWebPage()
@@ -5461,7 +5500,7 @@ public actor AgentSession {
                         }
                     }
                     // A step inside a page does not depend on what the person has in front.
-                    if pageStep == nil, case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
+                    if !isWindowless, case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
                         expected: rawStepWindowContext,
                         current: liveWindowContext
                     ) {
@@ -5578,11 +5617,14 @@ public actor AgentSession {
                         let enteredText: String? = switch action {
                         case let .typeText(text, _), let .paste(text), let .spotlight(text): text
                         case let .page(command): command.value
+                        case let .mac(command): command["text"] ?? command["body"] ?? command["title"]
                         default: nil
                         }
                         if let enteredText { typedTexts.append(enteredText) }
                         if enteredText != nil { unfinishedTexts += 1 }
-                        let executionResult = if let pageStep {
+                        let executionResult = if let nativeStep {
+                            try await execute(nativeStep, history: { history.append("Step \(step): \($0)") })
+                        } else if let pageStep {
                             try await execute(pageStep, history: { history.append("Step \(step): \($0)") })
                         } else { try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
@@ -5724,6 +5766,9 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let uncertain as PageStepUncertain {
+                    // It counts as attempted, so that nobody asks for a second one.
+                    if let nativeStep { evidence.recordNative(nativeStep.command, step: step) }
+                    if case .createDraft? = nativeStep?.command.operation { hasReadMailDraft = true }
                     // Never repeated by itself: the page has to say what became of it.
                     doneSteps.append((.onlyByPlanning, LearnedWorkflow.Place(safetyContext, isSettled: false)))
                     let duration = elapsedMs(since: stepStart)
@@ -5732,8 +5777,8 @@ public actor AgentSession {
                         step: step, actionSummary: "\(safeSummary) [uncertain: \(SessionTranscript.sanitize(uncertain.reason))]", risk: risk.rawValue, verdict: "failed",
                         frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
                     ))
-                    history.append("Step \(step): [\(safeSummary)] may have been done, but the page did not confirm it: \(uncertain.reason)")
-                    pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may already have been done. \(uncertain.reason) Look at the page first, never repeat what is already there, and do only what is still missing."
+                    history.append("Step \(step): [\(safeSummary)] may have been done, but \(uncertain.place ?? "the page") did not confirm it: \(uncertain.reason)")
+                    pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may already have been done. \(uncertain.reason) Look at \(uncertain.place ?? "the page") first, never repeat what is already there, and do only what is still missing."
                     lastSentInputStep = step
                     planInvalidated = true
                     break turnLoop
@@ -5802,7 +5847,9 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
-                    if pageStep == nil {
+                    if let nativeStep { evidence.recordNative(nativeStep.command, step: step) }
+                    if case .createDraft? = nativeStep?.command.operation { hasReadMailDraft = true }
+                    if !isWindowless {
                         evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                         evidence.recordShell(action, in: safetyContext, check: containedShell)
                         noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
@@ -5891,9 +5938,10 @@ public actor AgentSession {
                     }
                 }
 
-                if let pageStep, actionSentInput, !skippedRedundantExecution {
+                if isWindowless, actionSentInput, !skippedRedundantExecution {
                     // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
-                    inputToLookAt = inputToLookAt || pageStep.command.changesPage
+                    // What macOS itself changed was already looked at again.
+                    inputToLookAt = inputToLookAt || pageStep?.command.changesPage == true
                     lastSentInputStep = step
                     stuckLoop.recordExecuted(ExecutedMutatingRecord(action: report, resolvedPoint: nil))
                 } else if action.isMutating && !skippedRedundantExecution && actionSentInput {
@@ -6664,6 +6712,17 @@ public actor AgentSession {
         return (nil, step.command.changesPage)
     }
 
+    /// A step macOS does. What it made is looked at before anything else is planned.
+    private func execute(_ step: NativeStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
+        if SelfLearningStore.hasUnfilledPlaceholder(.mac(step.command)) { throw InputNotSentError.unfilledPlaceholder }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw CancellationError() }
+        let result = try await carryOut(step)
+        guard let check = result.change?.check else { throw InputNotSentError.pageRefused(result.refusal ?? "It was not possible.") }
+        let words = check.problems.isEmpty && check.missing.isEmpty ? "Checked: \(check.observed)." : (check.problems + check.missing.map { "Not checked: \($0)." }).joined(separator: " ")
+        history(SessionTranscript.sanitize([words, check.note].filter { !$0.isEmpty }.joined(separator: " ")))
+        return (nil, true)
+    }
+
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
@@ -6969,6 +7028,9 @@ public actor AgentSession {
             try await runLockedInput {
                 guard press(path, expected.frontmostPID) else { throw InputNotSentError.menuCommandGone }
             }
+        case .mac:
+            // Needs what was looked up before; see `execute(_:history:)`.
+            throw InputNotSentError.pageRefused("It was not looked up yet.")
         case .page:
             // Needs the page that was read in this step; see `execute(_:history:)`.
             throw InputNotSentError.pageRefused("The page was not read yet.")

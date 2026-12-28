@@ -147,6 +147,8 @@ struct PageStep: Sendable, Equatable {
 /// The page was given the step, but nobody can say what it made of it.
 struct PageStepUncertain: LocalizedError {
     let reason: String
+    /// Where to look for it. Nil for the page itself.
+    var place: String?
     var errorDescription: String? { reason }
 }
 
