@@ -4405,6 +4405,8 @@ public final class AppController: ObservableObject {
         case let .openApp(name):
             let short = name.count > 18 ? String(name.prefix(17)) + "…" : name
             return "Opening \(short)…"
+        case .menu:
+            return "Using the menu…"
         case .openURL:
             return "Opening link…"
         case .spotlight:

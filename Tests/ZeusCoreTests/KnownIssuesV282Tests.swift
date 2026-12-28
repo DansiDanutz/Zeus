@@ -91,7 +91,7 @@ struct KnownIssuesV282Tests {
             let new = UIElementSummary(elementID: 1, role: "AXButton", title: "New Message", label: "", value: "", frameX: 300, frameY: 300,
                                        frameWidth: 100, frameHeight: 20, normalizedCenterX: 300, normalizedCenterY: 300)
             return try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test", app: "com.apple.mail", elements: [new], draft: draft)
-                .start([.click, .done("The draft is ready.")]).summary
+                .start([.click, .type("ana@example.test"), .keys(["cmd", "s"]), .done("The draft is ready.")]).summary
         }
         let unread = try await run(nil), read = try await run(MailDraftFields(to: ["ana@example.test"], subject: "Hello"))
         #expect(unread.contains(MailDraftCheck.unreadNote) && !read.contains(MailDraftCheck.unreadNote))

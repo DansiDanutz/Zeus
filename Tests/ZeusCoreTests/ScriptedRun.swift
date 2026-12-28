@@ -10,7 +10,10 @@ indirect enum ScriptedCall {
     case done(String), click, rightClick, type(String), keys([String]), wait, annotate, shortMark, longWait, nothing
     /// Several commands in one answer.
     case turn([ScriptedCall])
-    case write(String), scroll, clearMarks, open(String), paste(String), ink(String)
+    case fill(Int, String)
+    case namedClick(x: Int, y: Int, String)
+    case pointClick(button: String, clicks: Int)
+    case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
         switch self {
@@ -23,9 +26,13 @@ indirect enum ScriptedCall {
         case .longWait: ToolCallPayload(name: "wait", argumentsJSON: #"{"seconds":3.2}"#)
         case .shortMark: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total","duration_seconds":3}"#)
         case .annotate: ToolCallPayload(name: "annotate", argumentsJSON: #"{"x":300,"y":300,"style":"box","label":"Total"}"#)
+        case let .fill(id, text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"target\":{\"element_id\":\(id)},\"text\":\"\(text)\"}")
+        case let .namedClick(x, y, name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"point\":{\"x\":\(x),\"y\":\(y),\"unit\":\"px\"}},\"name\":\"\(name)\"}")
+        case let .pointClick(button, clicks): ToolCallPayload(name: "click", argumentsJSON: "{\"x\":300,\"y\":300,\"button\":\"\(button)\",\"clicks\":\(clicks)}")
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
+        case let .menu(path): ToolCallPayload(name: "menu", argumentsJSON: "{\"path\":\"\(path)\"}")
         case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
@@ -46,6 +53,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
     let hints = Mutex([String]())
     let pictureNotes = Mutex([String]())
     let fileTexts = Mutex([String?]())
+    let memorySections = Mutex([String?]())
     let onHint: @Sendable (String) -> Void
     init(_ calls: [ScriptedCall], onHint: @escaping @Sendable (String) -> Void) { self.calls = calls; self.onHint = onHint }
 
@@ -53,6 +61,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
     func planNextStep(request: PlannerRequest) async throws -> PlannerResponse {
         hints.withLock { $0.append(request.recoveryHint ?? "") }
         fileTexts.withLock { $0.append(request.namedFileText) }
+        memorySections.withLock { $0.append(request.learnedMemorySection) }
         if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
         let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
@@ -60,6 +69,16 @@ private final class ScriptedPlanner: VisionPlannerClient {
     }
 
     func ping() async throws -> PingResult { PingResult(ok: true, provider: .deepseek, model: "mock", latencyMs: 1, message: "OK") }
+}
+
+/// Wants the same control clicked every time.
+struct ClickingJudge: Decision2Judging {
+    let id: Int
+    func judgeStep(goal: String, elements: [UIElementSummary], windowContext: WindowContextSnapshot, previousAction: String?, screenshotJPEG: Data?) async throws -> Decision2StepVerdict {
+        Decision2StepVerdict(targetAction: "el_\(id)", confidence: 1, isDestructiveOrExternal: 0, promptInjectionDetected: 0,
+                             previousStepSucceeded: 1, clarityScore: 2, usage: Decision2Usage(inputTokens: 1, outputTokens: 1, costUSD: 0), latencyMs: 1)
+    }
+    func classifySpeech(transcript: String, isRunning: Bool, hasPendingConfirmation: Bool) async throws -> Decision2SpeechVerdict { throw CancellationError() }
 }
 
 struct CompletingJudge: Decision2Judging {
@@ -121,6 +140,7 @@ struct ScriptedRun {
     var escalates = false
     var usesShortcuts = false
     var reviewMode = ReviewMode.never
+    var interactionMode = InteractionMode.act
     var maxSteps = 9
     /// What the person answers when Zeus asks.
     var allows = true
@@ -136,6 +156,8 @@ struct ScriptedRun {
     var titleNow: (@Sendable () -> String)?
     var stills: VideoStills?
     var windowFrame: CGRect?
+    /// Where a control is after the page has scrolled to it.
+    var revealed: @Sendable (UIElementSummary) -> CGPoint? = { _ in nil }
     var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
     var installed: Set<String> = []
     var typesInSearch = false
@@ -145,16 +167,28 @@ struct ScriptedRun {
     var driver: (any DesktopInputDriver)?
     var hit: (@Sendable (CGPoint) -> String?)?
     var onHint: @Sendable (String) -> Void = { _ in }
+    var menu: [AppMenuCommand] = []
+    var showsAFile = false
+    var focusedLabelNow: (@Sendable () -> String)?
+    var menuTitles: [UIElementSummary] = []
+    var readsWholeMenu = true
+    var openMenu: OpenMenu?
+    /// Called with the session before it starts.
+    var onSession: @Sendable (AgentSession) -> Void = { _ in }
+    var menuNow: (@Sendable () -> [AppMenuCommand])?
+    var pressesMenu: @Sendable (String) -> Bool = { _ in true }
+    /// Set to let Zeus learn from this run and use what it learned.
+    var memory: SelfLearningStore?
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = ZeusConfig()
-        config.interactionMode = .act
+        config.interactionMode = interactionMode
         config.reviewMode = reviewMode
-        config.selfLearningEnabled = false
+        config.selfLearningEnabled = memory != nil
         config.maxSteps = maxSteps
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
@@ -169,17 +203,20 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
+            learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
+            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
             conversationContext: conversation
         )
+        onSession(session)
         if let steer { await session.steer(steer) }
         for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()
@@ -188,7 +225,7 @@ struct ScriptedRun {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 },
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
                        clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
     }
 }

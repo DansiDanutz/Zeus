@@ -15,6 +15,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
     public var lastUsedISO8601: String
     public var sampleGoal: String? = nil
     public var sourceSessionID: String? = nil
+    /// Ways to do such a task again without asking the AI at each step.
+    public var workflows: [LearnedWorkflow] = []
 
     public var successRate: Double {
         let total = successCount + failureCount
@@ -72,6 +74,8 @@ public struct LearnedPlaybook: Codable, Sendable, Equatable, Identifiable {
             sampleGoal: try values.decodeIfPresent(String.self, forKey: .sampleGoal),
             sourceSessionID: try values.decodeIfPresent(String.self, forKey: .sourceSessionID)
         )
+        // One that a later version wrote differently is learned again instead of losing the whole memory.
+        workflows = (try? values.decodeIfPresent([LearnedWorkflow].self, forKey: .workflows)) ?? []
         if !values.contains(.appBundleIDs) {
             (goalPattern, steps) = SelfLearningStore.distillPlaybookTemplate(goal: goalPattern, steps: steps)
             keywords = SelfLearningStore.canonicalTokens(goalPattern).sorted()
@@ -225,6 +229,21 @@ public struct SelfLearningMemory: Codable, Sendable, Equatable {
         self.updatedAtISO8601 = updatedAtISO8601
     }
 
+    static let maxWorkflowsPerPlaybook = 6
+
+    /// The AI does not take the same way each time, so every way that worked is kept with its own count.
+    fileprivate mutating func keep(_ workflow: LearnedWorkflow, in index: Int) {
+        let known = playbooks.lazy.flatMap(\.workflows).first { $0.key == workflow.key && $0.steps == workflow.steps }
+        forget(workflow)
+        var kept = workflow
+        kept.successCount = (known?.successCount ?? 0) + 1
+        playbooks[index].workflows = Array((playbooks[index].workflows + [kept]).suffix(Self.maxWorkflowsPerPlaybook))
+    }
+
+    fileprivate mutating func forget(_ workflow: LearnedWorkflow) {
+        for index in playbooks.indices { playbooks[index].workflows.removeAll { $0.key == workflow.key && $0.steps == workflow.steps } }
+    }
+
     /// Refresh the position and provenance of repeated lessons, counting only new rules.
     @discardableResult
     fileprivate mutating func recordLesson(_ lesson: LearnedLesson) -> Bool {
@@ -269,7 +288,7 @@ public struct MemoryGuidance: Sendable, Equatable {
             lines.append("Successful past playbooks for similar goals:")
             let screenshotHint = omitTrailingScreenshotHint ? ", omit trailing screenshot after actions" : ""
             lines.append("Reuse shortcut: follow the distilled steps directly (batch consecutive keyboard steps up to 5/turn without exploratory retries or extra waits), use type \"...\" +enter on one line (never split type and hotkey enter)\(screenshotHint), prefer direct keyboard entry over button-by-button clicking in Calculator (typing digits and + - * / with +enter), combine inspection and writing in one command when applicable, and substitute the current goal’s paths, numbers, and arguments.")
-            lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths.")
+            lines.append("Stale-memory guard: always read the current run’s live files and screen and recompute fresh values. Never copy prior amounts, dates, or paths. Past goals only resemble this one: skip every step the current goal does not ask for, and type nothing where it gives no text.")
             for pb in playbooks {
                 let rate = Int((pb.successRate * 100).rounded())
                 lines.append("- Goal \"\(pb.goalPattern)\" (apps: \(pb.appName), \(pb.successCount)x ok, \(rate)%)")
@@ -385,6 +404,14 @@ public final class SelfLearningStore: @unchecked Sendable {
         }
     }
 
+    /// The proven steps for exactly this kind of request, if there are any.
+    public func provenWorkflow(for goal: String) -> LearnedWorkflow? {
+        let ways = lock.withLock { loadUnlocked() }.playbooks.flatMap(\.workflows).filter { $0.fits(goal) }
+        guard ways.map(\.successCount).reduce(0, +) >= LearnedWorkflow.successesNeeded else { return nil }
+        // The way that worked most often. Of those the longest: a short one may have found something open already.
+        return ways.max { ($0.successCount, $0.steps.count) < ($1.successCount, $1.steps.count) }
+    }
+
     /// Finds the highest-confidence remembered UI anchor matching `query` within `appBundleID`.
     public func bestVerifiedAnchor(
         matchingLabel query: String,
@@ -437,17 +464,29 @@ public final class SelfLearningStore: @unchecked Sendable {
         recoveredFromStuckLoop: Bool = false,
         appBundleIDs: [String]? = nil,
         appNames: [String]? = nil,
-        sourceSessionID: String? = nil
+        sourceSessionID: String? = nil,
+        workflow: LearnedWorkflow? = nil,
+        replayed: LearnedWorkflow? = nil
     ) -> String? {
         let publicGoal = Self.redactPrivateText(Self.redactSecrets(goal), typedIn: steps, app: appName)
         let (cleanGoal, distilledSteps) = Self.distillPlaybookTemplate(goal: publicGoal, steps: steps)
         let cleanSteps = Self.redactTypedText(distilledSteps, app: appName)
+        let failedWay = replayed.flatMap { !succeeded || workflow?.steps != $0.steps ? $0 : nil }
         guard !cleanGoal.isEmpty, !cleanSteps.isEmpty else {
+            // Nothing to learn, but a way that no longer works must not be tried again.
+            if let failedWay {
+                lock.withLock {
+                    var memory = loadUnlocked()
+                    memory.forget(failedWay)
+                    try? saveUnlocked(memory)
+                }
+            }
             return nil
         }
 
         return lock.withLock {
             var memory = loadUnlocked()
+            if let failedWay { memory.forget(failedWay) }
             let nowISO = ISO8601DateFormatter().string(from: Date())
             let bundle = appBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayApp = appName.isEmpty ? (bundle.isEmpty ? "Desktop" : bundle) : Self.sanitizeText(appName)
@@ -526,8 +565,10 @@ public final class SelfLearningStore: @unchecked Sendable {
                 }
                 existing.lastUsedISO8601 = nowISO
                 memory.playbooks[idx] = existing
+                if succeeded, healthyPlaybook, let workflow { memory.keep(workflow, in: idx) }
             } else if succeeded && healthyPlaybook {
                 memory.playbooks.append(template)
+                if let workflow { memory.keep(workflow, in: memory.playbooks.count - 1) }
             }
 
             // Capture only durable user steering preferences as reusable lessons.

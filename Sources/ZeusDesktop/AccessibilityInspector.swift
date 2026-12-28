@@ -810,7 +810,8 @@ public enum AccessibilityInspector {
                 frameWidth: el.frameWidth,
                 frameHeight: el.frameHeight,
                 normalizedCenterX: el.normalizedCenterX,
-                normalizedCenterY: el.normalizedCenterY
+                normalizedCenterY: el.normalizedCenterY,
+                isOutOfView: el.isOutOfView
             )
         }
     }
@@ -945,6 +946,19 @@ public enum AccessibilityInspector {
         return isComplete ? found : nil
     }
 
+    /// Whether the window in front shows a file the person already has. TextEdit keeps an unnamed document in a folder of its own.
+    public static func showsAFile(pid: pid_t) -> Bool {
+        guard pid > 0, canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return copyElement(app, attribute: "AXFocusedWindow").flatMap { copyString($0, attribute: "AXDocument") }.map(isOwnFile) ?? false
+    }
+
+    static func isOwnFile(_ document: String) -> Bool {
+        guard let url = URL(string: document), url.isFileURL else { return false }
+        return !url.path.contains("/Autosave Information/")
+    }
+
     /// The events or reminders that Calendar or Reminders shows, each with its date and time. Nil when it cannot be read.
     public static func shownEntries(bundleID: String) -> [String]? {
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
@@ -1067,7 +1081,7 @@ public enum AccessibilityInspector {
 
     // MARK: - Private AX Helpers
 
-    fileprivate static let maxNameLength = 80
+    static let maxNameLength = 80
 
     private static func makeSummary(
         id: Int, role: String, title: String, label: String, value: String, frame: CGRect, geometry: DisplayGeometry
@@ -1218,7 +1232,7 @@ public enum AccessibilityInspector {
         return RowLabel.dateFieldName(for: frame, among: texts, switches: switches)
     }
 
-    private static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+    static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
         copyElementResult(element, attribute: attribute).value
     }
 
@@ -1398,6 +1412,11 @@ public enum WindowGeometryContext {
         ) != nil
     }
 
+    /// Programs that are just quitting all have the number -1, so a number can come twice.
+    static func byProcess<App>(_ apps: [(pid_t, App)]) -> [pid_t: App] {
+        Dictionary(apps.filter { $0.0 > 0 }, uniquingKeysWith: { first, _ in first })
+    }
+
     public static func enumerateVisibleWindows(
         blackoutBundleIDs: [String],
         incognitoShieldEnabled: Bool = true,
@@ -1412,9 +1431,7 @@ public enum WindowGeometryContext {
 
         let blocked = Set(blackoutBundleIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let runningByPID = Dictionary(
-            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }
-        )
+        let runningByPID = byProcess(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) })
 
         var results: [WindowGeometryEntry] = []
         for row in infoList {

@@ -26,6 +26,25 @@ struct FinishWaitAndKeyReleaseTests {
         #expect(!quick.isSettled(by: display("102")))
     }
 
+    @Test("A check is not waited for once the field shows the typed text", .timeLimit(.minutes(1)))
+    func shownTextSettlesTheCheck() async throws {
+        func field(pid: Int32 = 7, window: UInt32 = 9) -> WindowContextSnapshot {
+            WindowContextSnapshot(focusedRole: "AXTextArea", frontmostPID: pid, windowNumber: window)
+        }
+        let slow = LateVerification(step: 1, typed: "Yellow field", typedIn: field()) { try? await Task.sleep(for: .seconds(30)); return nil }
+        #expect(slow.isSettled(byFieldText: "Notes↵Yellow field", in: field()))
+        #expect(!slow.isSettled(byFieldText: "Yellow", in: field()))
+        // The same words in another app or window say nothing about this step.
+        #expect(!slow.isSettled(byFieldText: "Yellow field", in: field(pid: 8)))
+        #expect(!slow.isSettled(byFieldText: "Yellow field", in: field(window: 10)))
+        #expect(!LateVerification(step: 1, typed: "Yellow field") { try? await Task.sleep(for: .seconds(30)); return nil }.isSettled(byFieldText: "Yellow field", in: field()))
+        #expect(!LateVerification(step: 1, typed: "ab", typedIn: field()) { nil }.isSettled(byFieldText: "cab", in: field()))
+        #expect(!LateVerification(step: 1, typedIn: field()) { nil }.isSettled(byFieldText: "Yellow field", in: field()))
+        let quick = LateVerification(step: 1, typed: "Yellow field", typedIn: field()) { .contradicted(reason: "wrong window") }
+        while !quick.isDone { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!quick.isSettled(byFieldText: "Yellow field", in: field()))
+    }
+
     @Test("Reading text on screen gives up when macOS never answers", .timeLimit(.minutes(1)))
     func stalledReadEnds() async throws {
         let release = DispatchSemaphore(value: 0)

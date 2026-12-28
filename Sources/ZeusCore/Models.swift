@@ -1,6 +1,6 @@
 import Foundation
 
-public let zeusVersion = "2.8.2"
+public let zeusVersion = "2.9.0"
 public let zeusBundleIdentifier = "dev.danslab.zeus"
 public let zeusEventMagic: Int64 = 0x5A45_5553 // "ZEUS"
 
@@ -1005,11 +1005,14 @@ public struct PointSpec: Codable, Sendable, Equatable {
     public let x: Double
     public let y: Double
     public let unit: CoordinateUnit
+    /// What the planner sees there, such as the text of a button.
+    public let name: String?
 
-    public init(x: Double, y: Double, unit: CoordinateUnit = .auto) {
+    public init(x: Double, y: Double, unit: CoordinateUnit = .auto, name: String? = nil) {
         self.x = x
         self.y = y
         self.unit = unit
+        self.name = name
     }
 }
 
@@ -1040,10 +1043,16 @@ public enum ActionTarget: Codable, Sendable, Equatable {
         return nil
     }
 
+    /// The same target with what is there; other kinds of target already say it.
+    public func named(_ name: String?) -> ActionTarget {
+        guard case let .point(p) = self, let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return self }
+        return .point(PointSpec(x: p.x, y: p.y, unit: p.unit, name: String(name.prefix(80))))
+    }
+
     public var displaySummary: String {
         switch self {
         case let .point(p):
-            "(\(formatCoord(p.x)), \(formatCoord(p.y)))"
+            "(\(formatCoord(p.x)), \(formatCoord(p.y)))" + (p.name.map { " \"\($0)\"" } ?? "")
         case let .box(b):
             "box[\(formatCoord(b.xmin)), \(formatCoord(b.ymin)), \(formatCoord(b.xmax)), \(formatCoord(b.ymax))]"
         case let .query(q):
@@ -1094,6 +1103,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case glideScroll(direction: String, speed: String)
     case openNotificationCenter
     case openApp(name: String)
+    /// A command of the front app's menu bar, such as "File > Export".
+    case menu(path: String)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1150,7 +1161,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             false
         case .confirmPause, .hangup, .ink:
             false
-        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
+        case .click, .doubleClick, .tripleClick, .rightClick, .move, .holdMouse, .releaseMouse, .drag, .drawPath, .drawArc, .typeText, .hotkey, .scroll, .openApp, .menu, .openURL, .spotlight, .paste, .releaseAll, .openNotificationCenter:
             true
         case let .glideScroll(_, speed):
             speed.lowercased() != "stop"
@@ -1175,6 +1186,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .glideScroll: "glide_scroll"
         case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
+        case .menu: "menu"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1258,6 +1270,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "open Notification Center"
         case let .openApp(name):
             return "open app \"\(name)\""
+        case let .menu(path):
+            return "menu \"\(path)\""
         case let .openURL(url):
             return "open URL \"\(url)\""
         case let .spotlight(query):
@@ -1393,6 +1407,8 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
     public let frameHeight: Double
     public let normalizedCenterX: Double
     public let normalizedCenterY: Double
+    /// On the page, but scrolled out of the window.
+    public let isOutOfView: Bool?
 
     public init(
         elementID: Int,
@@ -1405,7 +1421,8 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
         frameWidth: Double,
         frameHeight: Double,
         normalizedCenterX: Double,
-        normalizedCenterY: Double
+        normalizedCenterY: Double,
+        isOutOfView: Bool? = nil
     ) {
         self.elementID = elementID
         self.role = role
@@ -1418,6 +1435,13 @@ public struct UIElementSummary: Codable, Sendable, Equatable, Identifiable {
         self.frameHeight = frameHeight
         self.normalizedCenterX = normalizedCenterX
         self.normalizedCenterY = normalizedCenterY
+        self.isOutOfView = isOutOfView
+    }
+
+    /// The same control, marked as scrolled away.
+    public var outOfView: UIElementSummary {
+        UIElementSummary(elementID: elementID, role: role, title: title, label: label, value: value, frameX: frameX, frameY: frameY, frameWidth: frameWidth,
+                         frameHeight: frameHeight, normalizedCenterX: normalizedCenterX, normalizedCenterY: normalizedCenterY, isOutOfView: true)
     }
 
     public var logicalCenterX: Double { frameX + frameWidth / 2.0 }
@@ -1893,6 +1917,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var commandHotkey: String
     public var borrowSystemShortcuts: Bool
     public var maxSteps: Int
+    /// Saved from 2.8.3 on, so that a limit of 20 is known to be the person's own choice.
+    public private(set) var hasChosenStepLimit = true
     public var includeAccessibilityContext: Bool
     public var includeOCRContext: Bool
     public var showSetOfMarksOverlay: Bool
@@ -2128,6 +2154,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         commandHotkey = try container.decodeIfPresent(String.self, forKey: .commandHotkey) ?? "opt+space"
         borrowSystemShortcuts = try container.decodeIfPresent(Bool.self, forKey: .borrowSystemShortcuts) ?? false
         maxSteps = try container.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 30
+        // 20 was the default up to 2.7.9 and was saved with the settings, so a later default never reached them.
+        if maxSteps == 20, try container.decodeIfPresent(Bool.self, forKey: .hasChosenStepLimit) != true { maxSteps = 30 }
+        hasChosenStepLimit = true
         includeAccessibilityContext = try container.decodeIfPresent(Bool.self, forKey: .includeAccessibilityContext) ?? true
         includeOCRContext = try container.decodeIfPresent(Bool.self, forKey: .includeOCRContext) ?? false
         showSetOfMarksOverlay = try container.decodeIfPresent(Bool.self, forKey: .showSetOfMarksOverlay) ?? false

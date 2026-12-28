@@ -4,6 +4,41 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
+
+- **The more you use it, the faster it gets.** After a task has worked twice in the same way, Zeus does those steps again without asking the AI at each one, and asks only once at the end to check the result. A request with another text in quotes uses the same steps. Each step is looked up on the live screen; when something is not as before, the AI goes on from there and the old way is forgotten. Sending, deleting and paying are always decided anew. What you typed is not saved.
+- **Uses the menus of any app.** Zeus reads the menu commands and shortcuts of the app in front, also in programs it was never prepared for, and can run one by name: `menu "File > Export"`. A greyed-out or missing command is explained instead of tried.
+- **Learns also when the AI varies its steps.** Two successes with the same request are enough, even when they went different ways. Zeus takes the way that worked most often, and drops one that did not lead there again.
+- **Never repeats text into a document that happened to be open.** A learned task must make its own new page or field first, and stops when you paused Zeus in between.
+- **A learned task stays in the document you named.** Shortcuts such as Bold or Save are not repeated when another document is in front.
+- **Another branch is not yours either.** A confirmation for "Bistro Red West" is no booking at "Bistro Red East".
+- **A button that changed is not clicked.** When "Next Page" has become "Previous Page" or "Next Chapter" by the time Zeus checks it just before the click, Zeus looks again.
+- **A new account is no booking, and another restaurant is not yours.** Zeus compares the place you named with the confirmation, and says so when the page does not show it.
+- **Calendar entries and reminders are checked by their whole name.** "Dentist follow-up" no longer counts as "Dentist".
+- **An empty new message is no finished draft.** When Mail does not let Zeus read the draft, the recipient and subject you asked for must at least have been typed.
+- **Return stays held back in every field of a long form**, not only in the first one.
+- **Menu commands and scrolling reach only what was checked.** A menu command that changed in between, or another window of the same browser, is left alone.
+- **Stop also stops menu commands and scrolling** that were just about to happen.
+- **No waiting for what is plainly there.** Zeus took up to three seconds to check text it could read itself.
+- **Saves a new document only when you ask for a file.** Zeus saved a short note into whatever folder was used last.
+- **Menus are read again in each window.** A dialog greys commands out, and Zeus kept that list for 30 seconds.
+- **One new document stays one.** When a step was refused, Zeus sometimes started over and opened a second and third empty document.
+- **Knows when a switch is on.** After using a menu command or its shortcut, Zeus reads the menus again and sees that "Wrap to Page" has become "Wrap to Window". Before, it could switch the same thing on, off and on again.
+- **Never clicks a menu command that is not there.** Once "Wrap to Page" is on, its place says "Wrap to Window". Zeus reads the open menu and no longer clicks there.
+- **Taking over stops a menu command in Talk as well**, also while Zeus is still reading the menus.
+- **Types nothing that you did not ask for.** Text from an earlier, similar task no longer ends up in a new one.
+- **Short app names are enough.** "Antigravity" opens Antigravity IDE when no other app fits. A name that no app has no longer ends the task.
+- **Knows the tools for coding and video.** Short guides for T3 Code, Claude, ChatGPT and Codex, Claude Code, Codex, Gemini, opencode and Antigravity in a terminal, VS Code and editors built on it, ZCode, Xcode, Final Cut Pro, iMovie, DaVinci Resolve, Premiere Pro, After Effects, CapCut, Blender and ffmpeg. Each is only sent while its tool is in use. Zeus lets running agents work and does not press Escape in them, as that stops them.
+- **No crash when programs quit.** Two programs quitting at the same moment could end Zeus in the middle of a task.
+- **What you typed stays out of the memory**, also when a button or a message on the screen repeats it.
+- **Remembers buttons by name.** Learned steps said "click #17", a number that means another control next time.
+- **Fills a form in one go, also the part below the window.** Zeus now sees the fields that are scrolled away, types into a field by its number, and the page scrolls there by itself. Before, it scrolled back and forth and ran out of steps.
+- **30 steps for everyone.** The old limit of 20 was saved with the settings, so the newer default never reached you. A limit you choose yourself stays.
+- **Enter no longer sends a half-filled form.** After choosing from a list, Zeus pressed Enter, and Safari sent the form although fields were still missing. On a page with a longer form, Zeus now goes on without Enter and uses the button at the end.
+- **A long form is looked over once before it is saved or sent.** Zeus compares every field with your request and with what it read, and empties what nobody gave a value for.
+- **Clicks say what they click.** When the position misses the named control by a little, Zeus moves onto it. When another control is there, such as "Don't Allow" for "Allow", nothing is clicked. The idea comes from [Kalino](https://github.com/anycua/kalino).
+- **A click with a position and a name is understood.** Before, such a line stopped the rest of that step.
+
 ## [2.8.2] — Marks in the right place, scenes in videos, and your privacy answers
 
 - **A mark is only drawn on what you see now.** When a window opens while the AI is still thinking, Zeus looks again first. Before, the mark could be around something that was already gone.

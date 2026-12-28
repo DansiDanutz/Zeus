@@ -30,7 +30,7 @@ struct KeyboardHome: Equatable, Sendable {
         case let .openApp(name): return .opens(name)
         case let .spotlight(query): return .opens(query)
         case .openURL: return .changes
-        case .click, .doubleClick, .tripleClick, .rightClick, .drag: return .mayChange
+        case .click, .doubleClick, .tripleClick, .rightClick, .drag, .menu: return .mayChange
         case let .typeText(text, submit):
             // A Return anywhere in the text opens what was typed up to it.
             if let spotlightQuery, submit || text.contains(where: \.isNewline) {
@@ -60,7 +60,7 @@ struct KeyboardHome: Equatable, Sendable {
     /// Whether doing this shows which app Zeus is working in; scrolling or looking around does not.
     static func isWork(_ action: DesktopAction) -> Bool {
         switch action {
-        case .click, .doubleClick, .tripleClick, .rightClick, .drag: true
+        case .click, .doubleClick, .tripleClick, .rightClick, .drag, .menu: true
         default: AgentSession.sendsKeysToActiveApp(action)
         }
     }

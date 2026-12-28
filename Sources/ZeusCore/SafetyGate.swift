@@ -219,6 +219,9 @@ public enum SafetyGate {
         case .openApp, .spotlight:
             return .elevated
 
+        case let .menu(path):
+            return isDestructiveMenuCommand(path) ? .destructive : .elevated
+
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {
@@ -636,7 +639,7 @@ public enum SafetyGate {
         case .openApp, .openURL, .spotlight, .openNotificationCenter:
             return false
         case .click, .doubleClick, .tripleClick, .rightClick, .drag, .drawPath, .drawArc,
-             .scroll, .glideScroll, .holdMouse, .releaseMouse, .typeText, .paste, .hotkey:
+             .scroll, .glideScroll, .holdMouse, .releaseMouse, .typeText, .paste, .hotkey, .menu:
             return true
         default:
             return false
@@ -689,6 +692,13 @@ public enum SafetyGate {
         let orderedModifiers = modifierOrder.filter { mapped.contains($0) }
         let nonModifiers = mapped.filter { !$0.isEmpty && !modifierOrder.contains($0) }
         return (orderedModifiers, nonModifiers)
+    }
+
+    /// Sending, deleting, closing and quitting through a menu is as final as with a button.
+    private static func isDestructiveMenuCommand(_ path: String) -> Bool {
+        let title = foldForMatching(AppMenu.normalized(AppMenu.title(of: path)))
+        return containsDestructiveUILabel(title) || isWindowCloseLabel(title)
+            || title.contains(/^(?:quit|force quit|log out|sign out|shut down|restart|close|revert|reset|clear|erase|empty|uninstall)\b/)
     }
 
     private static func isWindowCloseLabel(_ candidate: String) -> Bool {

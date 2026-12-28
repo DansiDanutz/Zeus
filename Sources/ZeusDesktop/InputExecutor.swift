@@ -1008,6 +1008,14 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return
         }
 
+        // This very app, not another one of the same name that happens to run.
+        if let url = Self.closestInstalledApp(to: trimmed) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            return
+        }
+
         throw InputExecutionError.appNotFound(name)
     }
 
@@ -1311,6 +1319,39 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed) == nil ? nil : trimmed
     }
 
+    /// "Antigravity" for "Antigravity IDE", "Chrome" for "Google Chrome": the one name that begins or ends with these words.
+    static func closestAppName(to name: String, among apps: [String]) -> String? {
+        let wanted = name.lowercased().split(whereSeparator: \.isWhitespace)
+        guard name.count >= shortestAppName else { return nil }
+        if let same = apps.first(where: { $0.lowercased().split(whereSeparator: \.isWhitespace) == wanted }) { return same }
+        let fitting = Set(apps.filter {
+            let words = $0.lowercased().split(whereSeparator: \.isWhitespace)
+            // "Foo" is never "Uninstall Foo" or "Foo Uninstaller".
+            guard words.allSatisfy({ !setupWords.contains(String($0)) || wanted.contains($0) }) else { return false }
+            return words.starts(with: wanted) || words.reversed().starts(with: wanted.reversed())
+        })
+        return fitting.count == 1 ? fitting.first : nil
+    }
+
+    private static let setupWords: Set<String> = ["install", "uninstall", "uninstaller", "installer", "remover", "remove", "updater", "update", "setup"]
+    /// "App" or "IDE" could be anything.
+    private static let shortestAppName = 4
+
+    public static func bundleID(ofShortAppName name: String) -> String? {
+        closestInstalledApp(to: name.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { Bundle(url: $0)?.bundleIdentifier }
+    }
+
+    static func closestInstalledApp(to name: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let apps = applicationFolders(environment: environment).flatMap { root in
+            ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { $0.hasSuffix(".app") }
+                .map { (name: String($0.dropLast(4)), url: URL(fileURLWithPath: root).appendingPathComponent($0)) }
+        }
+        guard let found = closestAppName(to: name, among: apps.map(\.name)) else { return nil }
+        let same = apps.filter { $0.name == found }.map(\.url)
+        // Two copies of one app are the same app; two apps of one name are not.
+        return Set(same.map { Bundle(url: $0)?.bundleIdentifier ?? $0.resolvingSymlinksInPath().path }).count == 1 ? same.first : nil
+    }
+
     public static func locateApplicationURL(
         named name: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -1324,27 +1365,20 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
             return nil
         }
         let appFilename = trimmed.lowercased().hasSuffix(".app") ? trimmed : "\(trimmed).app"
-        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        var searchRoots = [
-            "/Applications",
-            "/System/Applications",
-            "/System/Applications/Utilities",
-            homeApps,
-        ]
-        if let extraDirs = environment["ZEUS_EXTRA_APP_DIRS"] {
-            for rawDir in extraDirs.split(separator: ":").map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }) where !rawDir.isEmpty {
-                if !searchRoots.contains(rawDir) {
-                    searchRoots.append(rawDir)
-                }
-            }
-        }
-        for root in searchRoots {
+        for root in applicationFolders(environment: environment) {
             let candidate = URL(fileURLWithPath: root).appendingPathComponent(appFilename)
             if FileManager.default.fileExists(atPath: candidate.path) {
                 return candidate
             }
         }
         return nil
+    }
+
+    static func applicationFolders(environment: [String: String]) -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let known = ["/Applications", "/System/Applications", "/System/Applications/Utilities", home]
+        let extra = (environment["ZEUS_EXTRA_APP_DIRS"] ?? "").split(separator: ":").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return extra.reduce(known) { $1.isEmpty || $0.contains($1) ? $0 : $0 + [$1] }
     }
 
     private static let keyCodeMap: [String: CGKeyCode] = [
@@ -1358,6 +1392,7 @@ public final class CoreGraphicsInputDriver: DesktopInputDriver, @unchecked Senda
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
         "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
         "left": 123, "right": 124, "down": 125, "up": 126,
+        "f13": 105, "f14": 107, "f15": 113, "forwarddelete": 117,
         "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
     ]
 

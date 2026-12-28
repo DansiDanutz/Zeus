@@ -56,6 +56,9 @@ public enum StreamCommandParser {
             return args.isUnquoted ? hotkeyAction(command.rest) : nil
         case "open", "launch":
             return openAction(args)
+        case "menu":
+            guard args.head.isEmpty, let path = args.text, !path.isEmpty else { return nil }
+            return .menu(path: path)
         case "spotlight":
             return spotlightAction(args)
         case "paste":
@@ -98,18 +101,27 @@ public enum StreamCommandParser {
         }
     }
 
+    /// `type #12 "Ana"` is a click on the field and the text; every other line is one action.
+    static func parseAll(line: String) -> [DesktopAction] {
+        if let action = parse(line: line) { return [action] }
+        guard let command = Command(line: line), command.verb == "type",
+              let parts = command.rest.wholeMatch(of: #/(#\d+|@"[^"]+")\s+(".*)/#),
+              let click = parse(line: "click \(parts.1)"), let text = parse(line: "type \(parts.2)") else { return [] }
+        return [click, text]
+    }
+
     /// True when a line names a desktop-input verb but cannot be parsed. Later commands in the
     /// same batch usually depend on it, so the caller must stop executing the batch.
     public static func isMalformedCommand(line: String) -> Bool {
         guard let command = Command(line: line), inputVerbs.contains(command.verb) else { return false }
-        return parse(line: line) == nil
+        return parseAll(line: line).isEmpty
     }
 
     // MARK: - Line Structure
 
     private static let inputVerbs: Set<String> = [
         "click", "double", "double-click", "right", "right-click", "move", "drag", "draw_path", "draw_circle", "draw_arc",
-        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "spotlight",
+        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
         "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
         "pen7", "eraser", "bg", "selection", "up", "text1",
@@ -218,9 +230,14 @@ public enum StreamCommandParser {
         if let semantic = extractAtQuotedTarget(from: args.rawRest) {
             target = .query(semantic.query)
             modifiers = Arguments.tokens(semantic.remainder[...])
+        } else if let label = args.text, !args.head.isEmpty {
+            // `click 458 656 "Save"`: a place, and what is there.
+            guard let values = coordinates(args.head, count: 2) else { return nil }
+            target = point(values[0], values[1]).named(label)
+            modifiers = args.tail
         } else if let label = args.text {
             let query = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard args.head.isEmpty, !query.isEmpty else { return nil }
+            guard !query.isEmpty else { return nil }
             target = .query(query)
             modifiers = args.tail
         } else if let first = args.head.first, first.hasPrefix("#") {
@@ -803,12 +820,13 @@ public struct StreamCommandDecoder: Sendable {
     private mutating func decode(_ completeLines: [String]) -> [DesktopAction] {
         var actions: [DesktopAction] = []
         for line in completeLines where !isHalted {
-            guard let action = StreamCommandParser.parse(line: line) else {
+            let parsed = StreamCommandParser.parseAll(line: line)
+            guard !parsed.isEmpty else {
                 isHalted = StreamCommandParser.isMalformedCommand(line: line)
                 continue
             }
-            actions.append(action)
-            switch action {
+            actions += parsed
+            switch parsed.last {
             case .done, .askUser: isHalted = true
             default: break
             }

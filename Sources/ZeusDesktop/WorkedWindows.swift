@@ -52,7 +52,8 @@ public struct WindowOwner: Sendable, Equatable {
         guard let main = NSScreen.screens.first, let screen = NSScreen.screens.first(where: { flipped($0.frame, in: main).contains(point) }),
               flipped(screen.visibleFrame, in: main).contains(point) else { return nil }
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard let other = pidBehind(front: pid, at: point, rows: rows, screen: screen.frame.size),
+        let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier
+        guard let other = pidBehind(front: pid, at: point, rows: rows, screen: screen.frame.size, desktop: finder),
               let app = NSRunningApplication(processIdentifier: other), app.activationPolicy == .regular,
               let bundleID = app.bundleIdentifier else { return nil }
         return WindowOwner(bundleID: bundleID, name: app.localizedName ?? bundleID, windowNumber: 0)
@@ -70,7 +71,7 @@ public struct WindowOwner: Sendable, Equatable {
         return CGRect(dictionaryRepresentation: bounds)
     }
 
-    static func pidBehind(front pid: Int32, at point: CGPoint, rows: [[String: Any]], screen: CGSize) -> Int32? {
+    static func pidBehind(front pid: Int32, at point: CGPoint, rows: [[String: Any]], screen: CGSize, desktop: Int32? = nil) -> Int32? {
         for row in rows {
             guard let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue, layer >= 0,
                   (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0,
@@ -80,7 +81,8 @@ public struct WindowOwner: Sendable, Equatable {
             // The Dock and drawing layers cover the whole screen and let clicks through. Menus and panels do not.
             if frame.width < screen.width || frame.height < screen.height { return nil }
         }
-        return nil
+        // Only the desktop is left, and a click there brings the Finder to the front.
+        return rows.isEmpty || desktop == pid ? nil : desktop
     }
 
     /// Windows and clicks count from the top, screens from the bottom.

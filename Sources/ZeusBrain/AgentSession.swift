@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import ZeusCore
 import ZeusDesktop
 
@@ -111,7 +112,15 @@ public actor AgentSession {
     private let privacyPromptReader: @Sendable (CGPoint) -> Bool
     private let videoStillsMaker: @Sendable (URL) async -> VideoStills?
     private let offScreenReader: @Sendable (CGPoint) -> Bool
+    private let pageRevealer: @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
+    private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
+    /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
+    private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
+    private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
+    private let openMenuReader: @Sendable (Int32) -> OpenMenu?
+    private let menuPresser: @Sendable (String, Int32) -> Bool
+    private let fileInFrontReader: @Sendable (Int32) -> Bool
     private let searchFieldReader: @Sendable (Int32) -> Bool
     private let eventBoxReader: @Sendable () -> CalendarEventBox?
     private let openWindowsReader: @Sendable () -> Set<UInt32>
@@ -221,9 +230,16 @@ public actor AgentSession {
         windowOwnerReader: (@Sendable (CGPoint) -> WindowOwner?)? = nil,
         windowBehindReader: (@Sendable (Int32, CGPoint) -> WindowOwner?)? = nil,
         offScreenReader: (@Sendable (CGPoint) -> Bool)? = nil,
+        pageRevealer: @escaping @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint? = { await WebPageControls.reveal($0, in: $1) },
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
+        menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
+        wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
+        menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
+        openMenuReader: @escaping @Sendable (Int32) -> OpenMenu? = { AppMenuReader.openMenu(pid: $0) },
+        menuPresser: @escaping @Sendable (String, Int32) -> Bool = { AppMenuReader.press($0, pid: $1) },
+        fileInFrontReader: @escaping @Sendable (Int32) -> Bool = { AccessibilityInspector.showsAFile(pid: $0) },
         searchFieldReader: (@Sendable (Int32) -> Bool)? = nil,
         eventBoxReader: (@Sendable () -> CalendarEventBox?)? = nil,
         openWindowsReader: (@Sendable () -> Set<UInt32>)? = nil,
@@ -324,6 +340,13 @@ public actor AgentSession {
         self.lastPressReader = lastPressReader ?? { synthetic ? .infinity : WindowOwner.secondsSinceLastPress() }
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
+        self.pageRevealer = pageRevealer
+        self.menuReader = menuReader
+        self.wholeMenuReader = wholeMenuReader
+        self.menuTitleReader = menuTitleReader
+        self.openMenuReader = openMenuReader
+        self.menuPresser = menuPresser
+        self.fileInFrontReader = fileInFrontReader
         self.offScreenReader = offScreenReader ?? { synthetic ? false : WindowOwner.isOffScreen($0) }
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
@@ -669,6 +692,14 @@ public actor AgentSession {
         spotlightQuery = nil
         lastSentAction = nil
         hadStuckLoopRecovery = false
+        doneSteps = []
+        lastDoneInStep = nil
+        typedTexts = []
+        unfinishedTexts = 0
+        replay = nil
+        replayedWorkflow = nil
+        shownMenu = nil
+        usedCommand = nil
         usedFastPathOnly = false
         activePlanner = planner
         didEscalateModel = false
@@ -760,7 +791,7 @@ public actor AgentSession {
             }
             let executedSteps = executedEntries.map(\.element)
             let learnedSteps = executedEntries.map { entry -> String in
-                if let label = recordedClickLabelsByTranscriptIndex[entry.offset] {
+                if let label = recordedClickLabelsByTranscriptIndex[entry.offset], !LearnedWorkflow.repeats(typedTexts, in: label) {
                     return "click \"\(label)\""
                 }
                 return entry.element.actionSummary
@@ -782,7 +813,10 @@ public actor AgentSession {
                 recoveredFromStuckLoop: hadStuckLoopRecovery,
                 appBundleIDs: observedApps.map(\.id),
                 appNames: observedApps.map(\.name),
-                sourceSessionID: sessionID
+                sourceSessionID: sessionID,
+                workflow: isSuccess && !endedByAskUser && !hadStuckLoopRecovery && allSteering.isEmpty && goalStandsAlone && unfinishedTexts == 0
+                    ? LearnedWorkflow.learn(from: LearnedWorkflow.tidied(doneSteps, appNames: observedApps), goal: goal) : nil,
+                replayed: replayedWorkflow
             ) {
                 eventContinuation.yield(.learned(learnedSummary))
             }
@@ -796,6 +830,111 @@ public actor AgentSession {
 
     private var observedApps: [(id: String, name: String)] = []
     private var recordedClickLabelsByTranscriptIndex: [Int: String] = [:]
+    /// What was carried out, in words that still mean the same on another day.
+    private var doneSteps: [(step: LearnedWorkflow.Done, place: LearnedWorkflow.Place)] = []
+    private var lastDoneInStep: Int?
+    /// The place of a control, unless its name holds something that was typed in this task.
+    private func rememberPlace(appBundleID: String, label: String, normalizedX: Double, normalizedY: Double, strategy: String, succeeded: Bool) {
+        guard !LearnedWorkflow.repeats(typedTexts, in: label) else { return }
+        learningStore.recordUIAnchor(appBundleID: appBundleID, label: label, normalizedX: normalizedX, normalizedY: normalizedY, strategy: strategy, succeeded: succeeded)
+    }
+
+    /// Kept only until the task ends, so that no name with this text in it is remembered.
+    private var typedTexts: [String] = []
+    /// Texts that were interrupted. The steps that are known then no longer tell the whole way.
+    private var unfinishedTexts = 0
+    private var replay: WorkflowReplay?
+    private var replayedWorkflow: LearnedWorkflow?
+    private var replayTakeoverEpoch: UInt64 = 0
+    private var shownMenu: (pid: Int32, window: UInt32, title: String, readAt: ContinuousClock.Instant, commands: [AppMenuCommand], isOutdated: Bool)?
+    private static let menuStaysFresh = Duration.seconds(30)
+    /// A menu command that was used in this window, with the menus as they were before.
+    private var usedCommand: (command: AppMenuCommand, window: UInt32, before: [AppMenuCommand])?
+
+    private func noteMenuCommand(_ action: DesktopAction, label: String?, isMenuOpen: Bool, window: UInt32) {
+        guard let menu = shownMenu else { return }
+        if isMenuOpen { shownMenu?.isOutdated = true }
+        guard let command = AppMenu.command(for: action, label: label, in: menu.commands) else { return }
+        // Used twice before anybody looked: the names from before the first time still tell what came of it.
+        usedCommand = (command, window, menu.commands)
+        shownMenu?.isOutdated = true
+    }
+
+    /// How to work in the tool in front, and the commands its own menus offer.
+    private func appSections(for context: WindowContextSnapshot) -> String? {
+        guard interactionMode == .act, !context.frontmostBundleID.isEmpty, !isShielded(context) else { return nil }
+        let request = ([goal] + activeSteeringDirectives).joined(separator: "\n")
+        // A dialog greys out most commands, so another window means other commands.
+        if shownMenu.map({ $0.isOutdated || $0.pid != context.frontmostPID || $0.window != context.windowNumber || $0.title != context.windowTitle || $0.readAt.duration(to: .now) > Self.menuStaysFresh }) ?? true {
+            shownMenu = (context.frontmostPID, context.windowNumber, context.windowTitle, .now, menuReader(context.frontmostPID), false)
+        }
+        let guide = AppGuides.section(bundleID: context.frontmostBundleID, windowTitle: context.windowTitle, request: request)
+        let menu = AppMenu.section(app: context.frontmostAppName, commands: shownMenu?.commands ?? [], request: request)
+        let switched = usedCommand.flatMap { used in
+            used.window == context.windowNumber ? AppMenu.switchedNote(used.command, before: used.before, after: shownMenu?.commands ?? []) : nil
+        }
+        let sections = [guide, menu, switched].compactMap { $0 }
+        return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+    }
+
+    private func resolvedMenuCommand(_ path: String, in context: WindowContextSnapshot) -> (action: DesktopAction?, hint: String?) {
+        guard !isShielded(context) else { return (.menu(path: path), nil) }
+        guard let commands = wholeMenuReader(context.frontmostPID) else { return (nil, AppMenu.unreadHint(asked: path)) }
+        let match = AppMenu.find(path, in: commands)
+        guard case let .found(command) = match else { return (nil, AppMenu.hint(for: match, asked: path)) }
+        return (AppMenu.action(for: command, in: context), nil)
+    }
+
+    private func isShielded(_ context: WindowContextSnapshot) -> Bool {
+        SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs, incognitoShieldEnabled: config.incognitoShieldEnabled)
+    }
+
+    /// A workflow is only for a request that says everything itself. What "it" and "that" mean is judged by the workflow.
+    private var goalStandsAlone: Bool {
+        guard !conversationContext.isEmpty else { return true }
+        // "Make a new page and write in it" says what "it" is, "open Settings and turn it off" does not.
+        let isExplained = !goal.contains(/\b(?:it|them)\b/.ignoresCase()) || goal.contains(/\b(?:a|an|new)\s+\w+.*\b(?:it|them)\b/.ignoresCase())
+        return isExplained && !goal.contains(/\b(?:again|same|too|also|as before)\b/.ignoresCase())
+    }
+
+    /// A remembered step skips the helper that otherwise judges titles and names.
+    private static func namesLookInjected(_ snapshot: AccessibilitySnapshot) -> Bool {
+        ([snapshot.windowContext.windowTitle] + snapshot.elements.prefix(60).map(\.bestLabel)).contains { SafetyGate.detectPromptInjection(in: $0) != nil }
+    }
+
+    /// The next remembered step, or nil when the AI is to plan. `isClear` is false when anything unusual was noticed.
+    private func nextReplayAction(step: Int, snapshot: AccessibilitySnapshot, lastVerdict: String?, isClear: Bool) -> (action: DesktopAction?, note: String?) {
+        if step == 1, isClear, interactionMode == .act, reviewMode != .dryRun, config.fastCommandRoutingEnabled, config.selfLearningEnabled, goalStandsAlone,
+           let workflow = learningStore.provenWorkflow(for: goal) {
+            replay = WorkflowReplay(workflow: workflow, goal: goal)
+            replayTakeoverEpoch = takeoverEpoch
+            replayedWorkflow = workflow
+        }
+        guard var current = replay else { return (nil, nil) }
+        if replayTakeoverEpoch != takeoverEpoch {
+            // The person may have gone to another document. The steps themselves were not at fault.
+            (replay, replayedWorkflow) = (nil, nil)
+            return (nil, "Step \(step): The person took over in between, so the remembered way stopped after \(current.index) step(s). Go on from what the screen shows now.")
+        }
+        func stop(_ reason: String) -> (DesktopAction?, String?) {
+            replay = nil
+            return (nil, "Step \(step): The remembered way stopped after \(current.index) step(s): \(reason). Go on from what the screen shows now.")
+        }
+        guard isClear, !isShielded(snapshot.windowContext) else { return stop("something changed") }
+        if step > 1, lastVerdict != "executed" { return stop("the last step was not carried out") }
+        let next = current.next(elements: snapshot.elements, context: snapshot.windowContext) {
+            Self.isAppAlreadyFrontmost(requested: $0, context: snapshot.windowContext)
+        }
+        replay = current
+        switch next {
+        case let .act(action): return (action, nil)
+        case .wait: return (.wait(seconds: WorkflowReplay.waitSeconds), nil)
+        case let .giveUp(reason): return stop(reason)
+        case .finished:
+            replay = nil
+            return (nil, "Step \(step): All steps that worked before were done again. Check on the screen that the request is fulfilled, then done; otherwise do only what is missing.")
+        }
+    }
     private var pendingOpenedApp: String?
     private var expectedLaunchedAppName: String?
     private var expectedLaunchThroughStep = 0
@@ -804,7 +943,7 @@ public actor AgentSession {
     private var spotlightQuery: String?
 
     private func home(named name: String) -> KeyboardHome? {
-        appBundleResolver(name).map { KeyboardHome(bundleID: $0, name: name) }
+        (appBundleResolver(name) ?? CoreGraphicsInputDriver.bundleID(ofShortAppName: name)).map { KeyboardHome(bundleID: $0, name: name) }
     }
 
     /// Noted before sending: an interrupted action was still using this app.
@@ -1022,10 +1161,19 @@ public actor AgentSession {
         return WindowText(texts: page.texts, fields: fields)
     }
 
+    /// Whether Return would send the form in front, and was not just held back for that.
+    private func mayBeSentWithReturn(_ action: DesktopAction, context: WindowContextSnapshot, step: Int, held: FormCheck.HeldReturn?) -> Bool {
+        let field = context.focusedElementLabel.lowercased()
+        return interactionMode == .act && reviewMode != .dryRun
+            && held?.isMeant(by: FormCheck.HeldReturn(action, in: context, step: step)) != true
+            && FormCheck.mayBeSent(by: action, focusedRole: context.focusedRole)
+            && !field.contains("address") && !field.contains("search") && !searchFieldReader(context.frontmostPID)
+    }
+
     /// The button that would send the order now, or nil when this action does not send it.
     private func orderButton(for action: DesktopAction, label: String?, in context: WindowContextSnapshot) -> String? {
         switch action {
-        case .click, .doubleClick:
+        case .click, .doubleClick, .menu:
             return label.flatMap { OrderCheck.sends($0) ? "\"\($0)\"" : nil }
         case .hotkey, .typeText(_, submit: true):
             if case let .hotkey(keys) = action, !OrderCheck.isReturn(keys) { return nil }
@@ -1039,7 +1187,8 @@ public actor AgentSession {
     private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool, waiting: String?) {
         let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
         let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
-                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives))
+                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives),
+                                   isAccountEnough: OrderCheck.isAccountEnough([goal] + activeSteeringDirectives))
         if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false, nil) }
         let waiting: String? = if case let .pending(words) = outcome.status { words } else { nil }
         let isConfirmed = outcome.status == .confirmed
@@ -1048,12 +1197,14 @@ public actor AgentSession {
             return nil
         }
         if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed, waiting) }
+        let fields = page.fields.isEmpty ? sent : page.fields
+        let place = OrderPlace.finding(asked: OrderPlace.asked(in: [goal] + activeSteeringDirectives + pendingSteering),
+                                       confirming: outcome.confirming, details: outcome.details, fields: fields).map { [$0] } ?? []
         // What the page says counts more than a form that is still filled in.
-        let said = OrderCheck.findings(asked: request, shown: outcome.details)
+        let said = OrderCheck.findings(asked: request, shown: outcome.details) + place
         if let problem = wrong(in: said) { return (problem, [], isConfirmed, waiting) }
         guard !said.isEmpty else { return (nil, [], isConfirmed, waiting) }
-        let fields = page.fields.isEmpty ? sent : page.fields
-        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields)
+        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields) + place
         if let problem = wrong(in: held) { return (problem, [], isConfirmed, waiting) }
         return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
     }
@@ -1494,6 +1645,8 @@ public actor AgentSession {
         let inputPaths: [String]
         var openedOrReferencedInputPath = false
         var performedMailComposeAction = false
+        /// What was written for the draft, for when Mail does not let it be read. A new message alone is still empty.
+        var mailTexts: [String] = []
         /// The step with the last input at the time of the reminder.
         var remindedToUndo: Int?
         var performedMailAttachAction = false
@@ -1508,6 +1661,13 @@ public actor AgentSession {
         private var askedTooEarly = false
         /// What a booking or order form held when it was last compared with the request, and when it was sent.
         var orderReviews = 0
+        var reviewedForms: Set<[String]> = []
+        /// The last step in which Return was held back; the next one may send it on purpose.
+        var heldReturn: FormCheck.HeldReturn?
+        var formReviews = 0
+        /// Text of an earlier task that was not typed at the first attempt.
+        var textsHeldBack: Set<String> = []
+        var newDocument = EmptyNewDocument()
         var remindedToConfirm = false
         var remindedToMark = false
         var remindedOfCalendar = false
@@ -1847,8 +2007,13 @@ public actor AgentSession {
             let terminal = context.frontmostBundleID == "com.apple.Terminal" || context.frontmostAppName == "Terminal"
             // A mail can also be started by a link or a command.
             switch action {
-            case let .openURL(link) where link.lowercased().hasPrefix("mailto:"): performedMailComposeAction = true
-            case let .typeText(text, _) where terminal && text.contains(/mailto:|outgoing message/): performedMailComposeAction = true
+            case let .openURL(link) where link.lowercased().hasPrefix("mailto:"):
+                performedMailComposeAction = true
+                mailTexts.append(link)
+            case let .typeText(text, _) where terminal:
+                mailTexts.append(text)
+                if text.contains(/mailto:|outgoing message/) { performedMailComposeAction = true }
+            case let .paste(text) where terminal: mailTexts.append(text)
             default: break
             }
             let textEdit = context.frontmostBundleID == "com.apple.TextEdit"
@@ -1894,8 +2059,9 @@ public actor AgentSession {
                     }
                 }
                 switch action {
-                case .typeText, .paste:
+                case let .typeText(text, _), let .paste(text):
                     hasUnsavedMailDraft = true
+                    mailTexts.append(text)
                 case let .hotkey(keys):
                     let lowerKeys = Set(keys.map { $0.lowercased() == "command" ? "cmd" : $0.lowercased() })
                     if Self.composingKeys.contains(lowerKeys) { performedMailComposeAction = true }
@@ -2395,10 +2561,38 @@ public actor AgentSession {
 
     /// After that the point may be meant, however odd it looks.
 
+    /// Text that stays where it was typed. After Return or for an address, the text says nothing about the effect.
+    private static func textLeftInField(_ action: DesktopAction) -> String? {
+        switch action {
+        case let .typeText(text, false), let .paste(text): text
+        default: nil
+        }
+    }
+
     private static func textToEnter(_ action: DesktopAction) -> String? {
         switch action {
         case let .typeText(text, _), let .paste(text), let .openURL(text), let .spotlight(text): text
         default: nil
+        }
+    }
+
+    /// The listed control that an action names by number or text; a bare position names none.
+    static func control(at point: CGPoint, for action: DesktopAction, in elements: [UIElementSummary]) -> UIElementSummary? {
+        switch action.primaryTarget {
+        case let .elementID(id): elements.first { $0.elementID == id }
+        case .query: elements.first { abs($0.logicalCenterX - point.x) < 1 && abs($0.logicalCenterY - point.y) < 1 }
+        default: nil
+        }
+    }
+
+    private static func isSingleLeftClick(_ action: DesktopAction) -> Bool {
+        if case .click(_, button: .left, clicks: 1) = action { true } else { false }
+    }
+
+    private static func isSinglePress(_ action: DesktopAction) -> Bool {
+        switch action {
+        case .click, .menu: true
+        default: false
         }
     }
 
@@ -2536,7 +2730,7 @@ public actor AgentSession {
         defer {
             if completedExplicitly && !endedIncomplete && !endedByAskUser && reviewMode != .dryRun {
                 for hit in bufferedAnchorHits {
-                    learningStore.recordUIAnchor(
+                    rememberPlace(
                         appBundleID: hit.bundleID,
                         label: hit.label,
                         normalizedX: hit.normX,
@@ -2773,6 +2967,9 @@ public actor AgentSession {
                 // The person may have switched apps meanwhile; that is not where Zeus was working.
                 keyboardHome?.mayHaveChanged = false
                 spotlightQuery = nil
+                evidence.newDocument.forget()
+                usedCommand = nil
+                shownMenu?.isOutdated = true
             }
             lateVerifications = lateVerifications.filter { $0.epoch == interruptionEpoch }
             let finishedChecks = LateVerification.takeFinished(from: &lateVerifications)
@@ -2892,7 +3089,7 @@ public actor AgentSession {
                 frameEpochCounter &+= 1
                 frameEpoch = frameEpochCounter
             }
-            let turnBaselineEpoch = frame.epoch
+            var turnBaselineEpoch = frame.epoch
 
             eventContinuation.yield(.observing(step: step, geometry: frame.geometry))
 
@@ -2916,7 +3113,8 @@ public actor AgentSession {
                     pid: axSnapshot.windowContext.frontmostPID,
                     lines: calculatorDisplayReader(axSnapshot.windowContext.frontmostPID))
                 : nil
-            lateVerifications.removeAll { $0.check.step == step - 1 && $0.check.isSettled(by: displayed) }
+            let fieldText = axSnapshot.windowContext.focusedValuePreview
+            lateVerifications.removeAll { $0.check.step == step - 1 && ($0.check.isSettled(by: displayed) || $0.check.isSettled(byFieldText: fieldText, in: axSnapshot.windowContext)) }
             let windowGeometryText: String? = WindowGeometryContext.shouldInjectWindowList(forGoal: goal)
                 ? WindowGeometryContext.formatPromptLines(
                     WindowGeometryContext.enumerateVisibleWindows(
@@ -3064,7 +3262,7 @@ public actor AgentSession {
                     if frameChangedSincePreviousCapture {
                         bufferedAnchorHits.append(anchor)
                     } else {
-                        learningStore.recordUIAnchor(
+                        rememberPlace(
                             appBundleID: anchor.bundleID,
                             label: anchor.label,
                             normalizedX: anchor.normX,
@@ -3183,6 +3381,8 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
+                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext)].compactMap { $0 }
+                let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
                     ocrLines = stepOCRItems.prefix(40).compactMap { item in
@@ -3208,7 +3408,7 @@ public actor AgentSession {
                     correctionFeedback: correctionFeedback,
                     recoveryHint: recoveryHint,
                     activeAnnotations: marks.items(),
-                    learnedMemorySection: combinedMemorySection,
+                    learnedMemorySection: learnedMemorySection,
                     reviewMode: reviewMode,
                     useCoordinateGrid: stepUseGrid,
                     deepSeekFastMode: config.deepSeekFastMode,
@@ -3343,6 +3543,14 @@ public actor AgentSession {
                 fastPathHit = nil
             }
 
+            let replayStep = fastPathHit == nil && queuedActions.isEmpty
+                ? nextReplayAction(step: step, snapshot: axSnapshot, lastVerdict: transcript.steps.last?.verdict,
+                                   isClear: steeringNow.isEmpty && activeSteeringDirectives.isEmpty && localInjectionHit == nil && recoveryHint == nil
+                                       && !((step == 1 || replay != nil) && Self.namesLookInjected(axSnapshot)))
+                : (action: nil, note: nil)
+            let isReplayed = replayStep.action != nil
+            if let note = replayStep.note { history.append(note) }
+
             var decision2FlaggedDestructive = false
             if queuedActions.isEmpty, let hit = fastPathHit {
                 queuedActions = [hit.action]
@@ -3351,6 +3559,12 @@ public actor AgentSession {
                 usedFastPathOnly = true
                 firstActionMs = stepStart.elapsedMilliseconds
                 stepModelUsed = hit.model
+            } else if queuedActions.isEmpty, let action = replayStep.action {
+                queuedActions = [action]
+                turnThought = "Doing it the way that worked before"
+                usedPlaybookLaunchFastPath = true
+                firstActionMs = stepStart.elapsedMilliseconds
+                stepModelUsed = "learned-workflow"
             } else if queuedActions.isEmpty,
                       step == 1,
                       config.fastCommandRoutingEnabled,
@@ -3425,7 +3639,10 @@ public actor AgentSession {
                             }
                         } else if verdict.targetAction.hasPrefix("el_"),
                                   let id = Int(verdict.targetAction.dropFirst(3)) {
-                            mappedAction = .click(target: .elementID(id), button: .left, clicks: 1)
+                            // The judge knows names, not where the keyboard is. A second click into the same field does nothing.
+                            let isAgain = lastSentAction == .click(target: .elementID(id), button: .left, clicks: 1)
+                                && axSnapshot.elements.contains { $0.elementID == id && WorkflowReplay.textRoles.contains($0.role) && $0.role == axSnapshot.windowContext.focusedRole }
+                            mappedAction = isAgain ? nil : .click(target: .elementID(id), button: .left, clicks: 1)
                         } else if verdict.targetAction == "scroll_down" {
                             mappedAction = .scroll(target: nil, deltaX: 0, deltaY: -360)
                         } else if verdict.targetAction == "scroll_up" {
@@ -3873,6 +4090,8 @@ public actor AgentSession {
             var refusedOrBlockedActionsInStep = 0
             var actionIndex = -1
             var openedAppInTurn = false
+            /// Zeus scrolled to a control in this turn, so every place read before is out of date.
+            var pageMovedInTurn = false
             var lastMutatingOpenedApp = false
             var openedAppName: String?
             var preOpenAppBaseline: (luma: [UInt8], epoch: UInt64)?
@@ -3981,6 +4200,26 @@ public actor AgentSession {
                 actionIndex += 1
                 let precedingAction = previousMutation
                 previousMutation = nil // Consume once, even if this action is refused or skipped.
+
+                var menuTitle: String?
+                if case let .menu(path) = action {
+                    let menu = resolvedMenuCommand(path, in: axSnapshot.windowContext)
+                    guard let command = menu.action else {
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = SessionTranscript.sanitize("not in the menu: \(action.summary)")
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: .low, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: RiskLevel.low.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: steeringNow
+                        ))
+                        pendingOverrideHint = menu.hint
+                        history.append("Step \(step): Not done — \(menu.hint ?? rejection)")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                    action = command
+                    menuTitle = AppMenu.title(of: path)
+                }
 
                 switch action {
                 case .holdMouse:
@@ -4123,6 +4362,16 @@ public actor AgentSession {
                         || (!live.frontmostBundleID.isEmpty && !safetyContext.isSecureTextFieldFocused
                             && safetyContext.focusedRole != "AXSecureTextField") {
                         safetyContext = live
+                    }
+                }
+                if case let .typeText(text, submit: true) = action, !isOrder, step < totalSteps,
+                   mayBeSentWithReturn(action, context: safetyContext, step: step, held: evidence.heldReturn) {
+                    let fields = pageText(axSnapshot.windowContext).fields
+                    if FormCheck.isForm(fields) {
+                        evidence.heldReturn = FormCheck.HeldReturn(action, in: safetyContext, step: step)
+                        action = .typeText(text: text, submit: false)
+                        pendingOverrideHint = FormCheck.returnHint(action: "the text and Return", fields: fields)
+                        history.append("Step \(step): Typed without Return, which can send the whole form.")
                     }
                 }
                 let report = SafetyGate.reportingAction(action, context: safetyContext)
@@ -4280,6 +4529,10 @@ public actor AgentSession {
                     if !endedIncomplete, hasDraft, isMailInFront, !hasReadMailDraft {
                         try? await Task.sleep(for: MailDraftCheck.secondReadDelay)
                         draftProblem = mailDraftProblem(in: doneSnapshot.windowContext, needsDraft: hasDraft, isFinished: true)
+                    }
+                    if madeUp == nil, verificationFailureReason == nil, !endedIncomplete, hasDraft, interactionMode == .act, reviewMode != .dryRun, !hasReadMailDraft {
+                        madeUp = MailDraftCheck.unwritten(goal: goal, corrections: activeSteeringDirectives + pendingSteering, entered: evidence.mailTexts,
+                                                          hasAttachment: evidence.performedMailAttachAction, isInFront: isMailInFront)
                     }
                     if let draftProblem, draftProblem.isCertain || (canRemind && draftProblem != evidence.lastDraftProblem) {
                         evidence.lastDraftProblem = draftProblem
@@ -4463,7 +4716,7 @@ public actor AgentSession {
                 }
 
                 // Resolve target coordinates/labels before safety evaluation & execution.
-                let resolution: ResolvedTargets
+                var resolution: ResolvedTargets
                 do {
                     resolution = try await targetResolver.resolveActionTargets(
                         action: action,
@@ -4517,6 +4770,60 @@ public actor AgentSession {
                     break
                 }
 
+                if reviewMode != .dryRun, Self.isPointerPress(action), let point = resolution.primaryPoint {
+                    let element = Self.control(at: point, for: action, in: axSnapshot.elements)
+                    if interactionMode != .act {
+                        // Only the person moves the page here, and a mark beside the visible part would point at nothing.
+                        if element?.isOutOfView == true {
+                            pendingOverrideHint = PlannerPrompt.scrollYourselfHint(action: SessionTranscript.sanitize(report.summary))
+                            history.append("Step \(step): Not shown — \(pendingOverrideHint ?? "")")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                    } else if pageMovedInTurn || element?.isOutOfView == true {
+                        let revealed: CGPoint?
+                        do {
+                            revealed = if let element { try await revealWhenAllowed(element, expected: safetyContext) } else { nil }
+                        } catch {
+                            history.append("Step \(step): The page was not scrolled, as something else came in front or the person took over: \(SessionTranscript.sanitize(report.summary)) was not done yet.")
+                            planInvalidated = true
+                            await capturer.invalidateCachedFrame()
+                            break turnLoop
+                        }
+                        guard let element, let now = revealed else {
+                            // Without its new place only a look at the page helps. A control that cannot be scrolled to gets the hint below.
+                            if pageMovedInTurn {
+                                history.append("Step \(step): The page has scrolled, so \(SessionTranscript.sanitize(report.summary)) was not done yet.")
+                                planInvalidated = true
+                                break turnLoop
+                            }
+                            pendingOverrideHint = PlannerPrompt.unreachableHint(action: SessionTranscript.sanitize(report.summary))
+                            history.append("Step \(step): Not clicked — \(pendingOverrideHint ?? "")")
+                            planInvalidated = true
+                            break turnLoop
+                        }
+                        resolution = ResolvedTargets(primaryPoint: now, secondaryPoint: nil, boxRect: nil, resolvedLabel: element.bestLabel)
+                        pageMovedInTurn = true
+                        turnBaselineEpoch = await capturer.currentFrameEpoch()
+                    }
+                }
+
+                var otherControl: String?
+                var openMenu: OpenMenu?
+                if reviewMode != .dryRun, Self.isPointerPress(action), case let .point(spec)? = action.primaryTarget, let name = spec.name, let point = resolution.primaryPoint {
+                    let isNearMenuBar = Double(point.y) - frame.geometry.logicalOriginY <= NamedClick.reach * frame.geometry.logicalWidth
+                    let menuTitles = isNearMenuBar && !isShielded(safetyContext) ? menuTitleReader(safetyContext.frontmostPID) : []
+                    openMenu = isShielded(safetyContext) ? nil : openMenuReader(safetyContext.frontmostPID)
+                    switch NamedClick.check(name: name, at: point, in: axSnapshot.elements + menuTitles, screenWidth: frame.geometry.logicalWidth,
+                                            openMenu: openMenu?.items ?? [], labelAt: closeButtonInspector) {
+                    case .keep: break
+                    case let .move(element):
+                        resolution = ResolvedTargets(primaryPoint: CGPoint(x: element.logicalCenterX, y: element.logicalCenterY), secondaryPoint: nil,
+                                                     boxRect: nil, resolvedLabel: element.bestLabel)
+                    case let .other(label): otherControl = label
+                    }
+                }
+
                 let mailElement: UIElementSummary?
                 if safetyContext.frontmostBundleID == "com.apple.mail", case let .elementID(id) = action.primaryTarget {
                     mailElement = AccessibilityInspector.resolveElementID(id, in: axSnapshot.elements)
@@ -4542,7 +4849,9 @@ public actor AgentSession {
                 let safetyStart = ContinuousClock.now
                 var observedHit: String?
                 var initialMailClick: MailClickTarget?
-                var effectiveTargetLabel = resolution.resolvedLabel
+                var effectiveTargetLabel = menuTitle ?? resolution.resolvedLabel
+                /// What was asked for: the menu command, also when its shortcut is pressed instead.
+                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? action
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
@@ -4583,6 +4892,20 @@ public actor AgentSession {
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
                     allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode
                 )
+                // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
+                if isReplayed, risk == .destructive || decision2FlaggedDestructive {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not repeated from memory: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    replay = nil
+                    history.append("Step \(step): A remembered step was not repeated, as it could delete, send or close something here. Go on from what the screen shows.")
+                    planInvalidated = true
+                    break turnLoop
+                }
                 // A command that provably only reads what the goal named, or writes the file it asked for,
                 // gives injected text nothing to gain, so it does not need the person.
                 var refusedShellPart: String?
@@ -4678,10 +5001,76 @@ public actor AgentSession {
                     break turnLoop
                 }
 
+                if interactionMode == .act, SaveRequest.makesAFile(action, windowTitle: safetyContext.windowTitle), !fileInFrontReader(safetyContext.frontmostPID),
+                   !SaveRequest.isAsked(in: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n")) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not saved, as nobody asked for a file: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = SaveRequest.hint
+                    history.append("Step \(step): Not saved — \(SaveRequest.hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                let secondDocument = isReplayed || reviewMode == .dryRun ? nil : evidence.newDocument.verdict(
+                    on: action, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber,
+                    request: (conversationContext.filter { $0.role == .user }.suffix(1).map(\.text) + [goal, instructions]).joined(separator: "\n"))
+                if secondDocument == .startsOver {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not made again, the new one is still empty: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = EmptyNewDocument.hint
+                    history.append("Step \(step): Not done — \(EmptyNewDocument.hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if let text = Self.textToEnter(action), EarlierText.isLeftOver(text, instructions: instructions, conversation: conversationContext),
+                   // Asked for some text, the AI may mean the same words again: the capital of France is Paris in both tasks.
+                   evidence.textsHeldBack.insert(text).inserted || !EarlierText.asksForText(instructions) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not typed, as it belongs to an earlier task: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    refusedOrBlockedActionsInStep += 1
+                    pendingOverrideHint = PlannerPrompt.earlierTextHint
+                    history.append("Step \(step): Not typed — \(PlannerPrompt.earlierTextHint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 let isAimedPress = reviewMode != .dryRun && Self.isPointerPress(action) && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
+                // A place was chosen on the picture. When an earlier action of this turn closed that window, another one is there.
+                if isAimedPress, sentInputInTurn, case .point? = action.primaryTarget, axSnapshot.windowContext.windowNumber != 0,
+                   case let front = windowContextReader(frame.geometry), front.windowNumber != 0, front.windowNumber != axSnapshot.windowContext.windowNumber {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "look again, another window is in front now: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: true, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): Not clicked — \(safeSummary) was aimed at a window that is no longer in front. Look at the new picture and aim again if it is still needed.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
+                }
                 let isOffScreen = isAimedPress && (resolution.primaryPoint.map(offScreenReader) ?? false)
-                let strayOwner = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
+                let ownerBehind = isAimedPress && !isOffScreen && safetyContext.frontmostPID > 0
                     ? resolution.primaryPoint.flatMap { windowBehindReader(safetyContext.frontmostPID, $0) } : nil
+                // A double or right click on something on the desktop is meant; a single one there is a miss.
+                let strayOwner = ownerBehind.flatMap { $0.bundleID != "com.apple.finder" || Self.isSingleLeftClick(action) ? $0 : nil }
                 if isOffScreen || (strayOwner.map { $0.bundleID != safetyContext.frontmostBundleID } ?? false), let point = resolution.primaryPoint {
                     let duration = elapsedMs(since: stepStart)
                     // A protected or hidden app is not named, as this goes to the AI and into the log.
@@ -4707,8 +5096,53 @@ public actor AgentSession {
                     break turnLoop
                 }
 
+                if let otherControl, case let .point(spec)? = action.primaryTarget {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "aim again, another control is there: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    let hint = SessionTranscript.sanitize(openMenu.flatMap { menu in resolution.primaryPoint.map { NamedClick.isIn(menu.items, $0) } == true ? menu : nil }.map { NamedClick.menuHint(action: safeSummary, name: spec.name ?? "", items: $0.names) }
+                        ?? NamedClick.hint(action: safeSummary, name: spec.name ?? "", other: otherControl))
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): Not clicked — \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if !isOrder, interactionMode == .act, reviewMode != .dryRun, step < totalSteps {
+                    let button: String? = if Self.isSinglePress(askedAction), let label = effectiveTargetLabel, FormCheck.saves(label) { label } else { nil }
+                    let sendsWithReturn = button == nil && mayBeSentWithReturn(action, context: safetyContext, step: step, held: evidence.heldReturn)
+                    let fields = button != nil || sendsWithReturn ? pageText(axSnapshot.windowContext).fields : []
+                    let names = FormCheck.names(of: fields)
+                    let isToReview = !sendsWithReturn && FormCheck.applies(to: fields) && evidence.formReviews < FormCheck.maxReviews
+                        && !evidence.reviewedForms.contains(names)
+                    // Pressed now, so the next form is looked over again, even one with the same fields.
+                    if button != nil, !isToReview { evidence.reviewedForms.remove(names) }
+                    if sendsWithReturn ? FormCheck.isForm(fields) : isToReview {
+                        if sendsWithReturn { evidence.heldReturn = FormCheck.HeldReturn(action, in: safetyContext, step: step) } else {
+                            evidence.formReviews += 1
+                            evidence.reviewedForms.insert(names)
+                        }
+                        let duration = elapsedMs(since: stepStart)
+                        let rejection = "look the form over before: \(safeSummary)"
+                        await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                            frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                        ))
+                        pendingOverrideHint = button.map { FormCheck.review(fields: fields, button: "\"\($0)\"", request: instructions) }
+                            ?? FormCheck.returnHint(action: safeSummary, fields: fields)
+                        history.append("Step \(step): Not done — \(safeSummary): the form is looked over first.")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                }
+
                 if isOrder, step < totalSteps,
-                   let button = orderButton(for: action, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
+                   let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                     let fields = pageText(axSnapshot.windowContext).fields
                     if !fields.isEmpty, fields != evidence.reviewedFields, evidence.orderReviews < OrderCheck.maxReviews {
                         evidence.orderReviews += 1
@@ -4927,7 +5361,7 @@ public actor AgentSession {
                         if TerminalWindow.isInput(judgedAction), SafetyGate.isTerminalApp(liveWindowContext.frontmostBundleID), !TerminalWindow.isMeant(by: instructions),
                            !evidence.terminal.accepts(windowContextReader(frame.geometry)) {
                             leftAlone = ("not typed, another program may be running in this Terminal window", TerminalWindow.hint)
-                        } else if Self.isPointerPress(action), PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
+                        } else if Self.isPointerPress(action) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
                                   PointingRequest.mayBeAskedFor(label, in: instructions), controlsLeftAlone.insert(label).inserted {
                             leftAlone = ("left to the person, who wants to press it", PointingRequest.leftToThePerson(SessionTranscript.sanitize(label)))
                         }
@@ -5001,7 +5435,11 @@ public actor AgentSession {
                 var clickedOwner: WindowOwner?
                 var blockedZoomReason: String?
                 do {
-                    if case let .openApp(requestedName) = action,
+                    if secondDocument == .alreadyThere {
+                        skippedRedundantExecution = true
+                        nonZoomActionExecuted = true
+                        history.append("Step \(step): \(safeSummary) was left out, as the new one is there already and still empty.")
+                    } else if case let .openApp(requestedName) = action,
                        isAppInFront(requestedName, context: axSnapshot.windowContext) {
                         skippedRedundantExecution = true
                         if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
@@ -5066,6 +5504,13 @@ public actor AgentSession {
                         if Self.isPointerPress(action) { clickedOwner = resolution.primaryPoint.flatMap { windowOwnerReader($0) } }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
+                        // Part of it may be typed when something interrupts, so it counts from now on.
+                        let enteredText: String? = switch action {
+                        case let .typeText(text, _), let .paste(text), let .spotlight(text): text
+                        default: nil
+                        }
+                        if let enteredText { typedTexts.append(enteredText) }
+                        if enteredText != nil { unfinishedTexts += 1 }
                         let executionResult = try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
@@ -5078,6 +5523,7 @@ public actor AgentSession {
                         )
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
+                        if enteredText != nil { unfinishedTexts -= 1 }
                         evidence.settleShellInput()
                         if actionSentInput {
                             if !isMouseHeldAcrossTurns { isMouseHeldInTurn = false }
@@ -5179,6 +5625,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let notSent as InputNotSentError {
                     evidence.settleShellInput()
+                    if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     if case .targetChanged = notSent { targetChanges += 1 }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
@@ -5199,6 +5646,15 @@ public actor AgentSession {
                         latencyMs: duration, steeringDirectives: actionSteering
                     ))
                     history.append("Step \(step): [\(safeSummary)] was not sent: \(notSent.localizedDescription) Re-observing before planning again.")
+                    planInvalidated = true
+                    await capturer.invalidateCachedFrame()
+                    break turnLoop
+                } catch InputExecutionError.appNotFound(let name) {
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "\(safeSummary) [no app has this name]", risk: risk.rawValue, verdict: "skipped",
+                        frameChanged: false, latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): No installed app is called \"\(name)\". Use its full name, look it up with Spotlight, or say that it is not installed. Do not try the same name again.")
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
@@ -5251,6 +5707,8 @@ public actor AgentSession {
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
                     evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
                     evidence.recordShell(action, in: safetyContext, check: containedShell)
+                    noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
+                    evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
                     evidence.record(
                         action,
                         in: axSnapshot.windowContext,
@@ -5418,6 +5876,15 @@ public actor AgentSession {
                    !rawLabel.contains("\"") && !rawLabel.contains("\n") && !rawLabel.contains("\r") {
                     recordedClickLabelsByTranscriptIndex[transcript.steps.count] = rawLabel
                 }
+                if stepVerdict == "executed", reviewMode != .dryRun,
+                   let done = WorkflowReplay.done(action, risk: risk, at: resolution.primaryPoint, elements: axSnapshot.elements) {
+                    doneSteps.append((done, LearnedWorkflow.Place(safetyContext, isSettled: lastDoneInStep != step)))
+                    lastDoneInStep = step
+                    // A number such as #17 is another control next time; the name is not.
+                    if case let .click(_, found) = done, case let name = found.isEmpty ? "text area" : found, !name.contains("\""), recordedClickLabelsByTranscriptIndex[transcript.steps.count] == nil {
+                        recordedClickLabelsByTranscriptIndex[transcript.steps.count] = name
+                    }
+                }
                 let changed = frameChangedSincePreviousCapture
                 transcript.append(TranscriptStep(
                     step: step,
@@ -5533,7 +6000,7 @@ public actor AgentSession {
                     openedApp: openedAppInTurn,
                     lastMutatingOpenedApp: lastMutatingOpenedApp,
                     openedAppName: openedAppName,
-                    openedAppBundleID: openedAppName.flatMap(appBundleResolver),
+                    openedAppBundleID: openedAppName.flatMap { appBundleResolver($0) ?? CoreGraphicsInputDriver.bundleID(ofShortAppName: $0) },
                     typedText: typedTextInStep,
                     movedOnly: !nonMoveMutatingInStep,
                     captureMaxDimension: captureDim
@@ -5554,9 +6021,13 @@ public actor AgentSession {
                     actionSummary: summary, beforeFrame: frame, beforeWindow: beforeWindow, settledFrame: settled
                 )
                 if case let .unclear(context) = effect {
-                    let verification = LateVerification(step: step, shown: displayed) { await settler.judge(context) }
+                    let verification = LateVerification(
+                        step: step, shown: displayed, typed: lastSentAction.flatMap(Self.textLeftInField).flatMap { fieldText.contains($0) ? nil : $0 },
+                        typedIn: windowContextReader(frame.geometry)
+                    ) { await settler.judge(context) }
                     await verification.waitBriefly()
-                    lateVerifications.append((verification, planEpoch))
+                    // The look at the end judges remembered steps, so only an objection that is already in counts.
+                    if !isReplayed || verification.isDone { lateVerifications.append((verification, planEpoch)) }
                 }
             }
             if !containsSecureInput,
@@ -6009,6 +6480,7 @@ public actor AgentSession {
         case anotherAppInFront(expected: String)
         case appMayHaveChanged(from: String, to: String)
         case unfilledPlaceholder
+        case menuCommandGone
 
         /// The person acted meanwhile; nothing about the action itself is wrong.
         var isDueToThePerson: Bool {
@@ -6029,6 +6501,7 @@ public actor AgentSession {
                 "Another app is in front of \(expected.isEmpty ? "the app in use" : expected). Bring the right app forward with open_app before using the keyboard."
             case let .appMayHaveChanged(from, to):
                 "\(to.isEmpty ? "Another app" : to) is now in front instead of \(from). If your last action opened it, send the same keys again; otherwise use open_app for the right app first."
+            case .menuCommandGone: "The menu command could not be used just now."
             case .unfilledPlaceholder: "It contains a placeholder from a remembered example. Use the real text for this task."
             }
         }
@@ -6036,6 +6509,35 @@ public actor AgentSession {
 
     private func isInputCurrent(epoch: UInt64) -> Bool {
         epoch == interruptionEpoch && !isPaused && stopReason == nil
+    }
+
+    /// Scrolling changes the person's page, so it waits and is checked like any other input.
+    private func revealWhenAllowed(_ element: UIElementSummary, expected: WindowContextSnapshot) async throws -> CGPoint? {
+        let epoch = interruptionEpoch
+        let checkLock = screenLockChecker, readContext = windowContextReader, reveal = pageRevealer
+        let blackoutBundleIDs = config.privacyBlackoutBundleIDs, incognitoShieldEnabled = config.incognitoShieldEnabled
+        let scroll: @Sendable () async throws -> CGPoint? = {
+            _ = try await PersonPointer.waitForGap()
+            guard await self.isInputCurrent(epoch: epoch), !checkLock() else { throw InputNotSentError.superseded }
+            let current = readContext(ScreenCaptureKitDriver.currentPrimaryGeometry())
+            guard SafetyGate.targetIsStable(action: .scroll(target: nil, deltaX: 0, deltaY: 0), expected: expected, current: current),
+                  !SafetyGate.isProtectedWindow(current, blackoutBundleIDs: blackoutBundleIDs, incognitoShieldEnabled: incognitoShieldEnabled) else {
+                throw InputNotSentError.targetChanged
+            }
+            try Task.checkCancellation()
+            return await reveal(element, expected)
+        }
+        let place = Mutex<CGPoint?>(nil)
+        // Pausing and stopping cancel this like any other input.
+        let task = Task { [taskArbiter, laneID] in
+            let found = if let taskArbiter, let laneID { try await taskArbiter.withInputLock(laneID: laneID, operation: scroll) } else { try await scroll() }
+            place.withLock { $0 = found }
+            return InputRoute.driver
+        }
+        activeInput = task
+        defer { activeInput = nil }
+        _ = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        return place.withLock { $0 }
     }
 
     private struct MidBatchFocusShiftError: Error {
@@ -6342,6 +6844,11 @@ public actor AgentSession {
             }
             try await runLockedInput {
                 try await driver.openApp(name)
+            }
+        case let .menu(path):
+            let press = menuPresser
+            try await runLockedInput {
+                guard press(path, expected.frontmostPID) else { throw InputNotSentError.menuCommandGone }
             }
         case let .openURL(url):
             try await runLockedInput {
