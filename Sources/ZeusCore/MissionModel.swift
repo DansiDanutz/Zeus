@@ -105,6 +105,11 @@ public struct MissionStepOutcome: Sendable, Equatable {
     public var isFailure: Bool
     /// Another task came first, so nothing was done yet.
     public var wasPutOff: Bool
+    /// It was stopped or ended with a question, so nobody knows whether it got to the replies.
+    public var wasInterrupted: Bool
+
+    /// The replies it was given may still be unanswered.
+    public var leavesReplies: Bool { isFailure || wasPutOff || wasInterrupted }
 
     public init(
         nextPhase: MissionPhase,
@@ -117,7 +122,8 @@ public struct MissionStepOutcome: Sendable, Equatable {
         watchMailSender: String? = nil,
         replacesWatch: Bool = false,
         isFailure: Bool = false,
-        wasPutOff: Bool = false
+        wasPutOff: Bool = false,
+        wasInterrupted: Bool = false
     ) {
         self.nextPhase = nextPhase
         self.summary = summary
@@ -130,6 +136,7 @@ public struct MissionStepOutcome: Sendable, Equatable {
         self.replacesWatch = replacesWatch
         self.isFailure = isFailure
         self.wasPutOff = wasPutOff
+        self.wasInterrupted = wasInterrupted
     }
 }
 

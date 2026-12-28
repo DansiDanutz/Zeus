@@ -66,7 +66,7 @@ public final class SQLiteMissionStore: @unchecked Sendable {
             summary TEXT NOT NULL
         );
         """)
-        try execute("CREATE TABLE IF NOT EXISTS mission_runs (mission_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started_at REAL NOT NULL);")
+        try execute("CREATE TABLE IF NOT EXISTS mission_claims (mission_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, process_started REAL NOT NULL, token TEXT NOT NULL);")
         try execute("CREATE INDEX IF NOT EXISTS idx_mission_events_mid ON mission_events(mission_id);")
         SQLiteHistoryStore.restrictPermissions(for: url)
     }
@@ -87,6 +87,17 @@ public final class SQLiteMissionStore: @unchecked Sendable {
     public func update(_ mission: MissionRecord) throws {
         try lock.withLock {
             try upsertLocked(mission)
+        }
+    }
+
+    /// Saves it only when it is still there and in this phase. What a person changed meanwhile stays.
+    public func update(_ mission: MissionRecord, ifPhaseIs phase: MissionPhase) throws -> Bool {
+        try lock.withLock {
+            try atomicallyLocked {
+                guard loadLocked(id: mission.id)?.phase == phase else { return false }
+                try upsertLocked(mission)
+                return true
+            }
         }
     }
 
@@ -140,15 +151,17 @@ public final class SQLiteMissionStore: @unchecked Sendable {
         now: Date = Date()
     ) throws -> MissionRecord? {
         try lock.withLock {
-            guard var mission = loadLocked(id: id) else { return nil }
-            mission.phase = phase
-            mission.updatedAt = now
-            mission.nextCheckAt = nil
-            try upsertLocked(mission)
-            let event = MissionEvent(timestamp: now, phase: phase, kind: eventKind, summary: note)
-            try insertEventLocked(missionID: id, event: event)
-            mission.history.append(event)
-            return mission
+            try atomicallyLocked {
+                guard var mission = loadLocked(id: id) else { return nil }
+                mission.phase = phase
+                mission.updatedAt = now
+                mission.nextCheckAt = nil
+                try upsertLocked(mission)
+                let event = MissionEvent(timestamp: now, phase: phase, kind: eventKind, summary: note)
+                try insertEventLocked(missionID: id, event: event)
+                mission.history.append(event)
+                return mission
+            }
         }
     }
 
@@ -185,42 +198,66 @@ public final class SQLiteMissionStore: @unchecked Sendable {
 
     // MARK: - One at a time
 
-    /// A session that runs longer than this was left behind by a program that is gone.
-    private static let longestRun: Double = 24 * 3_600
-
-    /// Says that this program runs the mission now. False when it runs already, here or in another program.
-    public func claim(id: String, now: Date = Date()) -> Bool {
+    /// Says that this program runs the mission now. Nil when it runs already, here or in another program. A claim holds as long
+    /// as its program lives, however long the session takes.
+    public func claim(id: String, now: Date = Date()) -> String? {
         lock.withLock {
-            guard (try? execute("BEGIN IMMEDIATE;")) != nil else { return false }
-            if let run = runLocked(id: id), run.pid > 0, kill(run.pid, 0) == 0 || errno == EPERM, abs(now.timeIntervalSince1970 - run.started) < Self.longestRun {
-                try? execute("ROLLBACK;")
-                return false
+            let token = UUID().uuidString
+            let claimed: String?? = try? atomicallyLocked {
+                if let claim = claimLocked(id: id), let started = Self.startOfProcess(claim.pid), abs(started - claim.processStarted) < 1 { return nil }
+                let isClaimed = changeLocked("INSERT OR REPLACE INTO mission_claims (mission_id, pid, process_started, token) VALUES (?, ?, ?, ?);") {
+                    sqlite3_bind_text($0, 1, id, -1, missionSQLiteTransient())
+                    sqlite3_bind_int($0, 2, getpid())
+                    sqlite3_bind_double($0, 3, Self.startOfProcess(getpid()) ?? 0)
+                    sqlite3_bind_text($0, 4, token, -1, missionSQLiteTransient())
+                }
+                return isClaimed ? token : nil
             }
-            let isClaimed = changeLocked("INSERT OR REPLACE INTO mission_runs (mission_id, pid, started_at) VALUES (?, ?, ?);") {
-                sqlite3_bind_text($0, 1, id, -1, missionSQLiteTransient())
-                sqlite3_bind_int($0, 2, getpid())
-                sqlite3_bind_double($0, 3, now.timeIntervalSince1970)
-            }
-            guard isClaimed, (try? execute("COMMIT;")) != nil else {
-                try? execute("ROLLBACK;")
-                return false
-            }
-            return true
+            return claimed ?? nil
         }
     }
 
-    public func release(id: String) {
+    /// Only the one who has the claim can give it back.
+    public func release(id: String, claim token: String) {
         lock.withLock {
-            _ = changeLocked("DELETE FROM mission_runs WHERE mission_id = ?;") { sqlite3_bind_text($0, 1, id, -1, missionSQLiteTransient()) }
+            // Another program may be writing just now, and a claim that is left would hold as long as this one runs.
+            for _ in 0..<3 {
+                let isReleased = changeLocked("DELETE FROM mission_claims WHERE mission_id = ? AND token = ?;") {
+                    sqlite3_bind_text($0, 1, id, -1, missionSQLiteTransient())
+                    sqlite3_bind_text($0, 2, token, -1, missionSQLiteTransient())
+                }
+                if isReleased { return }
+            }
         }
     }
 
-    private func runLocked(id: String) -> (pid: Int32, started: Double)? {
+    /// Nil when there is no such process. Its number alone may belong to another program by now.
+    static func startOfProcess(_ pid: Int32) -> Double? {
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid], info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        guard pid > 0, sysctl(&query, u_int(query.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+    }
+
+    private func claimLocked(id: String) -> (pid: Int32, processStarted: Double)? {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT pid, started_at FROM mission_runs WHERE mission_id = ?;", -1, &stmt, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_prepare_v2(db, "SELECT pid, process_started FROM mission_claims WHERE mission_id = ?;", -1, &stmt, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, id, -1, missionSQLiteTransient())
         return sqlite3_step(stmt) == SQLITE_ROW ? (sqlite3_column_int(stmt, 0), sqlite3_column_double(stmt, 1)) : nil
+    }
+
+    /// Nobody else, also in another program, changes anything between the look and the change.
+    private func atomicallyLocked<Value>(_ body: () throws -> Value) throws -> Value {
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let value = try body()
+            try execute("COMMIT;")
+            return value
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
     }
 
     private func changeLocked(_ sql: String, bind: (OpaquePointer?) -> Void) -> Bool {

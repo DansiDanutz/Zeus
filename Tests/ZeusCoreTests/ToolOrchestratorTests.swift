@@ -163,6 +163,7 @@ struct ToolOrchestratorTests {
         "swift build 2>&1 | tail -20", "echo hi > notes.txt", "curl -s https://example.com 2>/dev/null", "python3 -c 'print(1)'", "node -e '1'",
         "rm build/old.o", "rm -rf .build", "rm -rf ~/Projects/app/node_modules", "rm -rf /tmp/zeus-test", "mv a b", "sed -i '' s/a/b/ f", "git reset --hard HEAD~1",
         "npm uninstall left-pad", "bash -c 'make test'", "find . -name '*.o' -delete", "rm -rf \"$TMPDIR/zeus\"",
+        "rg -i 'drop table' Sources", "grep -rn \"rm -rf ~\" scripts | head", "rg 'a|drop table' Sources", "cd app && git grep -n 'DROP DATABASE'",
     ])
     func ordinaryWorkIsNotStopped(_ text: String) {
         #expect(verdict(.orchestrate(OrchestrateCommand(kind: .shell, target: text))) == .allow)
@@ -170,6 +171,7 @@ struct ToolOrchestratorTests {
     }
 
     @Test(arguments: [
+        "grep x f; rm -rf ~", "rg \"$(rm -rf ~)\" .", "rg x . && psql -c 'drop table users'", "echo 'drop table users' | psql", "grep x f > /dev/disk2", "grep 'x f; rm -rf ~",
         "rm -rf /", "rm -rf /*", "sudo rm -rf / --no-preserve-root", "rm -fr ~", "rm -r -f ~/", "rm -rf ~/*", "rm -rf $HOME", "rm -rf ${HOME}/*", "rm -rf ~/Documents",
         "rm -rf /Users/anna", "rm --recursive --force /System", "cd / && rm -rf *", "bash -c 'rm -rf ~'", "rm -rf /Volumes/Backup", "find ~ -delete", "find / -type f -delete",
         "mkfs.ext4 /dev/disk2", "diskutil eraseDisk APFS X disk9", "dd if=/dev/zero of=/dev/disk2", "echo x > /dev/disk2", "/bin/rm -rf /Library", "rm -rf ../../../../..",

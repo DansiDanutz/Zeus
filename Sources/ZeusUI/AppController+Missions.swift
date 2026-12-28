@@ -53,7 +53,7 @@ extension AppController {
                 await self?.run(mission, mandate, replies) ?? Self.notNow(mission)
             }
             for mission in store.dueMissions() where isFreeForMissions {
-                guard let result = await runner.runMission(id: mission.id), result.ranSession else { continue }
+                guard let result = await runner.runMission(id: mission.id, onlyIfDue: true), result.ranSession else { continue }
                 appendLog("Mission \"\(mission.title)\": \(result.newPhase.rawValue) — \(result.summary)")
             }
         } catch { appendLog("Missions could not be read: \(error.localizedDescription)") }

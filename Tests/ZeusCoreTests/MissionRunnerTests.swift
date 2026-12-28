@@ -9,12 +9,15 @@ import Testing
 private final class Inbox: MailMessaging {
     let messages = Mutex<[MailMessage]>([])
     let isBroken = Mutex(false)
+    /// Called while Mail is looking.
+    let onLook = Mutex<(@Sendable () -> Void)?>(nil)
 
-    func add(_ id: String, from sender: String = "seller@cars.example", isRead: Bool = false) {
-        messages.withLock { $0.append(MailMessage(id: id, mailbox: "INBOX", sender: sender, to: [], subject: "Passat", date: "", isRead: isRead, body: "Text \(id)")) }
+    func add(_ id: String, from sender: String = "seller@cars.example", isRead: Bool = false, receivedAt: Date? = nil) {
+        messages.withLock { $0.append(MailMessage(id: id, mailbox: "INBOX", sender: sender, to: [], subject: "Passat", date: "", receivedAt: receivedAt, isRead: isRead, body: "Text \(id)")) }
     }
 
     func listMessages(mailbox: String, query: String?, sender: String?, unreadOnly: Bool, limit: Int) async throws -> [MailMessage] {
+        onLook.withLock { $0 }?()
         if isBroken.withLock({ $0 }) { throw NativeFailure.refused("Mail is not reachable.") }
         return messages.withLock { all in all.filter { message in sender.map { message.sender.contains($0) } ?? true } }
     }
@@ -177,7 +180,83 @@ struct MissionRunnerTests {
         #expect(next.timeIntervalSince(start) >= 3_600)
     }
 
+    /// The person reads it at once, and Zeus has not seen it.
+    @Test func aReplyThatComesDuringTheSessionIsDelivered() async throws {
+        let mission = try mission(), inbox = inbox, start = start
+        inbox.add("1", isRead: true, receivedAt: start.addingTimeInterval(-3_600))
+        let seen = Mutex<[[String]]>([])
+        let runner = runner { _, _, replies in
+            if seen.withLock({ all in all.append(replies.map(\.id)); return all.count == 1 }) { inbox.add("2", isRead: true, receivedAt: start.addingTimeInterval(40)) }
+            return MissionStepOutcome(nextPhase: .awaitingReply, summary: "Asked", watchMailSender: "seller", replacesWatch: true)
+        }
+        _ = await runner.runMission(id: mission.id, now: start)
+        _ = await runner.runMission(id: mission.id, now: start.addingTimeInterval(120))
+        #expect(seen.withLock { $0 } == [[], ["2"]])
+    }
+
+    @Test(arguments: [TaskOutcome.Kind.question, .change])
+    func aReplyIsNotLostWhenItsSessionIsStopped(_ kind: TaskOutcome.Kind) async throws {
+        let mission = try mission(phase: .awaitingReply, sender: "seller")
+        inbox.add("7")
+        let stopped = outcome("Which colour?", kind: kind, status: kind == .question ? .finished : .cancelled, phase: .awaitingReply)
+        let seen = Mutex<[[String]]>([])
+        let runner = runner { _, _, replies in
+            seen.withLock { $0.append(replies.map(\.id)) }
+            return stopped
+        }
+        _ = await runner.runMission(id: mission.id, now: start)
+        let paused = try #require(store.get(id: mission.id))
+        #expect(paused.phase == .paused && paused.lastSeenMailIDs.isEmpty && paused.notes.contains("id 7 from seller"))
+        try store.transition(id: mission.id, to: .awaitingReply, note: "Go on")
+        _ = await runner.runMission(id: mission.id, now: start.addingTimeInterval(60))
+        #expect(seen.withLock { $0 } == [["7"], ["7"]])
+    }
+
+    @Test func mailSaysHowLongAgoItCame() {
+        #expect(AppleMail.receivedAt(age: NSAppleEventDescriptor(int32: 90), now: start) == start.addingTimeInterval(-90))
+        #expect(AppleMail.receivedAt(age: NSAppleEventDescriptor(double: 90), now: start) == start.addingTimeInterval(-90))
+        #expect(AppleMail.receivedAt(age: NSAppleEventDescriptor(string: ""), now: start) == nil)
+    }
+
     // MARK: - One at a time, and the person decides
+
+    /// Both listed it as due. The second comes when the first is done with it.
+    @Test func whatAnotherScheduleHasDoneIsNotDoneAgain() async throws {
+        let mission = try mission()
+        let calls = Mutex(0)
+        let runner = runner { _, _, _ in
+            calls.withLock { $0 += 1 }
+            return MissionStepOutcome(nextPhase: .searching, summary: "Nothing yet", nextCheckAfterSeconds: 86_400)
+        }
+        #expect(await runner.runMission(id: mission.id, now: start, onlyIfDue: true) != nil)
+        #expect(await runner.runMission(id: mission.id, now: start, onlyIfDue: true) == nil)
+        #expect(calls.withLock { $0 } == 1)
+        // A person who asks for a step gets one.
+        #expect(await runner.runMission(id: mission.id, now: start) != nil)
+    }
+
+    @Test(arguments: [nil, MissionPhase.paused, .cancelled])
+    func whatThePersonDecidesWhileMailLooksCounts(_ phase: MissionPhase?) async throws {
+        let mission = try mission(phase: .awaitingReply, sender: "seller"), store = store
+        inbox.onLook.withLock { look in
+            look = {
+                if let phase { _ = try? store.transition(id: mission.id, to: phase, note: "By hand") } else { _ = try? store.remove(id: mission.id) }
+            }
+        }
+        _ = await runner { _, _, _ in MissionStepOutcome(nextPhase: .completed, summary: "Done") }.runMission(id: mission.id, now: start)
+        #expect(store.get(id: mission.id)?.phase == phase)
+    }
+
+    @Test func aClaimHoldsUntilItsOwnerGivesItBack() throws {
+        let mission = try mission()
+        let claim = try #require(store.claim(id: mission.id, now: start))
+        #expect(store.claim(id: mission.id, now: start.addingTimeInterval(3 * 86_400)) == nil, "A session may take days")
+        store.release(id: mission.id, claim: "somebody else's")
+        #expect(store.claim(id: mission.id, now: start) == nil)
+        store.release(id: mission.id, claim: claim)
+        #expect(store.claim(id: mission.id, now: start) != nil)
+        #expect(SQLiteMissionStore.startOfProcess(getpid()) != nil && SQLiteMissionStore.startOfProcess(0) == nil)
+    }
 
     @Test func theSameMissionNeverRunsTwiceAtOnce() async throws {
         let mission = try mission()

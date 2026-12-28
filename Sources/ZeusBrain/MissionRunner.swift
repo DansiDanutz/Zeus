@@ -13,6 +13,7 @@ public final class MissionRunner: Sendable {
     private static let blindWaitSeconds: Double = 6 * 3_600
     private static let mostMessages = 25
     private static let mostNotes = 8_000
+    private static let mostSaves = 5
 
     private let store: SQLiteMissionStore
     private let mandateStore: MandateStore
@@ -37,16 +38,18 @@ public final class MissionRunner: Sendable {
     public func tick(now: Date = Date()) async -> [MissionTickResult] {
         var results: [MissionTickResult] = []
         for mission in store.dueMissions(now: now) where !Task.isCancelled {
-            if let result = await runMission(id: mission.id, now: now) { results.append(result) }
+            if let result = await runMission(id: mission.id, now: now, onlyIfDue: true) { results.append(result) }
         }
         return results
     }
 
-    /// Nil when there is nothing to do, or when the app or another command is at it already.
-    public func runMission(id: String, now: Date = Date()) async -> MissionTickResult? {
-        guard store.claim(id: id, now: now) else { return nil }
-        defer { store.release(id: id) }
+    /// Nil when there is nothing to do, or when the app or another command is at it already. `onlyIfDue` is for schedules: another one
+    /// may have run it since it was listed.
+    public func runMission(id: String, now: Date = Date(), onlyIfDue: Bool = false) async -> MissionTickResult? {
+        guard let claim = store.claim(id: id, now: now) else { return nil }
+        defer { store.release(id: id, claim: claim) }
         guard let mission = store.get(id: id), mission.phase.isActive else { return nil }
+        if onlyIfDue, let next = mission.nextCheckAt, next > now { return nil }
 
         var mandate: MissionMandate?
         if let mandateID = mission.mandateID {
@@ -69,7 +72,7 @@ public final class MissionRunner: Sendable {
                 log(mission, mission.phase, "error", "The budget could not be saved: \(error.localizedDescription)", now)
             }
         }
-        return end(await rememberingOldMail(mission, outcome), outcome, kind: outcome.isFailure ? "session_failed" : outcome.wasPutOff ? "put_off" : "session", ranSession: !outcome.wasPutOff, mail: replies, now: now)
+        return end(await rememberingOldMail(mission, outcome, since: now), outcome, kind: outcome.isFailure ? "session_failed" : outcome.wasPutOff ? "put_off" : "session", ranSession: !outcome.wasPutOff, mail: replies, now: now)
     }
 
     // MARK: - Steps
@@ -78,14 +81,17 @@ public final class MissionRunner: Sendable {
         try await mail.listMessages(mailbox: "INBOX", query: mission.watchMailQuery, sender: mission.watchMailSender, unreadOnly: false, limit: Self.mostMessages)
     }
 
-    /// What was read before Zeus began to wait is no answer. An unread one may have come in meanwhile, so it counts.
-    private func rememberingOldMail(_ mission: MissionRecord, _ outcome: MissionStepOutcome) async -> MissionRecord {
-        guard outcome.nextPhase == .awaitingReply, !outcome.isFailure, !outcome.wasPutOff, let mail else { return mission }
+    /// What was read before Zeus began to wait is no answer. An unread one counts, and so does one that came in during the
+    /// session: the person may have read it, but Zeus has not.
+    private func rememberingOldMail(_ mission: MissionRecord, _ outcome: MissionStepOutcome, since start: Date) async -> MissionRecord {
+        guard outcome.nextPhase == .awaitingReply, !outcome.leavesReplies, let mail else { return mission }
         var watching = mission
         watching.watch(outcome)
         guard watching.watchMailQuery != nil || watching.watchMailSender != nil, let found = try? await messages(for: watching, in: mail) else { return mission }
         var result = mission
-        result.lastSeenMailIDs += found.filter(\.isRead).map(\.id).filter { !mission.lastSeenMailIDs.contains($0) }
+        // Mail gives whole seconds.
+        let old = found.filter { $0.isRead && ($0.receivedAt ?? .distantPast) < start.addingTimeInterval(-1) }
+        result.lastSeenMailIDs += old.map(\.id).filter { !mission.lastSeenMailIDs.contains($0) }
         return result
     }
 
@@ -95,42 +101,63 @@ public final class MissionRunner: Sendable {
         waiting.updatedAt = now
         // Every few minutes for days, so the same problem is written down once.
         if let kind, mission.history.last?.summary != summary { log(mission, mission.phase, kind, summary, now) }
-        save(waiting, now)
-        return MissionTickResult(missionID: mission.id, previousPhase: mission.phase, newPhase: mission.phase, ranSession: false, newMailCount: 0, summary: summary)
+        // The person may have paused or deleted it while Mail was looking.
+        let isSaved = save(waiting, ifPhaseIs: mission.phase, now)
+        let phase = isSaved ? mission.phase : store.get(id: mission.id)?.phase ?? mission.phase
+        return MissionTickResult(missionID: mission.id, previousPhase: mission.phase, newPhase: phase, ranSession: false, newMailCount: 0, summary: summary)
     }
 
     private func end(_ mission: MissionRecord, _ outcome: MissionStepOutcome, kind: String, ranSession: Bool, mail replies: [MailMessage], now: Date) -> MissionTickResult {
         let failures = outcome.isFailure ? 1 + mission.history.reversed().filter { !["mail_wakeup", "put_off"].contains($0.kind) }.prefix { $0.kind == "session_failed" }.count : 0
-        // The person may have paused, ended or deleted it while the session ran.
-        let current = store.get(id: mission.id)
-        let decided = current.flatMap { $0.phase != mission.phase && !$0.phase.isActive ? $0.phase : nil }
-        let phase = decided ?? (failures >= Self.mostFailures ? .failed : outcome.nextPhase)
-
-        var next = mission
-        next.phase = phase
-        next.watch(outcome)
-        if let text = outcome.notes, !text.isEmpty {
-            next.notes = [mission.notes, "\(now.formatted(.iso8601)): \(text)"].filter { !$0.isEmpty }.joined(separator: "\n").shortenedInTheMiddle(to: Self.mostNotes)
-        }
-        if let candidates = outcome.candidatesJSON { next.candidatesJSON = candidates }
-        // Otherwise the replies are still unanswered, so the next session gets them again.
-        if !outcome.isFailure, !outcome.wasPutOff { next.lastSeenMailIDs += replies.map(\.id).filter { !next.lastSeenMailIDs.contains($0) } }
-        if ranSession { next.sessionsRun += 1 }
-        next.updatedAt = now
-        next.nextCheckAt = if !phase.isActive { nil }
-            else if outcome.isFailure { now.addingTimeInterval(Self.firstRetrySeconds * pow(2, Double(failures - 1))) }
-            else if let seconds = outcome.nextCheckAfterSeconds { now.addingTimeInterval(max(0, seconds)) }
-            else if phase == .awaitingReply { now.addingTimeInterval(next.watchMailQuery ?? next.watchMailSender == nil ? Self.blindWaitSeconds : mailPollIntervalSeconds) }
-            else { nil }
-        if current != nil {
+        let planned = failures >= Self.mostFailures ? MissionPhase.failed : outcome.nextPhase
+        // The person may pause, end or delete it at any moment, and that counts. Saving fails when it happened after the look.
+        var phase = planned
+        for _ in 0..<Self.mostSaves {
+            guard let current = store.get(id: mission.id) else { break }
+            phase = current.phase != mission.phase && !current.phase.isActive ? current.phase : planned
+            let next = after(mission, outcome, phase: phase, failures: failures, ranSession: ranSession, mail: replies, now: now)
+            guard save(next, ifPhaseIs: current.phase, now) else { continue }
             log(mission, phase, kind, outcome.summary, now)
-            save(next, now)
+            break
         }
         return MissionTickResult(missionID: mission.id, previousPhase: mission.phase, newPhase: phase, ranSession: ranSession, newMailCount: replies.count, summary: outcome.summary)
     }
 
-    private func save(_ mission: MissionRecord, _ now: Date) {
-        do { try store.update(mission) } catch { log(mission, mission.phase, "error", "Could not be saved: \(error.localizedDescription)", now) }
+    private func after(_ mission: MissionRecord, _ outcome: MissionStepOutcome, phase: MissionPhase, failures: Int, ranSession: Bool, mail replies: [MailMessage], now: Date) -> MissionRecord {
+        var next = mission
+        next.phase = phase
+        next.watch(outcome)
+        // It may go on in another phase, which does not look for mail by itself.
+        let unhandled = outcome.wasInterrupted && !replies.isEmpty
+            ? "Replies that may not be handled yet: " + replies.map { "id \($0.id) from \($0.sender), \"\($0.subject)\"" }.joined(separator: "; ") : ""
+        let said = [outcome.notes ?? "", unhandled].filter { !$0.isEmpty }.joined(separator: "\n")
+        if !said.isEmpty {
+            next.notes = [mission.notes, "\(now.formatted(.iso8601)): \(said)"].filter { !$0.isEmpty }.joined(separator: "\n").shortenedInTheMiddle(to: Self.mostNotes)
+        }
+        if let candidates = outcome.candidatesJSON { next.candidatesJSON = candidates }
+        // Otherwise the replies are still unanswered, so the next session gets them again.
+        if !outcome.leavesReplies { next.lastSeenMailIDs += replies.map(\.id).filter { !next.lastSeenMailIDs.contains($0) } }
+        if ranSession { next.sessionsRun += 1 }
+        next.updatedAt = now
+        next.nextCheckAt = nextCheck(after: outcome, in: next, failures: failures, now: now)
+        return next
+    }
+
+    private func nextCheck(after outcome: MissionStepOutcome, in mission: MissionRecord, failures: Int, now: Date) -> Date? {
+        guard mission.phase.isActive else { return nil }
+        if outcome.isFailure { return now.addingTimeInterval(Self.firstRetrySeconds * pow(2, Double(failures - 1))) }
+        if let seconds = outcome.nextCheckAfterSeconds { return now.addingTimeInterval(max(0, seconds)) }
+        guard mission.phase == .awaitingReply else { return nil }
+        let hasWatch = mission.watchMailQuery != nil || mission.watchMailSender != nil
+        return now.addingTimeInterval(hasWatch ? mailPollIntervalSeconds : Self.blindWaitSeconds)
+    }
+
+    /// False when the mission is in another phase by now, or gone.
+    private func save(_ mission: MissionRecord, ifPhaseIs phase: MissionPhase, _ now: Date) -> Bool {
+        do { return try store.update(mission, ifPhaseIs: phase) } catch {
+            log(mission, mission.phase, "error", "Could not be saved: \(error.localizedDescription)", now)
+            return false
+        }
     }
 
     private func log(_ mission: MissionRecord, _ phase: MissionPhase, _ kind: String, _ summary: String, _ now: Date) {

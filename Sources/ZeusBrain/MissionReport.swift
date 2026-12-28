@@ -59,8 +59,8 @@ extension MissionStepOutcome {
                 return
             }
         }
-        if outcome?.kind == .question { self.init(nextPhase: .paused, summary: "Needs an answer: \(said)", notes: said); return }
-        if outcome?.status == .cancelled { self.init(nextPhase: .paused, summary: "Paused: \(said)", notes: said); return }
+        if outcome?.kind == .question { self.init(nextPhase: .paused, summary: "Needs an answer: \(said)", notes: said, wasInterrupted: true); return }
+        if outcome?.status == .cancelled { self.init(nextPhase: .paused, summary: "Paused: \(said)", notes: said, wasInterrupted: true); return }
         if case .success = result { self.init(nextPhase: .completed, summary: said, notes: said); return }
         self.init(nextPhase: phase, summary: said, notes: "Not finished: \(said)", isFailure: true)
     }

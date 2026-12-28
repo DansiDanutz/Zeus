@@ -24,6 +24,8 @@ public struct MailMessage: Sendable, Equatable {
     public var cc: [String]
     public var subject: String
     public var date: String
+    /// `date` is written as the Mac's language writes it.
+    public var receivedAt: Date?
     public var isRead: Bool
     public var body: String
 
@@ -35,6 +37,7 @@ public struct MailMessage: Sendable, Equatable {
         cc: [String] = [],
         subject: String,
         date: String = "",
+        receivedAt: Date? = nil,
         isRead: Bool = false,
         body: String = ""
     ) {
@@ -45,6 +48,7 @@ public struct MailMessage: Sendable, Equatable {
         self.cc = cc
         self.subject = subject
         self.date = date
+        self.receivedAt = receivedAt
         self.isRead = isRead
         self.body = body
     }
@@ -493,7 +497,11 @@ public struct AppleMail: MailMessaging {
                     end if
                 end if
                 if matches then
-                    set end of outList to {(id of msg) as text, boxName, msgSender, msgSubject, (date received of msg) as text, msgRead, msgContent}
+                    set msgAge to ""
+                    try
+                        set msgAge to (current date) - (date received of msg)
+                    end try
+                    set end of outList to {(id of msg) as text, boxName, msgSender, msgSubject, (date received of msg) as text, msgRead, msgContent, msgAge}
                 end if
             end repeat
             return outList
@@ -632,11 +640,18 @@ public struct AppleMail: MailMessaging {
                 sender: item.atIndex(3)?.stringValue ?? "",
                 subject: item.atIndex(4)?.stringValue ?? "",
                 date: item.atIndex(5)?.stringValue ?? "",
+                receivedAt: Self.receivedAt(age: item.atIndex(8)),
                 isRead: item.atIndex(6)?.booleanValue ?? false,
                 body: item.atIndex(7)?.stringValue ?? ""
             ))
         }
         return results
+    }
+
+    /// Mail says how many seconds ago it was.
+    static func receivedAt(age: NSAppleEventDescriptor?, now: Date = Date()) -> Date? {
+        guard let age, [typeSInt16, typeSInt32, typeSInt64, typeIEEE64BitFloatingPoint].contains(age.descriptorType) else { return nil }
+        return now.addingTimeInterval(-age.doubleValue)
     }
 
     public func readMessage(id: String, mailbox: String?) async throws -> MailMessage? {

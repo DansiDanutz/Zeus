@@ -14,13 +14,15 @@ enum WipeShellText {
     private static let diskVerbs = ["erase", "secureerase", "zerodisk", "randomdisk", "partitiondisk", "reformat"]
     /// A search that leaves most files alone.
     private static let narrowing: Set<String> = ["-name", "-iname", "-path", "-ipath", "-regex", "-empty", "-size", "-mtime", "-mmin", "-atime", "-newer"]
+    private static let searches: Set<String> = ["rg", "grep", "egrep", "fgrep", "zgrep", "ugrep", "ag", "ack"]
     private static let separators: Set<Character> = ["\n", "\r", ";", "&", "|", "(", ")", "`"]
 
     /// `folder` is where the command runs.
-    static func isWipe(_ text: String, in folder: String = "~") -> Bool {
+    static func isWipe(_ whole: String, in folder: String = "~") -> Bool {
+        if whole.lowercased().range(of: #">\s*/dev/r?disk"#, options: .regularExpression) != nil { return true }
+        let text = withoutSearches(whole)
         let lowered = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if phrases.contains(where: lowered.contains) { return true }
-        if lowered.range(of: #">\s*/dev/r?disk"#, options: .regularExpression) != nil { return true }
         var folder = resolve(folder, in: home) ?? home
         for segment in text.split(whereSeparator: separators.contains) {
             let words = segment.split(whereSeparator: \.isWhitespace).map { $0.filter { !"\"'\\".contains($0) } }.filter { !$0.isEmpty }
@@ -28,6 +30,33 @@ enum WipeShellText {
             if words.first == "cd" { folder = words.dropFirst().first.map { resolve($0, in: folder) ?? "/Users/me/unknown/folder" } ?? home }
         }
         return false
+    }
+
+    /// What a search looks for is not carried out: `rg "drop table" Sources`.
+    private static func withoutSearches(_ text: String) -> String {
+        guard let commands = commands(in: text) else { return text }
+        return commands.filter { !isSearch($0) }.joined(separator: "\n")
+    }
+
+    private static func isSearch(_ command: String) -> Bool {
+        // A command within the command is carried out, also between quotes. `--pre` runs a program on each file.
+        guard !command.contains("`"), !command.contains("$("), !command.contains("--pre") else { return false }
+        let words = command.split(whereSeparator: \.isWhitespace).map(String.init).drop { $0.contains("=") }
+        guard let program = words.first.map(name) else { return false }
+        return searches.contains(program) || (program == "git" && words.dropFirst().first == "grep")
+    }
+
+    /// Split where the shell does, so not within quotes. Nil when a quote is left open.
+    private static func commands(in text: String) -> [String]? {
+        var commands = [""], quote: Character?, isEscaped = false
+        for character in text {
+            if isEscaped { isEscaped = false } else if character == "\\", quote != "'" { isEscaped = true }
+            else if let open = quote { if character == open { quote = nil } }
+            else if character == "'" || character == "\"" { quote = character }
+            else if separators.contains(character), character != "`" { commands.append(""); continue }
+            commands[commands.count - 1].append(character)
+        }
+        return quote == nil ? commands : nil
     }
 
     private static func name(_ word: String) -> String { (word.split(separator: "/").last.map(String.init) ?? word).lowercased() }
