@@ -134,6 +134,16 @@ final class FixtureWebsite: Sendable {
         "/frames": ("Frames", "<p>Outer</p><iframe src=/inner width=300 height=120></iframe><iframe id=foreign width=300 height=120></iframe><script>document.getElementById('foreign').src = location.href.replace('127.0.0.1', 'localhost').replace('/frames', '/inner')</script>"),
         "/inner": ("Inner", "<form method=post action=/inner><label>Voucher <input name=voucher></label><button>Apply voucher</button></form>"),
         "/secrets": ("Sign in", "<label>User <input name=user value=ana></label><label>Password <input type=password name=pw value=hunter2></label><label>Card number <input name=card value=4111111111111111></label>"),
+        "/hidden-secrets": ("Pay", """
+        <label>Number <input name=cardNumber value=4111111111111111></label><label>Digits <input id=card_number value=4111111111111111></label>
+        <label>Verification code <input name=a value=918273></label><label>One-time code <input name=b value=918273></label><label>CVV2 <input name=c value=918273></label>
+        <label>Parolă <input name=d value=918273></label><label>Card holder <input name=holder value=Ana></label><label>Pinned note <input name=note value=Milk></label><label>Discount code <input name=discount value=TEN></label>
+        """),
+        // The list moves up, and the same button stands beside another invoice.
+        "/rows": ("Invoices", """
+        <table><tr><td>Invoice 7</td><td><button onclick="fetch('/rows', { method: 'POST', body: 'pressed=' + encodeURIComponent(this.closest('tr').cells[0].textContent) })">Remove</button></td></tr></table>
+        <button onclick="document.querySelector('td').textContent = 'Invoice 8'">Refresh</button>
+        """),
         "/links": ("Links", "<a href=/book target=_blank>Open booking</a>"),
         "/message": ("Message", "<button onclick=\"alert('Hello')\">Say hello</button>"),
         "/limits": ("Limits", "<label>Code <input name=code oninput=\"this.value = this.value.toUpperCase().slice(0, 3)\"></label><label>Mail <input type=email name=mail></label><label>Fixed <input value=x readonly></label><button disabled>Pay</button><div style=height:3000px></div><button>Far away</button>"),

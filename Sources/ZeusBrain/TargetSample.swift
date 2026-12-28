@@ -18,6 +18,17 @@ enum TargetSample {
         return Double(total) / (Double(before.count) * 255) > changeThreshold
     }
 
+    /// Finer than the comparison of whole frames, so that one new number somewhere counts too.
+    static func isSame(_ old: CapturedFrame, _ new: CapturedFrame) -> Bool {
+        guard let before = picture(of: old), let after = picture(of: new), before.width == after.width, before.height == after.height else { return false }
+        let columns = 240, rows = max(1, columns * before.height / max(1, before.width))
+        guard let one = grays(before, width: columns, height: rows), let other = grays(after, width: columns, height: rows) else { return false }
+        return zip(one, other).allSatisfy { abs(Int($0) - Int($1)) <= sameCell }
+    }
+
+    /// What compression may change in a cell.
+    private static let sameCell = 14
+
     private static func sample(_ frame: CapturedFrame, around point: CGPoint) -> [UInt8]? {
         guard let image = picture(of: frame), frame.geometry.logicalWidth > 0, frame.geometry.logicalHeight > 0 else { return nil }
         let scaleX = Double(image.width) / frame.geometry.logicalWidth, scaleY = Double(image.height) / frame.geometry.logicalHeight
@@ -26,12 +37,16 @@ enum TargetSample {
                           width: sidePoints * scaleX, height: sidePoints * scaleY)
             .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
         guard !area.isEmpty, let crop = image.cropping(to: area) else { return nil }
-        var pixels = [UInt8](repeating: 0, count: cells * cells)
+        return grays(crop, width: cells, height: cells)
+    }
+
+    private static func grays(_ image: CGImage, width: Int, height: Int) -> [UInt8]? {
+        var pixels = [UInt8](repeating: 0, count: width * height)
         let isDrawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: cells, height: cells, bitsPerComponent: 8, bytesPerRow: cells,
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                           space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
             context.interpolationQuality = .medium
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: cells, height: cells))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
         return isDrawn ? pixels : nil

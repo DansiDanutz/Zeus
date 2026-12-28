@@ -58,16 +58,37 @@
     return role || 'link';
   }
 
+  // Whole words in several languages. \b does not see the end of a word such as "parolă".
+  const SECRET = new RegExp('(?<![\\p{L}\\p{N}])(?:' + [
+    'pass(?:word|code|phrase|wd)s?', 'pwd', 'passwort', 'kennwort', 'parol[aăei]+', 'mot de passe', 'contrase[nñ]a', 'senha', 'wachtwoord',
+    'cv[vc]2?', 'csc', 'pin(?: code)?', 'otp', 'totp', 'mfa', '2fa', 'iban', 'cc ?(?:num|number|no|nr|csc)',
+    '(?:security|verification|authentication|authenticator|sms|one time|single use|login|sign in|access|cod de) ?(?:code|pin|passcode|securitate|verificare)',
+    'verification code', 'cod(?:ul)? (?:de )?(?:securitate|verificare)',
+    '(?:credit|debit|bank|payment)? ?card ?(?:number|num|no|nr)', '(?:credit|debit) ?card', 'num[aă]r(?:ul)? (?:de )?card(?:ului)?', 'kartennummer', 'num[eé]ro de (?:la )?carte',
+    'social security(?: number)?', 'ssn', 'cnp', 'seed phrase', 'recovery phrase', 'private key', 'api key', 'secret(?: key)?',
+  ].join('|') + ')(?![\\p{L}\\p{N}])', 'iu');
+  // "cardNumber", "card_number" and "card-number" are "card number".
+  const words = (text) => String(text ?? '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').replace(/[_\-.:[\]*]+/g, ' ').replace(/\s+/g, ' ');
+
   // Passwords, codes and cards are neither read nor filled in.
   function isProtected(element) {
     const purpose = `${element.getAttribute('autocomplete') ?? ''}`.toLowerCase();
     if (element.matches('input[type="password"]') || /\bcc-|one-time-code|(?:current|new)-password/.test(purpose)) return true;
-    return element.matches('input, textarea')
-      && /\b(?:password|passcode|passwort|parol[aă]|cvv|cvc|security code|card number|credit card|iban|pin)\b/i.test(`${label(element)} ${element.name ?? ''}`);
+    if (!element.matches('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]') || ['button', 'checkbox', 'radio'].includes(kind(element))) return false;
+    return [label(element), element.getAttribute('name'), element.id, element.getAttribute('placeholder'), element.getAttribute('data-testid')].some((text) => SECRET.test(words(text)));
   }
 
   // Says that this is still the control that was read, also when the page reuses the same element for another one.
-  const signature = (element) => [element.localName, element.type ?? '', element.getAttribute('name') ?? '', kind(element), label(element)].join('|');
+  const signature = (element) => [element.localName, element.type ?? '', element.getAttribute('name') ?? '', kind(element), label(element), element.getAttribute('href') ?? '', owner(element)].join('|');
+
+  // Whose "Delete" it is. A row that says something else now belongs to somebody else. What stands around a field may
+  // change while it is filled in, so there only the first cell counts.
+  function owner(element) {
+    if (!element.closest('tr, li')) return group(element);
+    const row = element.closest('tr, li');
+    if (['button', 'link'].includes(kind(element))) return clean(row.innerText).slice(0, 200);
+    return row.cells ? clean(row.cells[0]?.innerText).slice(0, 80) : '';
+  }
 
   function value(element) {
     if (isProtected(element)) return element.value ? '(hidden)' : '';

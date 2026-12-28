@@ -16,22 +16,29 @@ struct SentWrite: Equatable {
     /// The confirmations that already stood there, for example from another booking.
     let earlier: Set<String>
     let step: Int
+    let sentAt: ContinuousClock.Instant
     private(set) var state = State.open
     /// The page that confirmed it, as a later one may no longer say so.
     private(set) var confirmation: OrderOutcome?
 
-    init(button: String, page: WindowText, earlier: Set<String>, step: Int) {
+    init(button: String, page: WindowText, earlier: Set<String>, step: Int, sentAt: ContinuousClock.Instant = .now) {
+        self.sentAt = sentAt
         self.button = button
         self.page = page
         self.earlier = earlier
         self.step = step
     }
 
-    /// Presses that send it for good. "Continue" leads to a next page, and "Cancel booking" takes something back.
+    /// In many fields Return does nothing. After this long without any change on the page it was one of those.
+    static let returnPatience: Duration = .seconds(8)
+    private static let returnKey = "Return"
+
+    /// Presses that send it for good. "Continue" leads to a next page, "Cancel booking" takes something back, and
+    /// "Add to order" only fills the basket.
     static func isFinal(_ label: String) -> Bool {
         let text = label.lowercased()
         return text.contains(/\b(?:book|reserve|order|buy|pay|purchase|confirm|submit|place|complete|finish|request|send|return)\b/)
-            && !text.contains(/\b(?:cancel\w*|change|modify|edit|update|view|track|history|details|summary|review|next)\b/)
+            && !text.contains(/\b(?:cancel\w*|change|modify|edit|update|view|track|history|details|summary|review|next)\b|\badd\b.*\bto\b/)
     }
 
     /// "Book a table on Friday and another on Saturday"
@@ -58,7 +65,7 @@ struct SentWrite: Equatable {
     }
 
     /// Why this must not be sent now. Nil when it may be.
-    func objection(button: String, page now: WindowText, several: Bool) -> String? {
+    func objection(button: String, page now: WindowText, several: Bool, at time: ContinuousClock.Instant = .now) -> String? {
         guard Self.isFinal(button) else { return nil }
         let isAnother = several && now.fields != page.fields
         guard state == .open else {
@@ -68,6 +75,10 @@ struct SentWrite: Equatable {
         // A next page of the same order asks for other things or has another button.
         let isNextPage = FormCheck.names(of: now.fields) != FormCheck.names(of: page.fields) || (button != self.button && now.texts != page.texts)
         if isNextPage || isAnother || Self.isRefused(now.texts, before: page.texts) { return nil }
+        if self.button == Self.returnKey, button != Self.returnKey {
+            guard sentAt.duration(to: time) < Self.returnPatience else { return nil }
+            return "Return was pressed in step \(step) and may have sent it. Wait a few seconds and look. If the page is still the same then, Return did nothing here, and \(button) may be pressed."
+        }
         return "It was already sent with \(self.button) in step \(step), and the page has not said what became of it. Do not send it again. "
             + "Wait, scroll, or open the list of bookings or orders to see whether it is there. If you cannot find out, call `done` and say that it is not confirmed."
     }

@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import ZeusCore
 
 public struct MailDraft: Sendable, Equatable {
@@ -32,6 +33,14 @@ public struct MailDraftCapability: NativeCapability {
     public let support = "Writes a draft with recipients, copies, subject, text and attachments, and changes a draft that Zeus wrote while it is still open. "
         + "Never sends. Not supported: drafts written elsewhere, replies, formatted text, taking attachments out."
     private let mail: any MailDrafting
+    private let written = Written()
+
+    /// The drafts Zeus wrote since it was opened. A number of any other window in Mail is never taken.
+    private final class Written: Sendable {
+        private let ids = Mutex<Set<String>>([])
+        func add(_ id: String) { ids.withLock { _ = $0.insert(id) } }
+        func contains(_ id: String) -> Bool { ids.withLock { $0.contains(id) } }
+    }
 
     public init(mail: any MailDrafting = AppleMail()) { self.mail = mail }
 
@@ -43,7 +52,7 @@ public struct MailDraftCapability: NativeCapability {
     public func propose(_ command: NativeCommand) async throws -> NativeProposal {
         let known: MailDraft?
         if command.operation == .updateDraft {
-            guard let found = try await mail.draft(command["id"] ?? "") else { throw NativeFailure.notFound("There is no open draft with this id. Zeus can only change a draft it wrote and that is still open.") }
+            guard let id = command["id"], written.contains(id), let found = try await mail.draft(id) else { throw NativeFailure.notFound("There is no open draft with this id. Zeus can only change a draft it wrote and that is still open.") }
             known = found
         } else {
             known = nil
@@ -62,9 +71,13 @@ public struct MailDraftCapability: NativeCapability {
         let copies = [("Cc", draft.cc), ("Bcc", draft.bcc)].filter { !$0.1.isEmpty }.map { ", \($0.0) \($0.1.joined(separator: ", "))" }.joined()
         let preview = (known == nil ? "Write a Mail draft" : "Change the Mail draft") + " to \(draft.to.joined(separator: ", "))\(copies), subject \"\(draft.subject)\""
             + (names.isEmpty ? "" : ", with \(names.joined(separator: ", "))") + ". It is not sent"
-        let mail = mail
+        let mail = mail, written = written
         return NativeProposal(command: command, preview: preview, destination: "Mail", key: preview + draft.body, seesEarlier: known != nil, apply: {
-            guard known != nil, let id = command["id"] else { return try await mail.create(wanted) }
+            guard known != nil, let id = command["id"] else {
+                let id = try await mail.create(wanted)
+                written.add(id)
+                return id
+            }
             try await mail.update(id, to: wanted, adding: files)
             return id
         }, check: { id in

@@ -78,6 +78,11 @@ enum AnswerSummary {
         )
     }
 
+    /// "Are pets allowed in this hotel?" To that "Not allowed: …" is an answer. "Can you send it?" is a request.
+    static func asksYesOrNo(_ text: String) -> Bool {
+        text.lowercased().contains(/(?:^|[.!?\n]\s*)(?:is|are|was|were|does|do|did|has|have|may|am|can\s+(?!you\b|zeus\b))\b[^.!?\n]*\?|\bwhether\b/)
+    }
+
     /// "The third line was also changed by the replace-all; if that should stay, it needs reverting."
     static func admitsUnaskedChange(_ summary: String) -> Bool {
         let admission = /\b(?:was|were|got)\s+(?:also\s+)?(?:accidentally|unintentionally|mistakenly)\s+(?:changed|replaced|deleted|removed|moved|renamed)\b|\bneeds?\s+(?:reverting|to\s+be\s+reverted|undoing)\b|\bby\s+(?:mistake|accident)\b/

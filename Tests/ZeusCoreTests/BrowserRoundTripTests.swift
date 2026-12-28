@@ -112,6 +112,26 @@ struct BrowserRoundTripTests {
         }
     }
 
+    @Test func aSecretIsKnownByItsNameToo() async throws {
+        try await with("/hidden-secrets") { browser, _, tab in
+            let answer = await browser.ask(BrowserRequest(op: .read, tab: tab))
+            #expect(!"\(answer)".contains("4111111111111111") && !"\(answer)".contains("918273"), "\(answer)")
+            let controls = try #require(answer.documents?.first).controls
+            #expect(controls.filter { $0.protected == true }.map(\.label) == ["Number", "Digits", "Verification code", "One-time code", "CVV2", "Parolă"], "\(controls)")
+            #expect(controls.filter { $0.protected != true }.map(\.value) == ["Ana", "Milk", "TEN"], "\(controls)")
+        }
+    }
+
+    @Test func aButtonBesideAnotherInvoiceIsNotPressed() async throws {
+        try await with("/rows") { browser, site, tab in
+            let page = try await browser.read(tab)
+            #expect(try await browser.act(.click, "Refresh", on: page, tab: tab).ok)
+            let other = try await browser.act(.click, "Remove", on: page, tab: tab)
+            #expect(other.code == "control_changed" && other.sent != true && site.submissions.isEmpty, "\(other)")
+            #expect(try await browser.act(.click, "Remove", on: try await browser.read(tab), tab: tab).ok)
+        }
+    }
+
     @Test func whatThePageMakesOfAValueIsTold() async throws {
         try await with("/limits") { browser, _, tab in
             let page = try await browser.read(tab)

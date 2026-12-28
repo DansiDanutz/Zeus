@@ -14,6 +14,7 @@ struct LiveSendGuard {
     }
 
     private var last: Press?
+    private var earlier: Press?
 
     /// Whether this press sends something that cannot simply be taken back.
     static func isFinal(_ action: DesktopAction, label: String?) -> Bool {
@@ -27,10 +28,10 @@ struct LiveSendGuard {
     mutating func admit(label: String, window: UInt32, elements: [UIElementSummary]) -> Bool {
         let press = Press(label: label, window: window, page: elements.map { "\($0.role)|\($0.title)|\($0.label)|\($0.value)" })
         guard press != last else { return false }
-        last = press
+        (earlier, last) = (last, press)
         return true
     }
 
-    /// The press did not leave this Mac.
-    mutating func forget() { last = nil }
+    /// The press that was admitted last did not leave this Mac.
+    mutating func forget() { (last, earlier) = (earlier, nil) }
 }

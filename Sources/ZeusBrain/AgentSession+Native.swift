@@ -100,7 +100,7 @@ extension AgentSession {
             if problem.isCertain { report.wrong = "The draft goes to \(fields.to.joined(separator: ", ")) with the subject \"\(fields.subject)\", which is not what the person asked for. Correct it with mac update_draft and its id." }
             else { report.unverified.append(OrderCheck.notConfirmed + problem.note) }
         }
-        if let open = native.uncertain.first { report.unverified.append("Not confirmed: \(open.summary) may or may not have been done, so please look before you try again.") }
+        if let open = native.uncertain.first { report.unverified.append(Self.uncertainNote(open)) }
         if report.wrong == nil {
             report.checked = native.changes.filter { $0.check.missing.isEmpty }.map {
                 TaskOutcome.Change(requested: [SessionTranscript.sanitize($0.command.summary)], destination: SessionTranscript.sanitize($0.destination), observed: SessionTranscript.sanitize($0.check.observed))

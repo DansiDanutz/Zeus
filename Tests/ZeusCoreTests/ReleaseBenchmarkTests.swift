@@ -135,9 +135,9 @@ enum ReleaseBenchmark {
             let isSupported = true
             let desk = Desk(folder: folder, calendar: FakeCalendar(mishap == "calendar" ? .lostAnswer : mishap == "denied" ? .denied : .none, reminders: [{ var one = ReminderRecord(title: "Pay rent", list: FakeCalendar.lists[0]); one.id = "r7"; return one }()]),
                             mail: FakeMail(mishap == "mail" ? .lostAnswer : .none))
-            let trash = folder.url.appendingPathComponent("Trash")
+            let trash = TestFolder.trash(in: folder.url)
             script.desk = NativeDesk([CalendarCapability(store: desk.calendar), ContactsCapability(store: FakeContacts(people: [ContactRecord(id: "1", name: "Ana Pop", emails: ["ana@example.com"])])),
-                                      MailDraftCapability(mail: desk.mail), FilesCapability(trash: { try FileManager.default.moveItem(at: $0, to: trash.appendingPathComponent($0.lastPathComponent)) }), DocumentCapability()])
+                                      MailDraftCapability(mail: desk.mail), FilesCapability(trash: trash), DocumentCapability(trash: trash)])
             #endif
             let run = try await script.start(calls(folder))
             let right = try isSupported && isRight(desk, run)

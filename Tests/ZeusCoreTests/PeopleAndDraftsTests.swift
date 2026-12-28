@@ -6,8 +6,8 @@ import Testing
 
 /// Looking people up, and drafts in Mail. Only stand-ins are used; nothing is sent anywhere.
 struct PeopleAndDraftsTests {
-    private func change(_ mail: FakeMail, _ operation: String, _ fields: [String: String]) async throws -> (command: NativeCommand, check: NativeCheck) {
-        let proposal = try await MailDraftCapability(mail: mail).propose(NativeCommand(operation: operation, fields: fields))
+    private func change(_ mail: MailDraftCapability, _ operation: String, _ fields: [String: String]) async throws -> (command: NativeCommand, check: NativeCheck) {
+        let proposal = try await mail.propose(NativeCommand(operation: operation, fields: fields))
         return (proposal.command, try await proposal.check(try await proposal.apply()))
     }
 
@@ -22,22 +22,22 @@ struct PeopleAndDraftsTests {
     }
 
     @Test func `everything in a draft is written and compared`() async throws {
-        let folder = try TestFolder(), mail = FakeMail()
+        let folder = try TestFolder(), mail = FakeMail(), capability = MailDraftCapability(mail: mail)
         defer { folder.remove() }
         let file = try folder.write("lease.txt")
-        let made = try await change(mail, "create_draft", ["to": "ana@example.com, ion@example.com", "cc": "eva@example.com", "bcc": "dan@example.com", "subject": "Lease", "body": "Hello", "attachments": file])
+        let made = try await change(capability, "create_draft", ["to": "ana@example.com, ion@example.com", "cc": "eva@example.com", "bcc": "dan@example.com", "subject": "Lease", "body": "Hello", "attachments": file])
         #expect(made.check.problems.isEmpty && made.check.missing.isEmpty && made.command.effect == .ordinary)
         #expect(made.command.summary.contains("Cc eva@example.com, Bcc dan@example.com") && made.command.summary.contains("lease.txt") && made.command.summary.contains("not sent"), "\(made.command.summary)")
-        let changed = try await change(mail, "update_draft", ["id": "1", "to": "ion@example.com", "subject": "Lease 2027"])
+        let changed = try await change(capability, "update_draft", ["id": "1", "to": "ion@example.com", "subject": "Lease 2027"])
         #expect(changed.check.problems.isEmpty && mail.drafts == [MailDraft(to: ["ion@example.com"], cc: ["eva@example.com"], bcc: ["dan@example.com"], subject: "Lease 2027", body: "Hello", attachments: ["lease.txt"])])
     }
 
     @Test func `names, unknown drafts and files that are not there are refused`() async throws {
         let mail = FakeMail()
         for fields in [["to": "Ana"], ["to": "Ana <ana@example.com>"], ["to": "ana@example"], ["to": ""], ["to": "ana@example.com", "attachments": "/tmp/zeus-no-such-file.pdf"], ["to": "ana@example.com", "attachments": "/tmp"]] {
-            await #expect(throws: (any Error).self) { try await change(mail, "create_draft", fields.merging(["subject": "A", "body": "B"]) { $1 }) }
+            await #expect(throws: (any Error).self) { try await change(MailDraftCapability(mail: mail), "create_draft", fields.merging(["subject": "A", "body": "B"]) { $1 }) }
         }
-        await #expect(throws: NativeFailure.self) { try await change(mail, "update_draft", ["id": "9", "subject": "A"]) }
+        await #expect(throws: NativeFailure.self) { try await change(MailDraftCapability(mail: mail), "update_draft", ["id": "9", "subject": "A"]) }
         #expect(mail.drafts.isEmpty)
     }
 

@@ -153,6 +153,8 @@ public actor AgentSession {
     /// A page can take a few looks to load.
     private static let stepsToShowResult = 3
     private var lastSentInputStep = -10
+    /// The apps and pages in which something was typed or pressed.
+    private var inputPlaces: Set<String> = []
     private var awaitedResult: AwaitedResult?
     private var lastLookStep = 0
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
@@ -859,6 +861,8 @@ public actor AgentSession {
     var sentWrite: SentWrite?
     /// What was known before the latest press, for when that press did not leave this Mac.
     var sentWriteBefore: SentWrite?
+    /// The action that is being carried out noted the sending.
+    var isSendingInAction = false
     var ending = Ending()
     public private(set) var lastTranscript: SessionTranscript?
     public private(set) var sessionTokenUsage: TokenUsage = .zero
@@ -1241,15 +1245,18 @@ public actor AgentSession {
 
     /// Mail does not always answer, and then no draft of this task could be compared with the request.
     private var hasReadMailDraft = false
+    /// The latest attempt to read it worked.
+    private var isDraftReadNow = false
 
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
         let visible = plannerVisible(context)
         // A correction that just came in already counts.
         let corrections = activeSteeringDirectives + pendingSteering
+        isDraftReadNow = false
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
               !Self.steeringDropsMailDraft(corrections), !isPersonsWindow(visible.windowNumber), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
-        hasReadMailDraft = true
+        (hasReadMailDraft, isDraftReadNow) = (true, true)
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
@@ -3244,12 +3251,14 @@ public actor AgentSession {
             let targetChanged: Bool? = if stuckLoop.needsPicture(content: content, steadyContent: steadyContent), let previousFrame, let point = stuckLoop.watchedPoint {
                 TargetSample.changed(from: previousFrame, to: frame, around: point)
             } else { nil }
+            let isSamePicture = stuckLoop.repeatsSameClick ? previousFrame.map { TargetSample.isSame($0, frame) } ?? false : false
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
                 hasPreviousFrame: previousFrame != nil,
                 content: content,
                 steadyContent: steadyContent,
-                targetChanged: targetChanged
+                targetChanged: targetChanged,
+                isSamePicture: isSamePicture
             )
 
             let scrollHint = scrollWatch.look(from: previousFrame, to: frame, window: rawStepWindowContext.windowNumber, content: steadyContent)
@@ -4297,12 +4306,13 @@ public actor AgentSession {
                     action = command
                     menuTitle = AppMenu.title(of: path)
                 }
+                isSendingInAction = false
                 var pageStep: PageStep?
                 var nativeStep: NativeStep?
                 var settled: (record: String, verdict: String, hint: String)?
                 if case let .page(command) = action {
                     switch await resolvePage(command) {
-                    case let .step(step): pageStep = step
+                    case let .step(step): (pageStep, action) = (step, .page(step.described))
                     case let .moved(note): settled = (command.summary, "executed", note)
                     case let .refused(reason): settled = ("not on the page: \(command.summary)", "rejected", reason)
                     }
@@ -4544,7 +4554,7 @@ public actor AgentSession {
                         rawEffectiveSummary = summary
                     }
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
-                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary, answersYesOrNo: AnswerSummary.asksYesOrNo(instructions))
                     endedIncomplete = modelSummaryEndedIncomplete
                     let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
                         ? observeAXSnapshot(geometry: frame.geometry)
@@ -4735,18 +4745,23 @@ public actor AgentSession {
                     } else {
                         if !endedIncomplete, hasDraft, isMailInFront, reviewMode != .dryRun {
                             if let draftProblem { unverified.append(OrderCheck.notConfirmed + draftProblem.note) }
-                            else if !hasReadMailDraft { if MailDraftCheck.isComparable(goal: goal, corrections: activeSteeringDirectives) { unverified.append(OrderCheck.notConfirmed + MailDraftCheck.unreadNote) } }
-                            else { checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request.")) }
+                            else if !MailDraftCheck.isComparable(goal: goal, corrections: activeSteeringDirectives) {}
+                            else if !hasReadMailDraft { unverified.append(OrderCheck.notConfirmed + MailDraftCheck.unreadNote) }
+                            else if isDraftReadNow { checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request.")) }
                         }
                         // A heading that says "done" above a warning would be believed, not the warning.
                         if !unverified.isEmpty, !endedIncomplete {
                             endedIncomplete = true
                             ending.isUnverified = true
-                            effectiveSummary = SessionTranscript.sanitize(unverified.joined(separator: " "))
+                            // The warning comes first, and what the person wanted to know is still told.
+                            let answer = AnswerSummary.asksToBeTold(instructions) ? AnswerSummary.including(cards: currentCards, in: rawEffectiveSummary, goal: goal) : ""
+                            effectiveSummary = SessionTranscript.sanitize((unverified + [answer]).filter { !$0.isEmpty }.joined(separator: " "))
                         }
                     }
                     ending.changes = checked
-                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty)
+                    // Each look on the screen or into a file vouches for one place. What was typed elsewhere was not looked at.
+                    let looks = checked.count - native.changes.count + evidence.outputs.count
+                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty) && inputPlaces.count <= max(0, looks)
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
@@ -5775,7 +5790,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let notSent as InputNotSentError {
-                    forgetSending(step: step)
+                    forgetSending()
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     switch notSent {
@@ -5831,7 +5846,7 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let gone as ChosenControlGoneError {
-                    forgetSending(step: step)
+                    forgetSending()
                     if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
@@ -5839,7 +5854,7 @@ public actor AgentSession {
                     ))
                     return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
-                    forgetSending(step: step)
+                    forgetSending()
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,
@@ -5994,6 +6009,7 @@ public actor AgentSession {
                     // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
                     // What macOS itself changed was already looked at again.
                     inputToLookAt = inputToLookAt || pageStep?.command.changesPage == true
+                    if let pageStep, pageStep.command.changesPage { inputPlaces.insert("page \(pageStep.page.browser) \(pageStep.page.tab)") }
                     lastSentInputStep = step
                     stuckLoop.recordExecuted(ExecutedMutatingRecord(action: report, resolvedPoint: nil))
                 } else if action.isMutating && !skippedRedundantExecution && actionSentInput {
@@ -6011,7 +6027,9 @@ public actor AgentSession {
                     sentInputInTurn = true
                     switch action {
                     case .openApp, .openURL, .spotlight, .openNotificationCenter, .scroll, .glideScroll, .move: break
-                    default: inputToLookAt = interactionMode == .act && reviewMode != .dryRun
+                    default:
+                        inputToLookAt = interactionMode == .act && reviewMode != .dryRun
+                        inputPlaces.insert(axSnapshot.windowContext.frontmostBundleID)
                     }
                     // The actions of one turn are looked at together.
                     let mayOpenWindow = AwaitedResult.mayOpenWindow(action, in: axSnapshot.windowContext.frontmostBundleID)

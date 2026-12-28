@@ -99,7 +99,15 @@ struct TestFolder {
         try FileManager.default.createDirectory(at: url.appendingPathComponent("Trash"), withIntermediateDirectories: true)
     }
     func remove() { try? FileManager.default.removeItem(at: url) }
-    var trash: @Sendable (URL) throws -> Void { { [url] in try FileManager.default.moveItem(at: $0, to: url.appendingPathComponent("Trash/\($0.lastPathComponent)")) } }
+    var trash: @Sendable (URL) throws -> Void { Self.trash(in: url) }
+    /// As in the real one, a second file with the same name gets another.
+    static func trash(in folder: URL) -> @Sendable (URL) throws -> Void {
+        { file in
+            let place = folder.appendingPathComponent("Trash/\(file.lastPathComponent)")
+            let isTaken = FileManager.default.fileExists(atPath: place.path)
+            try FileManager.default.moveItem(at: file, to: isTaken ? place.deletingLastPathComponent().appendingPathComponent(FilePolicy.freeName(for: place)) : place)
+        }
+    }
     func path(_ name: String) -> String { url.appendingPathComponent(name).path }
     func text(_ name: String) -> String? { try? String(contentsOfFile: path(name), encoding: .utf8) }
     func names(_ folder: String = "") -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: path(folder))) ?? []).filter { $0 != "Trash" }.sorted() }

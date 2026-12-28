@@ -56,7 +56,18 @@ struct WebPage: Sendable, Equatable {
     }
 
     /// Everything the page says, for the search for hidden instructions.
-    var words: [String] { [title] + documents.flatMap { document in document.texts + document.controls.flatMap { [$0.label, $0.value] } + [document.dialog ?? ""] } }
+    var words: [String] {
+        var words = [title]
+        for document in documents {
+            words += document.texts
+            for control in document.controls {
+                words += [control.label, control.value, control.group, control.problem].compactMap { $0 }
+                words += control.options ?? []
+            }
+            words += [document.title, document.dialog].compactMap { $0 }
+        }
+        return words
+    }
 
     // MARK: - For the planner
 
@@ -117,6 +128,8 @@ struct WebWork: Sendable {
     /// The page as the planner saw it. Its numbers mean the controls that were there then.
     var shown: WebPage?
     var tabs: [Tab] = []
+    /// Presses of which nobody knows what they did, with the page as it was.
+    var uncertain: [(step: PageStep, words: [String])] = []
     /// The page was changed since it was read.
     var isOutdated = false
 
@@ -135,6 +148,16 @@ struct PageStep: Sendable, Equatable {
     let target: WebPage.Target?
 
     var label: String? { target?.control.label }
+    /// "click P4 — "Delete" in "Invoice 7" on "Mail" (example.com)"
+    var described: PageCommand {
+        let site = (target?.document ?? page.documents.first).flatMap { URL(string: $0.url)?.host() }
+        var place = "\"\(page.title)\""
+        if let site { place += " (\(site))" }
+        guard let control = target?.control else { return command.described(on: place) }
+        var name = control.label.isEmpty ? "\(control.kind) without a name" : "\"\(control.label)\""
+        if let group = control.group, !group.isEmpty, group != control.label { name += " in \"\(group)\"" }
+        return command.described(on: "\(name) on \(place)")
+    }
     /// How the checks for clicks, sends and deletes see it.
     var judged: DesktopAction? { command.operation == .click ? .click(target: .query(label ?? ""), button: .left, clicks: 1) : nil }
 

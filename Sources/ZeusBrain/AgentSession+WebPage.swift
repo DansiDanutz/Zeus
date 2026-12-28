@@ -105,7 +105,12 @@ extension AgentSession {
         if target?.control.protected == true, command.operation != .click {
             return .refused("\"\(target?.control.label ?? "")\" is a password, code or card number. Leave it to the person and say so.")
         }
-        return .step(PageStep(command: command, page: page, target: target))
+        let step = PageStep(command: command, page: page, target: target)
+        if web.uncertain.contains(where: { $0.step.command.operation == command.operation && $0.step.page.tab == page.tab && $0.step.page.browser == page.browser
+            && $0.step.target?.control.signature == target?.control.signature && $0.words == page.words }) {
+            return .refused("\"\(step.label ?? "")\" was already pressed, nobody knows with what result, and the page is still the same. Do not press it again. Wait and look, or say that it is not confirmed.")
+        }
+        return .step(step)
     }
 
     /// Hands the step to the browser, once. Throws `PageStepUncertain` when it may have been carried out.
@@ -125,7 +130,10 @@ extension AgentSession {
             return (notes.isEmpty ? nil : notes.joined(separator: " "), nil)
         }
         let reason = answer.message ?? answer.code ?? "The browser gave no reason."
-        if answer.sent == true, step.command.changesPage { throw PageStepUncertain(reason: reason) }
+        if answer.sent == true, step.command.changesPage {
+            if step.command.operation == .click { web.uncertain.append((step, step.page.words)) }
+            throw PageStepUncertain(reason: reason)
+        }
         return (nil, reason)
     }
 }

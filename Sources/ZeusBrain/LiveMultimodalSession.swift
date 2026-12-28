@@ -1379,6 +1379,7 @@ public actor LiveMultimodalCoordinator {
             let start = ContinuousClock.now
             var risk = RiskLevel.low
             var actionName = "act"
+            let hadSent = hasSent
             do {
                 try checkActive()
                 if line.allSatisfy(\.isWhitespace) { continue }
@@ -1520,7 +1521,8 @@ public actor LiveMultimodalCoordinator {
                     verdict: verdict, durationMs: Int(start.elapsedMilliseconds)
                 )
                 onActionLog("Live act: \(verdict)")
-                if error is BatchFailure, hasSent, message != LiveSendGuard.refusal { sendGuard.forget(); hasSent = false }
+                // Only this step did not leave the Mac. What an earlier one sent stays sent.
+                if error is BatchFailure, hasSent != hadSent { sendGuard.forget(); hasSent = hadSent }
                 await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message, "may_have_been_sent": hasSent])
                 return
             }

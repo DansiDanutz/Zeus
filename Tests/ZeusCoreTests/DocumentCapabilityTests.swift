@@ -13,7 +13,7 @@ struct DocumentCapabilityTests {
 
     @discardableResult
     private func edit(_ path: String, _ fields: [String: String], spoil: @escaping @Sendable (URL) -> Void = { _ in }) async throws -> NativeCheck {
-        let proposal = try await DocumentCapability(afterwards: spoil).propose(NativeCommand(operation: "edit_document", fields: ["file": path].merging(fields) { $1 }))
+        let proposal = try await DocumentCapability(trash: TestFolder.trash(in: URL(fileURLWithPath: path).deletingLastPathComponent()), afterwards: spoil).propose(NativeCommand(operation: "edit_document", fields: ["file": path].merging(fields) { $1 }))
         return try await proposal.check(try await proposal.apply())
     }
 
@@ -209,7 +209,7 @@ struct DocumentCapabilityTests {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("a.csv", "a,b\n1,2\n")
-        let proposal = try await DocumentCapability().propose(NativeCommand(operation: "edit_document", fields: ["file": file, "cells": "A2=5"]))
+        let proposal = try await DocumentCapability(trash: folder.trash).propose(NativeCommand(operation: "edit_document", fields: ["file": file, "cells": "A2=5"]))
         try folder.write("a.csv", "a,b\n7,8\n")
         await #expect { try await proposal.apply() } throws: { $0.localizedDescription.contains("changed meanwhile") }
         #expect(folder.text("a.csv") == "a,b\n7,8\n")

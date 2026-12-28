@@ -83,6 +83,15 @@ struct NativeStep: Sendable {
 }
 
 extension NativeCommand {
-    /// The same request, whatever was found out about it since.
-    func isSame(as other: NativeCommand) -> Bool { operation == other.operation && fields == other.fields }
+    /// The same request, whatever was found out about it since. A draft to the same people about the same thing is the
+    /// same one, also when its text is worded differently.
+    func isSame(as other: NativeCommand) -> Bool {
+        guard operation == other.operation else { return false }
+        guard operation == .createDraft else { return fields == other.fields }
+        func people(_ command: NativeCommand) -> Set<String> {
+            Set(["to", "cc", "bcc"].flatMap { (command[$0] ?? "").lowercased().split(whereSeparator: { ",; \n".contains($0) }).map(String.init) })
+        }
+        func subject(_ command: NativeCommand) -> String { (command["subject"] ?? "").lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        return people(self) == people(other) && subject(self) == subject(other)
+    }
 }

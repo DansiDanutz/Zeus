@@ -103,6 +103,7 @@ public struct FilesCapability: NativeCapability {
             var done: [Move] = []
             do {
                 for (move, known) in zip(moves, before) {
+                    try Task.checkCancellation()
                     guard Fingerprint(move.from) == known else { throw NativeFailure.refused("\(move.from.lastPathComponent) was changed meanwhile.") }
                     if !move.replaces, move.from.path.lowercased() != move.to.path.lowercased(), FileManager.default.fileExists(atPath: move.to.path) {
                         throw NativeFailure.refused("Meanwhile there is a \(move.to.lastPathComponent) in \(destination).")
@@ -117,8 +118,8 @@ public struct FilesCapability: NativeCapability {
                     do { try isCopy ? FileManager.default.removeItem(at: move.to) : FileManager.default.moveItem(at: move.to, to: move.from) } catch { left.append(move.to.path) }
                 }
                 left += done.filter(\.replaces).map(\.to.path)
-                if case .uncertain? = error as? NativeFailure { throw error }
-                let reason = (error as? NativeFailure)?.localizedDescription ?? "It did not work: \(error.localizedDescription)"
+                let reason = (error as? NativeFailure)?.localizedDescription ?? (error is CancellationError ? "It was stopped." : "It did not work: \(error.localizedDescription)")
+                if case .uncertain? = error as? NativeFailure, left.isEmpty { throw error }
                 throw left.isEmpty ? NativeFailure.refused("\(reason) Nothing was changed.") : NativeFailure.uncertain("\(reason) These were already changed: \(left.joined(separator: ", ")).")
             }
             afterwards()
@@ -147,7 +148,9 @@ public struct FilesCapability: NativeCapability {
             do { try files.moveItem(at: waiting, to: move.to) } catch {
                 throw move.replaces ? NativeFailure.uncertain("\(move.to.lastPathComponent) is in the Trash, but the new one could not be put in its place: \(error.localizedDescription)") : error
             }
-            if !isCopy { try trash(move.from) }
+            if !isCopy {
+                do { try trash(move.from) } catch { throw NativeFailure.uncertain("\(move.to.path) is in its place, but \(move.from.path) is still there too: \(error.localizedDescription)") }
+            }
         }
     }
 
@@ -171,7 +174,9 @@ public struct FilesCapability: NativeCapability {
                 defer { try? FileManager.default.removeItem(at: waiting) }
                 try data.write(to: waiting)
                 if isThere { try trash(file) }
-                try FileManager.default.moveItem(at: waiting, to: file)
+                do { try FileManager.default.moveItem(at: waiting, to: file) } catch {
+                    throw isThere ? NativeFailure.uncertain("The old \(file.lastPathComponent) is in the Trash, but the new one could not be put in its place: \(error.localizedDescription)") : error
+                }
             }
             afterwards()
             return file.path

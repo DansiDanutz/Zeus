@@ -883,7 +883,8 @@ public final class SelfLearningStore: @unchecked Sendable {
         return false
     }
 
-    public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
+    /// `answersYesOrNo` when the person asked whether something is so: then "Not allowed: …" can be the right answer.
+    public static func isIncompleteDoneSummary(_ summary: String, answersYesOrNo: Bool = false) -> Bool {
         var unquoted = summary
             .replacing(#/(\w)[\u{2018}\u{2019}](\w)/#) { "\($0.1)'\($0.2)" }
             .replacing(#/"[^"\n]*"|`[^`\n]*`|“[^”\n]*”/#, with: " ")
@@ -900,7 +901,8 @@ public final class SelfLearningStore: @unchecked Sendable {
             return true
         }
         // "Not possible: Zeus may not use Calendar." is an honest answer and no success.
-        if let first = sentences.first, first.contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:(?:this|that|it)\s+(?:is|was)\s+)?not (?:possible|allowed|permitted)(?:$|\s*[:,\-—]|\s+(?:because|as|since|without)\b)/) { return true }
+        let isAnswer = answersYesOrNo && !unquoted.contains(/\b(?:zeus|macos|i|my|me)\b/)
+        if !isAnswer, let first = sentences.first, first.contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:(?:this|that|it)\s+(?:is|was)\s+)?not (?:possible|allowed|permitted)(?:$|\s*[:,\-—]|\s+(?:because|as|since|without)\b)/) { return true }
         if sentences.count == 1, sentences[0].contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:i|zeus)\s+(?:could not|couldn't|cannot|can't|was unable to|am unable to|is unable to)\s+(?:add|create|change|open|send|save|move|copy|fill|press|click|book|reach|write|edit|delete|set|schedule|enter|do|use|access)\b/),
            !sentences[0].contains(/\b(?:instead|but|so i|other than|anything (?:else|wrong))\b/) { return true }
         return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished|verified|created|written)\b/)

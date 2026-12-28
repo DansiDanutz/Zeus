@@ -55,6 +55,8 @@ extension TaskOutcome {
 extension AgentSession {
     static let mayHaveBeenSentNote = "The booking or order may already have been sent, so check it before you try again."
 
+    static func uncertainNote(_ command: NativeCommand) -> String { "Not confirmed: \(command.summary) may or may not have been done, so please look before you try again." }
+
     // MARK: - Ending
 
     /// Tells how the task ended before the event that ends it, so that nobody has to guess from its text.
@@ -92,7 +94,7 @@ extension AgentSession {
     private func outcome(of result: Result<String, Error>, isFailure: Bool) -> TaskOutcome {
         let kind: TaskOutcome.Kind = endedByAskUser ? .question : reviewModeIsDryRun ? .preview : isGuiding ? .guide : hasSentInput ? .change : .answer
         // Known as confirmed, or never sent: then nothing hangs in the air.
-        let isOpen = sentWrite?.state == .open
+        let isOrderOpen = sentWrite?.state == .open, isOpen = isOrderOpen || !native.uncertain.isEmpty
         switch result {
         case let .success(summary):
             return TaskOutcome(status: ending.isDestinationRead && kind == .change ? .verified : .finished, kind: kind, summary: summary, changes: ending.changes)
@@ -103,8 +105,9 @@ extension AgentSession {
                 else if endedIncomplete || text.hasPrefix("Reached max steps") { .incomplete }
                 else if isFailure || !isDenied(error) { .failed }
                 else { .cancelled }
-            let needsNote = isOpen && !text.contains("before you try again") && !text.contains(Self.mayHaveBeenSentNote)
-            return TaskOutcome(status: status, kind: kind, summary: needsNote ? "\(text) \(Self.mayHaveBeenSentNote)" : text,
+            let note = isOrderOpen ? Self.mayHaveBeenSentNote : native.uncertain.first.map { SessionTranscript.sanitize(Self.uncertainNote($0)) }
+            let summary = note.map { text.contains("before you try again") ? text : "\(text) \($0)" } ?? text
+            return TaskOutcome(status: status, kind: kind, summary: summary,
                                changes: ending.changes, mayHaveBeenSent: isOpen)
         }
     }
@@ -181,14 +184,14 @@ extension AgentSession {
     func noteSending(_ button: String, step: Int, context: WindowContextSnapshot, elements: [UIElementSummary]) {
         guard SentWrite.isFinal(button) else { return }
         let page = pageText(context)
-        sentWriteBefore = sentWrite
+        (sentWriteBefore, isSendingInAction) = (sentWrite, true)
         sentWrite = SentWrite(button: button, page: page, earlier: Set(orderOutcome(page, elements: elements).confirming), step: step)
     }
 
-    /// The press did not leave this Mac.
-    func forgetSending(step: Int) {
-        guard sentWrite?.step == step else { return }
-        sentWrite = sentWriteBefore
+    /// This action did not leave this Mac. What an earlier one of the same turn sent stays sent.
+    func forgetSending() {
+        guard isSendingInAction else { return }
+        (sentWrite, isSendingInAction) = (sentWriteBefore, false)
     }
 }
 

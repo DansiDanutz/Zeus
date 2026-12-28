@@ -31,11 +31,16 @@ struct StuckLoopDetector: Sendable {
     private var repeatsClick: Bool { repeated.map { $0.count >= ($0.isBlind ? Self.blindClickThreshold : Self.repeatedClickThreshold) } ?? false }
     /// After so many times the same click is not sent any more, unless something changed in between.
     static let deadClickThreshold = 6
-    /// Only when the controls can be read and say the same: a "next page" button may change what only a picture shows.
+    /// Only when the controls say the same and the picture is the same: a "next" button may change what only a picture
+    /// shows, and beside a film nobody can tell.
     var deadClick: ExecutedMutatingRecord? {
-        guard let repeated, !repeated.isBlind, lastContent != nil, repeated.count >= Self.deadClickThreshold else { return nil }
+        guard let repeated, !repeated.isBlind, lastContent != nil, samePictures >= Self.deadClickThreshold else { return nil }
         return repeated.record
     }
+    /// How often in a row the same click left the picture as it was.
+    private var samePictures = 0
+    /// Whether the last step did the same click as the one before, so that the pictures are worth comparing.
+    var repeatsSameClick: Bool { lastExecutedAction.map { Self.isClick($0.action) } ?? (repeated != nil) }
     /// Where a repeated click would show an effect.
     var watchedPoint: CGPoint? { lastExecutedAction?.resolvedPoint ?? repeated?.record.resolvedPoint }
     var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatedPair != nil || repeatsClick }
@@ -95,12 +100,13 @@ struct StuckLoopDetector: Sendable {
     /// Folds the outcome of the previous step into the loop state, consuming `lastExecutedAction`.
     /// `content` stands for the names and values of the controls, which a moving picture does not change. Nil when they
     /// cannot be read: then a changed picture may as well be the next page, unless nothing changed around the click.
-    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil, steadyContent: Int? = nil, targetChanged: Bool? = nil) {
+    mutating func observeStep(frameChanged: Bool, hasPreviousFrame: Bool, content: Int? = nil, steadyContent: Int? = nil, targetChanged: Bool? = nil, isSamePicture: Bool = false) {
         let executed = lastExecutedAction
         lastExecutedAction = nil
         let madeProgress = content == nil ? frameChanged : lastContent.map { $0 != content } ?? false
         let isBlind = frameChanged && targetChanged == false && needsPicture(content: content, steadyContent: steadyContent)
         noteRepeat(of: executed, madeProgress: madeProgress && !isBlind, isBlind: isBlind)
+        samePictures = repeated == nil || !isSamePicture ? 0 : repeated?.count == 1 ? 1 : samePictures + (executed == nil ? 0 : 1)
         lastContent = content
         lastSteadyContent = steadyContent
         if let executed {

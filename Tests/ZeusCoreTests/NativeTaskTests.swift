@@ -154,7 +154,7 @@ struct NativeTaskTests {
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx")
         try folder.write("Archive/old.txt")
-        let run = try await run("In the Excel file \(book) set the paid amount for food to 99, then move the file to the Archive folder", FilesCapability(trash: folder.trash), DocumentCapability(), calls: [
+        let run = try await run("In the Excel file \(book) set the paid amount for food to 99, then move the file to the Archive folder", FilesCapability(trash: folder.trash), DocumentCapability(trash: folder.trash), calls: [
             .mac("read_document", ["file": book, "sheet": "Budget"]), .mac("edit_document", ["file": book, "cells": "Budget!C4=99"]), .mac("move_files", ["files": book, "to": folder.path("Archive")]), .done("Food is 99, and the file is in Archive."),
         ])
         let sheet = try Workbook(ZipPackage(Data(contentsOf: URL(fileURLWithPath: folder.path("Archive/budget.xlsx")))))
@@ -183,7 +183,7 @@ struct NativeTaskTests {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("list.csv", "a,b\n1,2\n")
-        let run = try await run("Set the second cell of the first column in \(file) to 5", DocumentCapability(afterwards: { try? "x".write(to: $0, atomically: true, encoding: .utf8) }), maxSteps: 3, calls: [.mac("edit_document", ["file": file, "cells": "A2=5"]), .done("Set.")])
+        let run = try await run("Set the second cell of the first column in \(file) to 5", DocumentCapability(trash: folder.trash, afterwards: { try? "x".write(to: $0, atomically: true, encoding: .utf8) }), maxSteps: 3, calls: [.mac("edit_document", ["file": file, "cells": "A2=5"]), .done("Set.")])
         #expect(!run.succeeded, "\(run)")
     }
 

@@ -6,13 +6,17 @@ import ZeusCore
 public struct DocumentCapability: NativeCapability {
     public let name = "Documents"
     public let operations: [NativeCommand.Operation] = [.readDocument, .editDocument]
-    public let support = "Reads PDF (with page numbers), Excel .xlsx, Word .docx, PowerPoint .pptx and CSV. Changes values of cells in .xlsx and CSV, and words in .docx and .pptx, into the same file or a new one. "
+    public let support = "Reads PDF (with page numbers), Excel .xlsx, Word .docx, PowerPoint .pptx and CSV. Changes values of cells in .xlsx and CSV, and words in .docx and .pptx, into the same file, whose old version then goes to the Trash, or a new one. "
         + "Refused, so that nothing is lost: formulas, merged, protected, signed or encrypted files, tracked changes, words in several styles, the formats before 2007, scanned pages without text."
     private static let longestText = 9_000
     /// Between the change and the look at it; tests use it to spoil the result.
     private let afterwards: @Sendable (URL) -> Void
 
-    public init(afterwards: @escaping @Sendable (URL) -> Void = { _ in }) { self.afterwards = afterwards }
+    private let trash: @Sendable (URL) throws -> Void
+
+    public init(trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }, afterwards: @escaping @Sendable (URL) -> Void = { _ in }) {
+        (self.trash, self.afterwards) = (trash, afterwards)
+    }
 
     public func bundleID(for operation: NativeCommand.Operation) -> String? { nil }
     public func access(for operation: NativeCommand.Operation) -> NativeAccess { .allowed }
@@ -132,14 +136,14 @@ public struct DocumentCapability: NativeCapability {
             throw NativeFailure.refused("\(file.lastPathComponent) is open in Office. Close it there first, or give a save_as. Nothing was changed.")
         }
         let original = try Self.data(file), change = try Self.change(command, original, ending)
-        let afterwards = afterwards, known = Fingerprint(file)
-        let preview = "\(change.preview) in \(file.path)" + (isNew ? ", saved as \(target.path); the original stays as it is" : "")
+        let afterwards = afterwards, trash = trash, known = Fingerprint(file)
+        let preview = "\(change.preview) in \(file.path)" + (isNew ? ", saved as \(target.path); the original stays as it is" : "; the old version goes to the Trash")
         return NativeProposal(command: command, preview: preview, destination: target.path, apply: {
             guard Fingerprint(file) == known else { throw NativeFailure.refused("\(file.lastPathComponent) was changed meanwhile. Nothing was changed.") }
             // It has to be right before it takes the place of the original.
             let wrong = try change.problems(change.data)
             guard wrong.isEmpty else { throw NativeFailure.refused("The changed document would not be right: \(wrong.joined(separator: " ")) Nothing was changed.") }
-            try Self.write(change.data, to: target, isNew: isNew)
+            try Self.write(change.data, to: target, isNew: isNew, trash: trash)
             afterwards(target)
             return target.path
         }, check: { _ in
@@ -149,7 +153,7 @@ public struct DocumentCapability: NativeCapability {
         })
     }
 
-    private static func write(_ data: Data, to target: URL, isNew: Bool) throws {
+    private static func write(_ data: Data, to target: URL, isNew: Bool, trash: (URL) throws -> Void) throws {
         try FilesCapability.reporting(target) {
             let waiting = target.deletingLastPathComponent().appendingPathComponent(".zeus-\(UUID().uuidString).\(target.pathExtension)")
             defer { try? FileManager.default.removeItem(at: waiting) }
@@ -157,6 +161,12 @@ public struct DocumentCapability: NativeCapability {
             if isNew {
                 try FileManager.default.moveItem(at: waiting, to: target)
             } else {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let old = folder.appendingPathComponent(target.lastPathComponent)
+                try FileManager.default.copyItem(at: target, to: old)
+                do { try trash(old) } catch { throw NativeFailure.refused("The old version could not be put into the Trash, so nothing was changed: \(error.localizedDescription)") }
                 // Keeps tags, permissions and the date it was made.
                 _ = try FileManager.default.replaceItemAt(target, withItemAt: waiting)
             }

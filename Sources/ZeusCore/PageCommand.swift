@@ -10,6 +10,16 @@ public struct PageCommand: Codable, Sendable, Equatable {
     /// "P12" for a control, "T2" for a tab, or "up" and "down" when the page itself is scrolled.
     public let target: String
     public let value: String?
+    /// The control by its name and the page it is on, for the person and the history. Never asked of the planner.
+    private var place: String?
+
+    private enum CodingKeys: String, CodingKey { case operation, target, value }
+
+    public func described(on place: String) -> PageCommand {
+        var known = self
+        known.place = place
+        return known
+    }
 
     public init(operation: Operation, target: String, value: String? = nil) {
         self.operation = operation
@@ -39,6 +49,6 @@ public struct PageCommand: Codable, Sendable, Equatable {
 
     public var summary: String {
         let clipped = value.map { $0.count > 160 ? String($0.prefix(160)) + "…" : $0 }
-        return "page \(operation.rawValue) \(target)" + (clipped.map { " \"\($0)\"" } ?? "")
+        return "page \(operation.rawValue) \(target)" + (clipped.map { " \"\($0)\"" } ?? "") + (place.map { " — \($0)" } ?? "")
     }
 }
