@@ -116,6 +116,14 @@ public actor AgentSession {
     private let offScreenReader: @Sendable (CGPoint) -> Bool
     private let pageRevealer: @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
+    private let displayReader: @Sendable () -> DisplayGeometry?
+    /// Longest time Zeus works on one task, without the time it waits for the person.
+    private let longestTask: Double
+    /// Where the window and the screen were when Zeus last looked.
+    private var aim: AimBaseline?
+    private var scrollWatch = ScrollWatch()
+    /// A click that did nothing again and again, until something changes.
+    private var deadClick: ExecutedMutatingRecord?
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
     let browserLink: any BrowserLinking
     var web = WebWork()
@@ -240,6 +248,8 @@ public actor AgentSession {
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
+        displayReader: (@Sendable () -> DisplayGeometry?)? = nil,
+        longestTask: Double = TaskLimits.longestTask,
         browserLink: (any BrowserLinking)? = nil,
         nativeDesk: NativeDesk? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
@@ -361,6 +371,8 @@ public actor AgentSession {
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
         self.windowFrameReader = windowFrameReader ?? { synthetic ? nil : WindowOwner.frame(of: $0) }
+        self.displayReader = displayReader ?? { synthetic ? nil : ScreenCaptureKitDriver.currentPrimaryGeometry() }
+        self.longestTask = longestTask
         self.searchFieldReader = searchFieldReader ?? { synthetic ? false : AccessibilityInspector.isInSearchField(pid: $0) }
         self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -392,7 +404,8 @@ public actor AgentSession {
             localGrounderProvider: localGrounderProvider,
             ocrProvider: ocrProvider,
             enableLocalROIGrounder: config.enableLocalROIGrounder,
-            localGrounderModel: config.localGrounderModel
+            localGrounderModel: config.localGrounderModel,
+            dexterURL: config.enableDexterLocator && !config.dexterServerURL.isEmpty ? config.dexterServerURL : nil
         )
         self.postActionSettler = PostActionSettler(
             capturer: capturer,
@@ -1368,18 +1381,9 @@ public actor AgentSession {
         guard let command = NumberedControls.command(in: goal) else { return nil }
         switch command {
         case .show:
-            let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
-            let controls = AccessibilityInspector.privacyFilteredSnapshot(
-                numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
-                incognitoShieldEnabled: config.incognitoShieldEnabled)
-            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
-                // 0 stands for a window that could not be told.
-                controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
-            }
-            eraseNumbers(replaced)
-            for badge in badges { eventContinuation.yield(.annotated(badge)) }
-            return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
-                : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
+            let count = showNumbers()
+            return count == 0 ? "This window has no buttons or fields that can be numbered."
+                : "\(count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
         case .hide:
             eraseNumbers(numberedControls.hide())
             return "The numbers are hidden."
@@ -1393,6 +1397,26 @@ public actor AgentSession {
     }
 
     private var chosenNumberIsGone = false
+
+    /// Numbers the controls that are there now. Returns how many got one.
+    private func showNumbers() -> Int {
+        let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
+        let controls = AccessibilityInspector.privacyFilteredSnapshot(
+            numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled)
+        let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
+            // 0 stands for a window that could not be told.
+            controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+        }
+        eraseNumbers(replaced)
+        for badge in badges { eventContinuation.yield(.annotated(badge)) }
+        return badges.count
+    }
+
+    /// The chosen control is not what it was. No other one is pressed instead: the numbers are drawn again, and the person chooses.
+    private func chooseAgain(_ number: Int) -> Result<String, Error> {
+        nothingPressed(NumberedControls.Choice.gone(number, isRefreshed: stopReason == nil && !Task.isCancelled && showNumbers() > 0))
+    }
 
     /// The person asked for a click that did not happen, so the request has not succeeded.
     private func nothingPressed(_ reason: String) -> Result<String, Error> {
@@ -2557,7 +2581,7 @@ public actor AgentSession {
     static func effectiveStepLimit(
         configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool
     ) -> Int {
-        let base = max(1, configuredMaxSteps)
+        let base = TaskLimits.steps(configuredMaxSteps)
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
         if forbidsTerminal && hasOutputFiles && needsDraft {
@@ -2831,7 +2855,7 @@ public actor AgentSession {
         }
 
         if config.fastCommandRoutingEnabled, pendingSteering.isEmpty, let summary = await runNumberCommand() {
-            if chosenNumberIsGone { return nothingPressed(summary) }
+            if chosenNumberIsGone, case let .pick(number)? = NumberedControls.command(in: goal) { return chooseAgain(number) }
             completedExplicitly = true
             usedFastPathOnly = true
             announce(.completed(summary: summary))
@@ -2983,6 +3007,8 @@ public actor AgentSession {
             }
         }
 
+        let startedWorking = ContinuousClock.now
+        waitedForPerson = .zero
         let totalSteps = Self.effectiveStepLimit(
             configuredMaxSteps: config.maxSteps, goal: goal,
             hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
@@ -2991,6 +3017,11 @@ public actor AgentSession {
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
             await waitIfPaused()
+            if (startedWorking.duration(to: .now) - waitedForPerson) >= .seconds(longestTask) {
+                let limit = "Stopped after working on this for \(Int((longestTask / 60).rounded(.up))) minutes, the most for one task."
+                announce(.failed(error: limit))
+                return .failure(AgentSessionError.stopped(limit))
+            }
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
             }
@@ -3143,6 +3174,8 @@ public actor AgentSession {
                     incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
             }
+            aim = AimBaseline(display: displayReader(), windowNumber: rawStepWindowContext.windowNumber,
+                              windowOrigin: windowFrameReader(rawStepWindowContext.windowNumber)?.origin)
             await lookAtWebPage(rawStepWindowContext)
             let displayed = axSnapshot.windowContext.frontmostBundleID == CalculatorCheck.bundleID
                 ? LateVerification.AppText(
@@ -3219,6 +3252,9 @@ public actor AgentSession {
                 targetChanged: targetChanged
             )
 
+            let scrollHint = scrollWatch.look(from: previousFrame, to: frame, window: rawStepWindowContext.windowNumber, content: steadyContent)
+            if pendingOverrideHint == nil { pendingOverrideHint = scrollHint }
+            deadClick = stuckLoop.deadClick
             if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
                GuessCheck.applies(to: instructions) {
                 pendingOverrideHint = GuessCheck.lookNoFurther
@@ -3321,7 +3357,7 @@ public actor AgentSession {
             // The number is meant for the first click only. Later clicks have their own checks.
             // A bare number means nothing to an AI, so without a correction an unused one ends the request.
             if step > 1, steeringNow.isEmpty, let numberedChoice, !pressedNumberedChoice {
-                return .failure(AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number)))
+                return chooseAgain(numberedChoice.number)
             }
             if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
@@ -3532,7 +3568,7 @@ public actor AgentSession {
                 if let numberedChoice {
                     let control = numberedChoice.control
                     guard numberedChoice.isReached(by: clickTargetIdentityInspector(control.center)) else {
-                        return nothingPressed(NumberedControls.Choice.gone(numberedChoice.number))
+                        return chooseAgain(numberedChoice.number)
                     }
                     let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
                     fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
@@ -5742,7 +5778,10 @@ public actor AgentSession {
                     forgetSending(step: step)
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
-                    if case .targetChanged = notSent { targetChanges += 1 }
+                    switch notSent {
+                    case .targetChanged, .aimOutdated: targetChanges += 1
+                    default: break
+                    }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
                     }
@@ -5791,6 +5830,14 @@ public actor AgentSession {
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
+                } catch let gone as ChosenControlGoneError {
+                    forgetSending(step: step)
+                    if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
+                        logicalX: logicalX, logicalY: logicalY, frameChanged: false, latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                    ))
+                    return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
                     forgetSending(step: step)
                     let duration = elapsedMs(since: stepStart)
@@ -5938,6 +5985,11 @@ public actor AgentSession {
                     }
                 }
 
+                if actionSentInput, !skippedRedundantExecution, reviewMode != .dryRun {
+                    scrollWatch.noteSent(action, at: resolution.primaryPoint ?? pointerReader(),
+                                         window: axSnapshot.windowContext.windowNumber, frame: windowFrameReader(axSnapshot.windowContext.windowNumber),
+                                         geometry: frame.geometry, content: steadyContent)
+                }
                 if isWindowless, actionSentInput, !skippedRedundantExecution {
                     // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
                     // What macOS itself changed was already looked at again.
@@ -6620,6 +6672,8 @@ public actor AgentSession {
         }
     }
 
+    private struct ChosenControlGoneError: Error { let number: Int }
+
     private struct ClickTargetDriftError: Error {
         let target: MailClickTarget
     }
@@ -6631,6 +6685,8 @@ public actor AgentSession {
         case keyboardFocusLost(appName: String)
         case spotlightUnavailable
         case targetChanged
+        /// The place was read from a picture that no longer holds.
+        case aimOutdated(String)
         case anotherAppInFront(expected: String)
         case appMayHaveChanged(from: String, to: String)
         case unfilledPlaceholder
@@ -6640,7 +6696,7 @@ public actor AgentSession {
         /// The person acted meanwhile; nothing about the action itself is wrong.
         var isDueToThePerson: Bool {
             switch self {
-            case .superseded, .targetChanged: true
+            case .superseded, .targetChanged, .aimOutdated: true
             default: false
             }
         }
@@ -6651,7 +6707,8 @@ public actor AgentSession {
             case let .keyboardFocusLost(appName):
                 "\(appName.isEmpty ? "The target app" : appName) lost keyboard focus before typing; nothing was sent."
             case .spotlightUnavailable: "Spotlight was not open, so not everything was typed; use open_app instead."
-            case .targetChanged: "The front window changed while waiting for the person to stop moving the mouse."
+            case .targetChanged: "What is at that place, or the window in front, changed just before it was sent."
+            case let .aimOutdated(change): "\(change) Read the place again."
             case let .anotherAppInFront(expected):
                 "Another app is in front of \(expected.isEmpty ? "the app in use" : expected). Bring the right app forward with open_app before using the keyboard."
             case let .appMayHaveChanged(from, to):
@@ -6732,6 +6789,10 @@ public actor AgentSession {
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
+        if let deadClick, StuckLoopDetector.areSimilarMutatingActions(deadClick, ExecutedMutatingRecord(action: action, resolvedPoint: resolution.primaryPoint)) {
+            throw InputNotSentError.pageRefused("This click had no effect several times. Do something else.")
+        }
+        if let refusal = scrollWatch.refusal(of: action, at: resolution.primaryPoint ?? pointerReader()) { throw InputNotSentError.pageRefused(refusal) }
         try checkKeyboardHome(for: action, in: expected)
         // Notification Center and Spotlight take keys without becoming the active app.
         let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
@@ -6753,6 +6814,12 @@ public actor AgentSession {
             let incognitoShieldEnabled = config.incognitoShieldEnabled
             let point = resolution.primaryPoint
             let numberedChoice = numberedChoice
+            // While Zeus holds the mouse button it may be moving the window itself.
+            let aim = Self.movesPointer(action) && point != nil && !isMouseHeldAcrossTurns ? aim : nil
+            let readDisplay = displayReader, readFrame = windowFrameReader
+            let requireSameAim: @Sendable () throws -> Void = {
+                if let change = aim?.change(display: readDisplay(), windowFrame: readFrame) { throw InputNotSentError.aimOutdated(change) }
+            }
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 // Waits first, so every check below describes the screen as it is when input is sent.
@@ -6813,6 +6880,7 @@ public actor AgentSession {
                         throw InputNotSentError.targetChanged
                     }
                 }
+                try requireSameAim()
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     // The person may have been asked first, or have used the mouse meanwhile.
@@ -6870,7 +6938,7 @@ public actor AgentSession {
                 @Sendable func requireChosenControl() throws {
                     guard let numberedChoice else { return }
                     guard let point, numberedChoice.isReached(by: inspectIdentity(point)) else {
-                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                        throw ChosenControlGoneError(number: numberedChoice.number)
                     }
                 }
                 try requireChosenControl()
@@ -6883,10 +6951,10 @@ public actor AgentSession {
                 // The way there can take a moment. What was judged safe must not have become something else meanwhile.
                 let beforePress: @Sendable () throws -> Void = {
                     try requireChosenControl()
-                    guard let point, let observedHit, let now = hitTest(point), now != observedHit else { return }
-                    let judged = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: observedHit)
-                    let current = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: now)
-                    guard current == .low || current == judged || judged == .destructive else { throw InputNotSentError.targetChanged }
+                    try requireSameAim()
+                    guard let point, let observedHit, let now = hitTest(point) else { return }
+                    // "Next Page" may have become "Previous Page" or "Next Chapter": as harmless, and still not what was meant.
+                    guard AimBaseline.isSameLabel(observedHit, now) else { throw InputNotSentError.targetChanged }
                 }
                 do {
                     try await KeyDestination.$pid.withValue(destination) {
@@ -7134,8 +7202,13 @@ public actor AgentSession {
         return (nil, sentInput)
     }
 
+    /// Time in which the person paused Zeus or was asked something.
+    private var waitedForPerson = Duration.zero
+
     private func waitIfPaused() async {
         guard isPaused && stopReason == nil && !Task.isCancelled else { return }
+        let start = ContinuousClock.now
+        defer { waitedForPerson += start.duration(to: .now) }
         let waiterID = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -7152,6 +7225,8 @@ public actor AgentSession {
 
     private func reviewAction(_ reason: String, autoDeny: Bool) async -> ConfirmationChoice {
         guard !autoDeny, !Task.isCancelled, stopReason == nil else { return .deny }
+        let start = ContinuousClock.now
+        defer { waitedForPerson += start.duration(to: .now) }
         guard let confirmationHandler else { return await awaitUserConfirmation() }
         guard !screenLockChecker(), await confirmationHandler(reason),
               !Task.isCancelled, stopReason == nil, !screenLockChecker() else { return .deny }

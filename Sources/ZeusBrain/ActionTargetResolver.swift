@@ -20,6 +20,8 @@ struct ActionTargetResolver: Sendable {
     /// Permits the built-in local grounder when no `localGrounderProvider` is injected.
     let enableLocalROIGrounder: Bool
     let localGrounderModel: String
+    /// Address of the Dexter server, or nil while the person has not turned it on.
+    var dexterURL: String?
 
     func resolveActionTargets(
         action: DesktopAction,
@@ -157,6 +159,14 @@ struct ActionTargetResolver: Sendable {
                        skipIfCold: true
                    ) {
                     return (grounded.logicalPoint, nil, query)
+                }
+                if let dexterURL {
+                    do {
+                        if let place = try await DexterMotorClient.locate(query, in: frame, rawURL: dexterURL) { return (place, nil, query) }
+                    } catch let error as DexterClientError {
+                        try Task.checkCancellation()
+                        throw AgentSessionError.targetNotFound("Could not find \"\(query)\", and the Dexter server did not help: \(error.localizedDescription)")
+                    }
                 }
             }
             throw AgentSessionError.targetNotFound("Could not find UI element or visible text matching \"\(query)\".")

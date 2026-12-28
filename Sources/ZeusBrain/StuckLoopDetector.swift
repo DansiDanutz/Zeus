@@ -29,6 +29,13 @@ struct StuckLoopDetector: Sendable {
     private var lastSteadyContent: Int?
 
     private var repeatsClick: Bool { repeated.map { $0.count >= ($0.isBlind ? Self.blindClickThreshold : Self.repeatedClickThreshold) } ?? false }
+    /// After so many times the same click is not sent any more, unless something changed in between.
+    static let deadClickThreshold = 6
+    /// Only when the controls can be read and say the same: a "next page" button may change what only a picture shows.
+    var deadClick: ExecutedMutatingRecord? {
+        guard let repeated, !repeated.isBlind, lastContent != nil, repeated.count >= Self.deadClickThreshold else { return nil }
+        return repeated.record
+    }
     /// Where a repeated click would show an effect.
     var watchedPoint: CGPoint? { lastExecutedAction?.resolvedPoint ?? repeated?.record.resolvedPoint }
     var isStuck: Bool { consecutiveUnchangedCount >= Self.recoveryThreshold || undoneAction != nil || repeatedPair != nil || repeatsClick }

@@ -17,6 +17,7 @@ indirect enum ScriptedCall {
     case page(String, String, String? = nil)
     /// A step through macOS itself. "$id" stands for the identifier found last.
     case mac(String, [String: String])
+    case find(String), scrollAt(Int, Int, dy: Int)
     case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -44,6 +45,8 @@ indirect enum ScriptedCall {
         case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
+        case let .find(name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"query\":\"\(name)\"}}")
+        case let .scrollAt(x, y, dy): ToolCallPayload(name: "scroll", argumentsJSON: "{\"x\":\(x),\"y\":\(y),\"unit\":\"px\",\"delta_y\":\(dy)}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
         }
     }
@@ -181,6 +184,13 @@ struct ScriptedRun {
     var titleNow: (@Sendable () -> String)?
     var stills: VideoStills?
     var windowFrame: CGRect?
+    var windowFrameNow: (@Sendable () -> CGRect?)?
+    var displayNow: (@Sendable () -> DisplayGeometry?)?
+    var pointer: CGPoint?
+    var longestTask = TaskLimits.longestTask
+    var dexterURL: String?
+    /// Takes the place of the pictures of an empty screen.
+    var screen: (any ScreenCapturing)?
     /// Where a control is after the page has scrolled to it.
     var revealed: @Sendable (UIElementSummary) -> CGPoint? = { _ in nil }
     var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
@@ -222,11 +232,12 @@ struct ScriptedRun {
         config.preferBackgroundAXClicks = false
         config.fastCommandRoutingEnabled = usesShortcuts
         config.escalateModelOnStuck = escalates
+        (config.enableDexterLocator, config.dexterServerURL) = (dexterURL != nil, dexterURL ?? "")
         let planner = ScriptedPlanner(calls, onHint: onHint), dry = DryRunInputDriver()
         let escalations = Mutex(0)
         let session = AgentSession(
             goal: goal, config: config, planner: planner,
-            capturer: movingScreen ? MovingScreen() as any ScreenCapturing : SyntheticScreenCapture(), inputDriver: driver ?? dry,
+            capturer: screen ?? (movingScreen ? MovingScreen() as any ScreenCapturing : SyntheticScreenCapture()), inputDriver: driver ?? dry,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
@@ -236,9 +247,9 @@ struct ScriptedRun {
             learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame, windowFrameNow] _ in windowFrameNow?() ?? windowFrame }, displayReader: { [displayNow] in displayNow?() }, longestTask: longestTask,
             browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
-            searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight }, pointerReader: { [pointer] in pointer },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },

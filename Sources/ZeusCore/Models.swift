@@ -1973,6 +1973,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var enableHardwareAEC: Bool
     public var useOpenAIResponsesAPI: Bool
     public var enableLocalROIGrounder: Bool
+    /// Asks the Dexter server at `dexterServerURL` for things nothing else finds. It gets a picture of the screen, so it is off unless chosen.
+    public var enableDexterLocator: Bool
     public var localGrounderModel: String
     public var enableVisualActionVerifier: Bool
     public var autoCheckUpdates: Bool
@@ -2052,6 +2054,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableHardwareAEC: Bool = true,
         useOpenAIResponsesAPI: Bool = true,
         enableLocalROIGrounder: Bool = false,
+        enableDexterLocator: Bool = false,
         localGrounderModel: String = "qwen3-vl:8b-instruct",
         enableVisualActionVerifier: Bool = true,
         autoCheckUpdates: Bool = true,
@@ -2127,6 +2130,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.enableHardwareAEC = enableHardwareAEC
         self.useOpenAIResponsesAPI = useOpenAIResponsesAPI
         self.enableLocalROIGrounder = enableLocalROIGrounder
+        self.enableDexterLocator = enableDexterLocator
         self.localGrounderModel = localGrounderModel
         self.enableVisualActionVerifier = enableVisualActionVerifier
         self.autoCheckUpdates = autoCheckUpdates
@@ -2210,6 +2214,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableHardwareAEC = try container.decodeIfPresent(Bool.self, forKey: .enableHardwareAEC) ?? true
         useOpenAIResponsesAPI = try container.decodeIfPresent(Bool.self, forKey: .useOpenAIResponsesAPI) ?? true
         enableLocalROIGrounder = try container.decodeIfPresent(Bool.self, forKey: .enableLocalROIGrounder) ?? false
+        enableDexterLocator = try container.decodeIfPresent(Bool.self, forKey: .enableDexterLocator) ?? false
         localGrounderModel = try container.decodeIfPresent(String.self, forKey: .localGrounderModel) ?? "qwen3-vl:8b-instruct"
         enableVisualActionVerifier = try container.decodeIfPresent(Bool.self, forKey: .enableVisualActionVerifier) ?? true
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true

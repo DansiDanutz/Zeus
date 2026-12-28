@@ -1279,6 +1279,8 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.enableLocalROIGrounder) { _, _ in controller.saveConfig() }
 
+                DexterSettingsView(isOn: $controller.config.enableDexterLocator, address: $controller.config.dexterServerURL) { controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.enableVisualActionVerifier) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Check that each step worked")
@@ -1421,7 +1423,7 @@ public struct SettingsView: View {
                     }
                 }
 
-                Stepper("Most steps in one task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
+                Stepper("Most steps in one task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...TaskLimits.mostSteps)
                     .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
 
                 Toggle("Click and type without moving your pointer when possible", isOn: $controller.config.preferBackgroundAXClicks)

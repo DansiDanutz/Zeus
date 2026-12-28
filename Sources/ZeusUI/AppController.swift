@@ -3791,6 +3791,7 @@ public final class AppController: ObservableObject {
             "enableHardwareAEC": config.enableHardwareAEC,
             "useOpenAIResponsesAPI": config.useOpenAIResponsesAPI,
             "enableLocalROIGrounder": config.enableLocalROIGrounder,
+            "enableDexterLocator": config.enableDexterLocator,
             "enableVisualActionVerifier": config.enableVisualActionVerifier,
             "autoCheckUpdates": config.autoCheckUpdates,
             "incognitoShieldEnabled": config.incognitoShieldEnabled,

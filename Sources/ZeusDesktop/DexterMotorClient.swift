@@ -127,18 +127,7 @@ public actor DexterMotorClient {
         do {
             let hello = try encodeConfigFrame()
             try await task.send(.string(hello))
-            let message = try await withThrowingTaskGroup(of: URLSessionWebSocketTask.Message.self) { group in
-                group.addTask {
-                    try await task.receive()
-                }
-                group.addTask {
-                    try await Task.sleep(for: .milliseconds(Int(max(1.0, timeoutSeconds) * 1000)))
-                    throw DexterClientError.connectionFailed("Timed out waiting for dexter-server handshake.")
-                }
-                let first = try await group.next()!
-                group.cancelAll()
-                return first
-            }
+            let message = try await receiveWithTimeout(on: task, timeoutSeconds: timeoutSeconds)
 
             let rawData: Data
             switch message {
@@ -156,22 +145,22 @@ public actor DexterMotorClient {
         }
     }
 
-    private static func receiveWithTimeout(
+    /// A socket that says nothing would keep `receive` waiting for ever, so giving up closes it.
+    static func receiveWithTimeout(
         on socket: URLSessionWebSocketTask,
         timeoutSeconds: Double
     ) async throws -> URLSessionWebSocketTask.Message {
         let timeoutMs = Int(max(1.0, timeoutSeconds) * 1000)
         return try await withThrowingTaskGroup(of: URLSessionWebSocketTask.Message.self) { group in
             group.addTask {
-                try await socket.receive()
+                try await withTaskCancellationHandler { try await socket.receive() } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
             }
             group.addTask {
                 try await Task.sleep(for: .milliseconds(timeoutMs))
-                throw DexterClientError.connectionFailed("Timed out waiting for dexter-server response.")
+                throw DexterClientError.connectionFailed("Timed out waiting for dexter-server.")
             }
-            let first = try await group.next()!
-            group.cancelAll()
-            return first
+            defer { group.cancelAll() }
+            return try await group.next()!
         }
     }
 

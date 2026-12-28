@@ -391,7 +391,8 @@ struct ZeusCLI {
             config.reviewMode = .dryRun
         }
         if let maxStr = flagValue("--max-steps", in: args), let maxVal = Int(maxStr), maxVal > 0 {
-            config.maxSteps = maxVal
+            if maxVal > TaskLimits.mostSteps { FileHandle.standardError.write(Data("Zeus takes at most \(TaskLimits.mostSteps) steps for one task.\n".utf8)) }
+            config.maxSteps = TaskLimits.steps(maxVal)
         }
 
         let explicitMode = flagValue("--mode", in: args) != nil

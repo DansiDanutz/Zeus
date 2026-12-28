@@ -797,7 +797,7 @@ public final class MCPServer: @unchecked Sendable {
                     config.interactionMode = .guide
                 }
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
-                    config.maxSteps = min(50, maxSteps)
+                    config.maxSteps = TaskLimits.steps(maxSteps)
                 }
                 let dryRun = effectiveDryRun
                 if dryRun {
