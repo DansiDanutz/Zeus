@@ -332,15 +332,9 @@ public enum HelperAgentManager {
     }
 
     static func restoreLocally(defaults: UserDefaults?, borrower: SystemShortcutBorrower) -> [HelperBorrowedShortcut] {
-        // A later helper launch reads this request before the desktop can sync.
-        let key = ZeusHelperConstants.lastSyncRequestKey
-        if let defaults, let data = defaults.data(forKey: key),
-           var request = try? JSONDecoder().decode(HelperSyncRequest.self, from: data),
-           request.borrowSystemConflicts {
-            request.borrowSystemConflicts = false
-            defaults.set(try? JSONEncoder().encode(request), forKey: key)
-            defaults.synchronize()
-        }
+        // Only the helper owns the saved hotkeys. A CLI sync may be updating them now.
+        defaults?.set(true, forKey: ZeusHelperConstants.borrowingSuspendedKey)
+        defaults?.synchronize()
         return borrower.restoreAll(reload: true)
     }
 

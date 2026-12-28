@@ -255,3 +255,37 @@ extension ToolOrchestratorTests {
         #expect(result == .cancelled)
     }
 }
+
+extension ToolOrchestratorTests {
+    @Test func completedReplySurvivesCancellation() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo answer; sleep 5"],
+                                folder: folder.path, environment: [:])
+        let deadline = ContinuousClock.now + .seconds(3)
+        try child.start(outputDeadline: deadline)
+        defer { child.end() }
+        let task = Task {
+            await child.wait(until: deadline) {
+                guard child.output == Data("answer\n".utf8) else { return false }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return true
+            }
+        }
+        let result = await task.value
+        #expect(result == nil)
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func deadlineKeepsOnlyBytesAlreadyInThePipe() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo early; /bin/sleep 1; echo late"],
+                                folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now + .milliseconds(500))
+        defer { child.end() }
+        // No waiter reads stdout until after both writes.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(!child.isRunning)
+        #expect(child.output == Data("early\n".utf8))
+    }
+}

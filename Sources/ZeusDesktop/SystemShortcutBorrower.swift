@@ -253,13 +253,21 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         }
     }
 
-    private static func runProcess(_ path: String, arguments: [String]) {
+    @discardableResult
+    static func runProcess(_ path: String, arguments: [String], timeout: TimeInterval = 1) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do { try ChildProcesses.shared.run(process) } catch { return false }
+        guard exited.wait(timeout: .now() + timeout) == .success else {
+            ChildProcesses.shared.end(process)
+            return false
+        }
+        ChildProcesses.shared.forget(process)
+        return process.terminationStatus == 0
     }
 }

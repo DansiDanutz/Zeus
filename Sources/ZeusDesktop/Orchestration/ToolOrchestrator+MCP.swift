@@ -85,7 +85,7 @@ private final class MCPTalk {
             let said = String(decoding: process.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = switch ending {
             case .timedOut: "The MCP server did not answer in time. What was asked may still have been done."
-            case .cancelled: "Stopped."
+            case .cancelled: "Stopped. The request may already have taken effect."
             default: "The MCP server ended without an answer."
             }
             throw Failure(errorDescription: said.isEmpty ? reason : "\(reason)\n\(said)")

@@ -77,9 +77,9 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     /// so the shortcut keeps working even while Zeus is not running.
     func restoreLastSessionHotkeys() {
         onMain {
-            guard let request = currentRequest ?? loadLastRequest() else { return }
+            guard let request = loadLastRequest() else { return }
             currentRequest = request
-            _ = applySyncLocked(request)
+            _ = applySyncLocked(request, replay: true)
         }
     }
 
@@ -89,7 +89,7 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
 
     // MARK: - Sync
 
-    private func applySyncLocked(_ request: HelperSyncRequest) -> HelperResponse {
+    private func applySyncLocked(_ request: HelperSyncRequest, replay: Bool = false) -> HelperResponse {
         let voiceSpec = ShortcutSpec(shortcut: request.voiceHotkey)
         let commandSpec = ShortcutSpec(shortcut: request.commandHotkey)
         var notes: [String] = []
@@ -106,7 +106,7 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             borrowSystemConflicts: request.borrowSystemConflicts
         )
         currentRequest = normalizedRequest
-        persist(normalizedRequest)
+        if !replay { persist(normalizedRequest) }
 
         // Borrow conflicting macOS symbolic shortcuts BEFORE registering our
         // Carbon hotkeys so a first-time conflicting chord succeeds immediately.
@@ -177,15 +177,13 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     }
 
     private func loadLastRequest() -> HelperSyncRequest? {
-        guard let data = defaults?.data(forKey: ZeusHelperConstants.lastSyncRequestKey) else {
-            return nil
-        }
-        return try? JSONDecoder().decode(HelperSyncRequest.self, from: data)
+        HelperSyncRequest.saved(in: defaults)
     }
 
     private func persist(_ request: HelperSyncRequest) {
         guard let data = try? JSONEncoder().encode(request) else { return }
         defaults?.set(data, forKey: ZeusHelperConstants.lastSyncRequestKey)
+        defaults?.removeObject(forKey: ZeusHelperConstants.borrowingSuspendedKey)
         defaults?.synchronize()
     }
 

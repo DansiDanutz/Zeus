@@ -398,8 +398,11 @@ extension HelperAgentTests {
         #expect(restored.count == 2)
         let restarted = try #require(UserDefaults(suiteName: temp.stateSuite))
         let data = try #require(restarted.data(forKey: key))
-        request.borrowSystemConflicts = false
         #expect(try JSONDecoder().decode(HelperSyncRequest.self, from: data) == request)
+        request.commandHotkey = "ctrl+shift+k"
+        restarted.set(try JSONEncoder().encode(request), forKey: key)
+        request.borrowSystemConflicts = false
+        #expect(HelperSyncRequest.saved(in: restarted) == request)
         #expect(enabledMap(temp.hotkeys)["64"] == true)
         #expect(enabledMap(temp.hotkeys)["60"] == true)
     }
@@ -432,5 +435,15 @@ extension HelperAgentTests {
         _ = await upgrade.value
         let events = order.withLock { $0 }
         #expect(events == ["borrow", "restore"])
+    }
+}
+
+extension HelperAgentTests {
+    @Test func stalledReloadReturnsPromptly() {
+        let start = ContinuousClock.now
+        let ok = SystemShortcutBorrower.runProcess("/bin/sleep", arguments: ["5"], timeout: 0.1)
+        #expect(!ok)
+        #expect(start.duration(to: .now) < .seconds(3))
+        #expect(SystemShortcutBorrower.runProcess("/usr/bin/true", arguments: []))
     }
 }

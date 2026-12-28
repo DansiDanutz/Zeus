@@ -13,6 +13,7 @@ public enum ZeusHelperConstants {
     public static let hotkeyNotificationName = Notification.Name("com.danslab.zeus.agent.hotkey")
     public static let hotkeyActionKey = "action"
     public static let pendingActionKey = "pendingHotkeyAction"
+    public static let borrowingSuspendedKey = "borrowingSuspended"
     public static let lastSyncRequestKey = "lastSyncRequest"
     public static let borrowedShortcutsKey = "borrowedSystemShortcuts"
     public static let pendingActionFreshness: TimeInterval = 3.0
@@ -60,6 +61,15 @@ public struct HelperSyncRequest: Codable, Sendable, Equatable {
     public var voiceHotkey: String
     public var commandHotkey: String
     public var borrowSystemConflicts: Bool
+
+    public static func saved(in defaults: UserDefaults?) -> Self? {
+        guard let defaults, let data = defaults.data(forKey: ZeusHelperConstants.lastSyncRequestKey),
+              var request = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        if defaults.bool(forKey: ZeusHelperConstants.borrowingSuspendedKey) {
+            request.borrowSystemConflicts = false
+        }
+        return request
+    }
 
     public init(voiceHotkey: String, commandHotkey: String, borrowSystemConflicts: Bool) {
         self.voiceHotkey = voiceHotkey

@@ -12,6 +12,22 @@ final class ToolProcess: @unchecked Sendable {
         var errors = Data()
         var openPipes = 2
         var ending: Ending?
+        var replyPipe: FileHandle?
+
+        // The MCP waiter and deadline timer share one reader. At the cutoff, keep
+        // bytes already in the pipe even if the waiter has not been scheduled.
+        mutating func readReply(finish: Bool = false) {
+            guard let replyPipe else { return }
+            defer { if finish { self.replyPipe = nil } }
+            // A single nonblocking read takes a snapshot without chasing a live writer.
+            var bytes = [UInt8](repeating: 0, count: 256 * 1024)
+            let count = bytes.withUnsafeMutableBytes { buffer in
+                Darwin.read(replyPipe.fileDescriptor, buffer.baseAddress, buffer.count)
+            }
+            if count > 0, output.count + errors.count < ToolProcess.mostBytes {
+                output.append(contentsOf: bytes.prefix(count))
+            }
+        }
     }
 
     /// More than this is never kept, so a program that prints forever cannot fill the memory.
@@ -34,7 +50,7 @@ final class ToolProcess: @unchecked Sendable {
             ?? FileManager.default.homeDirectoryForCurrentUser
     }
 
-    var output: Data { state.withLock { $0.output } }
+    var output: Data { state.withLock { $0.readReply(); return $0.output } }
     var errors: Data { state.withLock { $0.errors } }
     var isRunning: Bool { process.isRunning }
 
@@ -43,10 +59,21 @@ final class ToolProcess: @unchecked Sendable {
         (process.standardOutput, process.standardError, process.standardInput) = (output, errors, input)
         // A program that ended already must surface as a write error, not as SIGPIPE ending Zeus.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        collect(output) { state, data in
-            // MCP may parse a buffered answer after the deadline, but never accept late bytes.
-            if let outputDeadline, ContinuousClock.now >= outputDeadline { return }
-            state.output.append(data)
+        if let outputDeadline {
+            let handle = output.fileHandleForReading
+            let fd = handle.fileDescriptor
+            guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != -1 else {
+                throw POSIXError(.EIO)
+            }
+            state.withLock {
+                $0.openPipes -= 1
+                if outputDeadline > .now { $0.replyPipe = handle }
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: Self.dispatchTime(outputDeadline)) { [weak self] in
+                self?.state.withLock { $0.readReply(finish: true) }
+            }
+        } else {
+            collect(output) { $0.output.append($1) }
         }
         collect(errors) { $0.errors.append($1) }
         do { try ChildProcesses.shared.run(process) } catch {
@@ -87,20 +114,24 @@ final class ToolProcess: @unchecked Sendable {
         }
     }
 
+    private static func dispatchTime(_ deadline: ContinuousClock.Instant) -> DispatchTime {
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        return .now() + max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+    }
+
     private func poll(until deadline: ContinuousClock.Instant, isEnough: () -> Bool) async -> Ending? {
         // The cooperative executor can stall for seconds while the child keeps running.
         // Each MCP exchange shares the same absolute deadline.
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-        let remaining = ContinuousClock.now.duration(to: deadline).components
-        timer.schedule(deadline: .now() + max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18))
+        timer.schedule(deadline: Self.dispatchTime(deadline))
         timer.setEventHandler { [weak self] in self?.end(reason: .timedOut) }
         timer.resume()
         defer { timer.cancel() }
         while true {
             let enough = isEnough()
             let ending = state.withLock { $0.ending }
-            if ending == .cancelled { return .cancelled }
             if enough { return nil }
+            if ending == .cancelled { return isEnough() ? nil : .cancelled }
             if ending == nil, !process.isRunning { break }
             if ending == .timedOut || ContinuousClock.now >= deadline {
                 // A reply may have arrived between the first read and the timer firing.
@@ -115,7 +146,6 @@ final class ToolProcess: @unchecked Sendable {
             try? await Task.sleep(for: Self.pollInterval)
         }
         let ending = state.withLock { $0.ending }
-        if ending == .cancelled { return .cancelled }
         return isEnough() ? nil : (ending ?? .exited(process.terminationStatus))
     }
 
@@ -123,6 +153,7 @@ final class ToolProcess: @unchecked Sendable {
     func end(reason: Ending = .cancelled) {
         let shouldEnd = state.withLock { state in
             guard state.ending == nil, reason != .timedOut || process.isRunning else { return false }
+            state.readReply(finish: true)
             state.ending = reason
             return true
         }
