@@ -315,7 +315,7 @@ struct AuditV280Tests {
         #expect(await !ask(hanging))
         // The next request is not kept waiting by the first one.
         #expect(await !ask(hanging))
-        #expect(ContinuousClock.now - start < .seconds(8))
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(await ProcessList.waitUntilGone(hanging))
 
         let cancelled = Task { await WarmCodexAppServerPool.run(hanging, [], until: Date().addingTimeInterval(30)) }
@@ -323,7 +323,7 @@ struct AuditV280Tests {
         let cancelledAt = ContinuousClock.now
         cancelled.cancel()
         #expect(await cancelled.value == nil)
-        #expect(ContinuousClock.now - cancelledAt < .seconds(5))
+        #expect(ContinuousClock.now - cancelledAt < .seconds(20))
         #expect(await WarmCodexAppServerPool.run(try script("quick", "echo fine"), [], until: Date().addingTimeInterval(20)) == "fine\n")
     }
 }

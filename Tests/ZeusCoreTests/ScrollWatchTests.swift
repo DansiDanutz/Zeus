@@ -68,8 +68,8 @@ struct ScrollWatchTests {
 
     /// The text went back although it should go on.
     @Test func theWrongWayIsNoticed() throws {
-        let share = try #require(share(movement(TextPicture(offset: 200), TextPicture())))
-        #expect(share < 0)
+        let part = try #require(share(movement(TextPicture(offset: 200), TextPicture())))
+        #expect(part < 0)
     }
 
     @Test func aClockACaretAndAFilmAreNoScrolling() {
@@ -96,8 +96,8 @@ struct ScrollWatchTests {
         let left = DisplayGeometry(logicalOriginX: -1440, logicalOriginY: -200, logicalWidth: 1440, logicalHeight: 900)
         let there = area.offsetBy(dx: -1440, dy: -200)
         let moved = ScrollCheck.movement(from: TextPicture(geometry: left, scale: 2).frame(), to: TextPicture(geometry: left, scale: 2, offset: 130).frame(), in: there, isHorizontal: false, expected: 1)
-        let share = try #require(share(moved))
-        #expect(abs(share * there.height - 130) < 8)
+        let part = try #require(share(moved))
+        #expect(abs(part * there.height - 130) < 8)
     }
 
     /// Shows the text where the page has been scrolled to.

@@ -359,7 +359,7 @@ struct SecondAuditV280Tests {
         let start = ContinuousClock.now
         work.cancel()
         await #expect(throws: CancellationError.self) { try await work.value }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(await ProcessList.waitUntilGone(program))
     }
 

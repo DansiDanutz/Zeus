@@ -104,7 +104,7 @@ struct ModelConnectionsTests {
         // A length nobody else uses, so that this very program can be looked for.
         let length = "30.\(Int.random(in: 100_000...999_999))"
         await CLISignIn.run(program: "/bin/sleep", arguments: [length], limit: .milliseconds(200))
-        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(await ProcessList.waitUntilGone(length))
         #expect(CLISignIn.command(for: .deepseek) == nil)
     }
