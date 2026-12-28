@@ -55,6 +55,12 @@ struct ColdPlanningAndIncompleteOutcomeV274Tests {
         """
         #expect(SelfLearningStore.isIncompleteDoneSummary(regression))
         #expect(SelfLearningStore.isIncompleteDoneSummary("I have not completed the task."))
+        for text in ["Not possible: Zeus may not use Calendar.", "Not possible.", "Unfortunately, this is not possible because the file is locked.", "I could not open the file.", "Zeus cannot send that."] {
+            #expect(SelfLearningStore.isIncompleteDoneSummary(text), "\(text)")
+        }
+        for text in ["I could not find any errors.", "I couldn't use the menu, so I pressed the button instead.", "It is not possible to lose the file now. Saved.", "Saved. The old name was not allowed."] {
+            #expect(!SelfLearningStore.isIncompleteDoneSummary(text), "\(text)")
+        }
         #expect(SelfLearningStore.isIncompleteDoneSummary("I haven’t finished the reconciliation."))
         #expect(SelfLearningStore.isIncompleteDoneSummary("I couldn’t complete the task."))
         #expect(SelfLearningStore.isIncompleteDoneSummary("I didn’t finish."))

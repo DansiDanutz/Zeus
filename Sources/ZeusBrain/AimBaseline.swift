@@ -21,9 +21,15 @@ struct AimBaseline: Sendable {
             && one.logicalWidth == other.logicalWidth && one.logicalHeight == other.logicalHeight && one.backingScaleFactor == other.backingScaleFactor
     }
 
-    /// Whether the control under the pointer is still the one that was meant. A counter or a clock in its name may go on.
+    /// Whether the control under the pointer is still the one that was meant. A clock in its name may go on, but "Page 2" is not "Page 3".
     static func isSameLabel(_ meant: String, _ now: String) -> Bool {
-        func plain(_ text: String) -> String { text.lowercased().filter { !$0.isNumber && !$0.isWhitespace && !":.,".contains($0) } }
-        return meant == now || !plain(meant).isEmpty && plain(meant) == plain(now)
+        meant == now || ClockText.removed(from: meant) == ClockText.removed(from: now) && ClockText.removed(from: meant).contains(where: \.isLetter)
+    }
+}
+
+/// Times and durations in the names of controls, which change by themselves.
+enum ClockText {
+    static func removed(from text: String) -> String {
+        text.replacing(/(?i)\b\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\b|\b\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/, with: "")
     }
 }

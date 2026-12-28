@@ -13,7 +13,7 @@ struct AimTests {
     }
 
     @Test(arguments: [("Next Page", "Previous Page", false), ("Next Page", "Next Chapter", false), ("Next Page", "Next Page", true),
-                      ("Resend in 12 s", "Resend in 11 s", true), ("Delete “A”", "Delete “B”", false), ("1", "2", false), ("Song 12:01", "Song 12:02", true)])
+                      ("Resend in 12 s", "Resend in 11 s", true), ("Delete “A”", "Delete “B”", false), ("1", "2", false), ("Page 2", "Page 3", false), ("Delete item 1", "Delete item 2", false), ("Song 12:01", "Song 12:02", true)])
     func sameLabel(meant: String, now: String, isSame: Bool) {
         #expect(AimBaseline.isSameLabel(meant, now) == isSame)
     }

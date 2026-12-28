@@ -124,7 +124,7 @@ final class FixtureWebsite: Sendable {
         """),
         // The same button becomes another one.
         "/swaps": ("Mail", """
-        <button id=one onclick="fetch('/swaps', { method: 'POST', body: 'pressed=' + this.textContent })">Archive</button>
+        <button id=one onclick="fetch('/swaps', { method: 'POST', body: 'pressed=' + encodeURIComponent(this.textContent) })">Archive</button>
         <button onclick="document.getElementById('one').textContent = 'Delete all'">Next</button>
         """),
         "/dialog": ("Settings", """

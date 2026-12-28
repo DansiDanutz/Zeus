@@ -114,6 +114,8 @@ struct WebWork: Sendable {
     /// The browser in which a page was changed in this task.
     var workedIn: Int32?
     var page: WebPage?
+    /// The page as the planner saw it. Its numbers mean the controls that were there then.
+    var shown: WebPage?
     var tabs: [Tab] = []
     /// The page was changed since it was read.
     var isOutdated = false

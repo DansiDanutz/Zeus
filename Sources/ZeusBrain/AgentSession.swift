@@ -2490,7 +2490,7 @@ public actor AgentSession {
     /// `ignoringClocks`: also when the window title or a clock changed, which may have nothing to do with a click.
     private static func contentHash(of snapshot: AccessibilitySnapshot, page: WebPage? = nil, ignoringClocks: Bool = false) -> Int {
         func text(_ text: String) -> String {
-            ignoringClocks ? text.replacing(/(?i)\b\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\b|\b\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/, with: "") : text
+            ignoringClocks ? ClockText.removed(from: text) : text
         }
         var hasher = Hasher()
         hasher.combine(snapshot.windowContext.windowNumber)

@@ -158,6 +158,7 @@ struct ScriptedRun {
     var app = "com.example.browser"
     var appAtStep: (@Sendable (Int) -> String)?
     var elements: [UIElementSummary] = []
+    var elementsNow: (@Sendable () -> [UIElementSummary])?
     var page: @Sendable (Int) -> WindowText = { _ in WindowText() }
     var entries: [String]?
     var unsaved = false
@@ -218,7 +219,7 @@ struct ScriptedRun {
     var frontPID: Int32 = 7
     var desk = NativeDesk([])
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let modelCalls: Int; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -242,7 +243,7 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: frontPID, windowNumber: windowNow?() ?? 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: frontPID, windowNumber: windowNow?() ?? 9), elements: elementsNow?() ?? elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
@@ -274,7 +275,7 @@ struct ScriptedRun {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, modelCalls: planner.index.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
                        clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations,
                        outcome: await session.lastOutcome, events: events, transcript: await session.lastTranscript)
     }

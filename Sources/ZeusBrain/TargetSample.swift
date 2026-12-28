@@ -19,7 +19,7 @@ enum TargetSample {
     }
 
     private static func sample(_ frame: CapturedFrame, around point: CGPoint) -> [UInt8]? {
-        guard let image = frame.cgImage ?? decoded(frame.imageData), frame.geometry.logicalWidth > 0, frame.geometry.logicalHeight > 0 else { return nil }
+        guard let image = picture(of: frame), frame.geometry.logicalWidth > 0, frame.geometry.logicalHeight > 0 else { return nil }
         let scaleX = Double(image.width) / frame.geometry.logicalWidth, scaleY = Double(image.height) / frame.geometry.logicalHeight
         let area = CGRect(x: (Double(point.x) - frame.geometry.logicalOriginX - sidePoints / 2) * scaleX,
                           y: (Double(point.y) - frame.geometry.logicalOriginY - sidePoints / 2) * scaleY,
@@ -36,6 +36,8 @@ enum TargetSample {
         }
         return isDrawn ? pixels : nil
     }
+
+    static func picture(of frame: CapturedFrame) -> CGImage? { frame.cgImage ?? decoded(frame.imageData) }
 
     private static func decoded(_ data: Data) -> CGImage? {
         CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }

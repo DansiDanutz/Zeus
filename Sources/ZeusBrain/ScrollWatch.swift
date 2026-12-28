@@ -53,7 +53,7 @@ enum ScrollCheck {
     private static func hasPattern(_ cells: [UInt8]) -> Bool { mismatch(cells, cells, shift: along / 12) > smallShare }
 
     private static func cells(_ frame: CapturedFrame, _ area: CGRect, _ isHorizontal: Bool) -> [UInt8]? {
-        guard let image = frame.cgImage, frame.geometry.logicalWidth > 0, frame.geometry.logicalHeight > 0 else { return nil }
+        guard let image = TargetSample.picture(of: frame), frame.geometry.logicalWidth > 0, frame.geometry.logicalHeight > 0 else { return nil }
         let scaleX = Double(image.width) / frame.geometry.logicalWidth, scaleY = Double(image.height) / frame.geometry.logicalHeight
         let place = CGRect(x: (area.minX - frame.geometry.logicalOriginX) * scaleX, y: (area.minY - frame.geometry.logicalOriginY) * scaleY, width: area.width * scaleX, height: area.height * scaleY)
             .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
@@ -78,8 +78,6 @@ struct ScrollWatch {
     static let most = 3
     /// Scrolling this close to the last place scrolls the same thing.
     private static let nearby = 80.0
-    /// A picture that differs by more has changed by itself, such as a list that went on loading.
-    private static let changedByItself = 0.015
 
     enum Direction: String { case up, down, left, right }
 
@@ -87,7 +85,7 @@ struct ScrollWatch {
 
     private var sent: [Sent?] = []
     private var stuck: (direction: Direction, place: CGPoint, count: Int)?
-    private var lastPlace: CGPoint?
+    private var last: (place: CGPoint, area: CGRect, isHorizontal: Bool)?
 
     static func direction(of action: DesktopAction) -> Direction? {
         guard case let .scroll(_, x, y) = action, x != 0 || y != 0 else { return nil }
@@ -111,7 +109,7 @@ struct ScrollWatch {
         let screen = CGRect(x: geometry.logicalOriginX, y: geometry.logicalOriginY, width: geometry.logicalWidth, height: geometry.logicalHeight)
         let area = Self.area(around: point, window: frame, screen: screen, isHorizontal: direction == .left || direction == .right)
         sent.append(Sent(direction: direction, area: area, window: window, content: content))
-        lastPlace = point
+        last = (point, area, direction == .left || direction == .right)
     }
 
     /// Compares the picture before the last steps with the one after them. Returns what the planner should know, if anything.
@@ -120,7 +118,8 @@ struct ScrollWatch {
         defer { sent = [] }
         guard let old else { return nil }
         guard !sent.isEmpty else {
-            if new.normalizedDifference(from: old) > Self.changedByItself { stuck = nil }
+            // A list that went on loading can be scrolled again. A film beside it says nothing about it.
+            if stuck != nil, let last, ScrollCheck.movement(from: old, to: new, in: last.area, isHorizontal: last.isHorizontal, expected: 1) != .still { stuck = nil }
             return nil
         }
         guard sent.count == 1, let scroll = sent[0], scroll.window == window else { return nil }
@@ -140,7 +139,7 @@ struct ScrollWatch {
             guard (share > 0) != [.down, .right].contains(wanted) else { return nil }
             return "Scrolling \(wanted.rawValue) moved the content the other way. Look at where you are now before you scroll again."
         case .still:
-            guard let place = lastPlace else { return nil }
+            guard let place = last?.place else { return nil }
             let isSame = stuck.map { $0.direction == wanted && Self.isNear($0.place, place) } ?? false
             stuck = (wanted, place, isSame ? (stuck?.count ?? 0) + 1 : 1)
             return "Scrolling \(wanted.rawValue) moved nothing there: it is at its end, or something else has to be scrolled. Do not repeat it. "

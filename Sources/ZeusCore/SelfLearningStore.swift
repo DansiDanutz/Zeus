@@ -899,6 +899,10 @@ public final class SelfLearningStore: @unchecked Sendable {
         }) {
             return true
         }
+        // "Not possible: Zeus may not use Calendar." is an honest answer and no success.
+        if let first = sentences.first, first.contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:(?:this|that|it)\s+(?:is|was)\s+)?not (?:possible|allowed|permitted)(?:$|\s*[:,\-—]|\s+(?:because|as|since|without)\b)/) { return true }
+        if sentences.count == 1, sentences[0].contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:i|zeus)\s+(?:could not|couldn't|cannot|can't|was unable to|am unable to|is unable to)\s+(?:add|create|change|open|send|save|move|copy|fill|press|click|book|reach|write|edit|delete|set|schedule|enter|do|use|access)\b/),
+           !sentences[0].contains(/\b(?:instead|but|so i|other than|anything (?:else|wrong))\b/) { return true }
         return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished|verified|created|written)\b/)
             || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished|verified|created|written)\b/)
             || unquoted.contains(/\b(?:task|goal|run|workflow|request|it)\s+(?:is|was|remains)\s+(?:not completed|not finished|incomplete|unfinished)\b/)

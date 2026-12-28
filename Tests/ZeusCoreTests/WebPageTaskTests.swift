@@ -72,6 +72,13 @@ struct WebPageTaskTests {
         #expect(run.outcome?.status == .verified, "\(run.summary)")
     }
 
+    /// Both clicks come in one turn, and the first turns "Archive" into "Delete all". The number means the button the planner saw.
+    @Test func aButtonThatBecameAnotherOneInTheSameTurnIsNotPressed() async throws {
+        let (run, sent) = try await run("/swaps", goal: "Open the next mail and archive it", maxSteps: 5, [.page("use", "Mail"), .turn([.page("click", "Next"), .page("click", "Archive")]), .done("Not completed: the button is another one now.")])
+        #expect(sent.isEmpty, "\(sent)")
+        #expect(run.hints.contains { $0.contains("was \"Archive\" and is \"Delete all\" now") }, "\(run.hints)")
+    }
+
     @Test func secretsStayWithThePerson() async throws {
         let (run, _) = try await run("/secrets", goal: "Fill in my password", maxSteps: 4, [.page("use", "Sign in"), .page("fill", "Password", "x"), .done("Not possible.")])
         #expect(run.hints.contains { $0.contains("Leave it to the person") }, "\(run.hints)")

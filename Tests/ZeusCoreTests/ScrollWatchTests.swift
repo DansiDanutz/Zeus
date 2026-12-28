@@ -76,6 +76,13 @@ struct ScrollWatchTests {
         #expect(movement(TextPicture(clock: 1, film: 1), TextPicture(clock: 2, film: 5)) == .still)
     }
 
+    /// Wherever the pointer is, also where the text only begins, with a film somewhere else.
+    @Test(arguments: [CGPoint(x: 320, y: 225), CGPoint(x: 640, y: 450), CGPoint(x: 900, y: 700)], [0.0, 200]) func whatStaysIsStillEverywhere(point: CGPoint, offset: Double) {
+        let there = ScrollWatch.area(around: point, window: CGRect(x: 200, y: 100, width: 900, height: 740), screen: CGRect(x: 0, y: 0, width: 1440, height: 900), isHorizontal: false)
+        let one = TextPicture(offset: offset, clock: 3, film: 3).frame(), other = TextPicture(offset: offset, clock: 4, film: 4).frame()
+        #expect(ScrollCheck.movement(from: one, to: other, in: there, isHorizontal: false, expected: 1) == .still)
+    }
+
     @Test func anEmptyAreaTellsNothing() {
         #expect(movement(TextPicture(isUniform: true), TextPicture(isUniform: true)) == .unclear)
     }
@@ -152,6 +159,12 @@ struct ScrollWatchTests {
         #expect(watch.refusal(of: down, at: CGPoint(x: 100, y: 450)) == nil)
         let nothingNew = watch.look(from: still, to: still, window: 1, content: 5)
         #expect(nothingNew == nil && watch.refusal(of: down, at: point) != nil)
+        // A film beside the text is no reason to try again. More text is.
+        var other = watch
+        _ = other.look(from: still, to: TextPicture(film: 4).frame(), window: 1, content: 5)
+        #expect(other.refusal(of: down, at: point) != nil)
+        _ = other.look(from: still, to: TextPicture(offset: 700).frame(), window: 1, content: 5)
+        #expect(other.refusal(of: down, at: point) == nil)
         watch.noteSent(.hotkey(keys: ["escape"]), at: nil, window: 1, frame: nil, geometry: geometry, content: 5)
         #expect(watch.refusal(of: down, at: point) == nil)
     }

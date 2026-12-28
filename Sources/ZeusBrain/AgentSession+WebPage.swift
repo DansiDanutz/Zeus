@@ -17,6 +17,7 @@ extension AgentSession {
 
     /// Reads the page of this task. Costs nothing while no browser is connected.
     func lookAtWebPage(_ context: WindowContextSnapshot) async {
+        defer { web.shown = web.page }
         web.page = nil
         web.tabs = []
         web.isOutdated = false
@@ -96,6 +97,11 @@ extension AgentSession {
         let isWholePage = command.operation == .scroll && ["up", "down"].contains(command.target)
         let target = page.target(command.target)
         guard isWholePage || target != nil else { return .refused("\(command.target) is not on the page any more. Look at the list again.") }
+        // An earlier step of this turn may have made another control of it.
+        if let target, let shown = web.shown?.target(command.target),
+           shown.document.document != target.document.document || shown.control.signature != target.control.signature {
+            return .refused("\(command.target) was \"\(shown.control.label)\" and is \"\(target.control.label)\" now, so nothing was done with it. Look at the list again.")
+        }
         if target?.control.protected == true, command.operation != .click {
             return .refused("\"\(target?.control.label ?? "")\" is a password, code or card number. Leave it to the person and say so.")
         }
