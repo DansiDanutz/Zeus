@@ -66,13 +66,17 @@ public struct ContactsCapability: NativeCapability {
         let query = (command["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard query.count >= 2 else { throw NativeFailure.refused("Say at least two letters of the name.") }
         let found = try store.contacts(matching: query).sorted { $0.name < $1.name }
-        let lines = found.prefix(10).map { person in
-            "\"\(person.name)\"" + (person.organization.isEmpty || person.organization == person.name ? "" : " (\(person.organization))")
-                + (person.emails.isEmpty ? " no email address" : " " + person.emails.joined(separator: ", ")) + (person.phones.isEmpty ? "" : " · " + person.phones.joined(separator: ", "))
-        }
+        let lines = found.prefix(10).map(Self.line)
         let choice = found.count > 1 ? ["\(found.count) people fit. Unless the request says which one is meant, ask the person."]
             : found.first.map { $0.emails.count > 1 ? ["Several addresses: unless the request says which one, ask the person."] : [] } ?? []
         return NativeReading(heading: "Contacts for \"\(query)\"", lines: found.isEmpty ? ["nobody found"] : lines + choice)
+    }
+
+    private static func line(_ person: ContactRecord) -> String {
+        let organization = person.organization.isEmpty || person.organization == person.name ? "" : " (\(person.organization))"
+        let emails = person.emails.isEmpty ? "no email address" : person.emails.joined(separator: ", ")
+        let phones = person.phones.isEmpty ? "" : " · \(person.phones.joined(separator: ", "))"
+        return "\"\(person.name)\"\(organization) \(emails)\(phones)"
     }
 
     public func propose(_ command: NativeCommand) async throws -> NativeProposal { throw NativeFailure.refused("Zeus does not change contacts.") }

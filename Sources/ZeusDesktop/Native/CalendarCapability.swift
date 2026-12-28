@@ -23,7 +23,7 @@ public struct CalendarCapability: NativeCapability {
     public func read(_ command: NativeCommand) async throws -> NativeReading {
         let query = command["query"]?.lowercased()
         if command.operation == .findReminders {
-            let list = try command["list"].map { try calendar(named: $0, .reminders, toWrite: false) }
+            let list = try command["list"].map { try self.calendar(named: $0, .reminders, toWrite: false) }
             let found = try await store.reminders().filter { reminder in
                 (query.map(reminder.title.lowercased().contains) ?? true) && (list.map { $0.id == reminder.list.id } ?? true) && reminder.isCompleted == command.isOn("completed")
             }.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }

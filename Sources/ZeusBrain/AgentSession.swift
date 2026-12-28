@@ -177,6 +177,7 @@ public actor AgentSession {
     var activeMandate: MissionMandate?
     let mandateStore: MandateStore?
     var openSpending: Spending?
+    var spendingOfStep = SpendingOfStep.none
     var priceLooks = 0
     let toolOrchestrator: any ToolOrchestrating
     var orchestrationResults: [String] = []
@@ -732,6 +733,7 @@ public actor AgentSession {
         endedByAskUser = false
         sentWrite = nil
         openSpending = nil
+        beginSpendingStep()
         priceLooks = 0
         native = NativeWork()
         ending = Ending()
@@ -4391,6 +4393,7 @@ public actor AgentSession {
                     menuTitle = AppMenu.title(of: path)
                 }
                 isSendingInAction = false
+                beginSpendingStep()
                 var pageStep: PageStep?
                 var nativeStep: NativeStep?
                 var orchestrateCommand: OrchestrateCommand?
@@ -5941,7 +5944,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let notSent as InputNotSentError {
                     forgetSending()
-                    takeBackSpending()
+                    takeBackUnsentSpending()
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     switch notSent {
@@ -5998,7 +6001,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let gone as ChosenControlGoneError {
                     forgetSending()
-                    takeBackSpending()
+                    takeBackUnsentSpending()
                     if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
@@ -6007,7 +6010,7 @@ public actor AgentSession {
                     return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
                     forgetSending()
-                    takeBackSpending()
+                    takeBackUnsentSpending()
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,

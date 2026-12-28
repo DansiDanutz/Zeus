@@ -9,8 +9,9 @@
   const elements = new Map(), numbers = new WeakMap();
   let count = 0;
 
-  const CONTROLS = 'input, select, textarea, button, a[href], summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], '
-    + '[role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"], [role="combobox"], [role="textbox"], [role="spinbutton"]';
+  const EDITABLE = '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]';
+  const CONTROLS = `input, select, textarea, button, a[href], summary, ${EDITABLE}, [role="button"], [role="link"], `
+    + '[role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"], [role="combobox"], [role="spinbutton"]';
 
   const clean = (text) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
 
@@ -29,21 +30,40 @@
     }
   }
 
+  const referred = (element, attribute) => (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean)
+    .map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
+
+  function isInProtected(element) {
+    for (let one = element; one; one = one.parentElement) if (one.matches(EDITABLE) && isProtected(one)) return true;
+    return false;
+  }
+
+  // What stands in an element, without the secrets that somebody writes in it.
+  function textOf(element, isWhole = false) {
+    if (!element || isInProtected(element)) return '';
+    const plain = () => (isWhole ? element.textContent : element.innerText);
+    if (![...element.querySelectorAll(EDITABLE)].some(isProtected)) return plain();
+    const parts = [], walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const parent = walker.currentNode.parentElement;
+      if (!parent.closest('script, style, noscript, template') && !isInProtected(parent) && (isWhole || isShown(parent))) parts.push(walker.currentNode.data);
+    }
+    return parts.join(' ');
+  }
+
   function label(element) {
-    const root = element.getRootNode();
-    const named = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
-      .map((id) => root.getElementById?.(id)?.textContent).join(' ');
+    const named = referred(element, 'aria-labelledby').map((one) => textOf(one, true)).join(' ');
     if (clean(named)) return clean(named);
     if (clean(element.getAttribute('aria-label'))) return clean(element.getAttribute('aria-label'));
     const labels = [...(element.labels ?? [])].map((one) => {
       // The value of a list inside its label is not part of the name.
       const copy = one.cloneNode(true);
-      copy.querySelectorAll('input, select, textarea, button').forEach((inner) => inner.remove());
+      copy.querySelectorAll(`input, select, textarea, button, ${EDITABLE}`).forEach((inner) => inner.remove());
       return copy.textContent;
     }).join(' ');
     if (clean(labels)) return clean(labels);
     if (element.matches('input[type="submit"], input[type="button"], input[type="reset"]')) return clean(element.value) || element.type;
-    if (!element.matches('input, select, textarea') && clean(element.innerText)) return clean(element.innerText);
+    if (!element.matches('input, select, textarea') && clean(textOf(element))) return clean(textOf(element));
     return clean(element.getAttribute('placeholder') || element.getAttribute('title') || element.querySelector?.('img[alt]')?.alt || element.getAttribute('name'));
   }
 
@@ -54,7 +74,7 @@
     if (element.matches('input[type="radio"], [role="radio"]')) return 'radio';
     if (element.matches('input[type="submit"], input[type="button"], input[type="reset"], input[type="image"], button, summary, [role="button"]')) return 'button';
     if (element.matches('input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], input[type="file"]')) return element.type;
-    if (element.matches('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="spinbutton"]')) return 'field';
+    if (element.matches(`input, textarea, ${EDITABLE}, [role="spinbutton"]`)) return 'field';
     return role || 'link';
   }
 
@@ -80,10 +100,11 @@
     if (vaulted.has(element)) return true;
     const purpose = `${element.getAttribute('autocomplete') ?? ''}`.toLowerCase();
     if (element.matches('input[type="password"]') || /\bcc-|one-time-code|(?:current|new)-password/.test(purpose)) return true;
-    if (!element.matches('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]') || ['button', 'checkbox', 'radio'].includes(kind(element))) return false;
+    if (!element.matches(`input, textarea, ${EDITABLE}`) || ['button', 'checkbox', 'radio'].includes(kind(element))) return false;
     if (purpose === 'postal-code') return false;
     // The label of a text that is being written can be the text itself, which says nothing about its purpose.
-    const name = element.matches('input, textarea') ? label(element) : element.getAttribute('aria-label');
+    const name = element.matches('input, textarea') ? label(element)
+      : [element.getAttribute('aria-label'), ...referred(element, 'aria-labelledby').filter((one) => !one.contains(element) && !element.contains(one)).map((one) => one.textContent)].join(' ');
     const names = [name, element.getAttribute('name'), element.getAttribute('placeholder')].map(words);
     return names.some((text) => SECRET.test(text) || PIN.test(text)) || [element.id, element.getAttribute('data-testid')].map(words).some((text) => SECRET.test(text) || PIN.test(text));
   }
@@ -114,23 +135,23 @@
   function owner(element) {
     if (!element.closest('tr, li')) return group(element);
     const row = element.closest('tr, li');
-    if (['button', 'link'].includes(kind(element))) return clean(row.innerText).replace(CLOCK, '').slice(0, 200);
-    return row.cells ? clean(row.cells[0]?.innerText).slice(0, 80) : '';
+    if (['button', 'link'].includes(kind(element))) return clean(textOf(row)).replace(CLOCK, '').slice(0, 200);
+    return row.cells ? clean(textOf(row.cells[0])).slice(0, 80) : '';
   }
 
   function value(element) {
-    if (isProtected(element)) return element.value ? '(hidden)' : '';
+    if (isProtected(element)) return element.value || (element.isContentEditable && clean(element.textContent)) ? '(hidden)' : '';
     if (element.matches('select')) return [...element.selectedOptions].map((option) => clean(option.textContent)).join(', ');
     if (['checkbox', 'radio'].includes(kind(element))) return isChecked(element) ? 'on' : 'off';
     if ('value' in element && !element.matches('button, input[type="submit"], input[type="button"], input[type="reset"], li')) return String(element.value).slice(0, 2000);
-    return element.isContentEditable ? element.innerText.slice(0, 2000) : '';
+    return element.isContentEditable ? textOf(element).slice(0, 2000) : '';
   }
 
   const isChecked = (element) => 'checked' in element ? element.checked : element.getAttribute('aria-checked') === 'true';
   const isDisabled = (element) => element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.closest('fieldset[disabled]') !== null;
 
   function problem(element) {
-    const described = (element.getAttribute('aria-errormessage') ?? '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent).join(' ');
+    const described = referred(element, 'aria-errormessage').map((one) => textOf(one, true)).join(' ');
     if (element.getAttribute('aria-invalid') === 'true') return clean(described) || 'marked as wrong';
     return element.willValidate && !element.checkValidity() && element.value ? clean(element.validationMessage) : '';
   }
@@ -138,8 +159,8 @@
   function group(element) {
     const near = element.closest('fieldset, form, [role="group"], [role="dialog"], dialog, section, article, tr, li');
     if (!near) return '';
-    if (near.matches('tr, li')) return clean(near.innerText).slice(0, 80);
-    return clean(near.getAttribute('aria-label') || near.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4')?.textContent).slice(0, 80);
+    if (near.matches('tr, li')) return clean(textOf(near)).slice(0, 80);
+    return clean(near.getAttribute('aria-label') || textOf(near.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4'), true)).slice(0, 80);
   }
 
   const openDialog = () => [...all(document, 'dialog[open], [role="dialog"], [role="alertdialog"]')].filter(isShown).at(-1) ?? null;
@@ -173,7 +194,7 @@
     const finish = () => { if (clean(line)) found.push(clean(line)); line = ''; };
     while (walker.nextNode() && found.length < MAX_TEXTS) {
       const parent = walker.currentNode.parentElement;
-      if (!parent || parent.closest('script, style, noscript, template, select, textarea, button, label, option') || !isShown(parent)) continue;
+      if (!parent || parent.closest('script, style, noscript, template, select, textarea, button, label, option') || !isShown(parent) || isInProtected(parent)) continue;
       const own = parent.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, dt, dd, div, section, article, output, [role="status"], [role="alert"]') ?? parent;
       if (own !== block) finish();
       block = own;
@@ -194,7 +215,7 @@
     const dialog = openDialog();
     return {
       ok: true, document: token, title: document.title, url: location.origin + location.pathname, controls, texts: texts(), isCut,
-      frames: document.querySelectorAll('iframe, frame').length, dialog: dialog ? clean(dialog.innerText).slice(0, 300) : null,
+      frames: document.querySelectorAll('iframe, frame').length, dialog: dialog ? clean(textOf(dialog)).slice(0, 300) : null,
       isLoading: document.readyState !== 'complete',
     };
   }

@@ -146,6 +146,14 @@ final class FixtureWebsite: Sendable {
         <label>Pin title <input name=j value=Garden></label><label>Drop pin <input name=k value=Park></label>
         <div contenteditable=true>Your password is in the letter</div>
         """),
+        "/editable-secrets": ("Vault", """
+        <section><h2>Entry <span id=caption>Recovery phrase</span></h2>
+        <div contenteditable=true aria-label="Password">hunter2</div><div contenteditable="plaintext-only" aria-labelledby=caption>hunter2 <b>hunter2</b></div>
+        <div contenteditable=true aria-label="Notes">Water the plants</div>
+        <div contenteditable=true aria-label="Page">Keep this <span role=textbox aria-label="Password">hunter2</span></div></section>
+        <table><tr><td>Mail account <span role=textbox contenteditable=true aria-label="Password">hunter2</span></td><td><button>Copy</button></td></tr></table>
+        <div role=dialog aria-label="Details"><p>Change the entry</p><div contenteditable=true id=secret_key>hunter2</div><button>Save</button></div>
+        """),
         // The list moves up, and the same button stands beside another invoice.
         "/rows": ("Invoices", """
         <table><tr><td>Invoice 7</td><td id=clock>Offer ends in 00:12</td><td id=arrival>Check-in: 14:00</td><td><button onclick="fetch('/rows', { method: 'POST', body: 'pressed=' + encodeURIComponent(this.closest('tr').cells[0].textContent) })">Remove</button></td></tr></table>

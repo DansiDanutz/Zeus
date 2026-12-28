@@ -50,6 +50,14 @@ struct MissionRunnerTests {
         return mission
     }
 
+    /// A mandate for mail alone gives no leave to buy, also when nobody is there.
+    @Test func aMissionKeepsToWhatItsMandateAllows() async {
+        let mandate = MissionMandate(title: "Mail", criteria: "", allowedCapabilities: [.email])
+        let session = MissionRunner.makeSession(for: MissionRecord(title: "Mail", goal: "Answer the seller"), mandate: mandate, newMessages: [], config: ZeusConfig(), fake: true)
+        #expect(await session.effectiveMandateCapabilities == [.email])
+        #expect(await session.effectiveExecutorPolicyMode)
+    }
+
     private func runner(_ launcher: @escaping MissionRunner.SessionLauncher) -> MissionRunner {
         MissionRunner(store: store, mandateStore: mandates, mail: inbox, mailPollIntervalSeconds: 60, sessionLauncher: launcher)
     }

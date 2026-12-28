@@ -87,7 +87,10 @@ public struct EventKitStore: CalendarStoring {
 
     public func requestAccess(_ kind: CalendarKind) async -> NativeAccess {
         let store = EKEventStore()
-        _ = try? await kind == .events ? store.requestFullAccessToEvents() : store.requestFullAccessToReminders()
+        switch kind {
+        case .events: _ = try? await store.requestFullAccessToEvents()
+        case .reminders: _ = try? await store.requestFullAccessToReminders()
+        }
         return access(kind)
     }
 

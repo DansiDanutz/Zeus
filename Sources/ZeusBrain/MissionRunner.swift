@@ -158,26 +158,32 @@ public final class MissionRunner: Sendable {
 
     public static func defaultSessionLauncher(config: ZeusConfig, fake: Bool = false, mandateStore: MandateStore = MandateStore()) -> SessionLauncher {
         { mission, mandate, newMessages in
-            let runConfig = fake ? config : ProviderFactory.choice(for: mission.goal, config: config).config
-            let needsVault = runConfig.allowVaultAutofill || mandate?.allows(.vaultFill) == true
-            let session = AgentSession(
-                goal: buildResumptionGoal(for: mission, mandate: mandate, newMessages: newMessages),
-                config: runConfig,
-                planner: fake ? DemoScriptedClient() : ProviderFactory.makeClient(config: runConfig),
-                capturer: fake ? SyntheticScreenCapture() : ScreenCaptureKitDriver(),
-                inputDriver: fake || runConfig.reviewMode == .dryRun ? DryRunInputDriver() : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed),
-                longestTask: runConfig.unlimitedMissionLimits ? TaskLimits.unlimitedDuration : TaskLimits.longestTask,
-                blindVault: needsVault ? KeychainBlindVault() : nil,
-                activeMandate: mandate,
-                mandateStore: fake ? nil : mandateStore,
-                escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: runConfig),
-                refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: runConfig),
-                modelResults: fake ? nil : ModelResultStore()
-            )
+            let session = makeSession(for: mission, mandate: mandate, newMessages: newMessages, config: config, fake: fake, mandateStore: mandateStore)
             // Nobody is there to say yes.
             let result = await session.run(autoDenyConfirmations: true)
             return MissionStepOutcome(result: result, outcome: await session.lastOutcome, phase: mission.phase)
         }
+    }
+
+    /// The mandate alone lets it act. Executor mode stays as it is set, as it would lift what the mandate leaves out.
+    static func makeSession(for mission: MissionRecord, mandate: MissionMandate?, newMessages: [MailMessage], config: ZeusConfig, fake: Bool,
+                            mandateStore: MandateStore = MandateStore()) -> AgentSession {
+        let runConfig = fake ? config : ProviderFactory.choice(for: mission.goal, config: config).config
+        let needsVault = runConfig.allowVaultAutofill || mandate?.allows(.vaultFill) == true
+        return AgentSession(
+            goal: buildResumptionGoal(for: mission, mandate: mandate, newMessages: newMessages),
+            config: runConfig,
+            planner: fake ? DemoScriptedClient() : ProviderFactory.makeClient(config: runConfig),
+            capturer: fake ? SyntheticScreenCapture() : ScreenCaptureKitDriver(),
+            inputDriver: fake || runConfig.reviewMode == .dryRun ? DryRunInputDriver() : CoreGraphicsInputDriver(mouseSpeed: runConfig.mouseSpeed),
+            longestTask: runConfig.unlimitedMissionLimits ? TaskLimits.unlimitedDuration : TaskLimits.longestTask,
+            blindVault: needsVault ? KeychainBlindVault() : nil,
+            activeMandate: mandate,
+            mandateStore: fake ? nil : mandateStore,
+            escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: runConfig),
+            refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: runConfig),
+            modelResults: fake ? nil : ModelResultStore()
+        )
     }
 }
 

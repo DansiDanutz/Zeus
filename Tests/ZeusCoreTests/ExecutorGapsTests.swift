@@ -105,6 +105,34 @@ struct ExecutorGapsTests {
         }
     }
 
+    /// The order is out and unanswered. That something else could not be typed afterwards gives no money back.
+    @Test func whatAnotherStepCouldNotSendIsNoRefund() async throws {
+        try await budget(5000) { store, mandate in
+            let shop = Shop(.silent)
+            let run = try await shop.run(mandate: mandate, store: store, [.click, .type("<path>"), .wait, .done("Ordered.")])
+            #expect(shop.presses.withLock { $0 } == 1 && run.transcript?.steps.contains { $0.actionSummary.hasPrefix("not sent") } == true, "\(run)")
+            #expect(store.mandate(id: mandate.id)?.spentSoFar == 4800, "\(run)")
+        }
+    }
+
+    /// "Buy now" went out, "Place order" did not: the first one still counts.
+    @Test func anUnsentSecondPressLeavesTheFirstOneBooked() async throws {
+        try await budget(5000) { store, mandate in
+            let session = AgentSession(goal: "Order", config: ZeusConfig(), planner: DemoScriptedClient(), capturer: SyntheticScreenCapture(), inputDriver: DryRunInputDriver(),
+                                       activeMandate: mandate, mandateStore: store)
+            await session.noteSpending("Buy now", price: SpendAmount(300, "EUR"))
+            await session.beginSpendingStep()
+            await session.takeBackUnsentSpending()
+            #expect(store.mandate(id: mandate.id)?.spentSoFar == 300)
+            await session.noteSpending("Place order", price: SpendAmount(320, "EUR"))
+            #expect(store.mandate(id: mandate.id)?.spentSoFar == 320)
+            await session.takeBackUnsentSpending()
+            #expect(store.mandate(id: mandate.id)?.spentSoFar == 300)
+            await session.takeBackSpending()
+            #expect(store.mandate(id: mandate.id)?.spentSoFar == 0)
+        }
+    }
+
     /// Zeus looks for the price itself. The person is not asked.
     @Test func aPriceOutOfSightIsLookedForWithoutAQuestion() async throws {
         try await budget(5000) { store, mandate in

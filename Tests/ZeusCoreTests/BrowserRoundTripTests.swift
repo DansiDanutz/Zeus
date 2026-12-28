@@ -122,6 +122,18 @@ struct BrowserRoundTripTests {
         }
     }
 
+    /// The text of such a field is part of the page, so it could come back as a text, a name, a row or a dialog.
+    @Test func aSecretInAnEditableTextIsReadNowhere() async throws {
+        try await with("/editable-secrets") { browser, _, tab in
+            let answer = await browser.ask(BrowserRequest(op: .read, tab: tab))
+            #expect(!"\(answer)".contains("hunter2"), "\(answer)")
+            let page = try #require(answer.documents?.first)
+            #expect(page.controls.filter { $0.protected == true }.count == 5, "\(page.controls)")
+            #expect(page.controls.first { $0.label == "Notes" }?.value == "Water the plants")
+            #expect(page.texts.contains("Water the plants") && page.texts.contains("Mail account") && page.dialog?.contains("Change the entry") == true, "\(page)")
+        }
+    }
+
     @Test func aButtonBesideAnotherInvoiceIsNotPressed() async throws {
         try await with("/rows") { browser, site, tab in
             let page = try await browser.read(tab)

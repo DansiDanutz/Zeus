@@ -9,6 +9,11 @@ struct Spending: Equatable {
     let taken: Double
 }
 
+/// What the step that is being carried out did to the budget.
+enum SpendingOfStep: Equatable {
+    case none, booked(insteadOf: Spending?)
+}
+
 extension AgentSession {
     /// How often Zeus looks for a price by itself before it presses.
     static let maxPriceLooks = 2
@@ -61,14 +66,29 @@ extension AgentSession {
     func noteSpending(_ label: String?, price: SpendAmount?) {
         guard let label, SafetyGate.isFinalSpend(label), let price else { return }
         // "Buy now" and then "Place order" is one purchase.
+        let earlier = openSpending
         takeBackSpending()
+        spendingOfStep = .booked(insteadOf: earlier)
         guard let mandate = effectiveMandate, mandate.maxSpend > 0 else { return }
         let amount = price.converted(to: mandate.currency) ?? price.value
         openSpending = Spending(price: price, taken: amount)
         book(amount, on: mandate)
     }
 
-    /// It was not sent, or the shop refused it.
+    /// What the steps before booked was sent. Only what this one books can turn out to be unsent.
+    func beginSpendingStep() { spendingOfStep = .none }
+
+    /// This press did not leave this Mac. What an earlier one booked stays booked.
+    func takeBackUnsentSpending() {
+        guard case let .booked(earlier) = spendingOfStep else { return }
+        spendingOfStep = .none
+        takeBackSpending()
+        guard let earlier, let mandate = activeMandate else { return }
+        openSpending = earlier
+        book(earlier.taken, on: mandate)
+    }
+
+    /// The shop refused it.
     func takeBackSpending() {
         guard let spending = openSpending else { return }
         openSpending = nil
