@@ -124,6 +124,7 @@ public actor AgentSession {
     private var scrollWatch = ScrollWatch()
     /// A click that did nothing again and again, until something changes.
     private var deadClick: ExecutedMutatingRecord?
+    private var clickPictures = WindowPictures()
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
     let browserLink: any BrowserLinking
     var web = WebWork()
@@ -3253,7 +3254,9 @@ public actor AgentSession {
             let targetChanged: Bool? = if stuckLoop.needsPicture(content: content, steadyContent: steadyContent), let previousFrame, let point = stuckLoop.watchedPoint {
                 TargetSample.changed(from: previousFrame, to: frame, around: point)
             } else { nil }
-            let isSamePicture = stuckLoop.repeatsSameClick ? previousFrame.map { TargetSample.isSame($0, frame) } ?? false : false
+            if !stuckLoop.repeatsSameClick { clickPictures = WindowPictures() }
+            let isSamePicture = stuckLoop.repeatsSameClick
+                && clickPictures.isUnchanged(from: previousFrame, to: frame, window: windowFrameReader(rawStepWindowContext.windowNumber))
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
                 hasPreviousFrame: previousFrame != nil,

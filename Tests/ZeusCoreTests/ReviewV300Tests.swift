@@ -158,6 +158,26 @@ struct ReviewV300Tests {
         #expect(viewer.shown.withLock { $0 } == 10, "\(run.transcript?.steps.map(\.actionSummary) ?? [])")
     }
 
+    /// The clock of the menu bar and the caret go on by themselves, whatever the button does.
+    @Test func aClockDoesNotMakeADeadButtonWork() async throws {
+        final class Screen: ScreenCapturing, @unchecked Sendable {
+            let pictures = Mutex(0)
+            func capture(maxDimension: Int, blackoutBundleIDs: [String]) async throws -> CapturedFrame { TextPicture(clock: pictures.withLock { $0 += 1; return $0 }).frame() }
+        }
+        var script = ScriptedRun(goal: "Go to the next page", elements: [BookingSite.button])
+        (script.maxSteps, script.screen, script.windowFrame) = (14, Screen(), CGRect(x: 200, y: 60, width: 900, height: 800))
+        let run = try await script.start([ScriptedCall](repeating: .click, count: 10) + [.done("Not completed: it does nothing.")])
+        #expect(run.clicks == StuckLoopDetector.deadClickThreshold, "\(run.clicks)")
+    }
+
+    @Test func aNumberThatCountsUpIsAnEffect() {
+        var pictures = WindowPictures()
+        // The film stands for a counter: another picture each time, in one small place.
+        func frame(_ count: Int) -> CapturedFrame { TextPicture(film: count).frame() }
+        let results = (1...8).map { pictures.isUnchanged(from: frame($0 - 1), to: frame($0), window: CGRect(x: 1050, y: 200, width: 3000, height: 3000)) }
+        #expect(!results.contains(true), "\(results)")
+    }
+
     // MARK: - Web pages
 
     @Test func thePersonIsToldWhichButtonIsMeant() async throws {
