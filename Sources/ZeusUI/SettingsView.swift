@@ -1768,6 +1768,7 @@ public struct SettingsView: View {
         let genericJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
 
         return VStack(alignment: .leading, spacing: 14) {
+            BrowserConnectionsView()
             settingsCard(title: "Use Zeus from other AI apps", subtitle: "Copy these settings into Claude Code, Codex, Cursor, OpenCode or another app that supports MCP.") {
                 ScrollView {
                     Text(genericJSON)

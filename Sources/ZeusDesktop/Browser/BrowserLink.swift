@@ -6,6 +6,7 @@ public protocol BrowserLinking: Sendable {
     /// The browsers that are connected, by the process that owns their windows.
     func browsers() -> [Int32]
     func ask(_ request: BrowserRequest, browser: Int32) async -> BrowserAnswer
+    func bundleID(of browser: Int32) -> String
 }
 
 extension BrowserLinking {
