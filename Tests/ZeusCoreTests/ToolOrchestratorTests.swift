@@ -289,3 +289,16 @@ extension ToolOrchestratorTests {
         #expect(child.output == Data("early\n".utf8))
     }
 }
+
+extension ToolOrchestratorTests {
+    @Test func largeReplyDrainsWithoutAWaitingTask() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "/usr/bin/head -c 1048576 /dev/zero; echo end"],
+                                folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now + .seconds(1))
+        defer { child.end() }
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(child.output.count == 1048580)
+        #expect(child.output.suffix(4) == Data("end\n".utf8))
+    }
+}

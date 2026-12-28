@@ -14,18 +14,26 @@ final class ToolProcess: @unchecked Sendable {
         var ending: Ending?
         var replyPipe: FileHandle?
 
-        // The MCP waiter and deadline timer share one reader. At the cutoff, keep
-        // bytes already in the pipe even if the waiter has not been scheduled.
+        var replyDeadline: ContinuousClock.Instant?
+        var replyBuffer = [UInt8]()
+
+        // The pipe reader and waiter share one buffer. Check the clock under the
+        // same lock as the read, even when the termination timer is delayed.
         mutating func readReply(finish: Bool = false) {
-            guard let replyPipe else { return }
+            guard let replyPipe, let replyDeadline else { return }
             defer { if finish { self.replyPipe = nil } }
-            // A single nonblocking read takes a snapshot without chasing a live writer.
-            var bytes = [UInt8](repeating: 0, count: 256 * 1024)
-            let count = bytes.withUnsafeMutableBytes { buffer in
+            guard ContinuousClock.now < replyDeadline else {
+                self.replyPipe = nil
+                return
+            }
+            let count = replyBuffer.withUnsafeMutableBytes { buffer in
                 Darwin.read(replyPipe.fileDescriptor, buffer.baseAddress, buffer.count)
             }
-            if count > 0, output.count + errors.count < ToolProcess.mostBytes {
-                output.append(contentsOf: bytes.prefix(count))
+            if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
+                self.replyPipe = nil
+            } else if count > 0 {
+                let room = max(0, ToolProcess.mostBytes - output.count - errors.count)
+                output.append(contentsOf: replyBuffer.prefix(min(count, room)))
             }
         }
     }
@@ -67,10 +75,16 @@ final class ToolProcess: @unchecked Sendable {
             }
             state.withLock {
                 $0.openPipes -= 1
-                if outputDeadline > .now { $0.replyPipe = handle }
+                $0.replyPipe = handle
+                $0.replyDeadline = outputDeadline
+                $0.replyBuffer = [UInt8](repeating: 0, count: 256 * 1024)
             }
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: Self.dispatchTime(outputDeadline)) { [weak self] in
-                self?.state.withLock { $0.readReply(finish: true) }
+            handle.readabilityHandler = { [weak self] handle in
+                let reading = self?.state.withLock { state in
+                    state.readReply()
+                    return state.replyPipe != nil
+                }
+                if reading != true { handle.readabilityHandler = nil }
             }
         } else {
             collect(output) { $0.output.append($1) }

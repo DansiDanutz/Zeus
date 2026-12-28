@@ -1652,13 +1652,19 @@ struct ZeusCLI {
                 commandHotkey: config.commandHotkey,
                 borrowSystemConflicts: borrow
             )
-            if let response = client.sync(request) {
-                if jsonOutput, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
-                    print(text)
-                } else {
+            func reportSync(_ response: HelperResponse) {
+                if jsonOutput, let data = response.encoded() {
+                    print(String(decoding: data, as: UTF8.self))
+                } else if response.ok {
                     print("Synced helper: voice \(response.registeredVoiceHotkey ?? "off"), command \(response.registeredCommandHotkey ?? "off"), borrowed \(response.borrowedShortcuts.count)")
                     if let message = response.message { print("  \(message)") }
+                } else {
+                    print(response.message ?? "Shortcut sync failed.")
                 }
+                if !response.ok { exit(1) }
+            }
+            if let response = client.sync(request) {
+                reportSync(response)
             } else {
                 // First run: register the embedded agent from the host app bundle if possible.
                 let status = HelperAgentManager.syncShortcuts(
@@ -1667,12 +1673,7 @@ struct ZeusCLI {
                     borrowSystemConflicts: borrow
                 )
                 if status.reachable, let response = client.sync(request) {
-                    if jsonOutput, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
-                        print(text)
-                    } else {
-                        print("Synced helper: voice \(response.registeredVoiceHotkey ?? "off"), command \(response.registeredCommandHotkey ?? "off"), borrowed \(response.borrowedShortcuts.count)")
-                        if let message = response.message { print("  \(message)") }
-                    }
+                    reportSync(response)
                 } else if jsonOutput {
                     print("{\"ok\":false,\"message\":\"helper not reachable\"}")
                 } else {
@@ -1682,9 +1683,19 @@ struct ZeusCLI {
 
         case "restore":
             let response = client.restoreBorrowed()
-            let locallyRestored = response == nil
-                ? SystemShortcutBorrower().restoreAll(reload: true)
+            let local = response == nil
+                ? HelperAgentManager.restoreLocally(defaults: UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
+                                                    borrower: SystemShortcutBorrower())
                 : []
+            guard let locallyRestored = local, response?.ok != false else {
+                let failure = response ?? HelperResponse.failure(SystemShortcutBorrower.restoreFailure)
+                if jsonOutput, let data = failure.encoded() {
+                    print(String(decoding: data, as: UTF8.self))
+                } else {
+                    print(failure.message ?? SystemShortcutBorrower.restoreFailure)
+                }
+                exit(1)
+            }
             if jsonOutput {
                 if let response, let data = response.encoded(), let text = String(data: data, encoding: .utf8) {
                     print(text)

@@ -44,12 +44,13 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
 
     func restoreBorrowed(_ reply: @escaping (Data) -> Void) {
         let response = onMain { () -> HelperResponse in
-            let restored = borrower.restoreAll(reload: true)
+            let restored = borrower.restoreChecked()
             if var request = currentRequest {
                 request.borrowSystemConflicts = false
                 currentRequest = request
                 persist(request)
             }
+            guard let restored else { return HelperResponse.failure(SystemShortcutBorrower.restoreFailure) }
             var status = statusResponseLocked()
             status.message = restored.isEmpty
                 ? "No borrowed shortcuts to restore"
@@ -116,6 +117,9 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             borrowSystemConflicts: normalizedRequest.borrowSystemConflicts,
             reload: true
         )
+        guard outcome.applied else {
+            return .failure("Could not confirm the macOS shortcut update. Retry shortcut sync.")
+        }
         if !outcome.newlyBorrowed.isEmpty {
             let names = outcome.newlyBorrowed.map(\.name).joined(separator: ", ")
             notes.append("Borrowed system shortcut(s): \(names)")

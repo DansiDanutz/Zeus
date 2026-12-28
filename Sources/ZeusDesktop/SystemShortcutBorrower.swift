@@ -1,7 +1,9 @@
+import Darwin
 import Foundation
 import ZeusCore
 
 public struct BorrowSyncOutcome: Sendable, Equatable {
+    public var applied = true
     public var conflicts: [ShortcutConflict]
     public var borrowed: [HelperBorrowedShortcut]
     public var newlyBorrowed: [HelperBorrowedShortcut]
@@ -31,17 +33,52 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
 
     private let defaults: UserDefaults?
     private let stateDefaults: UserDefaults?
-    private let reloader: Reloader
+    private let reloader: @Sendable () -> Bool
+    private static let pendingKey = "shortcutReloadPending"
+    public static let restoreFailure = "Could not confirm macOS shortcut restoration. Retry Give them back."
     private let lock = NSLock()
 
     public init(
         defaults: UserDefaults? = UserDefaults(suiteName: ShortcutConflictChecker.symbolichotkeysSuite),
         stateDefaults: UserDefaults? = UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
+        checkedReload: (@Sendable () -> Bool)? = nil,
         reloader: Reloader? = nil
     ) {
         self.defaults = defaults
         self.stateDefaults = stateDefaults
-        self.reloader = reloader ?? { Self.reloadSystemShortcuts() }
+        self.reloader = checkedReload ?? {
+            if let reloader { reloader(); return true }
+            return Self.reloadSystemShortcuts()
+        }
+    }
+
+    // The app, CLI and helper use separate instances. Serialize the preference
+    // transaction across processes and refresh both suites after acquiring it.
+    private func acquirePreferences() -> Int32? {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/dev.danslab.zeus.shortcuts.lock")
+        let fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return nil }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else {
+                close(fd)
+                return nil
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        stateDefaults?.synchronize()
+        defaults?.synchronize()
+        return fd
+    }
+
+    private func applyReload(changed: Bool, reload: Bool) -> Bool {
+        guard reload, changed || stateDefaults?.bool(forKey: Self.pendingKey) == true else { return true }
+        stateDefaults?.set(true, forKey: Self.pendingKey)
+        stateDefaults?.synchronize()
+        guard reloader() else { return false }
+        stateDefaults?.removeObject(forKey: Self.pendingKey)
+        stateDefaults?.synchronize()
+        return true
     }
 
     public func activeBorrowed() -> [HelperBorrowedShortcut] {
@@ -64,11 +101,16 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
     }
 
     public func restoreAll(reload: Bool = true) -> [HelperBorrowedShortcut] {
+        restoreChecked(reload: reload) ?? []
+    }
+
+    public func restoreChecked(reload: Bool = true) -> [HelperBorrowedShortcut]? {
         lock.lock()
         defer { lock.unlock() }
+        guard let fd = acquirePreferences() else { return nil }
+        defer { close(fd) }
         var raw = rawHotKeysLocked()
         let active = readBorrowedLocked()
-        guard !active.isEmpty else { return [] }
         var changed = false
         for item in active {
             let key = String(item.symbolID)
@@ -79,10 +121,8 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
                 changed = true
             }
         }
-        if changed {
-            writeRawLocked(raw)
-            if reload { reloader() }
-        }
+        if changed { writeRawLocked(raw) }
+        guard applyReload(changed: changed, reload: reload) else { return nil }
         saveBorrowedLocked([])
         return active
     }
@@ -98,6 +138,13 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        guard let fd = acquirePreferences() else {
+            var failure = BorrowSyncOutcome()
+            failure.applied = false
+            return failure
+        }
+        defer { close(fd) }
+        let borrowSystemConflicts = borrowSystemConflicts && stateDefaults?.bool(forKey: ZeusHelperConstants.borrowingSuspendedKey) != true
         var raw = rawHotKeysLocked()
         let initialRawSnapshot = raw.reduce(into: [String: Int]()) { acc, pair in
             if let entry = pair.value as? [String: Any] {
@@ -173,18 +220,19 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         if changed {
             writeRawLocked(raw)
             saveBorrowedLocked(kept)
-            if reload { reloader() }
         } else if kept != active {
             saveBorrowedLocked(kept)
         }
 
-        return BorrowSyncOutcome(
+        var outcome = BorrowSyncOutcome(
             conflicts: conflicts,
             borrowed: kept,
             newlyBorrowed: newlyBorrowed,
             restored: restored,
             skippedSymbolIDs: skipped
         )
+        outcome.applied = applyReload(changed: changed, reload: reload)
+        return outcome
     }
 
     /// Conflicts as the user would see them if every currently borrowed
@@ -245,12 +293,13 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
 
     /// Asks cfprefsd and the SystemAdministration settings daemon to reload
     /// `com.apple.symbolichotkeys` so borrowed shortcuts apply immediately.
-    public static func reloadSystemShortcuts() {
-        runProcess("/usr/bin/defaults", arguments: ["read", "com.apple.symbolichotkeys"])
+    public static func reloadSystemShortcuts() -> Bool {
+        let refreshed = runProcess("/usr/bin/defaults", arguments: ["read", "com.apple.symbolichotkeys"])
         let activate = "/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings"
         if FileManager.default.isExecutableFile(atPath: activate) {
-            runProcess(activate, arguments: ["-u"])
+            return runProcess(activate, arguments: ["-u"]) && refreshed
         }
+        return refreshed
     }
 
     @discardableResult

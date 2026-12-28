@@ -395,7 +395,7 @@ extension HelperAgentTests {
         _ = borrower.borrow(voiceHotkey: request.voiceHotkey, commandHotkey: request.commandHotkey)
         #expect(borrower.activeBorrowed().count == 2)
         let restored = HelperAgentManager.restoreLocally(defaults: temp.state, borrower: borrower)
-        #expect(restored.count == 2)
+        #expect(restored?.count == 2)
         let restarted = try #require(UserDefaults(suiteName: temp.stateSuite))
         let data = try #require(restarted.data(forKey: key))
         #expect(try JSONDecoder().decode(HelperSyncRequest.self, from: data) == request)
@@ -445,5 +445,41 @@ extension HelperAgentTests {
         #expect(!ok)
         #expect(start.duration(to: .now) < .seconds(3))
         #expect(SystemShortcutBorrower.runProcess("/usr/bin/true", arguments: []))
+    }
+}
+
+extension HelperAgentTests {
+    @Test func failedShortcutReloadCanBeRetriedAfterRestart() throws {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let first = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, checkedReload: { false })
+        _ = first.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        #expect(first.restoreChecked() == nil)
+        let reloads = ReloadCounter()
+        let next = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: { reloads.increment() })
+        #expect(next.restoreChecked() != nil)
+        #expect(reloads.value == 1)
+        #expect(next.activeBorrowed().isEmpty)
+    }
+
+    @Test func staleReplayCannotUndoLocalRestore() throws {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let helper = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: {})
+        let stale = HelperSyncRequest(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", borrowSystemConflicts: true)
+        _ = HelperAgentManager.restoreLocally(defaults: temp.state, borrower: helper)
+        let result = helper.sync(voiceHotkey: stale.voiceHotkey, commandHotkey: stale.commandHotkey,
+                                 borrowSystemConflicts: stale.borrowSystemConflicts)
+        #expect(result.borrowed.isEmpty)
+        #expect(enabledMap(temp.hotkeys)["64"] == true)
+        #expect(enabledMap(temp.hotkeys)["60"] == true)
     }
 }

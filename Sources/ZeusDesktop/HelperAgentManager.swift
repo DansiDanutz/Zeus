@@ -51,7 +51,11 @@ public struct HelperAgentStatus: Sendable, Equatable {
         reachable && HelperAgentManager.shouldUpgradeHelper(runningVersion: helperVersion)
     }
 
+    public var restoreFailed = false
+
     public var summaryText: String {
+        if restoreFailed { return lastError ?? SystemShortcutBorrower.restoreFailure }
+        if reachable, !hasRegisteredHotkeys, let lastError { return lastError }
         if reachable {
             let voice = registeredVoiceHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
             let command = registeredCommandHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
@@ -142,7 +146,7 @@ public enum HelperAgentManager {
             return "ZeusHelper is not embedded in this build"
         }
         // Return any borrowed macOS shortcuts before the agent goes away.
-        _ = restoreBorrowed()
+        if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
         do {
             try service().unregister()
             return nil
@@ -180,7 +184,7 @@ public enum HelperAgentManager {
         guard embeddedPlistURL() != nil else { return nil }
         // Release macOS shortcuts before the old helper can disappear. The replacement
         // borrows them again only after it answers and receives a fresh sync.
-        _ = restoreBorrowed()
+        if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
         let svc = service()
         if svc.status == .enabled || svc.status == .requiresApproval {
             try? svc.unregister()
@@ -239,8 +243,8 @@ public enum HelperAgentManager {
         commandHotkey: String,
         borrowSystemConflicts: Bool
     ) -> HelperAgentStatus {
-        if embeddedPlistURL() != nil {
-            _ = relaunchEmbeddedAgent()
+        if embeddedPlistURL() != nil, let error = relaunchEmbeddedAgent() {
+            return HelperAgentStatus(serviceState: serviceState(), reachable: false, lastError: error)
         }
         return syncShortcuts(
             voiceHotkey: voiceHotkey,
@@ -316,10 +320,16 @@ public enum HelperAgentManager {
     public static func restoreBorrowed() -> HelperAgentStatus {
         let client = ZeusHelperClient()
         if let response = client.restoreBorrowed(timeout: 1.5) {
-            return makeStatus(response: response, state: serviceState(), reachable: true)
+            var status = makeStatus(response: response, state: serviceState(), reachable: true)
+            status.restoreFailed = !response.ok
+            return status
         }
-        let restored = restoreLocally(defaults: UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
-                                      borrower: SystemShortcutBorrower())
+        guard let restored = restoreLocally(defaults: UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
+                                      borrower: SystemShortcutBorrower()) else {
+            var status = HelperAgentStatus(serviceState: serviceState(), reachable: false, lastError: SystemShortcutBorrower.restoreFailure)
+            status.restoreFailed = true
+            return status
+        }
         let state = serviceState()
         return HelperAgentStatus(
             serviceState: state,
@@ -331,11 +341,12 @@ public enum HelperAgentManager {
         )
     }
 
-    static func restoreLocally(defaults: UserDefaults?, borrower: SystemShortcutBorrower) -> [HelperBorrowedShortcut] {
+    public static func restoreLocally(defaults: UserDefaults?, borrower: SystemShortcutBorrower) -> [HelperBorrowedShortcut]? {
+        guard let defaults else { return nil }
         // Only the helper owns the saved hotkeys. A CLI sync may be updating them now.
-        defaults?.set(true, forKey: ZeusHelperConstants.borrowingSuspendedKey)
-        defaults?.synchronize()
-        return borrower.restoreAll(reload: true)
+        defaults.set(true, forKey: ZeusHelperConstants.borrowingSuspendedKey)
+        guard defaults.synchronize() else { return nil }
+        return borrower.restoreChecked()
     }
 
     private static func makeStatus(
