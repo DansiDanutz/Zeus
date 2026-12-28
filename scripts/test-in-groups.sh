@@ -10,7 +10,8 @@ groups=('[AB]' '[C-K]' '[L-Q]' 'S[a-k]' 'S[l-z]')
 module='^ZeusCoreTests\.'
 options=(--enable-swift-testing --disable-xctest --enable-code-coverage)
 
-swift build --build-tests --enable-code-coverage || exit 1
+jobs="${ZEUS_BUILD_JOBS:-2}"
+swift build --build-tests --enable-code-coverage -j "$jobs" || exit 1
 report="$(swift test --show-codecov-path)"
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT

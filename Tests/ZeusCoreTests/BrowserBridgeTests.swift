@@ -262,4 +262,15 @@ struct BrowserBridgeTests {
         let run = try await run(browser, [.done("Nothing.")])
         #expect(run.memorySections.allSatisfy { $0?.contains("1Password") != true }, "\(run.memorySections)")
     }
+
+    @Test func sendTimeoutIsAppliedToBrowserSockets() throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        defer { close(fds[0]); close(fds[1]) }
+        BrowserSocket.setSendTimeout(fds[0], seconds: 3)
+        var tv = timeval()
+        var len = socklen_t(MemoryLayout<timeval>.size)
+        #expect(getsockopt(fds[0], SOL_SOCKET, SO_SNDTIMEO, &tv, &len) == 0)
+        #expect(tv.tv_sec == 3)
+    }
 }

@@ -59,6 +59,8 @@ extension AgentSession {
 
     static func uncertainNote(_ command: NativeCommand) -> String { "Not confirmed: \(command.summary) may or may not have been done, so please look before you try again." }
 
+    static func uncertainPageNote(_ step: PageStep) -> String { "Not confirmed: \(step.described.summary) may or may not have been done, so please look before you try again." }
+
     // MARK: - Ending
 
     /// Tells how the task ended before the event that ends it, so that nobody has to guess from its text.
@@ -96,7 +98,7 @@ extension AgentSession {
     private func outcome(of result: Result<String, Error>, isFailure: Bool) -> TaskOutcome {
         let kind: TaskOutcome.Kind = endedByAskUser ? .question : reviewModeIsDryRun ? .preview : isGuiding ? .guide : hasSentInput ? .change : .answer
         // Known as confirmed, or never sent: then nothing hangs in the air.
-        let isOrderOpen = sentWrite?.state == .open, isOpen = isOrderOpen || !native.uncertain.isEmpty
+        let isOrderOpen = sentWrite?.state == .open, isOpen = isOrderOpen || !native.uncertain.isEmpty || !web.uncertain.isEmpty
         switch result {
         case let .success(summary):
             return TaskOutcome(status: ending.isDestinationRead && kind == .change ? .verified : .finished, kind: kind, summary: summary, changes: ending.changes)
@@ -107,7 +109,10 @@ extension AgentSession {
                 else if endedIncomplete || text.hasPrefix("Reached max steps") { .incomplete }
                 else if isFailure || !isDenied(error) { .failed }
                 else { .cancelled }
-            let note = isOrderOpen ? Self.mayHaveBeenSentNote : native.uncertain.first.map { SessionTranscript.sanitize(Self.uncertainNote($0)) }
+            let note = isOrderOpen
+                ? Self.mayHaveBeenSentNote
+                : native.uncertain.first.map { SessionTranscript.sanitize(Self.uncertainNote($0)) }
+                    ?? web.uncertain.first.map { SessionTranscript.sanitize(Self.uncertainPageNote($0.step)) }
             let summary = note.map { text.contains("before you try again") ? text : "\(text) \($0)" } ?? text
             return TaskOutcome(status: status, kind: kind, summary: summary,
                                changes: ending.changes, mayHaveBeenSent: isOpen)

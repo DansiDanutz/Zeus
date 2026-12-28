@@ -132,7 +132,7 @@ public struct DocumentCapability: NativeCapability {
             _ = try FilePolicy.folder(target.deletingLastPathComponent().path)
             guard target.pathExtension.lowercased() == ending else { throw NativeFailure.refused("The new file must keep the ending .\(ending).") }
             guard !FileManager.default.fileExists(atPath: target.path) else { throw NativeFailure.refused("There already is \(target.path). Nothing was changed. Free: \(FilePolicy.freeName(for: target)).") }
-        } else if FileManager.default.fileExists(atPath: file.deletingLastPathComponent().appendingPathComponent("~$\(file.lastPathComponent)").path) {
+        } else if Self.hasOfficeLock(for: file) {
             throw NativeFailure.refused("\(file.lastPathComponent) is open in Office. Close it there first, or give a save_as. Nothing was changed.")
         }
         let original = try Self.data(file), change = try Self.change(command, original, ending)
@@ -153,6 +153,23 @@ public struct DocumentCapability: NativeCapability {
         })
     }
 
+    /// Detects active Microsoft Office lock files, including macOS truncated `~$` names for longer stems.
+    static func hasOfficeLock(for file: URL) -> Bool {
+        let folder = file.deletingLastPathComponent()
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
+        let ext = file.pathExtension.lowercased()
+        let exact = "~$\(file.lastPathComponent)"
+        let fileStem = file.deletingPathExtension().lastPathComponent.lowercased()
+        return entries.contains { name in
+            guard name.hasPrefix("~$") else { return false }
+            if name.caseInsensitiveCompare(exact) == .orderedSame { return true }
+            let entryExt = (name as NSString).pathExtension.lowercased()
+            guard entryExt == ext else { return false }
+            let lockStem = String((name as NSString).deletingPathExtension.dropFirst(2)).lowercased()
+            return lockStem.count >= 4 && fileStem.hasSuffix(lockStem)
+        }
+    }
+
     private static func write(_ data: Data, to target: URL, isNew: Bool, trash: (URL) throws -> Void) throws {
         try FilesCapability.reporting(target) {
             let waiting = target.deletingLastPathComponent().appendingPathComponent(".zeus-\(UUID().uuidString).\(target.pathExtension)")
@@ -161,14 +178,21 @@ public struct DocumentCapability: NativeCapability {
             if isNew {
                 try FileManager.default.moveItem(at: waiting, to: target)
             } else {
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-\(UUID().uuidString)")
-                defer { try? FileManager.default.removeItem(at: folder) }
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let old = folder.appendingPathComponent(target.lastPathComponent)
-                try FileManager.default.copyItem(at: target, to: old)
-                do { try trash(old) } catch { throw NativeFailure.refused("The old version could not be put into the Trash, so nothing was changed: \(error.localizedDescription)") }
-                // Keeps tags, permissions and the date it was made.
-                _ = try FileManager.default.replaceItemAt(target, withItemAt: waiting)
+                // Preserve permissions, creation date, and Finder tags on the replacement before trashing the original in place.
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: target.path) {
+                    var preserved: [FileAttributeKey: Any] = [:]
+                    if let perms = attrs[.posixPermissions] { preserved[.posixPermissions] = perms }
+                    if let created = attrs[.creationDate] { preserved[.creationDate] = created }
+                    if !preserved.isEmpty { try? FileManager.default.setAttributes(preserved, ofItemAtPath: waiting.path) }
+                }
+                if let tags = (try? target.resourceValues(forKeys: [.tagNamesKey]))?.tagNames, !tags.isEmpty {
+                    var mutableWaiting = waiting
+                    var values = URLResourceValues()
+                    values.tagNames = tags
+                    try? mutableWaiting.setResourceValues(values)
+                }
+                do { try trash(target) } catch { throw NativeFailure.refused("The old version could not be put into the Trash, so nothing was changed: \(error.localizedDescription)") }
+                try FileManager.default.moveItem(at: waiting, to: target)
             }
         }
     }

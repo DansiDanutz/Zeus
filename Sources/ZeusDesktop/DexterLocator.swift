@@ -46,13 +46,32 @@ public extension DexterMotorClient {
             throw DexterClientError.protocolError("Dexter sent an answer that cannot be read.")
         }
         if object["status"] as? String == "impossible" { return nil }
-        guard let x = (object["x"] as? NSNumber)?.doubleValue, let y = (object["y"] as? NSNumber)?.doubleValue else { return nil }
-        let unit = x <= 1 && y <= 1 ? 1.0 : 1000.0
-        guard x.isFinite, y.isFinite, (0...unit).contains(x), (0...unit).contains(y) else {
+        guard let xNum = object["x"] as? NSNumber, let yNum = object["y"] as? NSNumber else { return nil }
+        let x = xNum.doubleValue, y = yNum.doubleValue
+        let unit = resolveCoordinateUnit(xNumber: xNum, yNumber: yNum, explicitUnit: object["unit"] as? String)
+        let maxBound = unit == .unit01 ? 1.0 : 1000.0
+        guard x.isFinite, y.isFinite, (0...maxBound).contains(x), (0...maxBound).contains(y) else {
             throw DexterClientError.protocolError("Dexter named a place that is not on the screen.")
         }
-        let place = try CoordinateNormalizer.resolve(point: PointSpec(x: x, y: y, unit: unit == 1 ? .unit01 : .grid1000), geometry: geometry)
+        let place = try CoordinateNormalizer.resolve(point: PointSpec(x: x, y: y, unit: unit), geometry: geometry)
         return CGPoint(x: place.logicalX, y: place.logicalY)
+    }
+
+    /// Resolves whether Dexter coordinates are normalized `0..1` or `0..1000`.
+    /// Integer JSON values like `{"x":1,"y":1}` are treated as `0..1000` unless explicitly tagged as `unit01`.
+    static func resolveCoordinateUnit(xNumber: NSNumber, yNumber: NSNumber, explicitUnit: String?) -> CoordinateUnit {
+        if let explicit = explicitUnit?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if explicit == "grid1000" || explicit == "1000" { return .grid1000 }
+            if explicit == "unit01" || explicit == "normalized" || explicit == "01" { return .unit01 }
+        }
+        let x = xNumber.doubleValue, y = yNumber.doubleValue
+        if x > 1.0 || y > 1.0 { return .grid1000 }
+        let xIsFloat = CFNumberIsFloatType(xNumber)
+        let yIsFloat = CFNumberIsFloatType(yNumber)
+        if !xIsFloat && !yIsFloat && (x == 1.0 || y == 1.0) {
+            return .grid1000
+        }
+        return .unit01
     }
 
     private static func data(of message: URLSessionWebSocketTask.Message) throws -> Data {

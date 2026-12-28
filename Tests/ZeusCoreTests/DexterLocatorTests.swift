@@ -66,6 +66,10 @@ struct DexterLocatorTests {
         #expect(try await locate(.answers(#"{"x":0.5,"y":0.25,"action":"click"}"#)) == CGPoint(x: 720, y: 225))
         #expect(try await locate(.answers(#"{"x":500,"y":250}"#)) == CGPoint(x: 720, y: 225))
         #expect(try await locate(.answers(#"{"status":"impossible"}"#)) == nil)
+        let topLeft = try #require(try await locate(.answers(#"{"x":1,"y":1}"#)))
+        #expect(topLeft.x < 5 && topLeft.y < 5, "Expected integer (1,1) to resolve on grid1000 top-left, got \(topLeft)")
+        let explicitUnit01 = try #require(try await locate(.answers(#"{"x":1,"y":1,"unit":"unit01"}"#)))
+        #expect(explicitUnit01.x > 1400 && explicitUnit01.y > 850, "Expected explicit unit01 (1,1) near bottom-right, got \(explicitUnit01)")
     }
 
     @Test(arguments: [#"{"x":5000,"y":10}"#, #"{"x":-4,"y":10}"#, "nonsense"]) func aUselessAnswerIsRefused(answer: String) async {

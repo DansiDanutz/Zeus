@@ -4696,6 +4696,9 @@ public actor AgentSession {
                         madeUp = report.wrong
                         unverified += report.unverified
                         checked += report.checked
+                        if !isGuiding, !reviewModeIsDryRun, let openWeb = web.uncertain.first {
+                            unverified.append(Self.uncertainPageNote(openWeb.step))
+                        }
                     }
                     if madeUp == nil, !endedIncomplete, isOrder {
                         await refreshWebPage()

@@ -26,6 +26,7 @@ public final class BrowserHost: @unchecked Sendable {
     /// Which side waits for which answer.
     private var waiting: [String: Int32] = [:]
     private var clients: Set<Int32> = []
+    private var clientWriteLocks: [Int32: NSLock] = [:]
 
     init(folder: URL, browser: Int32, host: Int32 = getpid(), input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO) {
         self.folder = folder
@@ -52,7 +53,11 @@ public final class BrowserHost: @unchecked Sendable {
                 guard BrowserSocket.isSameUser(client) else { close(client); continue }
                 var isOn: Int32 = 1
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &isOn, socklen_t(MemoryLayout<Int32>.size))
-                lock.withLock { _ = clients.insert(client) }
+                BrowserSocket.setSendTimeout(client, seconds: 5)
+                lock.withLock {
+                    _ = clients.insert(client)
+                    clientWriteLocks[client] = NSLock()
+                }
                 Thread.detachNewThread { self.listenToZeus(client) }
             }
         }
@@ -64,10 +69,16 @@ public final class BrowserHost: @unchecked Sendable {
     }
 
     private func answer(_ body: Data) {
-        guard let id = Self.number(of: body), let client = lock.withLock({ waiting.removeValue(forKey: id) }) else { return }
-        lock.withLock {
-            guard clients.contains(client) else { return }
-            _ = BrowserSocket.write(NativeFrame.encode(body), to: client)
+        guard let id = Self.number(of: body) else { return }
+        let target: (client: Int32, writeLock: NSLock)? = lock.withLock {
+            guard let client = waiting.removeValue(forKey: id),
+                  clients.contains(client),
+                  let writeLock = clientWriteLocks[client] else { return nil }
+            return (client, writeLock)
+        }
+        guard let target else { return }
+        target.writeLock.withLock {
+            _ = BrowserSocket.write(NativeFrame.encode(body), to: target.client)
         }
     }
 
@@ -84,11 +95,15 @@ public final class BrowserHost: @unchecked Sendable {
                 guard outputLock.withLock({ BrowserSocket.write(NativeFrame.encode(body), to: output) }) else { break reading }
             }
         }
-        lock.withLock {
+        let removedWriteLock = lock.withLock { () -> NSLock? in
             clients.remove(client)
             waiting = waiting.filter { $0.value != client }
-            close(client)
+            return clientWriteLocks.removeValue(forKey: client)
         }
+        shutdown(client, SHUT_RDWR)
+        // Wait for any in-flight answer write on this client before reusing its descriptor.
+        removedWriteLock?.withLock {}
+        close(client)
     }
 
     private struct Numbered: Decodable { let id: String }

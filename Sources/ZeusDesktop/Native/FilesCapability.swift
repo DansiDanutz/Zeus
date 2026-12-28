@@ -93,7 +93,9 @@ public struct FilesCapability: NativeCapability {
         guard command.isOn("replace") else {
             throw NativeFailure.refused("There already is a \(to.lastPathComponent) in \(to.deletingLastPathComponent().path). Nothing was changed. Free: \(FilePolicy.freeName(for: to)). Add replace: yes only if the person asked to replace it.")
         }
-        guard !FilePolicy.isFolder(to), !FilePolicy.isFolder(from) else { throw NativeFailure.refused("A whole folder is not replaced. Nothing was changed.") }
+        guard !FilePolicy.isFolder(to), !FilePolicy.isFolder(from), !FilePolicy.isPackage(to), !FilePolicy.isPackage(from) else {
+            throw NativeFailure.refused("A whole folder or app package is not replaced. Nothing was changed.")
+        }
         return Move(from: from, to: to, replaces: true)
     }
 

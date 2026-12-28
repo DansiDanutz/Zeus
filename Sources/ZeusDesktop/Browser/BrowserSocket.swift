@@ -90,6 +90,11 @@ enum BrowserSocket {
         return handle
     }
 
+    static func setSendTimeout(_ handle: Int32, seconds: Int = 5) {
+        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     static func isSameUser(_ handle: Int32) -> Bool {
         var user = uid_t(), group = gid_t()
         return getpeereid(handle, &user, &group) == 0 && user == getuid()

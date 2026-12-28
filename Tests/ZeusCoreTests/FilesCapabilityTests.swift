@@ -98,4 +98,21 @@ struct FilesCapabilityTests {
         #expect(throws: NativeFailure.self) { try FilePolicy.url(folder.path("link/hosts")) }
         #expect(throws: NativeFailure.self) { try FilePolicy.url(folder.path("link")) }
     }
+
+    @Test(arguments: ["Demo.app", "Photos.photoslibrary"])
+    func `app bundles and libraries cannot be moved, copied, renamed, or replaced`(packageName: String) async throws {
+        let folder = try TestFolder()
+        defer { folder.remove() }
+        let src = try folder.write("src/\(packageName)/Contents/Info.plist", "a")
+        let srcPkg = URL(fileURLWithPath: src).deletingLastPathComponent().deletingLastPathComponent().path
+        let dst = try folder.write("dst/\(packageName)/Contents/Info.plist", "b")
+        _ = dst
+        let dstFolder = folder.path("dst")
+        await #expect(throws: NativeFailure.self) { try await change(folder, "move_files", ["files": srcPkg, "to": dstFolder]) }
+        await #expect(throws: NativeFailure.self) { try await change(folder, "move_files", ["files": srcPkg, "to": dstFolder, "replace": "yes"]) }
+        await #expect(throws: NativeFailure.self) { try await change(folder, "copy_files", ["files": srcPkg, "to": dstFolder, "replace": "yes"]) }
+        await #expect(throws: NativeFailure.self) { try await change(folder, "rename_file", ["file": srcPkg, "name": "Renamed.\((packageName as NSString).pathExtension)"]) }
+        #expect(folder.text("src/\(packageName)/Contents/Info.plist") == "a")
+        #expect(folder.text("dst/\(packageName)/Contents/Info.plist") == "b")
+    }
 }

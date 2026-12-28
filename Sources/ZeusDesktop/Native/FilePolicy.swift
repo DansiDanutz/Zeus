@@ -34,6 +34,10 @@ enum FilePolicy {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue && !packages.contains(url.pathExtension.lowercased())
     }
 
+    static func isPackage(_ url: URL) -> Bool {
+        packages.contains(url.pathExtension.lowercased())
+    }
+
     private static func check(_ url: URL) throws {
         let parts = url.pathComponents.filter { $0 != "/" }
         func refuse(_ reason: String) -> NativeFailure { .refused("Zeus leaves \(url.path) alone: \(reason).") }
@@ -42,7 +46,9 @@ enum FilePolicy {
         let isTemporary = parts.starts(with: temporary) || parts.starts(with: ["private"] + temporary) || ["private"] + parts == temporary || (["private"] + parts).starts(with: temporary)
         let rest = parts.starts(with: home) ? Array(parts.dropFirst(home.count)) : parts
         if rest.contains(where: { $0.hasPrefix(".") }) { throw refuse("it is hidden") }
-        if parts.dropLast().contains(where: { packages.contains(($0 as NSString).pathExtension.lowercased()) }) { throw refuse("it is inside a program or a library") }
+        if parts.contains(where: { packages.contains(($0 as NSString).pathExtension.lowercased()) }) {
+            throw refuse(packages.contains(url.pathExtension.lowercased()) ? "it is a program or a library" : "it is inside a program or a library")
+        }
         if isTemporary { return }
         if parts.starts(with: home) {
             if rest.first == "Library", !rest.starts(with: cloud) { throw refuse("it belongs to macOS and to apps") }

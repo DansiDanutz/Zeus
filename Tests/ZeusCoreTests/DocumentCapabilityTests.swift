@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import Synchronization
 import Testing
 @testable import ZeusCore
 @testable import ZeusDesktop
@@ -223,5 +224,30 @@ struct DocumentCapabilityTests {
         try await isRefused(book, ["cells": "Budget!B3=1", "save_as": folder.path("taken.xlsx")], "already is")
         try folder.write("~$budget.xlsx")
         try await isRefused(book, ["cells": "Budget!B3=1"], "open in Office")
+    }
+
+    @Test func `truncated Office lock file blocks editing and unrelated lock does not`() async throws {
+        let folder = try TestFolder()
+        defer { folder.remove() }
+        let contract = try folder.fixture("contract.docx")
+        try folder.write("~$other.docx")
+        #expect(DocumentCapability.hasOfficeLock(for: URL(fileURLWithPath: contract)) == false)
+        try folder.write("~$ntract.docx")
+        #expect(DocumentCapability.hasOfficeLock(for: URL(fileURLWithPath: contract)) == true)
+        try await isRefused(contract, ["find": "Ana Popescu", "with": "Maria Ionescu"], "open in Office")
+    }
+
+    @Test func `in-place edit trashes the original from its real folder`() async throws {
+        let folder = try TestFolder()
+        defer { folder.remove() }
+        let file = try folder.write("notes.csv", "a,b\n1,2\n")
+        let trashedPath = Mutex<String?>(nil)
+        let proposal = try await DocumentCapability(trash: { url in
+            trashedPath.withLock { $0 = url.path }
+            try TestFolder.trash(in: folder.url)(url)
+        }).propose(NativeCommand(operation: "edit_document", fields: ["file": file, "cells": "A2=5"]))
+        let check = try await proposal.check(try await proposal.apply())
+        #expect(check.problems.isEmpty)
+        #expect(trashedPath.withLock { $0 } == URL(fileURLWithPath: file).resolvingSymlinksInPath().path)
     }
 }

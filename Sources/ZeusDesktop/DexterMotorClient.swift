@@ -245,9 +245,12 @@ public actor DexterMotorClient {
                     throw DexterClientError.protocolError("Dexter reported target impossible for \"\(instruction)\".")
                 }
             }
-            if let xNorm = (obj["x"] as? NSNumber)?.doubleValue,
-               let yNorm = (obj["y"] as? NSNumber)?.doubleValue {
-                let spec = PointSpec(x: xNorm, y: yNorm, unit: xNorm <= 1.0 && yNorm <= 1.0 ? .unit01 : .grid1000)
+            if let xNumber = obj["x"] as? NSNumber,
+               let yNumber = obj["y"] as? NSNumber {
+                let xNorm = xNumber.doubleValue
+                let yNorm = yNumber.doubleValue
+                let unit = Self.resolveCoordinateUnit(xNumber: xNumber, yNumber: yNumber, explicitUnit: obj["unit"] as? String)
+                let spec = PointSpec(x: xNorm, y: yNorm, unit: unit)
                 let resolved = try CoordinateNormalizer.resolve(point: spec, geometry: frame.geometry)
                 let pt = CGPoint(x: resolved.logicalX, y: resolved.logicalY)
                 let actionKind = (obj["action"] as? String)?.lowercased() ?? "move"
