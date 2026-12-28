@@ -1644,6 +1644,10 @@ public final class AppController: ObservableObject {
 
     // MARK: - Sessions & Workflows
 
+    /// The missions that a running lane works for.
+    var missionRuns: [String: MissionRun] = [:]
+    var missionLoop: Task<Void, Never>?
+
     @Published var parallelPrompt = ""
     @Published var showingParallelPrompt = false
 
@@ -1689,6 +1693,7 @@ public final class AppController: ObservableObject {
             return
         }
 
+        if startMission(from: prompt) { return }
         startSession(goal: prompt, useFakeDemo: config.provider == .demo)
     }
 
@@ -1830,10 +1835,12 @@ public final class AppController: ObservableObject {
         useFakeDemo: Bool = false,
         forcedMode: InteractionMode? = nil,
         forcedReview: ReviewMode? = nil,
-        matchedWorkflow: SavedWorkflow? = nil
+        matchedWorkflow: SavedWorkflow? = nil,
+        mission: MissionRun? = nil
     ) {
         if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= TaskLaneCoordinator.maxConcurrentLanes {
             appendLog("Task refused: concurrent lane capacity reached.")
+            mission?.end(.replaced)
             return
         }
         if let turnTimestamp = lastTurnTimestamp,
@@ -1855,7 +1862,7 @@ public final class AppController: ObservableObject {
         let wasAnsweringClarification = (pendingQuestion != nil)
         let priorTurns = conversationTurns
         let sessionGoal = consumeSessionGoal(goal)
-        let (resolvedWorkflow, isExplicitWorkflowTrigger) = resolveSessionWorkflow(
+        let (resolvedWorkflow, isExplicitWorkflowTrigger) = mission != nil ? (nil, false) : resolveSessionWorkflow(
             goal: goal,
             useFakeDemo: useFakeDemo,
             forcedMode: forcedMode,
@@ -1870,7 +1877,7 @@ public final class AppController: ObservableObject {
         isActiveGoalQuestion = sessionIsQuestion
 
         var runConfig = config
-        if sessionGoal != goal || resolvedWorkflow != nil { runConfig.fastCommandRoutingEnabled = false }
+        if sessionGoal != goal || resolvedWorkflow != nil || mission != nil { runConfig.fastCommandRoutingEnabled = false }
         if let forcedMode { runConfig.interactionMode = forcedMode }
         if let forcedReview { runConfig.reviewMode = forcedReview }
         if let workflow = resolvedWorkflow {
@@ -1888,7 +1895,7 @@ public final class AppController: ObservableObject {
             )
             runConfig.fastCommandRoutingEnabled = false
         }
-        let modelChoice = useFakeDemo ? nil : ProviderFactory.choice(for: effectiveSessionGoal, config: runConfig)
+        let modelChoice = useFakeDemo ? nil : ProviderFactory.choice(for: mission?.goal ?? effectiveSessionGoal, config: runConfig)
         if let modelChoice { runConfig = modelChoice.config }
 
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
@@ -1926,6 +1933,7 @@ public final class AppController: ObservableObject {
 
         if !canAddConcurrentLane {
             for (oldID, oldLane) in activeLanes {
+                missionRuns.removeValue(forKey: oldID)?.end(.replaced)
                 oldLane.task.cancel()
                 let s = oldLane.session
                 Task {
@@ -1995,7 +2003,7 @@ public final class AppController: ObservableObject {
         let escalationConfig = runConfig
         let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
         let refusalProvider = ProviderFactory.refusalFallback(for: escalationConfig, keychain: store)
-        let activeMandate: MissionMandate? = (!useFakeDemo && runConfig.autoMatchMandates)
+        let activeMandate: MissionMandate? = mission != nil ? mission?.mandate : (!useFakeDemo && runConfig.autoMatchMandates)
             ? MandateStore().match(goal: effectiveSessionGoal)
             : nil
         let vault: (any BlindVaultReading)? = (runConfig.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true)
@@ -2042,8 +2050,11 @@ public final class AppController: ObservableObject {
             runConfig.fastCommandRoutingEnabled &&
             FastCommandRouter.isInstant(goal, interactionMode: runConfig.interactionMode)
         let useLiveStream = !useFakeDemo && !isInstantFastPath
+        missionRuns[laneID] = mission
         let task = Task { [weak self] in
             guard let self else { return }
+            // Also when it never began.
+            defer { self.missionRuns.removeValue(forKey: laneID)?.end(.replaced) }
             guard !Task.isCancelled else { return }
             if runConfig.allowConcurrentLanes {
                 // Defer target-app ownership until AgentSession.dispatch calls waitForAppAvailability
@@ -2093,7 +2104,8 @@ public final class AppController: ObservableObject {
                     }
                 }
             }
-            _ = await session.run(autoDenyConfirmations: false)
+            let result = await session.run(autoDenyConfirmations: false)
+            self.missionRuns.removeValue(forKey: laneID)?.end(.finished(result, await session.lastOutcome))
             _ = await consumer.value
             if runConfig.allowConcurrentLanes {
                 await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
@@ -4466,6 +4478,8 @@ public final class AppController: ObservableObject {
             return "Working in the web page…"
         case let .mac(command):
             return command.operation.changesSomething ? "Making the change…" : "Looking it up…"
+        case let .orchestrate(command):
+            return "Running \(command.kind.rawValue)…"
         case .openURL:
             return "Opening link…"
         case .spotlight:
@@ -4604,7 +4618,7 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func appendLog(_ text: String) {
+    func appendLog(_ text: String) {
         stepLogs.append(text)
         if stepLogs.count > 40 {
             stepLogs.removeFirst(stepLogs.count - 40)

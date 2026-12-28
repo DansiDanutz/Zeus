@@ -1489,6 +1489,17 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.autoMatchMandates) { _, _ in controller.saveConfig() }
 
+                Toggle(isOn: $controller.config.enableOrchestrator) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable tool & app orchestrator (T3 Code, CLI, MCP, Shortcuts)")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Allows Zeus to run shell commands, T3 Code tasks, registered MCP tools, Shortcuts, and AppleScript directly.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableOrchestrator) { _, _ in controller.saveConfig() }
+
                 Stepper(
                     "Most steps in one task: \(controller.config.maxSteps)",
                     value: $controller.config.maxSteps,

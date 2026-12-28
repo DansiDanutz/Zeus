@@ -1615,6 +1615,8 @@ public actor LiveMultimodalCoordinator {
         case .mac:
             // Its results are read back by a task, which live voice hands over to.
             throw BatchFailure(message: "This is not available in live voice; use the controls on the screen")
+        case .orchestrate:
+            throw BatchFailure(message: "Orchestration runs inside full tasks; hand off to a task.")
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):

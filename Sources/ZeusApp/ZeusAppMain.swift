@@ -273,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         takeoverGuard.start()
         controller.syncRemoteDesktopWithConfig()
         controller.startOverlayIPC()
+        controller.startMissionLoop()
 
         installGlobalHotkeys()
         installHelperNotificationObserver()

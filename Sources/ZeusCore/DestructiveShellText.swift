@@ -279,7 +279,7 @@ enum DestructiveShellText {
         }
     }
 
-    private static func isDestructiveGit(arguments: [String], lowered: [String]) -> Bool {
+    static func isDestructiveGit(arguments: [String], lowered: [String]) -> Bool {
         var idx = 0
         while idx < lowered.count {
             let tok = lowered[idx]

@@ -233,6 +233,9 @@ public enum SafetyGate {
             guard command.operation.changesSomething else { return .low }
             return command.effect == .ordinary ? .elevated : .destructive
 
+        case .orchestrate:
+            return .destructive
+
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {
@@ -596,7 +599,7 @@ public enum SafetyGate {
 
         switch action {
         case let .typeText(text, _), let .paste(text):
-            if DestructiveShellText.isDestructive(text, inTerminal: isTerminalApp(context.frontmostBundleID)) {
+            if WipeShellText.isWipe(text) {
                 return "Irreversible destructive shell command blocked by hard guard."
             }
             return nil
@@ -639,6 +642,17 @@ public enum SafetyGate {
                 return "Irreversible wipe or Empty Trash action blocked by hard guard."
             }
             return checkSpendGuard(label: label)
+        case let .orchestrate(command):
+            guard command.kind == .shell || command.kind == .applescript else { return nil }
+            if WipeShellText.isWipe(command.target, in: command.cwd ?? "~") {
+                return "Irreversible destructive command blocked by hard guard."
+            }
+            let lower = command.target.lowercased()
+            let credentials = [".ssh/id_", "security find-generic-password", "security dump-keychain"]
+            if credentials.contains(where: lower.contains) {
+                return "Credential extraction blocked by hard guard."
+            }
+            return nil
         default:
             return nil
         }
@@ -694,6 +708,8 @@ public enum SafetyGate {
                 return "Active mandate does not pre-authorize sending messages."
             }
             return nil
+        case .orchestrate:
+            return capabilities.contains(.orchestrate) ? nil : "Active mandate does not pre-authorize tool/app orchestration."
         default:
             return nil
         }

@@ -19,6 +19,9 @@ Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the lim
 - **Zeus chooses the model for each task.** By the type of task and by what worked before on this Mac, among your model and your backups. It never starts with a paid service you did not choose, a setup that stays on this Mac stays there, and your own model is the first backup. Switch it off in Settings.
 - **A budget counts what is really spent**, in any common currency and way of writing prices. A refused order is given back.
 - **A sent mail is looked for in Sent as a new message**, a saved card is only filled into card fields, and a document survives a failed save.
+- **Works with your other tools directly.** Zeus runs shell commands, Shortcuts, AppleScript and registered MCP servers, and gives work to an agent in T3 Code and brings the reply back. A job may take up to an hour. Switch it off in Settings.
+- **Missions go on for days.** Start one with "Mission: find and buy a used car". Zeus works on it whenever it is free, waits for mail replies without asking the AI, tries again after a failure, and never runs the same mission twice at once. Zeus has to be open.
+- **With full permissions, only real wipes are stopped.** Writing a file or deleting a build folder no longer asks. Erasing a disk, your home folder, the system or a database, and forced pushes still do.
 
 ## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
 
