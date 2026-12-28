@@ -20,6 +20,8 @@ final class RemoteDesktopManager {
         let interactionMode: InteractionMode
         let reviewMode: ReviewMode
         let allowDestructiveInNeverMode: Bool
+        let executorPolicyMode: Bool
+        let maxAutoSpendUSD: Double
         let blackout: [String]
         let incognito: Bool
 
@@ -32,6 +34,8 @@ final class RemoteDesktopManager {
             interactionMode = config.interactionMode
             reviewMode = config.reviewMode
             allowDestructiveInNeverMode = config.allowDestructiveInNeverMode
+            executorPolicyMode = config.executorPolicyMode
+            maxAutoSpendUSD = config.maxAutoSpendUSD
             blackout = config.privacyBlackoutBundleIDs
             incognito = config.incognitoShieldEnabled
         }
@@ -60,6 +64,8 @@ final class RemoteDesktopManager {
                         interactionMode: settings.interactionMode,
                         reviewMode: settings.reviewMode,
                         allowDestructiveInNeverMode: settings.allowDestructiveInNeverMode,
+                        executorPolicyMode: settings.executorPolicyMode,
+                        maxAutoSpendUSD: settings.maxAutoSpendUSD,
                         privacyBlackoutBundleIDs: settings.blackout,
                         incognitoShieldEnabled: settings.incognito,
                         auditLogger: AuditLogger(),

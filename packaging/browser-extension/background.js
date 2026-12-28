@@ -2,7 +2,7 @@
 const api = globalThis.browser ?? chrome;
 const HOST = 'dev.danslab.zeus.browser';
 const VERSION = 1;
-const OPERATIONS = new Set(['read', 'fill', 'select', 'check', 'click', 'scroll']);
+const OPERATIONS = new Set(['read', 'fill', 'fill_vault', 'select', 'check', 'click', 'scroll']);
 const PAGE_TIMEOUT = 5000, LOAD_TIMEOUT = 4000, REMEMBERED = 200;
 
 let port = null;
@@ -42,7 +42,11 @@ function retry() {
 async function handle(request) {
   if (request.v !== VERSION) return fail('version', `This extension speaks version ${VERSION}. Update Zeus and the extension.`);
   if (request.op === 'cancel') { cancelled.add(request.target); return { ok: true }; }
-  if (request.op === 'status') return { ok: true, sites: (await api.permissions.getAll()).origins ?? [] };
+  if (request.op === 'status') {
+    const origins = (await api.permissions.getAll()).origins ?? [];
+    const allSites = origins.includes('https://*/*') || origins.includes('<all_urls>');
+    return { ok: true, sites: origins, allSites };
+  }
   if (request.op === 'tabs') return { ok: true, tabs: await allowedTabs() };
   if (!OPERATIONS.has(request.op)) return fail('unknown_operation', `Unknown operation ${request.op}.`);
   if (begun.has(request.id)) return fail('repeated', 'This request was already begun.', { sent: true });
@@ -72,8 +76,13 @@ async function handle(request) {
 
 async function isAllowed(url) {
   if (!/^https?:/.test(url ?? '')) return false;
-  const { origin } = new URL(url);
-  return api.permissions.contains({ origins: [`${origin.replace(/:\d+$/, '')}/*`] });
+  const { origin, protocol } = new URL(url);
+  const stored = await api.storage?.local?.get?.('deniedOrigins').catch(() => null);
+  const denied = Array.isArray(stored?.deniedOrigins) ? stored.deniedOrigins : [];
+  const normalized = origin.replace(/:\d+$/, '');
+  if (denied.includes(origin) || denied.includes(normalized)) return false;
+  if (await api.permissions.contains({ origins: [`${normalized}/*`] })) return true;
+  return api.permissions.contains({ origins: [`${protocol}//*/*`] });
 }
 
 async function allowedTabs() {

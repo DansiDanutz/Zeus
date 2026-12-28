@@ -6,17 +6,20 @@ enum BrowserCommand {
     static func run(args: [String], program: String, extensionFolder: String) async -> Int32 {
         let setup = BrowserSetup()
         switch args.first ?? "status" {
-        case "install": return install(setup, only: args.dropFirst().first, program: program, extensionFolder: extensionFolder)
+        case "install":
+            let allSites = args.dropFirst().contains("--all-sites")
+            let only = args.dropFirst().first { !$0.hasPrefix("--") }
+            return install(setup, only: only, allSites: allSites, program: program, extensionFolder: extensionFolder)
         case "uninstall": return uninstall(setup)
         case "status": return await status(setup, extensionFolder: extensionFolder)
         case "tabs": return await tabs()
         default:
-            fputs("Usage: zeus browser [status | install [browser name] | tabs | uninstall]\n", stderr)
+            fputs("Usage: zeus browser [status | install [browser name] [--all-sites] | tabs | uninstall]\n", stderr)
             return 2
         }
     }
 
-    private static func install(_ setup: BrowserSetup, only name: String?, program: String, extensionFolder: String) -> Int32 {
+    private static func install(_ setup: BrowserSetup, only name: String?, allSites: Bool, program: String, extensionFolder: String) -> Int32 {
         let browsers = setup.present().filter { name.map($0.name.lowercased().contains) ?? true }
         guard !browsers.isEmpty else {
             fputs("No supported browser was found. Supported: \(BrowserSetup.browsers.map(\.name).joined(separator: ", ")).\n", stderr)
@@ -32,12 +35,22 @@ enum BrowserCommand {
                 code = 1
             }
         }
+        var folderToLoad = extensionFolder
+        if allSites {
+            do {
+                folderToLoad = try BrowserSetup.prepareAllSitesExtensionCopy(from: URL(fileURLWithPath: extensionFolder)).path
+                print("Prepared all-sites extension copy at \(folderToLoad)")
+            } catch {
+                fputs("Could not prepare all-sites extension copy: \(error.localizedDescription)\n", stderr)
+                code = 1
+            }
+        }
         print("""
 
         Two steps are left, and only you can do them:
         1. In the browser, open the extensions page, switch on Developer mode, choose "Load unpacked" and select
-           \(extensionFolder)
-        2. On each site that Zeus may use, click the Zeus icon and then "Allow Zeus on this site".
+           \(folderToLoad)
+        2. \(allSites ? "Reload the extension to grant access on all websites (you can revoke it anytime in the popup)." : "On each site that Zeus may use, click the Zeus icon and then \"Allow Zeus on this site\" (or \"Allow Zeus on ALL websites\").")
         """)
         return code
     }

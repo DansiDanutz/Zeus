@@ -84,6 +84,18 @@
     return names.some((text) => SECRET.test(text) || PIN.test(text)) || [element.id, element.getAttribute('data-testid')].map(words).some((text) => SECRET.test(text) || PIN.test(text));
   }
 
+  function vaultHint(element) {
+    const purpose = `${element.getAttribute('autocomplete') ?? ''}`.toLowerCase();
+    const names = [label(element), element.getAttribute('name'), element.getAttribute('placeholder'), element.id, element.getAttribute('data-testid')].map(words).join(' ').toLowerCase();
+    if (/one-time-code/.test(purpose) || /\b(?:otp|totp|mfa|2fa|verification code|security code|one time code|sms code)\b/.test(names)) return 'otp';
+    if (/\bcc-csc\b/.test(purpose) || /\b(?:cv[vc]2?|csc)\b/.test(names)) return 'card.cvv';
+    if (/\bcc-exp/.test(purpose) || /\bexpir/.test(names)) return 'card.exp';
+    if (/\bcc-name\b/.test(purpose) || /\bcard ?holder|name on card\b/.test(names)) return 'card.name';
+    if (/\bcc-number\b/.test(purpose) || /\bcard ?(?:number|num|no|nr)|num[aă]r.*card|kartennummer\b/.test(names)) return 'card.number';
+    if (element.matches('input[type="password"]') || /\bpass(?:word|code|wd)|parol/.test(names)) return 'password';
+    return 'secret';
+  }
+
   // Says that this is still the control that was read, also when the page reuses the same element for another one.
   const signature = (element) => [element.localName, element.type ?? '', element.getAttribute('name') ?? '', kind(element), label(element), element.getAttribute('href') ?? '', owner(element)].join('|');
 
@@ -138,7 +150,10 @@
     const entry = { element: number(element), signature: signature(element), kind: kind(element), label: label(element), value: value(element), group: group(element) };
     if (isDisabled(element)) entry.disabled = true;
     if (element.required || element.getAttribute('aria-required') === 'true') entry.required = true;
-    if (isProtected(element)) entry.protected = true;
+    if (isProtected(element)) {
+      entry.protected = true;
+      entry.vaultHint = vaultHint(element);
+    }
     if (dialog && !dialog.contains(element)) entry.covered = true;
     if (problem(element)) entry.problem = problem(element);
     if (element.matches('select')) entry.options = [...element.options].slice(0, MAX_OPTIONS).map((option) => clean(option.textContent));
@@ -220,7 +235,7 @@
       element.scrollIntoView({ block: 'center', behavior: 'instant' });
       return { ok: true };
     }
-    if (isProtected(element) && request.op !== 'click') return fail('protected', 'Passwords, codes and card numbers are left to the person.');
+    if (isProtected(element) && request.op !== 'click' && request.op !== 'fill_vault') return fail('protected', 'Passwords, codes and card numbers are left to the person.');
     switch (request.op) {
       case 'fill': {
         if (element.readOnly) return fail('control_disabled', 'The field cannot be changed.');
@@ -228,6 +243,17 @@
         setText(element, request.value ?? '');
         await later(60);
         return settled(element, request.value ?? '');
+      }
+      case 'fill_vault': {
+        if (element.readOnly) return fail('control_disabled', 'The field cannot be changed.');
+        if (!['field', 'date', 'time', 'datetime-local', 'month', 'week', 'combobox'].includes(kind(element)) || element.matches('select')) return fail('wrong_kind', `This is a ${kind(element)}, not a field.`);
+        const wanted = request.value ?? '';
+        setText(element, wanted);
+        await later(60);
+        if (!element.isConnected) return fail('control_replaced', 'The page replaced the protected field after fill.', { sent: true });
+        return element.value === wanted
+          ? { ok: true, value: '(filled from vault)', problem: problem(element) || undefined }
+          : fail('not_accepted', 'The protected field did not accept the vault value.', { sent: true });
       }
       case 'select': {
         if (!element.matches('select')) return fail('wrong_kind', 'This is no choice list. Click it and then the choice.');

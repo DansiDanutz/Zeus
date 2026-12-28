@@ -1529,6 +1529,44 @@ public enum ProviderFactory {
             : FallbackVisionPlannerClient(primaryName: label, primary: first.client, fallbacks: Array(candidates.dropFirst())))
     }
 
+    /// Ordered fallback planners used when a model refuses or triggers a content filter.
+    public static func refusalFallback(
+        for config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> (@Sendable () -> [(label: String, client: VisionPlannerClient)])? {
+        guard config.autoFailoverOnRefusal, config.provider != .demo else { return nil }
+        return { buildRefusalFallbackClients(from: config, keychain: keychain) }
+    }
+
+    public static func buildRefusalFallbackClients(
+        from config: ZeusConfig,
+        keychain: KeychainStore = KeychainStore()
+    ) -> [(label: String, client: VisionPlannerClient)] {
+        let mustStayLocal = config.provider.isLocalOnly
+        var seen: Set<String> = ["\(config.provider.rawValue):\(config.model)"]
+        var candidates: [(label: String, client: VisionPlannerClient)] = []
+        for entry in config.refusalFallbackChain + config.fallbackChain where entry.enabled {
+            let key = "\(entry.provider.rawValue):\(entry.model)"
+            guard seen.insert(key).inserted else { continue }
+            if mustStayLocal && !entry.provider.isLocalOnly { continue }
+            let credential: ResolvedCredential? = (entry.provider.isLocalOnly || entry.provider == .demo)
+                ? nil
+                : keychain.resolveCredential(for: entry.provider, allowInteractiveUI: false)
+            if entry.provider.requiresAPIKey && credential?.isPresent != true { continue }
+            let client = buildSingleClient(
+                provider: entry.provider,
+                model: entry.model,
+                baseURL: config.resolvedBaseURL(for: entry.provider),
+                apiKey: credential?.apiKey,
+                session: WarmHTTPTransport.shared,
+                useOpenAIResponsesAPI: config.useOpenAIResponsesAPI,
+                useWarmCLISessions: config.useWarmCLISessions
+            )
+            candidates.append((label: "\(entry.provider.displayName) · \(entry.model)", client: client))
+        }
+        return candidates
+    }
+
     /// Compares models of one service by the names they give their sizes. Getting stuck must not lead to a smaller one.
     static func strength(of model: String) -> Int {
         let words = Set(model.lowercased().split { !$0.isLetter }.map(String.init))

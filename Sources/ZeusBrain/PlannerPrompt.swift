@@ -685,7 +685,7 @@ public enum PlannerPrompt {
                     "properties": [
                         "operation": ["type": "string", "enum": PageCommand.Operation.allCases.map(\.rawValue)],
                         "target": ["type": "string", "description": "P12 for a control, T2 for a tab, or up/down to scroll the page"],
-                        "value": ["type": "string", "description": "The text to fill in, the choice to select, or on/off"],
+                        "value": ["type": "string", "description": "The text to fill in, vault slot name for fill_vault, the choice to select, or on/off"],
                     ],
                     "required": ["operation", "target"],
                 ]

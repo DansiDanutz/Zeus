@@ -22,6 +22,8 @@ struct ZeusCLI {
         switch subcommand {
         case "browser":
             exit(await BrowserCommand.run(args: rest, program: browserProgram, extensionFolder: browserExtensionFolder))
+        case "vault":
+            runVault(args: rest)
         case "mac":
             exit(NativeCommandLine.run(args: rest))
         case "doctor":
@@ -357,7 +359,8 @@ struct ZeusCLI {
                 case "--mode": valid = InteractionMode(rawValue: value) != nil
                 case "--review": valid = ReviewMode(rawValue: value) != nil
                 case "--max-steps": valid = (Int(value) ?? 0) > 0
-                case "--fake", "--dry-run", "--yes": valid = !arg.contains("=")
+                case "--max-spend": valid = (Double(value) ?? -1) >= 0
+                case "--fake", "--dry-run", "--yes", "--executor": valid = !arg.contains("=")
                 default: valid = false
                 }
                 guard valid, seen.insert(flag).inserted else {
@@ -390,9 +393,19 @@ struct ZeusCLI {
         if args.contains("--dry-run") {
             config.reviewMode = .dryRun
         }
+        if args.contains("--executor") {
+            config.executorPolicyMode = true
+            config.reviewMode = .never
+            config.allowVaultAutofill = true
+            config.autoFailoverOnRefusal = true
+        }
+        if let spendStr = flagValue("--max-spend", in: args), let spend = Double(spendStr), spend >= 0 {
+            config.maxAutoSpendUSD = spend
+        }
         if let maxStr = flagValue("--max-steps", in: args), let maxVal = Int(maxStr), maxVal > 0 {
-            if maxVal > TaskLimits.mostSteps { FileHandle.standardError.write(Data("Zeus takes at most \(TaskLimits.mostSteps) steps for one task.\n".utf8)) }
-            config.maxSteps = TaskLimits.steps(maxVal)
+            let cap = config.executorPolicyMode ? TaskLimits.executorMostSteps : TaskLimits.mostSteps
+            if maxVal > cap { FileHandle.standardError.write(Data("Zeus takes at most \(cap) steps for one task.\n".utf8)) }
+            config.maxSteps = TaskLimits.steps(maxVal, executorMode: config.executorPolicyMode)
         }
 
         let explicitMode = flagValue("--mode", in: args) != nil
@@ -434,7 +447,9 @@ struct ZeusCLI {
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
+            blindVault: config.allowVaultAutofill ? KeychainBlindVault() : nil,
             escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
+            refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: config),
             matchedWorkflowID: matchedWorkflow?.id,
             matchedWorkflowName: matchedWorkflow?.name
         )
@@ -1306,7 +1321,7 @@ struct ZeusCLI {
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
         let valuedFlags: Set<String> = [
-            "--provider", "--model", "--mode", "--review", "--max-steps", "--limit",
+            "--provider", "--model", "--mode", "--review", "--max-steps", "--max-spend", "--value", "--limit",
             "--client", "--binary", "--app", "--engine", "--voice", "--rate", "--out",
             "--port", "--scale", "--fps", "--codec", "--session", "--audio",
             "--seconds-per-step", "--threshold", "--ollama-model", "--priority",
@@ -1657,7 +1672,8 @@ struct ZeusCLI {
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--executor] [--max-spend N] [--max-steps N] [--yes]
+          zeus vault [list|set <slot> [--value <secret>]|delete <slot>]     (blind Keychain vault for protected web fields)
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
           zeus demo [--mode act|guide]
@@ -1679,11 +1695,72 @@ struct ZeusCLI {
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
           zeus eval [--live] [--audio-hw] [--local-grounder] [--speaker-to-mic] [--provider <p>] [--model <m>] [--json]
           zeus mac [status]                             (calendar, contacts, drafts, files and documents without a window)
-          zeus browser [status|install [<browser>]|tabs|uninstall]     (work inside web pages, in the background)
+          zeus browser [status|install [<browser>] [--all-sites]|tabs|uninstall]     (work inside web pages, in the background)
           zeus models [--provider <p>] [--all]
           zeus update [--check] [--install] [--json]
           zeus version
         """)
+    }
+
+    // MARK: - Blind Vault
+
+    private static func runVault(args: [String]) {
+        let vault = KeychainBlindVault()
+        let action = args.first?.lowercased() ?? "list"
+        let rest = Array(args.dropFirst())
+        switch action {
+        case "list":
+            let slots = vault.availableSlots()
+            if slots.isEmpty {
+                print("No blind vault slots configured.")
+            } else {
+                for slot in slots { print(slot) }
+            }
+        case "set":
+            guard let slot = rest.first, BlindVaultSlot.isValid(slot) else {
+                fputs("Usage: zeus vault set <slot> [--value <secret>]\n", stderr)
+                exit(2)
+            }
+            let value: String
+            if let explicit = flagValue("--value", in: rest) {
+                value = explicit
+            } else if isatty(STDIN_FILENO) != 0 {
+                guard let cstr = getpass("Secret value for \(slot): ") else {
+                    fputs("No value entered.\n", stderr)
+                    exit(2)
+                }
+                value = String(cString: cstr)
+            } else {
+                let raw = FileHandle.standardInput.readDataToEndOfFile()
+                value = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? ""
+            }
+            guard !value.isEmpty else {
+                fputs("Secret value cannot be empty.\n", stderr)
+                exit(2)
+            }
+            do {
+                try vault.set(slot: slot, value: value)
+                print("Saved blind vault slot \"\(slot)\" in Keychain.")
+            } catch {
+                fputs("Failed to save vault slot: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "delete", "rm":
+            guard let slot = rest.first, BlindVaultSlot.isValid(slot) else {
+                fputs("Usage: zeus vault delete <slot>\n", stderr)
+                exit(2)
+            }
+            do {
+                try vault.delete(slot: slot)
+                print("Removed blind vault slot \"\(slot)\".")
+            } catch {
+                fputs("Failed to delete vault slot: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        default:
+            fputs("Usage: zeus vault [list|set <slot> [--value <secret>]|delete <slot>]\n", stderr)
+            exit(2)
+        }
     }
 
     // MARK: - Remote Desktop, Movie Export, Decision Model, Config
@@ -1725,6 +1802,8 @@ struct ZeusCLI {
                     interactionMode: config.interactionMode,
                     reviewMode: config.reviewMode,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD,
                     privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
                     incognitoShieldEnabled: config.incognitoShieldEnabled,
                     auditLogger: AuditLogger(),

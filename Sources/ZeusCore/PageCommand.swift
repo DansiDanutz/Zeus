@@ -3,7 +3,7 @@ import Foundation
 /// One step inside a web page, carried out by the browser itself: without the pointer, the keyboard or the clipboard.
 public struct PageCommand: Codable, Sendable, Equatable {
     public enum Operation: String, Codable, Sendable, CaseIterable {
-        case use, fill, select, check, click, scroll
+        case use, fill, fillVault = "fill_vault", select, check, click, scroll
     }
 
     public let operation: Operation
@@ -36,6 +36,8 @@ public struct PageCommand: Codable, Sendable, Equatable {
         switch operation {
         case .use: guard isTab, value == nil else { return nil }
         case .fill, .select: guard isControl, value != nil else { return nil }
+        case .fillVault:
+            guard isControl, let slot = value, BlindVaultSlot.isValid(slot) else { return nil }
         case .check: guard isControl, ["on", "off", nil].contains(value?.lowercased()) else { return nil }
         case .click: guard isControl, value == nil else { return nil }
         case .scroll: guard value == nil, isControl || ["up", "down"].contains(target.lowercased()) else { return nil }
@@ -48,6 +50,9 @@ public struct PageCommand: Codable, Sendable, Equatable {
     public var changesPage: Bool { operation != .use && operation != .scroll }
 
     public var summary: String {
+        if operation == .fillVault {
+            return "page fill_vault \(target) [slot:\(value ?? "")]" + (place.map { " — \($0)" } ?? "")
+        }
         let clipped = value.map { $0.count > 160 ? String($0.prefix(160)) + "…" : $0 }
         return "page \(operation.rawValue) \(target)" + (clipped.map { " \"\($0)\"" } ?? "") + (place.map { " — \($0)" } ?? "")
     }

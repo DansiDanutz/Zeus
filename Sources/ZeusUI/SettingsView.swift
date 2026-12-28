@@ -1423,7 +1423,44 @@ public struct SettingsView: View {
                     }
                 }
 
-                Stepper("Most steps in one task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...TaskLimits.mostSteps)
+                Toggle(isOn: $controller.config.executorPolicyMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Executor mode (5 hard guards only)")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Auto-approves purchases, checkout, mail and form actions within your spend cap. Only wipe/system destruction, spend cap, vault isolation and Esc kill-switch remain.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.executorPolicyMode) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.allowVaultAutofill) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Allow blind vault autofill")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Lets Zeus inject Keychain card or OTP slots directly into protected web fields without exposing secrets to the model.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.allowVaultAutofill) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.autoFailoverOnRefusal) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-failover on model refusal")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Switches automatically to the next configured fallback model when the primary planner refuses or hits a content filter.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoFailoverOnRefusal) { _, _ in controller.saveConfig() }
+
+                Stepper(
+                    "Most steps in one task: \(controller.config.maxSteps)",
+                    value: $controller.config.maxSteps,
+                    in: 1...(controller.config.executorPolicyMode ? TaskLimits.executorMostSteps : TaskLimits.mostSteps)
+                )
                     .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
 
                 Toggle("Click and type without moving your pointer when possible", isOn: $controller.config.preferBackgroundAXClicks)

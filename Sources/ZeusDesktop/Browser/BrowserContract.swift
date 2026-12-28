@@ -14,10 +14,10 @@ public enum BrowserContract {
 
 public struct BrowserRequest: Codable, Sendable, Equatable {
     public enum Operation: String, Codable, Sendable {
-        case status, tabs, read, fill, select, check, click, scroll, cancel
+        case status, tabs, read, fill, fillVault = "fill_vault", select, check, click, scroll, cancel
 
         /// Once such a request is on its way, a lost answer means that nobody knows whether it was carried out.
-        public var changesPage: Bool { [.fill, .select, .check, .click].contains(self) }
+        public var changesPage: Bool { [.fill, .fillVault, .select, .check, .click].contains(self) }
     }
 
     public var v = BrowserContract.version
@@ -62,6 +62,8 @@ public struct PageControl: Codable, Sendable, Equatable {
     public var required: Bool?
     /// A password, code or card number: neither read nor filled in.
     public var protected: Bool?
+    /// Suggested blind-vault slot category (e.g. `card.number`, `card.cvv`, `otp`, `password`).
+    public var vaultHint: String?
     /// Behind an open dialog.
     public var covered: Bool?
     public var problem: String?
@@ -101,6 +103,7 @@ public struct BrowserAnswer: Codable, Sendable, Equatable {
     public var moved: Int?
     public var tabs: [BrowserTab]?
     public var sites: [String]?
+    public var allSites: Bool?
     public var tab: Int?
     public var title: String?
     public var documents: [PageDocument]?

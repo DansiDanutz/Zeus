@@ -75,7 +75,8 @@ extension AgentSession {
     /// What the planner is told about web pages in this step.
     func webSection(frontmostPID: Int32) -> String? {
         // With another page of the same browser in front, the tabs say how to get there.
-        let sections = [web.page?.section, WebWork.section(tabs: web.tabs, page: web.page)].compactMap { $0 }
+        let vaultSlots = config.allowVaultAutofill ? (blindVault?.availableSlots() ?? []) : []
+        let sections = [web.page?.section(availableVaultSlots: vaultSlots), WebWork.section(tabs: web.tabs, page: web.page)].compactMap { $0 }
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
 
@@ -102,8 +103,16 @@ extension AgentSession {
            shown.document.document != target.document.document || shown.control.signature != target.control.signature {
             return .refused("\(command.target) was \"\(shown.control.label)\" and is \"\(target.control.label)\" now, so nothing was done with it. Look at the list again.")
         }
-        if target?.control.protected == true, command.operation != .click {
-            return .refused("\"\(target?.control.label ?? "")\" is a password, code or card number. Leave it to the person and say so.")
+        if command.operation == .fillVault {
+            guard config.allowVaultAutofill else {
+                return .refused("Blind vault autofill is turned off in Settings.")
+            }
+            guard let slot = command.value, blindVault?.value(forSlot: slot) != nil else {
+                return .refused("Vault slot \"\(command.value ?? "")\" is not configured. Add it with \"zeus vault set \(command.value ?? "<slot>")\".")
+            }
+        }
+        if target?.control.protected == true, command.operation != .click, command.operation != .fillVault {
+            return .refused("\"\(target?.control.label ?? "")\" is a password, code or card number. Leave it to the person or use page fill_vault with a configured slot.")
         }
         let step = PageStep(command: command, page: page, target: target)
         if web.uncertain.contains(where: { $0.step.command.operation == command.operation && $0.step.page.tab == page.tab && $0.step.page.browser == page.browser
@@ -118,10 +127,25 @@ extension AgentSession {
     func carryOut(_ step: PageStep) async throws -> (note: String?, refusal: String?) {
         web.bound = (step.page.browser, step.page.tab)
         web.workedIn = step.page.browser
-        let answer = await browserLink.ask(step.request, browser: step.page.browser)
+        let secretValue: String?
+        if step.command.operation == .fillVault {
+            guard config.allowVaultAutofill, let slot = step.command.value, let resolved = blindVault?.value(forSlot: slot) else {
+                return (nil, "Vault slot \"\(step.command.value ?? "")\" is unavailable.")
+            }
+            secretValue = resolved
+        } else {
+            secretValue = nil
+        }
+        let answer = await browserLink.ask(step.request(secretValue: secretValue), browser: step.page.browser)
         if step.command.changesPage { web.isOutdated = true }
         if answer.ok {
-            if let target = step.target, let value = answer.value { web.page = web.page?.holding(value, in: target) }
+            if let target = step.target {
+                if step.command.operation == .fillVault {
+                    web.page = web.page?.holding("(filled from vault)", in: target)
+                } else if let value = answer.value {
+                    web.page = web.page?.holding(value, in: target)
+                }
+            }
             var notes: [String] = []
             if let problem = answer.problem { notes.append("The page says about \"\(step.label ?? "")\": \(problem)") }
             if step.command.operation == .scroll, step.target == nil, answer.moved == 0 { notes.append("The page did not move, as it ends there.") }

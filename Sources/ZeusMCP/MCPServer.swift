@@ -797,7 +797,7 @@ public final class MCPServer: @unchecked Sendable {
                     config.interactionMode = .guide
                 }
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
-                    config.maxSteps = TaskLimits.steps(maxSteps)
+                    config.maxSteps = TaskLimits.steps(maxSteps, executorMode: config.executorPolicyMode)
                 }
                 let dryRun = effectiveDryRun
                 if dryRun {
@@ -813,9 +813,11 @@ public final class MCPServer: @unchecked Sendable {
                     auditLogger: auditLogger,
                     sessionsDirectory: historyStore.directory,
                     learningStore: learningStore,
+                    blindVault: config.allowVaultAutofill ? KeychainBlindVault() : nil,
                     confirmationHandler: taskConfirmation,
                     screenLockChecker: screenLockChecker,
-                    escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore)
+                    escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore),
+                    refusalFallbackProvider: ProviderFactory.refusalFallback(for: config, keychain: keychainStore)
                 )
                 let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {
@@ -923,7 +925,9 @@ public final class MCPServer: @unchecked Sendable {
             interactionMode: config.interactionMode,
             reviewMode: isDryRun ? .dryRun : config.reviewMode,
             resolvedTargetLabel: effectiveInitialLabel,
-            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+            executorPolicyMode: config.executorPolicyMode,
+            maxAutoSpendUSD: config.maxAutoSpendUSD
         )
 
         switch verdict {
@@ -991,7 +995,9 @@ public final class MCPServer: @unchecked Sendable {
                                         originalLabel: initialHit, currentLabel: hit),
               SafetyGate.evaluate(action: action, context: current, interactionMode: config.interactionMode,
                                   reviewMode: config.reviewMode, resolvedTargetLabel: hit ?? resolvedLabel,
-                                  allowDestructiveInNeverMode: config.allowDestructiveInNeverMode) == .allow else {
+                                  allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                                  executorPolicyMode: config.executorPolicyMode,
+                                  maxAutoSpendUSD: config.maxAutoSpendUSD) == .allow else {
             await auditLogger.append(
                 sessionID: "mcp",
                 step: 0,
@@ -1358,6 +1364,8 @@ public final class MCPServer: @unchecked Sendable {
                         interactionMode: config.interactionMode,
                         reviewMode: config.reviewMode,
                         allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                        executorPolicyMode: config.executorPolicyMode,
+                        maxAutoSpendUSD: config.maxAutoSpendUSD,
                         privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
                         incognitoShieldEnabled: config.incognitoShieldEnabled,
                         auditLogger: auditLogger,

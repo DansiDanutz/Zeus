@@ -61,6 +61,23 @@ public struct BrowserSetup: Sendable {
         try encoder.encode(manifest).write(to: file, options: .atomic)
     }
 
+    /// Writes an unpacked extension copy with wildcard `host_permissions` for all-sites mode,
+    /// leaving the bundled read-only extension intact.
+    public static func prepareAllSitesExtensionCopy(from sourceFolder: URL, destination: URL? = nil) throws -> URL {
+        let target = destination ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Zeus/browser-extension-all-sites", isDirectory: true)
+        let manager = FileManager.default
+        if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
+        try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try manager.copyItem(at: sourceFolder, to: target)
+        let manifestURL = target.appendingPathComponent("manifest.json")
+        var fields = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any] ?? [:]
+        fields["host_permissions"] = ["https://*/*", "http://*/*"]
+        let encoded = try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted, .sortedKeys])
+        try encoded.write(to: manifestURL, options: .atomic)
+        return target
+    }
+
     /// Returns false when there was nothing to remove.
     @discardableResult
     public func uninstall(for browser: Browser) throws -> Bool {

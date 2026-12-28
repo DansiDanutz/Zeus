@@ -864,7 +864,9 @@ public final class AppController: ObservableObject {
             context: WindowContextSnapshot(),
             interactionMode: config.interactionMode,
             reviewMode: config.reviewMode,
-            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+            executorPolicyMode: config.executorPolicyMode,
+            maxAutoSpendUSD: config.maxAutoSpendUSD
         ) {
             return true
         }
@@ -1989,6 +1991,8 @@ public final class AppController: ObservableObject {
         let store = keychainStore
         let escalationConfig = runConfig
         let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
+        let refusalProvider = ProviderFactory.refusalFallback(for: escalationConfig, keychain: store)
+        let vault: (any BlindVaultReading)? = runConfig.allowVaultAutofill ? KeychainBlindVault() : nil
         let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
@@ -1999,7 +2003,9 @@ public final class AppController: ObservableObject {
             capturer: capturer,
             inputDriver: driver,
             learningStore: learningStore,
+            blindVault: vault,
             escalationPlannerProvider: escalationProvider,
+            refusalFallbackProvider: refusalProvider,
             gazeHintProvider: gazeProvider,
             taskArbiter: runConfig.allowConcurrentLanes ? ConcurrentTaskArbiter.shared : nil,
             laneID: runConfig.allowConcurrentLanes ? laneID : nil,

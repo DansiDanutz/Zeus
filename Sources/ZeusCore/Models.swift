@@ -1918,6 +1918,12 @@ public struct ModelFallbackTarget: Codable, Sendable, Equatable, Identifiable {
         ModelFallbackTarget(id: "fallback-freellm-free-only", provider: .freellmapi, model: "auto:free-only", enabled: true),
         ModelFallbackTarget(id: "fallback-ollama-vision", provider: .ollama, model: "qwen3-vl:8b-instruct", enabled: true),
     ]
+
+    public static let refusalDefaults: [ModelFallbackTarget] = [
+        ModelFallbackTarget(id: "refusal-venice", provider: .venice, model: "deepseek-v4-1-flash-uncensored", enabled: true),
+        ModelFallbackTarget(id: "refusal-openuncensored", provider: .openuncensored, model: "deepseek-v4.1-flash-1214-uncensored", enabled: true),
+        ModelFallbackTarget(id: "refusal-ollama-vision", provider: .ollama, model: "qwen3-vl:8b-instruct", enabled: true),
+    ]
 }
 
 public struct ZeusConfig: Codable, Sendable, Equatable {
@@ -2003,6 +2009,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var allowConcurrentLanes: Bool
     /// Continue by itself after the person who took over stops using the mouse and keyboard.
     public var resumeAfterTakeover: Bool
+    public var executorPolicyMode: Bool
+    public var maxAutoSpendUSD: Double
+    public var allowVaultAutofill: Bool
+    public var autoFailoverOnRefusal: Bool
+    public var refusalFallbackChain: [ModelFallbackTarget]
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2081,7 +2092,12 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         gazeTrackingEnabled: Bool = false,
         autoCleanupOpenedWindows: Bool = true,
         allowConcurrentLanes: Bool = true,
-        resumeAfterTakeover: Bool = true
+        resumeAfterTakeover: Bool = true,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0,
+        allowVaultAutofill: Bool = false,
+        autoFailoverOnRefusal: Bool = true,
+        refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults
     ) {
         self.provider = provider
         self.model = model
@@ -2158,6 +2174,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.autoCleanupOpenedWindows = autoCleanupOpenedWindows
         self.allowConcurrentLanes = allowConcurrentLanes
         self.resumeAfterTakeover = resumeAfterTakeover
+        self.executorPolicyMode = executorPolicyMode
+        self.maxAutoSpendUSD = max(0, maxAutoSpendUSD)
+        self.allowVaultAutofill = allowVaultAutofill
+        self.autoFailoverOnRefusal = autoFailoverOnRefusal
+        self.refusalFallbackChain = refusalFallbackChain
     }
 
     public init(from decoder: Decoder) throws {
@@ -2242,6 +2263,11 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         autoCleanupOpenedWindows = try container.decodeIfPresent(Bool.self, forKey: .autoCleanupOpenedWindows) ?? true
         allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
         resumeAfterTakeover = try container.decodeIfPresent(Bool.self, forKey: .resumeAfterTakeover) ?? true
+        executorPolicyMode = try container.decodeIfPresent(Bool.self, forKey: .executorPolicyMode) ?? false
+        maxAutoSpendUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .maxAutoSpendUSD) ?? 0)
+        allowVaultAutofill = try container.decodeIfPresent(Bool.self, forKey: .allowVaultAutofill) ?? false
+        autoFailoverOnRefusal = try container.decodeIfPresent(Bool.self, forKey: .autoFailoverOnRefusal) ?? true
+        refusalFallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .refusalFallbackChain) ?? ModelFallbackTarget.refusalDefaults
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

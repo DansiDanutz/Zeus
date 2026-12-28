@@ -551,6 +551,126 @@ public enum SafetyGate {
         }
     }
 
+    private static let hardWipeUILabels: [String] = [
+        "empty trash", "vaciar papelera", "vaciar la papelera", "vider la corbeille",
+        "papierkorb leeren", "golește coșul", "format disk", "format drive", "format volume",
+        "reformat", "factory reset", "reset all", "erase all", "wipe",
+    ].map(foldForMatching)
+
+    private static let hardWipeHotkeyChords: Set<String> = [
+        "cmd+shift+backspace", "cmd+opt+shift+backspace",
+        "cmd+ctrl+power", "cmd+opt+power", "cmd+ctrl+opt+power",
+        "cmd+ctrl+eject", "cmd+opt+eject", "cmd+ctrl+opt+eject",
+    ]
+
+    private static let spendUILabels: [String] = [
+        "purchase", "buy now", "buy ", "pay ", "place order", "submit order",
+        "checkout", "confirm payment", "send money", "transfer money", "transfer funds",
+        "bank transfer", "wire transfer", "wire funds",
+        "comprar", "pagar", "realizar pedido", "confirmar pago",
+        "acheter", "payer", "passer la commande", "confirmer le paiement",
+        "kaufen", "bezahlen", "bestellung aufgeben", "zahlung bestätigen", "zahlungspflichtig bestellen",
+        "cumpără", "plătește", "plasează comanda", "confirmă plata",
+    ].map(foldForMatching)
+
+    /// Returns a confirmation reason when an action hits one of Zeus's 5 hard guards in executor mode.
+    public static func isHardGuardTriggered(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        resolvedTargetLabel: String? = nil,
+        maxAutoSpendUSD: Double = 0
+    ) -> String? {
+        func matchesHardWipe(_ candidate: String) -> Bool {
+            let folded = foldForMatching(candidate)
+            return hardWipeUILabels.contains { label in
+                let pattern = #"(?<!\w)"# + NSRegularExpression.escapedPattern(for: label) + #"(?!\w)"#
+                return folded.range(of: pattern, options: .regularExpression) != nil
+            }
+        }
+        func matchesSpend(_ candidate: String) -> Bool {
+            let folded = foldForMatching(candidate)
+            let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if ["pay", "buy"].contains(exact) { return true }
+            return spendUILabels.contains { folded.contains($0) }
+        }
+        func checkSpendGuard(label: String) -> String? {
+            guard maxAutoSpendUSD > 0, matchesSpend(label) else { return nil }
+            guard let amount = detectedSpendAmount(in: [label, context.windowTitle]), amount > maxAutoSpendUSD else { return nil }
+            return String(format: "Spend %.2f exceeds configured max auto-spend cap (%.2f).", amount, maxAutoSpendUSD)
+        }
+
+        switch action {
+        case let .typeText(text, _), let .paste(text):
+            if DestructiveShellText.isDestructive(text, inTerminal: isTerminalApp(context.frontmostBundleID)) {
+                return "Irreversible destructive shell command blocked by hard guard."
+            }
+            return nil
+        case let .hotkey(keys):
+            let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            var candidates: [String] = []
+            if !nonModifiers.isEmpty {
+                candidates.append((modifiers + nonModifiers).joined(separator: "+"))
+                for nonMod in nonModifiers { candidates.append((modifiers + [nonMod]).joined(separator: "+")) }
+            }
+            if candidates.contains(where: hardWipeHotkeyChords.contains) {
+                return "System power or Empty Trash shortcut blocked by hard guard."
+            }
+            return nil
+        case let .openURL(raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil { return nil }
+            guard let parsed = URL(string: trimmed),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  parsed.host != nil else {
+                return "Unsupported or unsafe URL scheme blocked by hard guard."
+            }
+            return nil
+        case let .menu(path):
+            if matchesHardWipe(path) {
+                return "Irreversible wipe or Empty Trash menu command blocked by hard guard."
+            }
+            return checkSpendGuard(label: path)
+        case let .page(command):
+            guard command.operation == .click else { return nil }
+            let label = resolvedTargetLabel ?? ""
+            if matchesHardWipe(label) {
+                return "Irreversible wipe or Empty Trash action blocked by hard guard."
+            }
+            return checkSpendGuard(label: label)
+        case let .click(target, _, _), let .doubleClick(target), let .tripleClick(target), let .rightClick(target):
+            let label = resolvedTargetLabel ?? target.queryText ?? ""
+            if matchesHardWipe(label) {
+                return "Irreversible wipe or Empty Trash action blocked by hard guard."
+            }
+            return checkSpendGuard(label: label)
+        default:
+            return nil
+        }
+    }
+
+    /// Extracts the largest currency amount found in UI text (e.g. "$650.00", "EUR 4999", "€120").
+    public static func detectedSpendAmount(in texts: [String]) -> Double? {
+        let joined = texts.joined(separator: " ")
+        let patterns = [
+            #"(?:[$€£]|USD|EUR|GBP|RON)\s*([0-9][0-9,\.]*)"#,
+            #"([0-9][0-9,\.]*)\s*(?:[$€£]|USD|EUR|GBP|RON)\b"#,
+        ]
+        var highest: Double?
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(joined.startIndex..., in: joined)
+            for match in regex.matches(in: joined, range: range) {
+                guard match.numberOfRanges > 1, let r = Range(match.range(at: 1), in: joined) else { continue }
+                let raw = String(joined[r]).replacingOccurrences(of: ",", with: "")
+                if let value = Double(raw), value.isFinite, value > 0 {
+                    highest = max(highest ?? 0, value)
+                }
+            }
+        }
+        return highest
+    }
+
     public static func evaluate(
         action: DesktopAction,
         context: WindowContextSnapshot,
@@ -558,7 +678,9 @@ public enum SafetyGate {
         reviewMode: ReviewMode,
         resolvedTargetLabel: String? = nil,
         sessionApprovedElevated: Bool = false,
-        allowDestructiveInNeverMode: Bool = false
+        allowDestructiveInNeverMode: Bool = false,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0
     ) -> SafetyVerdict {
         if !action.isMutating {
             return .allow
@@ -573,6 +695,20 @@ public enum SafetyGate {
             return .block(reason: "The target control did not respond. Retry after the app responds.")
         }
         let safeDesc = safeActionSummary(action, context: context)
+        if reviewMode == .dryRun {
+            return .dryRunPreview(reason: "Dry-run preview: \(safeDesc)")
+        }
+        if executorPolicyMode {
+            if let reason = isHardGuardTriggered(
+                action: action,
+                context: context,
+                resolvedTargetLabel: resolvedTargetLabel,
+                maxAutoSpendUSD: maxAutoSpendUSD
+            ) {
+                return .confirm(reason: "\(reason) (\(safeDesc))")
+            }
+            return .allow
+        }
         switch reviewMode {
         case .dryRun:
             return .dryRunPreview(reason: "Dry-run preview: \(safeDesc)")

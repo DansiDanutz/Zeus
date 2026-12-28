@@ -84,7 +84,7 @@ public struct SpeculativePreplan: Sendable {
 public actor AgentSession {
     public let sessionID: String
     public nonisolated let goal: String
-    private let config: ZeusConfig
+    let config: ZeusConfig
     private let planner: VisionPlannerClient
     private let capturer: ScreenCapturing
     private let inputDriver: DesktopInputDriver
@@ -172,6 +172,8 @@ public actor AgentSession {
     private let postActionSettler: PostActionSettler
     private let decision2Judge: (any Decision2Judging)?
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
+    let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
+    let blindVault: (any BlindVaultReading)?
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
@@ -182,14 +184,17 @@ public actor AgentSession {
     private let initialPrefetchedPlan: SpeculativePreplan?
     private let matchedWorkflowID: String?
     private let matchedWorkflowName: String?
-    private let eventContinuation: AsyncStream<SessionEvent>.Continuation
+    let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
 
-    private var activePlanner: VisionPlannerClient
+    var activePlanner: VisionPlannerClient
+    var activePlannerLabel: String
+    var refusalFallbackCandidates: [(label: String, client: VisionPlannerClient)]?
+    var refusalFallbackIndex: Int = 0
     private var didEscalateModel: Bool = false
-    private var fallbackPlannerBeforeEscalation: VisionPlannerClient?
-    private var escalatedPlannerLabel: String?
+    var fallbackPlannerBeforeEscalation: VisionPlannerClient?
+    var escalatedPlannerLabel: String?
     private var needsVisionImage: Bool = true
     private var glimpsesSent: Int = 0
     private var targetingNotificationCenter: Bool = false
@@ -208,7 +213,7 @@ public actor AgentSession {
     /// The answer card shown last, unless the task changed since.
     /// The answers shown on cards, oldest first. A card with the same label, or also without one, replaces the earlier.
     private var answerCards: [String] = []
-    private var history: [String] = []
+    var history: [String] = []
     private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
     /// response produced under an older epoch must be observed again, not run.
@@ -257,6 +262,7 @@ public actor AgentSession {
         longestTask: Double = TaskLimits.longestTask,
         browserLink: (any BrowserLinking)? = nil,
         nativeDesk: NativeDesk? = nil,
+        blindVault: (any BlindVaultReading)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -281,6 +287,7 @@ public actor AgentSession {
         visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
         decision2Judge: (any Decision2Judging)? = nil,
         escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = nil,
+        refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])? = nil,
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         laneID: String? = nil,
@@ -300,7 +307,10 @@ public actor AgentSession {
         self.reviewMode = config.reviewMode
         self.planner = planner
         self.activePlanner = planner
+        self.activePlannerLabel = config.model
         self.escalationPlannerProvider = escalationPlannerProvider
+        self.refusalFallbackProvider = refusalFallbackProvider
+        self.blindVault = blindVault
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
@@ -706,6 +716,9 @@ public actor AgentSession {
         sentWrite = nil
         native = NativeWork()
         ending = Ending()
+        activePlannerLabel = config.model
+        refusalFallbackCandidates = nil
+        refusalFallbackIndex = 0
         observedApps = []
         launchedAppNames = []
         openedURLInSession = false
@@ -2589,9 +2602,9 @@ public actor AgentSession {
     }
 
     static func effectiveStepLimit(
-        configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool
+        configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool, executorMode: Bool = false
     ) -> Int {
-        let base = TaskLimits.steps(configuredMaxSteps)
+        let base = TaskLimits.steps(configuredMaxSteps, executorMode: executorMode)
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
         if forbidsTerminal && hasOutputFiles && needsDraft {
@@ -2906,7 +2919,9 @@ public actor AgentSession {
                     reviewMode: reviewMode,
                     resolvedTargetLabel: nil,
                     sessionApprovedElevated: sessionApprovedElevated,
-                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD
                 )
             }
             let fastSafetyMs = safetyStart.elapsedMilliseconds
@@ -3022,7 +3037,8 @@ public actor AgentSession {
         let totalSteps = Self.effectiveStepLimit(
             configuredMaxSteps: config.maxSteps, goal: goal,
             hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
-            needsDraft: evidence.needsDraft
+            needsDraft: evidence.needsDraft,
+            executorMode: config.executorPolicyMode
         )
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
@@ -3319,6 +3335,7 @@ public actor AgentSession {
                     fallbackPlannerBeforeEscalation = activePlanner
                     escalatedPlannerLabel = escalated.label
                     activePlanner = escalated.client
+                    activePlannerLabel = escalated.label
                     eventContinuation.yield(.fallbackActivated(
                         from: config.model,
                         to: escalated.label,
@@ -3866,6 +3883,15 @@ public actor AgentSession {
                               reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
                         correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
                         firstAttempt = 1
+                    } else if case let .providerRefused(reason) = sessionError,
+                              tryFailoverOnRefusal(reason: reason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                        firstAttempt = 0
+                        correctionFeedback = nil
+                    } else if case let .incompleteResponse(reason) = sessionError,
+                              Self.isRefusalFinishReason(reason),
+                              tryFailoverOnRefusal(reason: reason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                        firstAttempt = 0
+                        correctionFeedback = nil
                     } else {
                         transcript.append(TranscriptStep(
                             step: step,
@@ -3987,6 +4013,11 @@ public actor AgentSession {
                     }
                     if let refusal = response.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !refusal.isEmpty {
+                        if tryFailoverOnRefusal(reason: refusal, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                            attempt = 0
+                            shouldAdvanceAttempt = false
+                            continue
+                        }
                         let error = AgentSessionError.providerRefused(refusal)
                         transcript.append(TranscriptStep(
                             step: step,
@@ -4002,6 +4033,12 @@ public actor AgentSession {
                     }
                     if let finishReason = response.finishReason?.lowercased(),
                        finishReason != "stop", finishReason != "tool_calls" {
+                        if Self.isRefusalFinishReason(finishReason),
+                           tryFailoverOnRefusal(reason: finishReason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                            attempt = 0
+                            shouldAdvanceAttempt = false
+                            continue
+                        }
                         let isTruncation = finishReason == "length" || finishReason == "max_tokens"
                         if isTruncation, attempt < 2 {
                             correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
@@ -4220,6 +4257,18 @@ public actor AgentSession {
                            reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
                             history.append("Step \(step): Command stream truncated after \(actionIndex + 1) action(s). Verify the screen before continuing.")
                             break
+                        }
+                        if actionIndex < 0 {
+                            let refusalReason: String? = switch sessionError {
+                            case let .providerRefused(reason): reason
+                            case let .incompleteResponse(reason) where Self.isRefusalFinishReason(reason): reason
+                            default: nil
+                            }
+                            if let refusalReason,
+                               tryFailoverOnRefusal(reason: refusalReason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                                planInvalidated = true
+                                break turnLoop
+                            }
                         }
                         transcript.append(TranscriptStep(
                             step: step,
@@ -5050,7 +5099,9 @@ public actor AgentSession {
                     reviewMode: reviewMode,
                     resolvedTargetLabel: effectiveTargetLabel,
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
-                    allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode,
+                    executorPolicyMode: suspendStandingApprovals ? false : config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD
                 )
                 // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
                 if isReplayed, risk == .destructive || decision2FlaggedDestructive {
@@ -5075,7 +5126,9 @@ public actor AgentSession {
                    case .allow = SafetyGate.evaluate(
                        action: judgedAction, context: safetyContext, interactionMode: interactionMode, reviewMode: reviewMode,
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
-                       allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                       allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                       executorPolicyMode: config.executorPolicyMode,
+                       maxAutoSpendUSD: config.maxAutoSpendUSD
                    ) {
                     let refused = !evidence.shellLineIsEmpty(in: safetyContext)
                         ? "text may already be on the line" : containedShell.check(command, in: evidence.shellFolder).refused
@@ -7315,7 +7368,7 @@ public actor AgentSession {
         return choice
     }
 
-    private func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+    func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let dur = start.duration(to: .now)
         return max(1, Int(dur.components.seconds * 1000) + Int(dur.components.attoseconds / 1_000_000_000_000_000))
     }

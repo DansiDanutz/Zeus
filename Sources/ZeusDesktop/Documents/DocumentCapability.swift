@@ -186,10 +186,7 @@ public struct DocumentCapability: NativeCapability {
                     if !preserved.isEmpty { try? FileManager.default.setAttributes(preserved, ofItemAtPath: waiting.path) }
                 }
                 if let tags = (try? target.resourceValues(forKeys: [.tagNamesKey]))?.tagNames, !tags.isEmpty {
-                    var mutableWaiting = waiting
-                    var values = URLResourceValues()
-                    values.tagNames = tags
-                    try? mutableWaiting.setResourceValues(values)
+                    try? (waiting as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
                 }
                 do { try trash(target) } catch { throw NativeFailure.refused("The old version could not be put into the Trash, so nothing was changed: \(error.localizedDescription)") }
                 try FileManager.default.moveItem(at: waiting, to: target)

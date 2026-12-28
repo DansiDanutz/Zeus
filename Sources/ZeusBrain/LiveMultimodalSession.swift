@@ -1468,7 +1468,9 @@ public actor LiveMultimodalCoordinator {
                 let verdict = SafetyGate.evaluate(
                     action: action, context: context, interactionMode: config.interactionMode,
                     reviewMode: config.reviewMode, resolvedTargetLabel: label,
-                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD
                 )
                 switch verdict {
                 case .allow: break
@@ -1568,7 +1570,9 @@ public actor LiveMultimodalCoordinator {
             let current = SafetyGate.evaluate(
                 action: action, context: currentContext,
                 interactionMode: config.interactionMode, reviewMode: config.reviewMode,
-                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                executorPolicyMode: config.executorPolicyMode,
+                maxAutoSpendUSD: config.maxAutoSpendUSD
             )
             guard current == .allow || current == approvedVerdict else {
                 throw BatchFailure(message: "Text input focus changed before dispatch", blocked: true)

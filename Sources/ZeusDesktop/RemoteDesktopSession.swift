@@ -76,6 +76,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
     private let interactionMode: InteractionMode
     private let reviewMode: ReviewMode
     private let allowDestructiveInNeverMode: Bool
+    private let executorPolicyMode: Bool
+    private let maxAutoSpendUSD: Double
     private let privacyBlackoutBundleIDs: [String]
     private let incognitoShieldEnabled: Bool
     private let auditLogger: AuditLogger
@@ -90,6 +92,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         interactionMode: InteractionMode = .act,
         reviewMode: ReviewMode = .safe,
         allowDestructiveInNeverMode: Bool = false,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0,
         privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         incognitoShieldEnabled: Bool = true,
         auditLogger: AuditLogger = AuditLogger(),
@@ -103,6 +107,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         self.interactionMode = interactionMode
         self.reviewMode = reviewMode
         self.allowDestructiveInNeverMode = allowDestructiveInNeverMode
+        self.executorPolicyMode = executorPolicyMode
+        self.maxAutoSpendUSD = maxAutoSpendUSD
         self.privacyBlackoutBundleIDs = privacyBlackoutBundleIDs
         self.incognitoShieldEnabled = incognitoShieldEnabled
         self.auditLogger = auditLogger
@@ -146,6 +152,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             interactionMode: interactionMode,
             reviewMode: reviewMode,
             allowDestructiveInNeverMode: allowDestructiveInNeverMode,
+            executorPolicyMode: executorPolicyMode,
+            maxAutoSpendUSD: maxAutoSpendUSD,
             privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
             incognitoShieldEnabled: incognitoShieldEnabled,
             windowsInSight: windowsInSight
@@ -191,6 +199,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
                 interactionMode: interactionMode,
                 reviewMode: reviewMode,
                 allowDestructiveInNeverMode: allowDestructiveInNeverMode,
+                executorPolicyMode: executorPolicyMode,
+                maxAutoSpendUSD: maxAutoSpendUSD,
                 privacyBlackoutBundleIDs: privacyBlackoutBundleIDs,
                 incognitoShieldEnabled: incognitoShieldEnabled,
                 windowsInSight: windowsInSight
@@ -271,6 +281,8 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
         interactionMode: InteractionMode,
         reviewMode: ReviewMode,
         allowDestructiveInNeverMode: Bool,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0,
         privacyBlackoutBundleIDs: [String] = defaultPrivacyBlackoutBundleIDs,
         incognitoShieldEnabled: Bool = true,
         windowsInSight: () -> [WindowContextSnapshot] = { WindowOwner.windowsInSight() }
@@ -312,7 +324,9 @@ public final class RemoteDesktopInputDriver: @unchecked Sendable {
             reviewMode: effectiveReview,
             resolvedTargetLabel: resolvedTargetLabel,
             sessionApprovedElevated: false,
-            allowDestructiveInNeverMode: allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: allowDestructiveInNeverMode,
+            executorPolicyMode: executorPolicyMode,
+            maxAutoSpendUSD: maxAutoSpendUSD
         )
         let shouldExecute: Bool
         switch verdict {
