@@ -48,3 +48,19 @@ Steps in web pages and steps without a window are planned each time. They are no
 `scripts/release-benchmark.sh <checkout of the earlier version> <folder>` runs 34 tasks three times on both versions: 10 in web pages, 11 without a window, 13 with the screen. A task that a version cannot do counts as not done.
 
 It measures how steps are carried out and checked, **not how well an AI plans them**: the planner is a script. Web pages are real, in a test browser without a window. Files are real, in a temporary folder. The screen, Calendar, Contacts and Mail are simulated. The tasks were chosen for what 3.0 adds, and the earlier version may do some of them through the visible screen, which was not measured. It is no comparison with other products. The 250 tasks of the larger benchmark can be added in the same form to `Tests/ZeusCoreTests/ReleaseBenchmarkTests.swift`.
+
+Result of 28 December 2026, commit `52a5760` against 2.9.0 (`3291ff6`), 102 runs each:
+
+| | 2.9.0 | 3.0 |
+|---|---|---|
+| Right | 18 | 102 |
+| No way to do it | 63 | 0 |
+| Said done, and it was not | 15 | 0 |
+| Pressed something nobody asked for | 15 | 0 |
+| Sent or written twice | 0 | 0 |
+| Pointer or keyboard used in background tasks | 0 | 0 |
+| Calls to the planner | 369 | 438 |
+| Median, 95th percentile | 0.03 s, 1.80 s | 0.42 s, 3.18 s |
+
+The times do not show which one is faster: a task that 2.9.0 cannot do ends at once. In the tasks with the screen, which both can do, the median is 0.40 s and 0.41 s.
+The run before, on `f64e10b`, had 99 of 102: a clock on the screen made a button without effect look alive. That was repaired.
