@@ -69,9 +69,11 @@ private final class Wave3Mail: MailMessaging {
             return id
         }
     }
-    func verifySent(id: String?, to: [String], subject: String) async throws -> Bool {
+    func sentMessages(subject: String, to: [String]) async throws -> Set<String> {
         let clean = subject.replacing(#/^(?:Re:\s*)+/#, with: "")
-        return state.withLock { s in s.sent.contains { $0.subject.localizedCaseInsensitiveContains(clean) } }
+        return state.withLock { s in
+            Set(s.sent.indices.filter { s.sent[$0].subject.localizedCaseInsensitiveContains(clean) }.map(String.init))
+        }
     }
 }
 

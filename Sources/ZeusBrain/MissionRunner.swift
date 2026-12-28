@@ -149,6 +149,9 @@ public final class MissionRunner: @unchecked Sendable {
                 runConfig.enableOrchestrator = true
             }
             let goal = buildResumptionGoal(for: mission, mandate: mandate, newMessages: newMessages)
+            if !fake {
+                runConfig = ProviderFactory.choice(for: goal, config: runConfig).config
+            }
             let planner = fake ? DemoScriptedClient() : ProviderFactory.makeClient(config: runConfig)
             let capturer: ScreenCapturing = fake ? SyntheticScreenCapture() : ScreenCaptureKitDriver()
             let driver: DesktopInputDriver = (fake || runConfig.reviewMode == .dryRun)
@@ -164,8 +167,10 @@ public final class MissionRunner: @unchecked Sendable {
                 longestTask: runConfig.unlimitedMissionLimits ? TaskLimits.unlimitedDuration : TaskLimits.longestTask,
                 blindVault: needsVault ? KeychainBlindVault() : nil,
                 activeMandate: mandate,
+                mandateStore: MandateStore(),
                 escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: runConfig),
-                refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: runConfig)
+                refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: runConfig),
+                modelResults: fake ? nil : ModelResultStore()
             )
             let result = await session.run()
             switch result {

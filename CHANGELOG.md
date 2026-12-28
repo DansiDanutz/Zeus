@@ -16,6 +16,12 @@ Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the lim
 - **A limit of 50 steps and 45 minutes** for one task.
 - **Optional: a Dexter server** helps to find things on the screen. Off by default.
 - **An answer such as "Not allowed: the hotel bans pets" is an answer**, not a failed task.
+- **Zeus chooses the model for each task.** By the type of task and by what worked before on this Mac, among your model and your backups. It never starts with a paid service you did not choose, a setup that stays on this Mac stays there, and your own model is the first backup. Switch it off in Settings.
+- **A budget counts what is really spent**, in any common currency and way of writing prices. A refused order is given back.
+- **A sent mail is looked for in Sent as a new message**, a saved card is only filled into card fields, and a document survives a failed save.
+- **Optional Executor mode with 5 hard guards.** Grants full autonomy across apps and all browser sites (keeping hard guards for wipes, credential theft, and spending caps), adds a Keychain blind vault for protected web fields so secrets never reach the model, and automatically fails over when a model refuses.
+- **Full Mail capability, mission mandates, and unlimited mission limits.** Reads, replies to, and sends email with Sent verification; adds `MissionMandate` budgets and capability scoping (`zeus mandate`, `--mandate`); supports unlimited steps and duration (`--unlimited`, `--timeout-minutes 0`).
+- **Tool/app orchestrator and persistent SQLite mission runner.** Adds first-class `orchestrate` actions (`shell`, `t3`, stdio JSON-RPC `mcp`, `shortcut`, `applescript`) via `zeus tools` and a multi-day SQLite `MissionRunner` with zero-LLM Mail-reply wakeups (`zeus mission`).
 
 ## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
 

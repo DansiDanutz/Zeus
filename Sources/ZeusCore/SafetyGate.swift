@@ -567,13 +567,13 @@ public enum SafetyGate {
     ]
 
     private static let spendUILabels: [String] = [
-        "purchase", "buy now", "buy ", "pay ", "place order", "submit order",
+        "purchase", "buy now", "buy ", "pay ", "place order", "submit order", "order now", "complete order", "confirm order", "place your order",
         "checkout", "confirm payment", "send money", "transfer money", "transfer funds",
         "bank transfer", "wire transfer", "wire funds",
         "comprar", "pagar", "realizar pedido", "confirmar pago",
         "acheter", "payer", "passer la commande", "confirmer le paiement",
         "kaufen", "bezahlen", "bestellung aufgeben", "zahlung bestätigen", "zahlungspflichtig bestellen",
-        "cumpără", "plătește", "plasează comanda", "confirmă plata",
+        "cumpără", "plătește", "plasează comanda", "confirmă plata", "comandă acum", "trimite comanda", "finalizează comanda",
     ].map(foldForMatching)
 
     /// Returns a confirmation reason when an action hits one of Zeus's 5 hard guards in executor mode.
@@ -581,7 +581,8 @@ public enum SafetyGate {
         action: DesktopAction,
         context: WindowContextSnapshot,
         resolvedTargetLabel: String? = nil,
-        maxAutoSpendUSD: Double = 0
+        spendLimit: SpendLimit? = nil,
+        price: SpendAmount? = nil
     ) -> String? {
         func matchesHardWipe(_ candidate: String) -> Bool {
             let folded = foldForMatching(candidate)
@@ -590,16 +591,10 @@ public enum SafetyGate {
                 return folded.range(of: pattern, options: .regularExpression) != nil
             }
         }
-        func matchesSpend(_ candidate: String) -> Bool {
-            let folded = foldForMatching(candidate)
-            let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            if ["pay", "buy"].contains(exact) { return true }
-            return spendUILabels.contains { folded.contains($0) }
-        }
         func checkSpendGuard(label: String) -> String? {
-            guard maxAutoSpendUSD > 0, matchesSpend(label) else { return nil }
-            guard let amount = detectedSpendAmount(in: [label, context.windowTitle]), amount > maxAutoSpendUSD else { return nil }
-            return String(format: "Spend %.2f exceeds configured max auto-spend cap (%.2f).", amount, maxAutoSpendUSD)
+            guard let spendLimit, isSpendLabel(label),
+                  let price = price ?? SpendAmount.price(button: label, page: [context.windowTitle]), !spendLimit.allows(price) else { return nil }
+            return "\(price.described) is more than the \(String(format: "%.2f %@", spendLimit.amount, spendLimit.currency)) that may still be spent."
         }
 
         switch action {
@@ -667,32 +662,15 @@ public enum SafetyGate {
         }
     }
 
-    /// Extracts the largest currency amount found in UI text (e.g. "$650.00", "EUR 4999", "€120").
-    public static func detectedSpendAmount(in texts: [String]) -> Double? {
-        let joined = texts.joined(separator: " ")
-        let patterns = [
-            #"(?:[$€£]|USD|EUR|GBP|RON)\s*([0-9][0-9,\.]*)"#,
-            #"([0-9][0-9,\.]*)\s*(?:[$€£]|USD|EUR|GBP|RON)\b"#,
-        ]
-        var highest: Double?
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            let range = NSRange(joined.startIndex..., in: joined)
-            for match in regex.matches(in: joined, range: range) {
-                guard match.numberOfRanges > 1, let r = Range(match.range(at: 1), in: joined) else { continue }
-                let raw = String(joined[r]).replacingOccurrences(of: ",", with: "")
-                if let value = Double(raw), value.isFinite, value > 0 {
-                    highest = max(highest ?? 0, value)
-                }
-            }
-        }
-        return highest
+    /// Pressing this spends the money, and does not only lead to the next page or fill the basket.
+    public static func isFinalSpend(_ label: String) -> Bool {
+        isSpendLabel(label) && !foldForMatching(label).contains(/\b(?:check ?out|proceed|continue|add|cart|basket|later|history|cancel|view|how|why)\b/)
     }
 
-    private static func isSpendLabel(_ candidate: String) -> Bool {
+    public static func isSpendLabel(_ candidate: String) -> Bool {
         let folded = foldForMatching(candidate)
         let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if ["pay", "buy"].contains(exact) { return true }
+        if exact.contains(/\b(?:pay|buy)\b/) { return true }
         return spendUILabels.contains { folded.contains($0) }
     }
 
@@ -751,6 +729,8 @@ public enum SafetyGate {
         allowDestructiveInNeverMode: Bool = false,
         executorPolicyMode: Bool = false,
         maxAutoSpendUSD: Double = 0,
+        spendLimit: SpendLimit? = nil,
+        price: SpendAmount? = nil,
         mandateCapabilities: Set<MandateCapability>? = nil
     ) -> SafetyVerdict {
         if !action.isMutating {
@@ -774,20 +754,16 @@ public enum SafetyGate {
                 action: action,
                 context: context,
                 resolvedTargetLabel: resolvedTargetLabel,
-                maxAutoSpendUSD: maxAutoSpendUSD
+                spendLimit: spendLimit ?? (maxAutoSpendUSD > 0 ? SpendLimit(maxAutoSpendUSD, "USD") : nil),
+                price: price
             ) {
                 return .confirm(reason: "\(reason) (\(safeDesc))")
             }
-            if let caps = mandateCapabilities,
-               let missing = missingMandateCapabilityReason(
-                   action: action,
-                   context: context,
-                   resolvedTargetLabel: resolvedTargetLabel,
-                   capabilities: caps
-               ) {
-                return .confirm(reason: "\(missing) (\(safeDesc))")
-            }
-            return .allow
+            // What the mandate leaves out is not forbidden. It is decided as it would be without the mandate.
+            let isLeftOut = mandateCapabilities.map {
+                missingMandateCapabilityReason(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel, capabilities: $0) != nil
+            } ?? false
+            if !isLeftOut { return .allow }
         }
         switch reviewMode {
         case .dryRun:

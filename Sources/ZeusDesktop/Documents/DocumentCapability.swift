@@ -166,7 +166,8 @@ public struct DocumentCapability: NativeCapability {
             let entryExt = (name as NSString).pathExtension.lowercased()
             guard entryExt == ext else { return false }
             let lockStem = String((name as NSString).deletingPathExtension.dropFirst(2)).lowercased()
-            return lockStem.count >= 4 && fileStem.hasSuffix(lockStem)
+            // Office writes "~$" over the first one or two letters of a longer name.
+            return lockStem.count >= 4 && [1, 2].contains { lockStem == fileStem.dropFirst($0) }
         }
     }
 
@@ -188,8 +189,15 @@ public struct DocumentCapability: NativeCapability {
                 if let tags = (try? target.resourceValues(forKeys: [.tagNamesKey]))?.tagNames, !tags.isEmpty {
                     try? (waiting as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
                 }
+                // Stays beside it until the new version is in its place.
+                let safe = target.deletingLastPathComponent().appendingPathComponent(".zeus-old-\(UUID().uuidString).\(target.pathExtension)")
+                defer { try? FileManager.default.removeItem(at: safe) }
+                try FileManager.default.copyItem(at: target, to: safe)
                 do { try trash(target) } catch { throw NativeFailure.refused("The old version could not be put into the Trash, so nothing was changed: \(error.localizedDescription)") }
-                try FileManager.default.moveItem(at: waiting, to: target)
+                do { try FileManager.default.moveItem(at: waiting, to: target) } catch {
+                    if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: safe, to: target) }
+                    throw NativeFailure.refused("The new version could not be saved, so \(target.lastPathComponent) is as it was: \(error.localizedDescription)")
+                }
             }
         }
     }

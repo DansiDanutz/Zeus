@@ -456,6 +456,12 @@ struct ZeusCLI {
         let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun || config.interactionMode == .guide)
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
+        // A model named on the command line is the person's choice.
+        if !fake, flagValue("--provider", in: args) == nil, flagValue("--model", in: args) == nil {
+            let choice = ProviderFactory.choice(for: effectiveGoal, config: config)
+            config = choice.config
+            if let reason = choice.reason { print("Model: \(reason)") }
+        }
         let planner = ProviderFactory.makeClient(config: config)
 
         let mandateStore = MandateStore()
@@ -483,8 +489,10 @@ struct ZeusCLI {
             longestTask: longestTask,
             blindVault: needsVault ? KeychainBlindVault() : nil,
             activeMandate: activeMandate,
+            mandateStore: mandateStore,
             escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
             refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: config),
+            modelResults: fake ? nil : ModelResultStore(),
             matchedWorkflowID: matchedWorkflow?.id,
             matchedWorkflowName: matchedWorkflow?.name
         )

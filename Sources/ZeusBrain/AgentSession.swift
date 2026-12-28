@@ -174,7 +174,10 @@ public actor AgentSession {
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
     let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
     let blindVault: (any BlindVaultReading)?
-    let activeMandate: MissionMandate?
+    var activeMandate: MissionMandate?
+    let mandateStore: MandateStore?
+    var openSpending: Spending?
+    var priceLooks = 0
     let toolOrchestrator: any ToolOrchestrating
     var orchestrationResults: [String] = []
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
@@ -193,6 +196,9 @@ public actor AgentSession {
 
     var activePlanner: VisionPlannerClient
     var activePlannerLabel: String
+    /// The model that carried on last, when it is not the one the task began with.
+    var lastModelSwitch: String?
+    let modelResults: ModelResultStore?
     var refusalFallbackCandidates: [(label: String, client: VisionPlannerClient)]?
     var refusalFallbackIndex: Int = 0
     private var didEscalateModel: Bool = false
@@ -267,6 +273,7 @@ public actor AgentSession {
         nativeDesk: NativeDesk? = nil,
         blindVault: (any BlindVaultReading)? = nil,
         activeMandate: MissionMandate? = nil,
+        mandateStore: MandateStore? = nil,
         toolOrchestrator: (any ToolOrchestrating)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
@@ -293,6 +300,7 @@ public actor AgentSession {
         decision2Judge: (any Decision2Judging)? = nil,
         escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = nil,
         refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])? = nil,
+        modelResults: ModelResultStore? = nil,
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         laneID: String? = nil,
@@ -313,10 +321,12 @@ public actor AgentSession {
         self.planner = planner
         self.activePlanner = planner
         self.activePlannerLabel = config.model
+        self.modelResults = modelResults
         self.escalationPlannerProvider = escalationPlannerProvider
         self.refusalFallbackProvider = refusalFallbackProvider
         self.blindVault = blindVault
         self.activeMandate = activeMandate
+        self.mandateStore = mandateStore
         self.toolOrchestrator = toolOrchestrator ?? LocalToolOrchestrator()
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
@@ -721,10 +731,13 @@ public actor AgentSession {
         endedIncomplete = false
         endedByAskUser = false
         sentWrite = nil
+        openSpending = nil
+        priceLooks = 0
         native = NativeWork()
         ending = Ending()
         orchestrationResults = []
         activePlannerLabel = config.model
+        lastModelSwitch = nil
         refusalFallbackCandidates = nil
         refusalFallbackIndex = 0
         observedApps = []
@@ -758,6 +771,7 @@ public actor AgentSession {
         fallbackPlannerBeforeEscalation = nil
         escalatedPlannerLabel = nil
         lastTranscript = nil
+        let started = ContinuousClock.now
         sessionTokenUsage = .zero
         frameEpochCounter = 0
         stepFrameData = [:]
@@ -835,6 +849,9 @@ public actor AgentSession {
             try? SQLiteHistoryStore(url: url).upsert(transcript)
         }
 
+        if command == nil, reviewMode != .dryRun, interactionMode == .act, !usedFastPathOnly {
+            recordModelResult(outcome: outcome, result: result, seconds: started.elapsedMilliseconds / 1000)
+        }
         if command != nil {
             switch result {
             case .success(let summary): announce(.completed(summary: summary))
@@ -2929,7 +2946,7 @@ public actor AgentSession {
                     sessionApprovedElevated: sessionApprovedElevated,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
                     executorPolicyMode: effectiveExecutorPolicyMode,
-                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    spendLimit: spendLimit(for: nil),
                     mandateCapabilities: effectiveMandateCapabilities
                 )
             }
@@ -3347,11 +3364,11 @@ public actor AgentSession {
                     escalatedPlannerLabel = escalated.label
                     activePlanner = escalated.client
                     activePlannerLabel = escalated.label
-                    eventContinuation.yield(.fallbackActivated(
+                    reportModelSwitch(
                         from: config.model,
                         to: escalated.label,
                         reason: "Escalated after \(stuckLoop.repeatCount) steps without effect"
-                    ))
+                    )
                 }
             }
             let hints = [otherHint, stuckHint].compactMap { $0 }
@@ -3962,17 +3979,17 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                     } else {
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                     }
                 }
                 if let reason = stopReason {
@@ -4063,11 +4080,11 @@ public actor AgentSession {
                             fallbackPlannerBeforeEscalation = nil
                             escalatedPlannerLabel = nil
                             correctionFeedback = nil
-                            eventContinuation.yield(.fallbackActivated(
+                            reportModelSwitch(
                                 from: failedLabel,
                                 to: config.model,
                                 reason: "Escalated planner failed (incomplete response: \(finishReason)); restored original planner"
-                            ))
+                            )
                             restoredFromFailedEscalation = true
                             attempt = 0
                             shouldAdvanceAttempt = false
@@ -4088,7 +4105,7 @@ public actor AgentSession {
                     }
                     pendingZoomCrop = nil
                     if let notice = response.fallbackNotice {
-                        eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
+                        reportModelSwitch(from: config.model, to: response.modelUsed, reason: notice)
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
                     if let parsedTurn, !parsedTurn.actions.isEmpty {
@@ -4166,11 +4183,11 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                         if !restoredFromFailedEscalation {
                             restoredFromFailedEscalation = true
                             shouldAdvanceAttempt = false
@@ -4338,11 +4355,11 @@ public actor AgentSession {
                         }
                         // Executed actions cannot be replayed; re-observe on the next step instead.
                         history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                         break
                     }
                 } else {
@@ -5111,6 +5128,7 @@ public actor AgentSession {
                 )
                 // On an injected screen, standing approvals must not wave through destructive actions.
                 // Plain Cmd+W keeps the user's setting so Zeus can still close the injected file.
+                let price = price(of: effectiveTargetLabel, in: safetyContext)
                 let suspendStandingApprovals = stepDetectedPromptInjection && !Self.isPlainCloseWindowChord(action)
                 var verdict = SafetyGate.evaluate(
                     action: judgedAction,
@@ -5121,9 +5139,13 @@ public actor AgentSession {
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
                     allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode,
                     executorPolicyMode: suspendStandingApprovals ? false : effectiveExecutorPolicyMode,
-                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    spendLimit: spendLimit(for: price),
+                    price: price,
                     mandateCapabilities: effectiveMandateCapabilities
                 )
+                if case .allow = verdict, isPriceUnknown(judgedAction, label: effectiveTargetLabel, price: price) {
+                    verdict = .confirm(reason: "The price is not shown, so it may be more than your budget: \(safeSummary)")
+                }
                 // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
                 if isReplayed, risk == .destructive || decision2FlaggedDestructive {
                     let duration = elapsedMs(since: stepStart)
@@ -5149,7 +5171,8 @@ public actor AgentSession {
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
                        executorPolicyMode: effectiveExecutorPolicyMode,
-                       maxAutoSpendUSD: effectiveMaxAutoSpend,
+                       spendLimit: spendLimit(for: price),
+                       price: price,
                        mandateCapabilities: effectiveMandateCapabilities
                    ) {
                     let refused = !evidence.shellLineIsEmpty(in: safetyContext)
@@ -5374,6 +5397,19 @@ public actor AgentSession {
                         planInvalidated = true
                         break turnLoop
                     }
+                }
+
+                if step < totalSteps, Self.presses(askedAction), let hint = hintToFindPrice(effectiveTargetLabel, price: price) {
+                    let rejection = "look for the price first: \(safeSummary)", duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): \(hint)")
+                    planInvalidated = true
+                    break turnLoop
                 }
 
                 if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext),
@@ -5771,6 +5807,7 @@ public actor AgentSession {
                         if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                             noteSending(button, step: step, context: axSnapshot.windowContext, elements: axSnapshot.elements)
                         }
+                        if Self.presses(action) { noteSpending(effectiveTargetLabel, price: price) }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
                         // Part of it may be typed when something interrupts, so it counts from now on.
@@ -5902,6 +5939,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let notSent as InputNotSentError {
                     forgetSending()
+                    takeBackSpending()
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     switch notSent {
@@ -5958,6 +5996,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let gone as ChosenControlGoneError {
                     forgetSending()
+                    takeBackSpending()
                     if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
@@ -5966,6 +6005,7 @@ public actor AgentSession {
                     return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
                     forgetSending()
+                    takeBackSpending()
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,
@@ -6474,7 +6514,7 @@ public actor AgentSession {
             case let .action(action):
                 return action
             case let .fallbackActivated(from, to, reason):
-                eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
             case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                 if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                 if let ttftMs { meta.ttftMs = ttftMs }
@@ -6498,7 +6538,7 @@ public actor AgentSession {
                 case .action:
                     continue
                 case let .fallbackActivated(from, to, reason):
-                    eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                    reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
                 case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                     if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                     if let ttftMs { meta.ttftMs = ttftMs }

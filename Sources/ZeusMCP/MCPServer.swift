@@ -361,6 +361,9 @@ public final class MCPServer: @unchecked Sendable {
                         "mode": ["type": "string", "enum": ["act", "guide"]],
                         "dry_run": ["type": "boolean"],
                         "max_steps": ["type": "integer"],
+                        "executor": ["type": "boolean", "description": "Carry the task through without asking, except at the hard guards."],
+                        "unlimited": ["type": "boolean", "description": "No limit on steps and time."],
+                        "mandate_id": ["type": "string", "description": "Use this standing mandate."],
                     ],
                     "required": ["goal"],
                 ],
@@ -814,6 +817,7 @@ public final class MCPServer: @unchecked Sendable {
                     }
                 }
                 let mandateStore = MandateStore()
+                let modelResults = ModelResultStore()
                 let activeMandate: MissionMandate?
                 if let mandateID = args["mandate_id"] as? String, !mandateID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     guard let found = mandateStore.mandate(id: mandateID), found.isActive() else {
@@ -826,6 +830,9 @@ public final class MCPServer: @unchecked Sendable {
                     activeMandate = nil
                 }
                 let needsVault = config.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true
+                if args["provider"] == nil, args["model"] == nil {
+                    config = ProviderFactory.choice(for: goal, config: config, store: modelResults).config
+                }
                 let client = ProviderFactory.makeClient(config: config, keychain: keychainStore)
                 let session = AgentSession(
                     goal: goal,
@@ -838,10 +845,12 @@ public final class MCPServer: @unchecked Sendable {
                     learningStore: learningStore,
                     blindVault: needsVault ? KeychainBlindVault() : nil,
                     activeMandate: activeMandate,
+                    mandateStore: mandateStore,
                     confirmationHandler: taskConfirmation,
                     screenLockChecker: screenLockChecker,
                     escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore),
-                    refusalFallbackProvider: ProviderFactory.refusalFallback(for: config, keychain: keychainStore)
+                    refusalFallbackProvider: ProviderFactory.refusalFallback(for: config, keychain: keychainStore),
+                    modelResults: modelResults
                 )
                 let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {
@@ -853,6 +862,7 @@ public final class MCPServer: @unchecked Sendable {
                         "effective_mode": config.interactionMode.rawValue,
                         "effective_review_mode": config.reviewMode.rawValue,
                         "dry_run": dryRun,
+                        "model": "\(config.provider.rawValue)/\(config.model)",
                     ]))
                 case let .failure(err):
                     return errorResult(encodePrettyJSON([

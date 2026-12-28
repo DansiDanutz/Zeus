@@ -926,7 +926,7 @@ public final class AppController: ObservableObject {
     private func launchSpeculativePreplan(for clause: String) {
         speculativeTask?.cancel()
         let epochSnapshot = voiceInterruptionEpoch
-        let runConfig = config
+        let runConfig = ProviderFactory.choice(for: clause, config: config).config
         let stream = liveScreenStream
         let conversationActive: Bool = {
             guard let turnTimestamp = lastTurnTimestamp else { return true }
@@ -1888,6 +1888,8 @@ public final class AppController: ObservableObject {
             )
             runConfig.fastCommandRoutingEnabled = false
         }
+        let modelChoice = useFakeDemo ? nil : ProviderFactory.choice(for: effectiveSessionGoal, config: runConfig)
+        if let modelChoice { runConfig = modelChoice.config }
 
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
             ? DryRunInputDriver()
@@ -1964,6 +1966,7 @@ public final class AppController: ObservableObject {
             statusLabel = liveActionVerb
             appendLog("Goal: \(goal)")
         }
+        if let reason = modelChoice?.reason { appendLog("Model: \(reason)") }
 
         activeRunMode = runConfig.interactionMode
         activeRunReview = runConfig.reviewMode
@@ -2010,8 +2013,10 @@ public final class AppController: ObservableObject {
             learningStore: learningStore,
             blindVault: vault,
             activeMandate: activeMandate,
+            mandateStore: MandateStore(),
             escalationPlannerProvider: escalationProvider,
             refusalFallbackProvider: refusalProvider,
+            modelResults: useFakeDemo ? nil : ModelResultStore(),
             gazeHintProvider: gazeProvider,
             taskArbiter: runConfig.allowConcurrentLanes ? ConcurrentTaskArbiter.shared : nil,
             laneID: runConfig.allowConcurrentLanes ? laneID : nil,
@@ -3820,6 +3825,7 @@ public final class AppController: ObservableObject {
             "useWarmCLISessions": config.useWarmCLISessions,
             "preferAXFirstOnDemandVision": config.preferAXFirstOnDemandVision,
             "escalateModelOnStuck": config.escalateModelOnStuck,
+            "autoChooseModel": config.autoChooseModel,
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "resumeAfterTakeover": config.resumeAfterTakeover,

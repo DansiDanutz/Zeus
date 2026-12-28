@@ -116,6 +116,7 @@ struct WebPage: Sendable, Equatable {
             }
             return line + " — only the person fills this in"
         }
+        if hasVault, let hint = control.vaultHint { line += " (\(hint), can be filled with page fill_vault)" }
         if !control.value.isEmpty { line += " = \"\(control.value.replacingOccurrences(of: "\n", with: " ").prefix(200))\"" }
         if let group = control.group, !group.isEmpty, group != control.label { line += " in \"\(group)\"" }
         if control.required == true { line += " required" }

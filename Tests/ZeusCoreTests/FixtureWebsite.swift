@@ -109,6 +109,9 @@ final class FixtureWebsite: Sendable {
 
     private static let pages: [String: (title: String, body: String)] = [
         "/book": ("Book a table", form("/book")),
+        "/card": ("Pay", """
+        <form><label>Note <input name="note"></label><label>Name on card <input name="holder"></label><label>Card number <input name="number" autocomplete="cc-number"></label></form>
+        """),
         "/book-other": ("Book a table", form("/book-other")),
         "/wrong-branch": ("Book a table", form("/wrong-branch")),
         "/misleading": ("Book a table", form("/misleading")),

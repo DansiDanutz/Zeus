@@ -14,14 +14,6 @@ extension AgentSession {
         config.executorPolicyMode ? nil : effectiveMandate?.allowedCapabilities
     }
 
-    var effectiveMaxAutoSpend: Double {
-        let mandateCap = effectiveMandate?.effectiveMaxAutoSpend ?? 0
-        if mandateCap > 0 && config.maxAutoSpendUSD > 0 {
-            return min(mandateCap, config.maxAutoSpendUSD)
-        }
-        return mandateCap > 0 ? mandateCap : config.maxAutoSpendUSD
-    }
-
     var effectiveAllowVaultAutofill: Bool {
         config.allowVaultAutofill || effectiveMandate?.allows(.vaultFill) == true
     }
@@ -70,11 +62,11 @@ extension AgentSession {
         fallbackPlannerBeforeEscalation = nil
         escalatedPlannerLabel = nil
         let safeReason = SessionTranscript.sanitize(reason)
-        eventContinuation.yield(.fallbackActivated(
+        reportModelSwitch(
             from: previous,
             to: next.label,
             reason: "Model refused (\(safeReason)); switched to fallback model \(next.label)"
-        ))
+        )
         transcript.append(TranscriptStep(
             step: step,
             actionSummary: "Refusal failover \(previous) → \(next.label)",

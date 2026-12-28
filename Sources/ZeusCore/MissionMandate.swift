@@ -62,8 +62,9 @@ public struct MissionMandate: Codable, Sendable, Equatable, Identifiable {
         maxSpend > 0 ? max(0, maxSpend - spentSoFar) : 0
     }
 
-    public var effectiveMaxAutoSpend: Double {
-        maxSpend > 0 ? remainingBudget : 0
+    /// Nil without a budget. With one that is used up, nothing is left to spend.
+    public var spendLimit: SpendLimit? {
+        maxSpend > 0 ? SpendLimit(remainingBudget, currency) : nil
     }
 
     public func allows(_ capability: MandateCapability) -> Bool {
@@ -143,13 +144,14 @@ public final class MandateStore: @unchecked Sendable {
         }
     }
 
+    /// A negative amount gives back what was not spent after all.
     @discardableResult
     public func recordSpend(id: String, amount: Double) throws -> MissionMandate? {
-        guard amount.isFinite, amount > 0 else { return mandate(id: id) }
+        guard amount.isFinite, amount != 0 else { return mandate(id: id) }
         return try lock.withLock {
             var all = readAll()
             guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
-            all[idx].spentSoFar += amount
+            all[idx].spentSoFar = max(0, all[idx].spentSoFar + amount)
             let updated = all[idx]
             try writeAll(all)
             return updated
@@ -168,31 +170,16 @@ public final class MandateStore: @unchecked Sendable {
         }
     }
 
-    /// Deterministically matches a user goal against active mandates by exact title substring
-    /// or >= 2 meaningful non-stopword token overlaps with `title + criteria`.
+    /// The mandate that was made for this request: its title is named, or most of it and at least two of its words.
+    /// Words that only its criteria share with the request do not count.
     public func match(goal: String, now: Date = Date()) -> MissionMandate? {
-        let lowerGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lowerGoal.isEmpty else { return nil }
-        let goalTokens = Self.meaningfulTokens(lowerGoal)
-        var best: (mandate: MissionMandate, score: Int)?
-        for mandate in activeMandates(now: now) {
-            let lowerTitle = mandate.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let score: Int
-            if !lowerTitle.isEmpty && lowerGoal.contains(lowerTitle) {
-                score = 100 + lowerTitle.count
-            } else {
-                let mandateTokens = Self.meaningfulTokens("\(mandate.title) \(mandate.criteria)")
-                let overlap = goalTokens.intersection(mandateTokens).count
-                guard overlap >= 2 else { continue }
-                score = overlap
-            }
-            if let current = best {
-                if score > current.score { best = (mandate, score) }
-            } else {
-                best = (mandate, score)
-            }
+        let asked = Self.meaningfulTokens(goal)
+        let fitting = activeMandates(now: now).compactMap { mandate -> (mandate: MissionMandate, shared: Int)? in
+            let title = Self.meaningfulTokens(mandate.title), shared = title.intersection(asked).count
+            guard !title.isEmpty, shared == title.count || (shared >= 2 && shared * 2 > title.count) else { return nil }
+            return (mandate, shared)
         }
-        return best?.mandate
+        return fitting.max { $0.shared < $1.shared }?.mandate
     }
 
     private static let stopwords: Set<String> = [
