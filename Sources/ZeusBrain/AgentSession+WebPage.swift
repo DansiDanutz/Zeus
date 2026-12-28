@@ -107,6 +107,10 @@ extension AgentSession {
             guard effectiveAllowVaultAutofill else {
                 return .refused("Blind vault autofill is turned off in Settings.")
             }
+            // The value of any other field is shown to the AI.
+            guard let control = target?.control, control.protected == true || control.vaultHint != nil else {
+                return .refused("\(command.target) is no field for a password, code or card. Use page fill with ordinary text there.")
+            }
             guard let slot = command.value, blindVault?.value(forSlot: slot) != nil else {
                 return .refused("Vault slot \"\(command.value ?? "")\" is not configured. Add it with \"zeus vault set \(command.value ?? "<slot>")\".")
             }

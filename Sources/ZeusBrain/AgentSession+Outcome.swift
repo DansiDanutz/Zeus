@@ -177,13 +177,20 @@ extension AgentSession {
 
     /// Looks what became of the order after each step.
     func reconcileSentWrite(_ snapshot: AccessibilitySnapshot) {
-        guard let write = sentWrite, write.state == .open else { return }
+        guard let write = sentWrite, write.state == .open else {
+            if sentWrite == nil, openSpending != nil, orderOutcome(pageText(snapshot.windowContext), elements: snapshot.elements).status == .confirmed { settleSpending() }
+            return
+        }
         updateSentWrite(write, page: pageText(snapshot.windowContext), context: snapshot.windowContext, elements: snapshot.elements)
     }
 
     private func updateSentWrite(_ write: SentWrite, page: WindowText, context: WindowContextSnapshot, elements: [UIElementSummary]) {
         sentWrite = write.updated(by: orderOutcome(page, elements: elements))
-        if sentWrite?.state == .confirmed { confirmedIn = placeOfPage(context) }
+        if sentWrite == nil { takeBackSpending() }
+        if sentWrite?.state == .confirmed {
+            confirmedIn = placeOfPage(context)
+            settleSpending()
+        }
     }
 
     /// Where the text of `pageText` comes from: a tab that the browser handed over, or the app in front.

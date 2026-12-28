@@ -218,6 +218,12 @@ struct ScriptedRun {
     var browser: (any BrowserLinking)?
     var frontPID: Int32 = 7
     var desk = NativeDesk([])
+    var mandate: MissionMandate?
+    var mandateStore: MandateStore?
+    /// Called when Zeus asks the person.
+    var onQuestion: @Sendable () -> Void = {}
+    var spendCap = 0.0
+    var isExecutor = false
 
     struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let modelCalls: Int; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
@@ -229,6 +235,7 @@ struct ScriptedRun {
         config.reviewMode = reviewMode
         config.selfLearningEnabled = memory != nil
         config.maxSteps = maxSteps
+        (config.maxAutoSpendUSD, config.executorPolicyMode) = (spendCap, isExecutor)
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
         config.fastCommandRoutingEnabled = usesShortcuts
@@ -249,10 +256,10 @@ struct ScriptedRun {
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame, windowFrameNow] _ in windowFrameNow?() ?? windowFrame }, displayReader: { [displayNow] in displayNow?() }, longestTask: longestTask,
-            browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
+            browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, activeMandate: mandate, mandateStore: mandateStore, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight }, pointerReader: { [pointer] in pointer },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
-            confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            confirmationHandler: { [allows, onQuestion] _ in onQuestion(); return allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
             conversationContext: conversation
         )

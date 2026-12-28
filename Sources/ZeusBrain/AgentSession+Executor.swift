@@ -14,14 +14,6 @@ extension AgentSession {
         config.executorPolicyMode ? nil : effectiveMandate?.allowedCapabilities
     }
 
-    var effectiveMaxAutoSpend: Double {
-        let mandateCap = effectiveMandate?.effectiveMaxAutoSpend ?? 0
-        if mandateCap > 0 && config.maxAutoSpendUSD > 0 {
-            return min(mandateCap, config.maxAutoSpendUSD)
-        }
-        return mandateCap > 0 ? mandateCap : config.maxAutoSpendUSD
-    }
-
     var effectiveAllowVaultAutofill: Bool {
         config.allowVaultAutofill || effectiveMandate?.allows(.vaultFill) == true
     }

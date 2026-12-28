@@ -174,7 +174,10 @@ public actor AgentSession {
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
     let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
     let blindVault: (any BlindVaultReading)?
-    let activeMandate: MissionMandate?
+    var activeMandate: MissionMandate?
+    let mandateStore: MandateStore?
+    var openSpending: Spending?
+    var priceLooks = 0
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
@@ -265,6 +268,7 @@ public actor AgentSession {
         nativeDesk: NativeDesk? = nil,
         blindVault: (any BlindVaultReading)? = nil,
         activeMandate: MissionMandate? = nil,
+        mandateStore: MandateStore? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -314,6 +318,7 @@ public actor AgentSession {
         self.refusalFallbackProvider = refusalFallbackProvider
         self.blindVault = blindVault
         self.activeMandate = activeMandate
+        self.mandateStore = mandateStore
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
@@ -717,6 +722,8 @@ public actor AgentSession {
         endedIncomplete = false
         endedByAskUser = false
         sentWrite = nil
+        openSpending = nil
+        priceLooks = 0
         native = NativeWork()
         ending = Ending()
         activePlannerLabel = config.model
@@ -2924,7 +2931,7 @@ public actor AgentSession {
                     sessionApprovedElevated: sessionApprovedElevated,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
                     executorPolicyMode: effectiveExecutorPolicyMode,
-                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    spendLimit: spendLimit(for: nil),
                     mandateCapabilities: effectiveMandateCapabilities
                 )
             }
@@ -5097,6 +5104,7 @@ public actor AgentSession {
                 )
                 // On an injected screen, standing approvals must not wave through destructive actions.
                 // Plain Cmd+W keeps the user's setting so Zeus can still close the injected file.
+                let price = price(of: effectiveTargetLabel, in: safetyContext)
                 let suspendStandingApprovals = stepDetectedPromptInjection && !Self.isPlainCloseWindowChord(action)
                 var verdict = SafetyGate.evaluate(
                     action: judgedAction,
@@ -5107,9 +5115,13 @@ public actor AgentSession {
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
                     allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode,
                     executorPolicyMode: suspendStandingApprovals ? false : effectiveExecutorPolicyMode,
-                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    spendLimit: spendLimit(for: price),
+                    price: price,
                     mandateCapabilities: effectiveMandateCapabilities
                 )
+                if case .allow = verdict, isPriceUnknown(judgedAction, label: effectiveTargetLabel, price: price) {
+                    verdict = .confirm(reason: "The price is not shown, so it may be more than your budget: \(safeSummary)")
+                }
                 // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
                 if isReplayed, risk == .destructive || decision2FlaggedDestructive {
                     let duration = elapsedMs(since: stepStart)
@@ -5135,7 +5147,8 @@ public actor AgentSession {
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
                        executorPolicyMode: effectiveExecutorPolicyMode,
-                       maxAutoSpendUSD: effectiveMaxAutoSpend,
+                       spendLimit: spendLimit(for: price),
+                       price: price,
                        mandateCapabilities: effectiveMandateCapabilities
                    ) {
                     let refused = !evidence.shellLineIsEmpty(in: safetyContext)
@@ -5360,6 +5373,19 @@ public actor AgentSession {
                         planInvalidated = true
                         break turnLoop
                     }
+                }
+
+                if step < totalSteps, Self.presses(askedAction), let hint = hintToFindPrice(effectiveTargetLabel, price: price) {
+                    let rejection = "look for the price first: \(safeSummary)", duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): \(hint)")
+                    planInvalidated = true
+                    break turnLoop
                 }
 
                 if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext),
@@ -5757,6 +5783,7 @@ public actor AgentSession {
                         if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                             noteSending(button, step: step, context: axSnapshot.windowContext, elements: axSnapshot.elements)
                         }
+                        if Self.presses(action) { noteSpending(effectiveTargetLabel, price: price) }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
                         // Part of it may be typed when something interrupts, so it counts from now on.
@@ -5886,6 +5913,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let notSent as InputNotSentError {
                     forgetSending()
+                    takeBackSpending()
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
                     switch notSent {
@@ -5942,6 +5970,7 @@ public actor AgentSession {
                     break turnLoop
                 } catch let gone as ChosenControlGoneError {
                     forgetSending()
+                    takeBackSpending()
                     if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
@@ -5950,6 +5979,7 @@ public actor AgentSession {
                     return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
                     forgetSending()
+                    takeBackSpending()
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,

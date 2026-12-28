@@ -73,7 +73,11 @@
   const words = (text) => String(text ?? '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').replace(/[_\-.:[\]*]+/g, ' ').replace(/\s+/g, ' ');
 
   // Passwords, codes and cards are neither read nor filled in.
+  // Filled in from the vault: from then on nobody reads it, whatever the field is called.
+  const vaulted = new WeakSet();
+
   function isProtected(element) {
+    if (vaulted.has(element)) return true;
     const purpose = `${element.getAttribute('autocomplete') ?? ''}`.toLowerCase();
     if (element.matches('input[type="password"]') || /\bcc-|one-time-code|(?:current|new)-password/.test(purpose)) return true;
     if (!element.matches('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]') || ['button', 'checkbox', 'radio'].includes(kind(element))) return false;
@@ -95,6 +99,9 @@
     if (element.matches('input[type="password"]') || /\bpass(?:word|code|wd)|parol/.test(names)) return 'password';
     return 'secret';
   }
+
+  // The name and the date on a card are no secrets by themselves, but belong to it.
+  const takesVault = (element) => element.matches('input, textarea') && (isProtected(element) || vaultHint(element) !== 'secret');
 
   // Says that this is still the control that was read, also when the page reuses the same element for another one.
   const signature = (element) => [element.localName, element.type ?? '', element.getAttribute('name') ?? '', kind(element), label(element), element.getAttribute('href') ?? '', owner(element)].join('|');
@@ -153,7 +160,7 @@
     if (isProtected(element)) {
       entry.protected = true;
       entry.vaultHint = vaultHint(element);
-    }
+    } else if (takesVault(element)) entry.vaultHint = vaultHint(element);
     if (dialog && !dialog.contains(element)) entry.covered = true;
     if (problem(element)) entry.problem = problem(element);
     if (element.matches('select')) entry.options = [...element.options].slice(0, MAX_OPTIONS).map((option) => clean(option.textContent));
@@ -247,7 +254,9 @@
       case 'fill_vault': {
         if (element.readOnly) return fail('control_disabled', 'The field cannot be changed.');
         if (!['field', 'date', 'time', 'datetime-local', 'month', 'week', 'combobox'].includes(kind(element)) || element.matches('select')) return fail('wrong_kind', `This is a ${kind(element)}, not a field.`);
+        if (!takesVault(element)) return fail('wrong_kind', 'This is no field for a password, code or card, so the saved value was not put into it.');
         const wanted = request.value ?? '';
+        vaulted.add(element);
         setText(element, wanted);
         await later(60);
         if (!element.isConnected) return fail('control_replaced', 'The page replaced the protected field after fill.', { sent: true });

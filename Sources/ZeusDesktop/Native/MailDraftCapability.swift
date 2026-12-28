@@ -67,7 +67,8 @@ public protocol MailMessaging: MailDrafting {
     func replyMessage(id: String, body: String, replyAll: Bool, sendNow: Bool, attachments: [String]) async throws -> String
     func sendMessage(_ draft: MailDraft) async throws -> String
     func sendDraft(id: String) async throws -> String
-    func verifySent(id: String?, to: [String], subject: String) async throws -> Bool
+    /// The ids of the latest sent messages with this subject. With recipients, only those that went to the first of them.
+    func sentMessages(subject: String, to: [String]) async throws -> Set<String>
 }
 
 public typealias MailCapability = MailDraftCapability
@@ -88,7 +89,13 @@ public struct MailDraftCapability: NativeCapability {
         func contains(_ id: String) -> Bool { ids.withLock { $0.contains(id) } }
     }
 
-    public init(mail: any MailDrafting = AppleMail()) { self.mail = mail }
+    /// How long it waits between looks into Sent.
+    private let waits: [Duration]
+
+    public init(mail: any MailDrafting = AppleMail(), waits: [Duration] = [.seconds(1), .seconds(2), .seconds(3), .seconds(4)]) {
+        self.mail = mail
+        self.waits = waits
+    }
 
     public func bundleID(for operation: NativeCommand.Operation) -> String? { AppleMail.bundleID }
     public func access(for operation: NativeCommand.Operation) -> NativeAccess { mail.access() }
@@ -212,6 +219,7 @@ public struct MailDraftCapability: NativeCapability {
         }
         let replyAll = command.isOn("all")
         let sendNow = command["send"] == nil ? true : command.isOn("send")
+        let sent = SentBefore(waits: waits)
         let files = try command.list("attachments").map(Self.attachment)
         let preview = "\(sendNow ? "Send" : "Draft") Mail reply\(replyAll ? " (all)" : "") to \(original.sender), subject \"\(original.subject)\""
             + (files.isEmpty ? "" : ", with \(files.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))")
@@ -223,11 +231,13 @@ public struct MailDraftCapability: NativeCapability {
             key: preview + body,
             seesEarlier: false,
             apply: {
-                try await messaging.replyMessage(id: id, body: body, replyAll: replyAll, sendNow: sendNow, attachments: files)
+                // The answer may go to another address than the sender's, so the subject has to do.
+                if sendNow { await sent.look(messaging, subject: original.subject, to: []) }
+                return try await messaging.replyMessage(id: id, body: body, replyAll: replyAll, sendNow: sendNow, attachments: files)
             },
             check: { made in
                 if sendNow {
-                    let verified = (try? await messaging.verifySent(id: made, to: [original.sender], subject: original.subject)) ?? false
+                    let verified = await sent.hasNew(messaging)
                     return NativeCheck(
                         observed: "reply sent to \(original.sender) (\"\(original.subject)\")",
                         missing: verified ? [] : ["confirmation in Sent mailbox"],
@@ -243,6 +253,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let messaging = mail as? any MailMessaging else {
             throw NativeFailure.refused("This mail backend supports drafts only.")
         }
+        let sent = SentBefore(waits: waits)
         let hasComposeFields = command["to"] != nil || command["subject"] != nil || command["body"] != nil
         if let id = command["id"], !hasComposeFields {
             guard written.contains(id), let found = try await mail.draft(id) else {
@@ -256,9 +267,12 @@ public struct MailDraftCapability: NativeCapability {
                 destination: "Mail",
                 key: preview,
                 seesEarlier: false,
-                apply: { try await messaging.sendDraft(id: id) },
+                apply: {
+                    await sent.look(messaging, subject: found.subject, to: found.to)
+                    return try await messaging.sendDraft(id: id)
+                },
                 check: { made in
-                    let verified = (try? await messaging.verifySent(id: made, to: found.to, subject: found.subject)) ?? false
+                    let verified = await sent.hasNew(messaging)
                     return NativeCheck(
                         observed: "mail sent to \(found.to.joined(separator: ", ")) (\"\(found.subject)\")",
                         missing: verified ? [] : ["confirmation in Sent mailbox"],
@@ -289,9 +303,12 @@ public struct MailDraftCapability: NativeCapability {
             destination: "Mail",
             key: preview + body,
             seesEarlier: false,
-            apply: { try await messaging.sendMessage(wanted) },
+            apply: {
+                await sent.look(messaging, subject: wanted.subject, to: wanted.to)
+                return try await messaging.sendMessage(wanted)
+            },
             check: { made in
-                let verified = (try? await messaging.verifySent(id: made, to: wanted.to, subject: wanted.subject)) ?? false
+                let verified = await sent.hasNew(messaging)
                 return NativeCheck(
                     observed: "mail sent to \(wanted.to.joined(separator: ", ")) (\"\(wanted.subject)\")",
                     missing: verified ? [] : ["confirmation in Sent mailbox"],
@@ -317,6 +334,29 @@ public struct MailDraftCapability: NativeCapability {
         let url = try FilePolicy.existing(path)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw NativeFailure.refused("\(path) is not a file that can be attached.") }
         return url.path
+    }
+}
+
+/// What stood in Sent before, so that an earlier mail with the same subject does not pass for the new one.
+private actor SentBefore {
+    private let waits: [Duration]
+    private var subject = "", to: [String] = [], earlier: Set<String>?
+
+    init(waits: [Duration]) { self.waits = waits }
+
+    func look(_ mail: any MailMessaging, subject: String, to: [String]) async {
+        (self.subject, self.to) = (subject, to)
+        earlier = try? await mail.sentMessages(subject: subject, to: to)
+    }
+
+    /// Mail needs a few seconds to hand a message over.
+    func hasNew(_ mail: any MailMessaging) async -> Bool {
+        guard let earlier else { return false }
+        for wait in [.zero] + waits {
+            if wait > .zero { do { try await Task.sleep(for: wait) } catch { return false } }
+            if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return true }
+        }
+        return false
     }
 }
 
@@ -424,14 +464,13 @@ public struct AppleMail: MailMessaging {
                     set targetBox to mailbox boxName
                 end if
             end if
-            set allMsgs to messages of targetBox
-            set totalCount to count of allMsgs
+            set totalCount to count of messages of targetBox
             set scanLimit to 200
             if totalCount < scanLimit then set scanLimit to totalCount
             set outList to {}
             repeat with i from 1 to scanLimit
                 if (count of outList) >= maxCount then exit repeat
-                set msg to item i of allMsgs
+                set msg to message i of targetBox
                 set msgSender to sender of msg as text
                 set msgSubject to subject of msg as text
                 set msgRead to read status of msg
@@ -549,28 +588,31 @@ public struct AppleMail: MailMessaging {
         end tell
     end sendExistingDraft
 
-    on checkSent(theSubject, firstRecipient)
+    on sentWith(theSubject, firstRecipient)
         tell application id "com.apple.mail"
-            set recent to messages of sent mailbox
-            set totalCount to count of recent
-            set scanLimit to 25
-            if totalCount < scanLimit then set scanLimit to totalCount
+            set found to {}
+            set scanLimit to count of messages of sent mailbox
+            if scanLimit > 25 then set scanLimit to 25
             repeat with i from 1 to scanLimit
-                set msg to item i of recent
-                set s to subject of msg as text
+                set msg to message i of sent mailbox
                 ignoring case
-                    if s contains theSubject then
-                        if firstRecipient is "" then return "yes"
-                        set recips to address of every to recipient of msg
-                        repeat with addr in recips
-                            if (contents of addr) contains firstRecipient then return "yes"
-                        end repeat
+                    if (subject of msg as text) contains theSubject then
+                        if firstRecipient is "" then
+                            set end of found to (id of msg) as text
+                        else
+                            repeat with addr in (address of every to recipient of msg)
+                                if (contents of addr) contains firstRecipient then
+                                    set end of found to (id of msg) as text
+                                    exit repeat
+                                end if
+                            end repeat
+                        end if
                     end if
                 end ignoring
             end repeat
-            return "no"
+            return found
         end tell
-    end checkSent
+    end sentWith
     """
 
     public func listMessages(mailbox: String, query: String?, sender: String?, unreadOnly: Bool, limit: Int) async throws -> [MailMessage] {
@@ -639,15 +681,9 @@ public struct AppleMail: MailMessaging {
         return made.stringValue ?? "sent"
     }
 
-    public func verifySent(id: String?, to: [String], subject: String) async throws -> Bool {
-        let cleanSubject = subject.replacing(#/^(?:Re:\s*)+/#, with: "")
-        let firstRecipient = to.first ?? ""
-        for attempt in 0..<3 {
-            let found = try await Self.call("checkSent", [.text(cleanSubject), .text(firstRecipient)], changes: false)
-            if found.stringValue == "yes" { return true }
-            if attempt < 2 { try await Task.sleep(for: .milliseconds(400)) }
-        }
-        return false
+    public func sentMessages(subject: String, to: [String]) async throws -> Set<String> {
+        let found = try await Self.call("sentWith", [.text(subject.replacing(#/^(?:\s*Re:\s*)+/#.ignoresCase(), with: "")), .text(to.first ?? "")], changes: false)
+        return Set(Self.texts(found))
     }
 
     public func create(_ draft: MailDraft) async throws -> String {

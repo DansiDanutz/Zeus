@@ -2010,6 +2010,7 @@ public final class AppController: ObservableObject {
             learningStore: learningStore,
             blindVault: vault,
             activeMandate: activeMandate,
+            mandateStore: MandateStore(),
             escalationPlannerProvider: escalationProvider,
             refusalFallbackProvider: refusalProvider,
             gazeHintProvider: gazeProvider,

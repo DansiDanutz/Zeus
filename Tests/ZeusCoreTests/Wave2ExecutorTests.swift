@@ -87,10 +87,10 @@ private final class FakeFullMail: MailMessaging {
         }
     }
 
-    func verifySent(id: String?, to: [String], subject: String) async throws -> Bool {
-        let cleanSubject = subject.replacing(#/^(?:Re:\s*)+/#, with: "")
+    func sentMessages(subject: String, to: [String]) async throws -> Set<String> {
+        let plain = subject.replacing(#/^(?:Re:\s*)+/#, with: "")
         return state.withLock { s in
-            s.sent.contains { $0.subject.localizedCaseInsensitiveContains(cleanSubject) && (to.isEmpty || $0.to.first == to.first) }
+            Set(s.sent.indices.filter { s.sent[$0].subject.localizedCaseInsensitiveContains(plain) && (to.isEmpty || s.sent[$0].to.first == to.first) }.map(String.init))
         }
     }
 }
@@ -233,13 +233,13 @@ struct Wave2ExecutorTests {
 
         // Email-only mandate allows sending email but confirms checkout.
         #expect(SafetyGate.evaluate(action: sendCmd, context: ctx, reviewMode: .safe, executorPolicyMode: true, mandateCapabilities: [.email]) == .allow)
-        if case .confirm = SafetyGate.evaluate(action: buyOk, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €4800", executorPolicyMode: true, maxAutoSpendUSD: 5000, mandateCapabilities: [.email]) {} else {
+        if case .confirm = SafetyGate.evaluate(action: buyOk, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €4800", executorPolicyMode: true, spendLimit: SpendLimit(5000, "EUR"), mandateCapabilities: [.email]) {} else {
             Issue.record("Expected email-only mandate to require confirmation for checkout")
         }
 
         // Checkout mandate allows within cap, confirms above cap, and always blocks hard wipes.
-        #expect(SafetyGate.evaluate(action: buyOk, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €4800", executorPolicyMode: true, maxAutoSpendUSD: 5000, mandateCapabilities: [.checkout, .vaultFill]) == .allow)
-        if case .confirm = SafetyGate.evaluate(action: buyTooHigh, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €5500", executorPolicyMode: true, maxAutoSpendUSD: 5000, mandateCapabilities: [.checkout]) {} else {
+        #expect(SafetyGate.evaluate(action: buyOk, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €4800", executorPolicyMode: true, spendLimit: SpendLimit(5000, "EUR"), mandateCapabilities: [.checkout, .vaultFill]) == .allow)
+        if case .confirm = SafetyGate.evaluate(action: buyTooHigh, context: ctx, reviewMode: .safe, resolvedTargetLabel: "Buy Now €5500", executorPolicyMode: true, spendLimit: SpendLimit(5000, "EUR"), mandateCapabilities: [.checkout]) {} else {
             Issue.record("Expected checkout above mandate cap to require confirmation")
         }
         if case .confirm = SafetyGate.evaluate(action: wipe, context: ctx, reviewMode: .never, resolvedTargetLabel: "Empty Trash", allowDestructiveInNeverMode: true, executorPolicyMode: true, mandateCapabilities: MandateCapability.allFullAutonomy) {} else {

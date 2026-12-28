@@ -479,6 +479,7 @@ struct ZeusCLI {
             longestTask: longestTask,
             blindVault: needsVault ? KeychainBlindVault() : nil,
             activeMandate: activeMandate,
+            mandateStore: mandateStore,
             escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
             refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: config),
             matchedWorkflowID: matchedWorkflow?.id,
