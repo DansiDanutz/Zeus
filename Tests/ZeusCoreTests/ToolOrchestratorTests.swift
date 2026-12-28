@@ -4,7 +4,7 @@ import Testing
 @testable import ZeusCore
 @testable import ZeusDesktop
 
-@Suite("Tools that Zeus hands work to")
+@Suite("Tools that Zeus hands work to", .serialized)
 struct ToolOrchestratorTests {
     private let folder: URL
 

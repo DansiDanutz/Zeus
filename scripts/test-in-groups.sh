@@ -6,7 +6,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 # Suites by the start of their name; whatever no group names runs last, so no test is ever left out.
-groups=('[AB]' '[C-K]' '[L-Q]' 'S[a-k]' 'S[l-z]')
+# ToolOrchestratorTests deliberately blocks workers while measuring process deadlines.
+groups=('[AB]' '[C-K]' '[L-Q]' 'S[a-k]' 'S[l-z]' 'ToolOrchestratorTests')
 module='^ZeusCoreTests\.'
 options=(--enable-swift-testing --disable-xctest --enable-code-coverage)
 
