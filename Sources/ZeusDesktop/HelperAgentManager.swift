@@ -211,6 +211,12 @@ public enum HelperAgentManager {
         return registrationError
     }
 
+    static func syncReplacement(status: HelperResponse?, sync: () -> HelperResponse?) -> HelperResponse? {
+        guard let status, status.helperVersion == zeusVersion,
+              let reply = sync(), reply.helperVersion == zeusVersion, reply.ok else { return nil }
+        return reply
+    }
+
     public static func resolvePostRestartStatus(
         latestResponse: HelperResponse?,
         serviceState: HelperServiceState,
@@ -260,20 +266,17 @@ public enum HelperAgentManager {
         if let response = client.sync(request, timeout: 1.0) {
             if shouldUpgradeHelper(runningVersion: response.helperVersion), embeddedPlistURL() != nil {
                 let registrationError = relaunchEmbeddedAgent()
-                var latestResponse: HelperResponse? = nil
                 let upgradeDeadline = Date().addingTimeInterval(2.5)
                 repeat {
                     Thread.sleep(forTimeInterval: 0.15)
-                    if let status = client.status(timeout: 0.8) {
-                        latestResponse = status
-                        if !shouldUpgradeHelper(runningVersion: status.helperVersion),
-                           let refreshed = client.sync(request, timeout: 0.8) {
-                            return makeStatus(response: refreshed, state: serviceState(), reachable: true)
-                        }
+                    if let refreshed = syncReplacement(status: client.status(timeout: 0.8), sync: {
+                        client.sync(request, timeout: 0.8)
+                    }) {
+                        return makeStatus(response: refreshed, state: serviceState(), reachable: true)
                     }
                 } while Date() < upgradeDeadline
                 return resolvePostRestartStatus(
-                    latestResponse: latestResponse,
+                    latestResponse: nil,
                     serviceState: serviceState(),
                     registrationError: registrationError
                 )

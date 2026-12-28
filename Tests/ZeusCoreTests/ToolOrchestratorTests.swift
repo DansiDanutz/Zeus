@@ -212,3 +212,46 @@ struct ToolOrchestratorTests {
         return SafetyGate.evaluate(action: action, context: terminal, reviewMode: .never, allowDestructiveInNeverMode: true, executorPolicyMode: true)
     }
 }
+
+extension ToolOrchestratorTests {
+    @Test func bufferedReplySurvivesDelayedWaiter() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo answer; sleep 5"],
+                                folder: folder.path, environment: [:])
+        let deadline = ContinuousClock.now + .seconds(1)
+        try child.start(outputDeadline: deadline)
+        defer { child.end() }
+        var first = true
+        let result = await child.wait(until: deadline) {
+            if first { first = false; usleep(1_400_000) }
+            return child.output == Data("answer\n".utf8)
+        }
+        #expect(result == nil)
+    }
+
+    @Test func lateOutputCannotCompleteAnMCPReply() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/echo", arguments: ["late"], folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now - .seconds(1))
+        defer { child.end() }
+        let result = await child.wait(until: .now + .seconds(5))
+        #expect(result == .exited(0))
+        #expect(child.output.isEmpty)
+    }
+
+    @Test func cancellationPrecedesTimeoutDuringBusyWait() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sleep", arguments: ["5"], folder: folder.path, environment: [:])
+        try child.start()
+        defer { child.end() }
+        let task = Task {
+            await child.wait(until: .now + .milliseconds(500)) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                usleep(900_000)
+                return false
+            }
+        }
+        let result = await task.value
+        #expect(result == .cancelled)
+    }
+}

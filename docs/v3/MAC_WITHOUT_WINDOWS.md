@@ -17,9 +17,9 @@ This list is all there is. It was tested with a few files made by openpyxl, pyth
 
 ## Mail drafts and confirmation
 
-Zeus can edit or send an ordinary draft by ID while it is open if Zeus created it in the current session. A saved reply draft cannot be edited or sent by ID through Zeus, even in the same session. Finish it in Mail instead.
+Zeus can edit or send an ordinary draft by ID while it is open if Zeus created it in the current session. A saved reply draft cannot be edited or sent by ID through Zeus, even in the same session. Zeus can mark a saved reply as checked without reading it back. Inspect the draft in Mail before sending it.
 
-For a new message, Zeus checks for a new Sent item matching the subject and first To recipient. For a reply, it checks the subject alone. Another message can match those details. Even “Done and checked” cannot identify the exact message or prove delivery. Check Sent before retrying.
+For a new message, Zeus checks for a new Sent item matching the subject and first To recipient. For a reply, it checks the subject alone. Both subject and recipient checks use case-insensitive substring matching, so even xfoo@example.com can match foo@example.com. Even “Done and checked” cannot identify the exact message or prove delivery. Check Sent before retrying.
 
 ## Rules
 

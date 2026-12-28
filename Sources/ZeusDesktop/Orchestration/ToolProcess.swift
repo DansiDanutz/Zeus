@@ -38,12 +38,16 @@ final class ToolProcess: @unchecked Sendable {
     var errors: Data { state.withLock { $0.errors } }
     var isRunning: Bool { process.isRunning }
 
-    func start() throws {
+    func start(outputDeadline: ContinuousClock.Instant? = nil) throws {
         let output = Pipe(), errors = Pipe()
         (process.standardOutput, process.standardError, process.standardInput) = (output, errors, input)
         // A program that ended already must surface as a write error, not as SIGPIPE ending Zeus.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        collect(output) { $0.output.append($1) }
+        collect(output) { state, data in
+            // MCP may parse a buffered answer after the deadline, but never accept late bytes.
+            if let outputDeadline, ContinuousClock.now >= outputDeadline { return }
+            state.output.append(data)
+        }
         collect(errors) { $0.errors.append($1) }
         do { try ChildProcesses.shared.run(process) } catch {
             for pipe in [output, errors] { pipe.fileHandleForReading.readabilityHandler = nil }
@@ -76,6 +80,14 @@ final class ToolProcess: @unchecked Sendable {
 
     /// Waits until `isEnough` or the program ends. Nil when it was enough.
     func wait(until deadline: ContinuousClock.Instant, isEnough: () -> Bool = { false }) async -> Ending? {
+        await withTaskCancellationHandler {
+            await poll(until: deadline, isEnough: isEnough)
+        } onCancel: {
+            self.end(reason: .cancelled)
+        }
+    }
+
+    private func poll(until deadline: ContinuousClock.Instant, isEnough: () -> Bool) async -> Ending? {
         // The cooperative executor can stall for seconds while the child keeps running.
         // Each MCP exchange shares the same absolute deadline.
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
@@ -86,11 +98,15 @@ final class ToolProcess: @unchecked Sendable {
         defer { timer.cancel() }
         while true {
             let enough = isEnough()
-            if let ending = state.withLock({ $0.ending }) { return ending }
+            let ending = state.withLock { $0.ending }
+            if ending == .cancelled { return .cancelled }
             if enough { return nil }
-            guard process.isRunning else { break }
+            if ending == nil, !process.isRunning { break }
+            if ending == .timedOut || ContinuousClock.now >= deadline {
+                // A reply may have arrived between the first read and the timer firing.
+                return isEnough() ? nil : .timedOut
+            }
             if Task.isCancelled { return .cancelled }
-            if ContinuousClock.now >= deadline { return .timedOut }
             try? await Task.sleep(for: Self.pollInterval)
         }
         ChildProcesses.shared.forget(process)
@@ -98,8 +114,9 @@ final class ToolProcess: @unchecked Sendable {
         while state.withLock({ $0.openPipes > 0 }), ContinuousClock.now < drained, !Task.isCancelled {
             try? await Task.sleep(for: Self.pollInterval)
         }
-        if let ending = state.withLock({ $0.ending }) { return ending }
-        return isEnough() ? nil : .exited(process.terminationStatus)
+        let ending = state.withLock { $0.ending }
+        if ending == .cancelled { return .cancelled }
+        return isEnough() ? nil : (ending ?? .exited(process.terminationStatus))
     }
 
     /// Ends the program together with everything it started. Each one has a group of its own.

@@ -1,3 +1,5 @@
+import Synchronization
+@testable import ZeusUI
 import Foundation
 import Testing
 import ZeusCore
@@ -400,5 +402,35 @@ extension HelperAgentTests {
         #expect(try JSONDecoder().decode(HelperSyncRequest.self, from: data) == request)
         #expect(enabledMap(temp.hotkeys)["64"] == true)
         #expect(enabledMap(temp.hotkeys)["60"] == true)
+    }
+}
+
+extension HelperAgentTests {
+    @Test func readinessAloneCannotConfirmShortcutSync() {
+        let ready = HelperResponse(ok: true, registeredVoiceHotkey: "ctrl+space")
+        let old = HelperResponse(ok: true, helperVersion: "2.9.0", registeredVoiceHotkey: "ctrl+space")
+        #expect(HelperAgentManager.syncReplacement(status: ready, sync: { nil }) == nil)
+        #expect(HelperAgentManager.syncReplacement(status: old, sync: { ready }) == nil)
+        #expect(HelperAgentManager.syncReplacement(status: ready, sync: { old }) == nil)
+        #expect(HelperAgentManager.syncReplacement(status: ready, sync: { ready }) == ready)
+    }
+
+    @MainActor @Test func restoreRunsAfterOutstandingUpgrade() async {
+        let queue = HelperOperationQueue()
+        let order = Synchronization.Mutex<[String]>([])
+        let status = HelperAgentStatus(serviceState: .enabled, reachable: true)
+        let upgrade = queue.enqueue {
+            usleep(100_000)
+            order.withLock { $0.append("borrow") }
+            return status
+        }
+        let restore = queue.enqueue {
+            order.withLock { $0.append("restore") }
+            return status
+        }
+        _ = await restore.value
+        _ = await upgrade.value
+        let events = order.withLock { $0 }
+        #expect(events == ["borrow", "restore"])
     }
 }

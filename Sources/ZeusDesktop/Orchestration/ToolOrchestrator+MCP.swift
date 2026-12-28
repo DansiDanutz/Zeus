@@ -24,14 +24,15 @@ extension LocalToolOrchestrator {
         }
 
         let process = ToolProcess(executable: executable, arguments: server.args, folder: command.cwd, environment: environment.merging(server.env) { $1 })
-        do { try process.start() } catch {
+        let deadline = start + .seconds(command.timeoutSeconds)
+        do { try process.start(outputDeadline: deadline) } catch {
             return Self.failure("Could not start \(executable): \(error.localizedDescription)", exitCode: 127, since: start)
         }
         defer {
             process.closeInput()
             process.end()
         }
-        let talk = MCPTalk(process: process, deadline: start + .seconds(command.timeoutSeconds))
+        let talk = MCPTalk(process: process, deadline: deadline)
         do {
             _ = try await talk.ask("initialize", [
                 "protocolVersion": "2024-11-05", "capabilities": [String: Any](), "clientInfo": ["name": "zeus", "version": zeusVersion],
@@ -71,6 +72,8 @@ private final class MCPTalk {
     func tell(_ method: String) { send(["jsonrpc": "2.0", "method": method]) }
 
     func ask(_ method: String, _ parameters: [String: Any]) async throws -> [String: Any] {
+        guard !Task.isCancelled else { throw Failure(errorDescription: "Stopped.") }
+        guard ContinuousClock.now < deadline else { throw Failure(errorDescription: "MCP deadline expired before sending the request.") }
         lastID += 1
         let id = lastID
         send(["jsonrpc": "2.0", "id": id, "method": method, "params": parameters])
@@ -78,7 +81,7 @@ private final class MCPTalk {
             readNewLines()
             return answers[id] != nil
         }
-        guard ending != .timedOut, let answer = answers[id] else {
+        guard ending == nil, let answer = answers[id] else {
             let said = String(decoding: process.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = switch ending {
             case .timedOut: "The MCP server did not answer in time. What was asked may still have been done."
