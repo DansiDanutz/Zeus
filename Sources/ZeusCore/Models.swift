@@ -2014,6 +2014,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var allowVaultAutofill: Bool
     public var autoFailoverOnRefusal: Bool
     public var refusalFallbackChain: [ModelFallbackTarget]
+    public var unlimitedMissionLimits: Bool
+    public var autoMatchMandates: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2097,7 +2099,9 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         maxAutoSpendUSD: Double = 0,
         allowVaultAutofill: Bool = false,
         autoFailoverOnRefusal: Bool = true,
-        refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults
+        refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults,
+        unlimitedMissionLimits: Bool = false,
+        autoMatchMandates: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -2179,6 +2183,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.allowVaultAutofill = allowVaultAutofill
         self.autoFailoverOnRefusal = autoFailoverOnRefusal
         self.refusalFallbackChain = refusalFallbackChain
+        self.unlimitedMissionLimits = unlimitedMissionLimits
+        self.autoMatchMandates = autoMatchMandates
     }
 
     public init(from decoder: Decoder) throws {
@@ -2268,6 +2274,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         allowVaultAutofill = try container.decodeIfPresent(Bool.self, forKey: .allowVaultAutofill) ?? false
         autoFailoverOnRefusal = try container.decodeIfPresent(Bool.self, forKey: .autoFailoverOnRefusal) ?? true
         refusalFallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .refusalFallbackChain) ?? ModelFallbackTarget.refusalDefaults
+        unlimitedMissionLimits = try container.decodeIfPresent(Bool.self, forKey: .unlimitedMissionLimits) ?? false
+        autoMatchMandates = try container.decodeIfPresent(Bool.self, forKey: .autoMatchMandates) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

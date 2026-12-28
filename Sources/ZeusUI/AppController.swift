@@ -1992,7 +1992,12 @@ public final class AppController: ObservableObject {
         let escalationConfig = runConfig
         let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
         let refusalProvider = ProviderFactory.refusalFallback(for: escalationConfig, keychain: store)
-        let vault: (any BlindVaultReading)? = runConfig.allowVaultAutofill ? KeychainBlindVault() : nil
+        let activeMandate: MissionMandate? = (!useFakeDemo && runConfig.autoMatchMandates)
+            ? MandateStore().match(goal: effectiveSessionGoal)
+            : nil
+        let vault: (any BlindVaultReading)? = (runConfig.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true)
+            ? KeychainBlindVault()
+            : nil
         let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
@@ -2004,6 +2009,7 @@ public final class AppController: ObservableObject {
             inputDriver: driver,
             learningStore: learningStore,
             blindVault: vault,
+            activeMandate: activeMandate,
             escalationPlannerProvider: escalationProvider,
             refusalFallbackProvider: refusalProvider,
             gazeHintProvider: gazeProvider,

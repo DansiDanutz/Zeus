@@ -671,6 +671,56 @@ public enum SafetyGate {
         return highest
     }
 
+    private static func isSpendLabel(_ candidate: String) -> Bool {
+        let folded = foldForMatching(candidate)
+        let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["pay", "buy"].contains(exact) { return true }
+        return spendUILabels.contains { folded.contains($0) }
+    }
+
+    private static func missingMandateCapabilityReason(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        resolvedTargetLabel: String?,
+        capabilities: Set<MandateCapability>
+    ) -> String? {
+        switch action {
+        case let .mac(command):
+            if (command.operation == .sendMessage || (command.operation == .replyMessage && command.effect == .tellsOthers)),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize email sending."
+            }
+            if command.effect == .replaces, !capabilities.contains(.files) {
+                return "Active mandate does not pre-authorize replacing files."
+            }
+            return nil
+        case let .page(command) where command.operation == .click:
+            let label = resolvedTargetLabel ?? ""
+            if isSpendLabel(label), !capabilities.contains(.checkout) {
+                return "Active mandate does not pre-authorize checkout or payments."
+            }
+            if isSendOrDiscardLabel(foldForMatching(label).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize sending messages."
+            }
+            return nil
+        case let .click(target, _, _), let .doubleClick(target), let .tripleClick(target), let .rightClick(target):
+            let label = resolvedTargetLabel ?? target.queryText ?? ""
+            if isSpendLabel(label), !capabilities.contains(.checkout) {
+                return "Active mandate does not pre-authorize checkout or payments."
+            }
+            let exact = foldForMatching(label).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if isSendOrDiscardLabel(exact),
+               isEstablishedMessagingSurface(title: context.windowTitle, bundleID: context.frontmostBundleID),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize sending messages."
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     public static func evaluate(
         action: DesktopAction,
         context: WindowContextSnapshot,
@@ -680,7 +730,8 @@ public enum SafetyGate {
         sessionApprovedElevated: Bool = false,
         allowDestructiveInNeverMode: Bool = false,
         executorPolicyMode: Bool = false,
-        maxAutoSpendUSD: Double = 0
+        maxAutoSpendUSD: Double = 0,
+        mandateCapabilities: Set<MandateCapability>? = nil
     ) -> SafetyVerdict {
         if !action.isMutating {
             return .allow
@@ -706,6 +757,15 @@ public enum SafetyGate {
                 maxAutoSpendUSD: maxAutoSpendUSD
             ) {
                 return .confirm(reason: "\(reason) (\(safeDesc))")
+            }
+            if let caps = mandateCapabilities,
+               let missing = missingMandateCapabilityReason(
+                   action: action,
+                   context: context,
+                   resolvedTargetLabel: resolvedTargetLabel,
+                   capabilities: caps
+               ) {
+                return .confirm(reason: "\(missing) (\(safeDesc))")
             }
             return .allow
         }

@@ -24,6 +24,8 @@ struct ZeusCLI {
             exit(await BrowserCommand.run(args: rest, program: browserProgram, extensionFolder: browserExtensionFolder))
         case "vault":
             runVault(args: rest)
+        case "mandate":
+            runMandate(args: rest)
         case "mac":
             exit(NativeCommandLine.run(args: rest))
         case "doctor":
@@ -360,7 +362,9 @@ struct ZeusCLI {
                 case "--review": valid = ReviewMode(rawValue: value) != nil
                 case "--max-steps": valid = (Int(value) ?? 0) > 0
                 case "--max-spend": valid = (Double(value) ?? -1) >= 0
-                case "--fake", "--dry-run", "--yes", "--executor": valid = !arg.contains("=")
+                case "--mandate": valid = !value.isEmpty && !value.hasPrefix("--")
+                case "--timeout-minutes": valid = (Double(value) ?? -1) >= 0
+                case "--fake", "--dry-run", "--yes", "--executor", "--unlimited": valid = !arg.contains("=")
                 default: valid = false
                 }
                 guard valid, seen.insert(flag).inserted else {
@@ -399,8 +403,17 @@ struct ZeusCLI {
             config.allowVaultAutofill = true
             config.autoFailoverOnRefusal = true
         }
+        if args.contains("--unlimited") {
+            config.unlimitedMissionLimits = true
+        }
         if let spendStr = flagValue("--max-spend", in: args), let spend = Double(spendStr), spend >= 0 {
             config.maxAutoSpendUSD = spend
+        }
+        let longestTask: Double
+        if let timeoutStr = flagValue("--timeout-minutes", in: args), let mins = Double(timeoutStr), mins >= 0 {
+            longestTask = mins == 0 ? TaskLimits.unlimitedDuration : mins * 60.0
+        } else {
+            longestTask = config.unlimitedMissionLimits ? TaskLimits.unlimitedDuration : TaskLimits.longestTask
         }
         if let maxStr = flagValue("--max-steps", in: args), let maxVal = Int(maxStr), maxVal > 0 {
             let cap = config.executorPolicyMode ? TaskLimits.executorMostSteps : TaskLimits.mostSteps
@@ -441,13 +454,31 @@ struct ZeusCLI {
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
         let planner = ProviderFactory.makeClient(config: config)
 
+        let mandateStore = MandateStore()
+        let activeMandate: MissionMandate?
+        if let mandateID = flagValue("--mandate", in: args) {
+            guard let found = mandateStore.mandate(id: mandateID), found.isActive() else {
+                fputs("Mandate \"\(mandateID)\" was not found or is inactive.\n", stderr)
+                exit(2)
+            }
+            activeMandate = found
+            print("⚡ Mandate: \(found.title) [id: \(found.id)]")
+        } else if !fake && config.autoMatchMandates, let matched = mandateStore.match(goal: effectiveGoal) {
+            activeMandate = matched
+            print("⚡ Mandate (matched): \(matched.title) [id: \(matched.id)]")
+        } else {
+            activeMandate = nil
+        }
+        let needsVault = config.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true
         let session = AgentSession(
             goal: effectiveGoal,
             config: config,
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
-            blindVault: config.allowVaultAutofill ? KeychainBlindVault() : nil,
+            longestTask: longestTask,
+            blindVault: needsVault ? KeychainBlindVault() : nil,
+            activeMandate: activeMandate,
             escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
             refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: config),
             matchedWorkflowID: matchedWorkflow?.id,
@@ -1321,7 +1352,8 @@ struct ZeusCLI {
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
         let valuedFlags: Set<String> = [
-            "--provider", "--model", "--mode", "--review", "--max-steps", "--max-spend", "--value", "--limit",
+            "--provider", "--model", "--mode", "--review", "--max-steps", "--max-spend", "--mandate", "--timeout-minutes",
+            "--criteria", "--currency", "--allow", "--expires-hours", "--value", "--limit",
             "--client", "--binary", "--app", "--engine", "--voice", "--rate", "--out",
             "--port", "--scale", "--fps", "--codec", "--session", "--audio",
             "--seconds-per-step", "--threshold", "--ollama-model", "--priority",
@@ -1672,7 +1704,8 @@ struct ZeusCLI {
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--executor] [--max-spend N] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--executor] [--mandate <id>] [--unlimited] [--timeout-minutes N] [--max-spend N] [--max-steps N] [--yes]
+          zeus mandate [list|add "<title>" [--criteria "<text>"] [--max-spend N] [--currency USD] [--allow browse,email,...] [--expires-hours N]|pause <id>|resume <id>|delete <id>] [--json]
           zeus vault [list|set <slot> [--value <secret>]|delete <slot>]     (blind Keychain vault for protected web fields)
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
@@ -1700,6 +1733,88 @@ struct ZeusCLI {
           zeus update [--check] [--install] [--json]
           zeus version
         """)
+    }
+
+    // MARK: - Mandates
+
+    private static func runMandate(args: [String]) {
+        let store = MandateStore()
+        let jsonOutput = hasFlag("--json", in: args)
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "list"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        switch action {
+        case "list":
+            let all = store.list()
+            if jsonOutput {
+                print(String(decoding: (try? encoder.encode(all)) ?? Data("[]".utf8), as: UTF8.self))
+            } else if all.isEmpty {
+                print("No mandates configured.")
+            } else {
+                for m in all {
+                    let budget = m.maxSpend > 0 ? String(format: "%.2f/%.2f %@", m.remainingBudget, m.maxSpend, m.currency) : "unlimited"
+                    let caps = m.allowedCapabilities.map(\.rawValue).sorted().joined(separator: ",")
+                    print("\(m.isActive() ? "[active]" : "[paused]") \(m.id) — \(m.title) | budget: \(budget) | allow: \(caps)")
+                }
+            }
+        case "add":
+            guard positional.count >= 2, !positional[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                fputs("Usage: zeus mandate add \"<title>\" [--criteria \"<text>\"] [--max-spend N] [--currency USD] [--allow browse,email,...] [--expires-hours N]\n", stderr)
+                exit(2)
+            }
+            let title = positional[1]
+            let criteria = flagValue("--criteria", in: args) ?? ""
+            let maxSpend = flagValue("--max-spend", in: args).flatMap(Double.init) ?? 0
+            let currency = flagValue("--currency", in: args) ?? "USD"
+            let allowed: Set<MandateCapability>
+            if let allowRaw = flagValue("--allow", in: args) {
+                let parsed = allowRaw.split(separator: ",").compactMap { MandateCapability(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                guard !parsed.isEmpty else {
+                    fputs("Invalid --allow capabilities. Valid: \(MandateCapability.allCases.map(\.rawValue).joined(separator: ","))\n", stderr)
+                    exit(2)
+                }
+                allowed = Set(parsed)
+            } else {
+                allowed = MandateCapability.allFullAutonomy
+            }
+            let expiresAt = flagValue("--expires-hours", in: args).flatMap(Double.init).map { Date().addingTimeInterval($0 * 3600) }
+            let mandate = MissionMandate(title: title, criteria: criteria, maxSpend: maxSpend, currency: currency, allowedCapabilities: allowed, expiresAt: expiresAt)
+            do {
+                try store.save(mandate)
+                if jsonOutput {
+                    print(String(decoding: (try? encoder.encode(mandate)) ?? Data("{}".utf8), as: UTF8.self))
+                } else {
+                    print("Created mandate \(mandate.id): \(mandate.title)")
+                }
+            } catch {
+                fputs("Failed to save mandate: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "pause":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate pause <id>\n", stderr); exit(2) }
+            do {
+                guard try store.setActive(id: positional[1], active: false) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Paused mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        case "resume":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate resume <id>\n", stderr); exit(2) }
+            do {
+                guard try store.setActive(id: positional[1], active: true) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Resumed mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        case "delete", "rm":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate delete <id>\n", stderr); exit(2) }
+            do {
+                guard try store.remove(id: positional[1]) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Deleted mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        default:
+            fputs("Usage: zeus mandate [list|add \"<title>\"|pause <id>|resume <id>|delete <id>] [--json]\n", stderr)
+            exit(2)
+        }
     }
 
     // MARK: - Blind Vault

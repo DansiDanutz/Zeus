@@ -2,6 +2,38 @@ import Foundation
 import ZeusCore
 
 extension AgentSession {
+    var effectiveMandate: MissionMandate? {
+        activeMandate.flatMap { $0.isActive() ? $0 : nil }
+    }
+
+    var effectiveExecutorPolicyMode: Bool {
+        config.executorPolicyMode || effectiveMandate != nil
+    }
+
+    var effectiveMandateCapabilities: Set<MandateCapability>? {
+        config.executorPolicyMode ? nil : effectiveMandate?.allowedCapabilities
+    }
+
+    var effectiveMaxAutoSpend: Double {
+        let mandateCap = effectiveMandate?.effectiveMaxAutoSpend ?? 0
+        if mandateCap > 0 && config.maxAutoSpendUSD > 0 {
+            return min(mandateCap, config.maxAutoSpendUSD)
+        }
+        return mandateCap > 0 ? mandateCap : config.maxAutoSpendUSD
+    }
+
+    var effectiveAllowVaultAutofill: Bool {
+        config.allowVaultAutofill || effectiveMandate?.allows(.vaultFill) == true
+    }
+
+    var effectiveUnlimitedLimits: Bool {
+        config.unlimitedMissionLimits || effectiveMandate?.allows(.unlimitedSteps) == true
+    }
+
+    func mandateSection() -> String? {
+        effectiveMandate?.plannerSection()
+    }
+
     static func isRefusalFinishReason(_ reason: String) -> Bool {
         switch reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "content_filter", "refusal", "safety":

@@ -14,7 +14,12 @@ extension AgentSession {
     func nativeSection() -> String? {
         guard !isGuiding else { return nil }
         let visible = NativeDesk(nativeDesk.capabilities.filter { capability in !capability.operations.contains { capability.bundleID(for: $0).map(isHiddenFromPages) == true } })
-        return NativeWork.section(goal: ([goal] + correctionsSoFar).joined(separator: "\n"), desk: visible, readings: native.readings)
+        return NativeWork.section(
+            goal: ([goal] + correctionsSoFar).joined(separator: "\n"),
+            desk: visible,
+            readings: native.readings,
+            forceEmailOperations: effectiveMandate?.allows(.email) == true
+        )
     }
 
     /// Looks something up, or finds out what exactly a change would do. Changes nothing.

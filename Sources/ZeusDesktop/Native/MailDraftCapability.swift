@@ -16,7 +16,41 @@ public struct MailDraft: Sendable, Equatable {
     }
 }
 
-/// Mail's drafts. There is no way to send one through here.
+public struct MailMessage: Sendable, Equatable {
+    public var id: String
+    public var mailbox: String
+    public var sender: String
+    public var to: [String]
+    public var cc: [String]
+    public var subject: String
+    public var date: String
+    public var isRead: Bool
+    public var body: String
+
+    public init(
+        id: String,
+        mailbox: String = "INBOX",
+        sender: String,
+        to: [String] = [],
+        cc: [String] = [],
+        subject: String,
+        date: String = "",
+        isRead: Bool = false,
+        body: String = ""
+    ) {
+        self.id = id
+        self.mailbox = mailbox
+        self.sender = sender
+        self.to = to
+        self.cc = cc
+        self.subject = subject
+        self.date = date
+        self.isRead = isRead
+        self.body = body
+    }
+}
+
+/// Mail's drafts. Kept minimal so draft-only test doubles compile without implementing inbox reading or sending.
 public protocol MailDrafting: Sendable {
     func access() -> NativeAccess
     func requestAccess() async -> NativeAccess
@@ -26,12 +60,24 @@ public protocol MailDrafting: Sendable {
     func draft(_ id: String) async throws -> MailDraft?
 }
 
-/// Writes and changes drafts in Mail, each read back afterwards.
+/// Full Mail access: read inbox/mailboxes, read messages, reply, and send (verified in Sent).
+public protocol MailMessaging: MailDrafting {
+    func listMessages(mailbox: String, query: String?, sender: String?, unreadOnly: Bool, limit: Int) async throws -> [MailMessage]
+    func readMessage(id: String, mailbox: String?) async throws -> MailMessage?
+    func replyMessage(id: String, body: String, replyAll: Bool, sendNow: Bool, attachments: [String]) async throws -> String
+    func sendMessage(_ draft: MailDraft) async throws -> String
+    func sendDraft(id: String) async throws -> String
+    func verifySent(id: String?, to: [String], subject: String) async throws -> Bool
+}
+
+public typealias MailCapability = MailDraftCapability
+
+/// Reads mailboxes, writes/changes drafts, replies to messages, and sends emails verified in Sent.
 public struct MailDraftCapability: NativeCapability {
-    public let name = "Mail drafts"
-    public let operations: [NativeCommand.Operation] = [.createDraft, .updateDraft]
-    public let support = "Writes a draft with recipients, copies, subject, text and attachments, and changes a draft that Zeus wrote while it is still open. "
-        + "Never sends. Not supported: drafts written elsewhere, replies, formatted text, taking attachments out."
+    public let name = "Mail"
+    public let operations: [NativeCommand.Operation] = [.listMessages, .readMessage, .createDraft, .updateDraft, .replyMessage, .sendMessage]
+    public let support = "Reads inbox/mailboxes, reads messages, writes/updates drafts, replies to messages, and sends emails (verified in Sent). "
+        + "Not supported: deleting messages, formatted HTML editing."
     private let mail: any MailDrafting
     private let written = Written()
 
@@ -47,9 +93,64 @@ public struct MailDraftCapability: NativeCapability {
     public func bundleID(for operation: NativeCommand.Operation) -> String? { AppleMail.bundleID }
     public func access(for operation: NativeCommand.Operation) -> NativeAccess { mail.access() }
     public func requestAccess(for operation: NativeCommand.Operation) async -> NativeAccess { await mail.requestAccess() }
-    public func read(_ command: NativeCommand) async throws -> NativeReading { throw NativeFailure.refused("Zeus does not read the mailbox this way.") }
+
+    public func read(_ command: NativeCommand) async throws -> NativeReading {
+        guard let messaging = mail as? any MailMessaging else {
+            throw NativeFailure.refused("This mail backend supports drafts only.")
+        }
+        switch command.operation {
+        case .listMessages:
+            let mailbox = command["mailbox"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? command["mailbox"]! : "INBOX"
+            let limit = min(25, max(1, Int(command["limit"] ?? "") ?? 10))
+            let messages = try await messaging.listMessages(
+                mailbox: mailbox,
+                query: command["query"],
+                sender: command["sender"],
+                unreadOnly: command.isOn("unread"),
+                limit: limit
+            )
+            let lines = messages.isEmpty ? ["none found"] : messages.map { msg in
+                let snippetRaw = msg.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let snippet = snippetRaw.isEmpty ? "" : " — \(snippetRaw.prefix(120))"
+                return "\(msg.isRead ? "" : "[unread] ")id: \(msg.id) | From: \(msg.sender) | Subject: \(msg.subject) | \(msg.date)\(snippet)"
+            }
+            return NativeReading(heading: "Mail (\(mailbox))", lines: lines)
+        case .readMessage:
+            guard let id = command["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                throw NativeFailure.refused("A message id is required.")
+            }
+            guard let msg = try await messaging.readMessage(id: id, mailbox: command["mailbox"]) else {
+                throw NativeFailure.notFound("There is no message with id \(id).")
+            }
+            var lines = [
+                "From: \(msg.sender)",
+                "To: \(msg.to.joined(separator: ", "))",
+            ]
+            if !msg.cc.isEmpty { lines.append("Cc: \(msg.cc.joined(separator: ", "))") }
+            lines += [
+                "Subject: \(msg.subject)",
+                "Date: \(msg.date)",
+                "Read: \(msg.isRead ? "yes" : "no")",
+                "Body:",
+                String(msg.body.prefix(8_000)),
+            ]
+            return NativeReading(heading: "Mail message \(msg.id)", lines: lines)
+        default:
+            throw NativeFailure.refused("Unsupported Mail read operation: \(command.operation.rawValue).")
+        }
+    }
 
     public func propose(_ command: NativeCommand) async throws -> NativeProposal {
+        switch command.operation {
+        case .replyMessage:
+            return try await proposeReply(command)
+        case .sendMessage:
+            return try await proposeSend(command)
+        case .createDraft, .updateDraft:
+            break
+        default:
+            throw NativeFailure.refused("Unsupported Mail operation: \(command.operation.rawValue).")
+        }
         let known: MailDraft?
         if command.operation == .updateDraft {
             guard let id = command["id"], written.contains(id), let found = try await mail.draft(id) else { throw NativeFailure.notFound("There is no open draft with this id. Zeus can only change a draft it wrote and that is still open.") }
@@ -96,6 +197,110 @@ public struct MailDraftCapability: NativeCapability {
         })
     }
 
+    private func proposeReply(_ command: NativeCommand) async throws -> NativeProposal {
+        guard let messaging = mail as? any MailMessaging else {
+            throw NativeFailure.refused("This mail backend supports drafts only.")
+        }
+        guard let id = command["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            throw NativeFailure.refused("A message id is required to reply.")
+        }
+        guard let body = command["body"], !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NativeFailure.refused("Reply body cannot be empty.")
+        }
+        guard let original = try await messaging.readMessage(id: id, mailbox: nil) else {
+            throw NativeFailure.notFound("There is no message with id \(id).")
+        }
+        let replyAll = command.isOn("all")
+        let sendNow = command["send"] == nil ? true : command.isOn("send")
+        let files = try command.list("attachments").map(Self.attachment)
+        let preview = "\(sendNow ? "Send" : "Draft") Mail reply\(replyAll ? " (all)" : "") to \(original.sender), subject \"\(original.subject)\""
+            + (files.isEmpty ? "" : ", with \(files.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))")
+        return NativeProposal(
+            command: command,
+            preview: preview,
+            effect: sendNow ? .tellsOthers : .ordinary,
+            destination: "Mail",
+            key: preview + body,
+            seesEarlier: false,
+            apply: {
+                try await messaging.replyMessage(id: id, body: body, replyAll: replyAll, sendNow: sendNow, attachments: files)
+            },
+            check: { made in
+                if sendNow {
+                    let verified = (try? await messaging.verifySent(id: made, to: [original.sender], subject: original.subject)) ?? false
+                    return NativeCheck(
+                        observed: "reply sent to \(original.sender) (\"\(original.subject)\")",
+                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        note: "id: \(made)"
+                    )
+                }
+                return NativeCheck(observed: "reply draft saved for \"\(original.subject)\"", note: "id: \(made)")
+            }
+        )
+    }
+
+    private func proposeSend(_ command: NativeCommand) async throws -> NativeProposal {
+        guard let messaging = mail as? any MailMessaging else {
+            throw NativeFailure.refused("This mail backend supports drafts only.")
+        }
+        let hasComposeFields = command["to"] != nil || command["subject"] != nil || command["body"] != nil
+        if let id = command["id"], !hasComposeFields {
+            guard written.contains(id), let found = try await mail.draft(id) else {
+                throw NativeFailure.notFound("There is no open draft with this id. Zeus can only send a draft it wrote and that is still open.")
+            }
+            let preview = "Send Mail draft \(id) to \(found.to.joined(separator: ", ")), subject \"\(found.subject)\""
+            return NativeProposal(
+                command: command,
+                preview: preview,
+                effect: .tellsOthers,
+                destination: "Mail",
+                key: preview,
+                seesEarlier: false,
+                apply: { try await messaging.sendDraft(id: id) },
+                check: { made in
+                    let verified = (try? await messaging.verifySent(id: made, to: found.to, subject: found.subject)) ?? false
+                    return NativeCheck(
+                        observed: "mail sent to \(found.to.joined(separator: ", ")) (\"\(found.subject)\")",
+                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        note: "id: \(made)"
+                    )
+                }
+            )
+        }
+        guard command["to"] != nil else { throw NativeFailure.refused("Specify either draft id or to/subject/body.") }
+        let to = try Self.addresses(command, "to")
+        guard !to.isEmpty else { throw NativeFailure.refused("The email has nobody in To.") }
+        let cc = command["cc"] != nil ? try Self.addresses(command, "cc") : []
+        let bcc = command["bcc"] != nil ? try Self.addresses(command, "bcc") : []
+        let subject = (command["subject"] ?? "").replacing(#/\s*\n\s*/#, with: " ")
+        guard !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NativeFailure.refused("The email subject cannot be empty.")
+        }
+        let body = command["body"] ?? ""
+        let files = try command.list("attachments").map(Self.attachment)
+        let wanted = MailDraft(to: to, cc: cc, bcc: bcc, subject: subject, body: body, attachments: files)
+        let copies = [("Cc", cc), ("Bcc", bcc)].filter { !$0.1.isEmpty }.map { ", \($0.0) \($0.1.joined(separator: ", "))" }.joined()
+        let preview = "Send Mail to \(to.joined(separator: ", "))\(copies), subject \"\(subject)\""
+            + (files.isEmpty ? "" : ", with \(files.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))")
+        return NativeProposal(
+            command: command,
+            preview: preview,
+            effect: .tellsOthers,
+            destination: "Mail",
+            key: preview + body,
+            seesEarlier: false,
+            apply: { try await messaging.sendMessage(wanted) },
+            check: { made in
+                let verified = (try? await messaging.verifySent(id: made, to: wanted.to, subject: wanted.subject)) ?? false
+                return NativeCheck(
+                    observed: "mail sent to \(wanted.to.joined(separator: ", ")) (\"\(wanted.subject)\")",
+                    missing: verified ? [] : ["confirmation in Sent mailbox"],
+                    note: "id: \(made)"
+                )
+            }
+        )
+    }
+
     /// A signature may stand below, and Mail ends lines in its own way.
     private static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
@@ -116,7 +321,7 @@ public struct MailDraftCapability: NativeCapability {
 }
 
 /// Mail through its own scripting. The texts are passed as values and never become part of a script.
-public struct AppleMail: MailDrafting {
+public struct AppleMail: MailMessaging {
     static let bundleID = "com.apple.mail"
     public init() {}
 
@@ -206,7 +411,244 @@ public struct AppleMail: MailDrafting {
             return {theSubject, (content of m) as text, address of every to recipient of m, address of every cc recipient of m, address of every bcc recipient of m, theNames}
         end tell
     end readDraft
+
+    on listMessages(boxName, queryText, senderText, unreadOnly, maxCount)
+        tell application id "com.apple.mail"
+            set targetBox to inbox
+            if boxName is not "" and boxName is not "INBOX" and boxName is not "inbox" then
+                if boxName is "Sent" or boxName is "sent" then
+                    set targetBox to sent mailbox
+                else if boxName is "Drafts" or boxName is "drafts" then
+                    set targetBox to drafts mailbox
+                else
+                    set targetBox to mailbox boxName
+                end if
+            end if
+            set allMsgs to messages of targetBox
+            set totalCount to count of allMsgs
+            set scanLimit to 200
+            if totalCount < scanLimit then set scanLimit to totalCount
+            set outList to {}
+            repeat with i from 1 to scanLimit
+                if (count of outList) >= maxCount then exit repeat
+                set msg to item i of allMsgs
+                set msgSender to sender of msg as text
+                set msgSubject to subject of msg as text
+                set msgRead to read status of msg
+                set matches to true
+                if unreadOnly is "yes" and msgRead is true then set matches to false
+                if matches and senderText is not "" then
+                    ignoring case
+                        if msgSender does not contain senderText then set matches to false
+                    end ignoring
+                end if
+                set msgContent to ""
+                if matches then
+                    try
+                        set msgContent to content of msg as text
+                    end try
+                    if queryText is not "" then
+                        ignoring case
+                            if (msgSubject does not contain queryText) and (msgContent does not contain queryText) then set matches to false
+                        end ignoring
+                    end if
+                end if
+                if matches then
+                    set end of outList to {(id of msg) as text, boxName, msgSender, msgSubject, (date received of msg) as text, msgRead, msgContent}
+                end if
+            end repeat
+            return outList
+        end tell
+    end listMessages
+
+    on readMessageByID(theID, boxName)
+        tell application id "com.apple.mail"
+            set targetID to theID as integer
+            set boxes to {inbox, sent mailbox}
+            if boxName is not "" and boxName is not "INBOX" and boxName is not "inbox" then
+                if boxName is "Sent" or boxName is "sent" then
+                    set boxes to {sent mailbox, inbox}
+                else
+                    set boxes to {mailbox boxName, inbox, sent mailbox}
+                end if
+            end if
+            repeat with b in boxes
+                set found to (every message of b whose id is targetID)
+                if (count of found) > 0 then
+                    set msg to item 1 of found
+                    set toList to {}
+                    try
+                        set toList to address of every to recipient of msg
+                    end try
+                    set ccList to {}
+                    try
+                        set ccList to address of every cc recipient of msg
+                    end try
+                    set msgBody to ""
+                    try
+                        set msgBody to content of msg as text
+                    end try
+                    return {(id of msg) as text, name of b as text, sender of msg as text, toList, ccList, subject of msg as text, (date received of msg) as text, read status of msg, msgBody}
+                end if
+            end repeat
+            return {}
+        end tell
+    end readMessageByID
+
+    on replyToMessage(theID, theBody, replyAllFlag, sendNowFlag, paths)
+        tell application id "com.apple.mail"
+            set targetID to theID as integer
+            set found to (every message of inbox whose id is targetID)
+            if (count of found) is 0 then set found to (every message of sent mailbox whose id is targetID)
+            if (count of found) is 0 then error "Message not found."
+            set orig to item 1 of found
+            if replyAllFlag is "yes" then
+                set r to reply orig with reply to all without opening window
+            else
+                set r to reply orig without opening window
+            end if
+            set existing to ""
+            try
+                set existing to content of r as text
+            end try
+            set content of r to theBody & return & return & existing
+            repeat with p in paths
+                tell content of r to make new attachment with properties {file name:(POSIX file (contents of p))} at after the last paragraph
+            end repeat
+            if sendNowFlag is "yes" then
+                send r
+                return "sent"
+            else
+                save r
+                return (id of r) as text
+            end if
+        end tell
+    end replyToMessage
+
+    on sendNewMessage(theSubject, theBody, toList, ccList, bccList, paths)
+        tell application id "com.apple.mail"
+            set m to make new outgoing message with properties {visible:false, subject:theSubject, content:theBody}
+        end tell
+        addAll(m, "to", toList)
+        addAll(m, "cc", ccList)
+        addAll(m, "bcc", bccList)
+        attachAll(m, paths)
+        tell application id "com.apple.mail"
+            send m
+            return "sent"
+        end tell
+    end sendNewMessage
+
+    on sendExistingDraft(theID)
+        tell application id "com.apple.mail"
+            set found to every outgoing message whose id is (theID as integer)
+            if found is {} then error "Draft not found."
+            set m to item 1 of found
+            send m
+            return "sent"
+        end tell
+    end sendExistingDraft
+
+    on checkSent(theSubject, firstRecipient)
+        tell application id "com.apple.mail"
+            set recent to messages of sent mailbox
+            set totalCount to count of recent
+            set scanLimit to 25
+            if totalCount < scanLimit then set scanLimit to totalCount
+            repeat with i from 1 to scanLimit
+                set msg to item i of recent
+                set s to subject of msg as text
+                ignoring case
+                    if s contains theSubject then
+                        if firstRecipient is "" then return "yes"
+                        set recips to address of every to recipient of msg
+                        repeat with addr in recips
+                            if (contents of addr) contains firstRecipient then return "yes"
+                        end repeat
+                    end if
+                end ignoring
+            end repeat
+            return "no"
+        end tell
+    end checkSent
     """
+
+    public func listMessages(mailbox: String, query: String?, sender: String?, unreadOnly: Bool, limit: Int) async throws -> [MailMessage] {
+        let clampedLimit = min(25, max(1, limit))
+        let found = try await Self.call(
+            "listMessages",
+            [.text(mailbox), .text(query ?? ""), .text(sender ?? ""), .text(unreadOnly ? "yes" : "no"), .text("\(clampedLimit)")],
+            changes: false
+        )
+        guard found.numberOfItems > 0 else { return [] }
+        var results: [MailMessage] = []
+        for idx in 1...found.numberOfItems {
+            guard let item = found.atIndex(idx), item.numberOfItems >= 7 else { continue }
+            results.append(MailMessage(
+                id: item.atIndex(1)?.stringValue ?? "",
+                mailbox: item.atIndex(2)?.stringValue ?? mailbox,
+                sender: item.atIndex(3)?.stringValue ?? "",
+                subject: item.atIndex(4)?.stringValue ?? "",
+                date: item.atIndex(5)?.stringValue ?? "",
+                isRead: item.atIndex(6)?.booleanValue ?? false,
+                body: item.atIndex(7)?.stringValue ?? ""
+            ))
+        }
+        return results
+    }
+
+    public func readMessage(id: String, mailbox: String?) async throws -> MailMessage? {
+        guard Int(id) != nil else { return nil }
+        let found = try await Self.call("readMessageByID", [.text(id), .text(mailbox ?? "")], changes: false)
+        guard found.numberOfItems >= 9 else { return nil }
+        return MailMessage(
+            id: found.atIndex(1)?.stringValue ?? id,
+            mailbox: found.atIndex(2)?.stringValue ?? (mailbox ?? "INBOX"),
+            sender: found.atIndex(3)?.stringValue ?? "",
+            to: Self.texts(found.atIndex(4)),
+            cc: Self.texts(found.atIndex(5)),
+            subject: found.atIndex(6)?.stringValue ?? "",
+            date: found.atIndex(7)?.stringValue ?? "",
+            isRead: found.atIndex(8)?.booleanValue ?? false,
+            body: found.atIndex(9)?.stringValue ?? ""
+        )
+    }
+
+    public func replyMessage(id: String, body: String, replyAll: Bool, sendNow: Bool, attachments: [String]) async throws -> String {
+        guard Int(id) != nil else { throw NativeFailure.refused("Message id must be numeric.") }
+        let made = try await Self.call(
+            "replyToMessage",
+            [.text(id), .text(body), .text(replyAll ? "yes" : "no"), .text(sendNow ? "yes" : "no"), .list(attachments)],
+            changes: true
+        )
+        return made.stringValue ?? (sendNow ? "sent" : id)
+    }
+
+    public func sendMessage(_ draft: MailDraft) async throws -> String {
+        let made = try await Self.call(
+            "sendNewMessage",
+            [.text(draft.subject), .text(draft.body), .list(draft.to), .list(draft.cc), .list(draft.bcc), .list(draft.attachments ?? [])],
+            changes: true
+        )
+        return made.stringValue ?? "sent"
+    }
+
+    public func sendDraft(id: String) async throws -> String {
+        guard Int(id) != nil else { throw NativeFailure.refused("Draft id must be numeric.") }
+        let made = try await Self.call("sendExistingDraft", [.text(id)], changes: true)
+        return made.stringValue ?? "sent"
+    }
+
+    public func verifySent(id: String?, to: [String], subject: String) async throws -> Bool {
+        let cleanSubject = subject.replacing(#/^(?:Re:\s*)+/#, with: "")
+        let firstRecipient = to.first ?? ""
+        for attempt in 0..<3 {
+            let found = try await Self.call("checkSent", [.text(cleanSubject), .text(firstRecipient)], changes: false)
+            if found.stringValue == "yes" { return true }
+            if attempt < 2 { try await Task.sleep(for: .milliseconds(400)) }
+        }
+        return false
+    }
 
     public func create(_ draft: MailDraft) async throws -> String {
         let made = try await Self.call("createDraft", [.text(draft.subject), .text(draft.body), .list(draft.to), .list(draft.cc), .list(draft.bcc), .list(draft.attachments ?? [])], changes: true)

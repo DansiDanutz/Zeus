@@ -6,20 +6,23 @@ public struct NativeCommand: Codable, Sendable, Equatable {
         case findEvents = "find_events", createEvent = "create_event", updateEvent = "update_event"
         case findReminders = "find_reminders", createReminder = "create_reminder", updateReminder = "update_reminder"
         case findContacts = "find_contacts"
+        case listMessages = "list_messages", readMessage = "read_message", replyMessage = "reply_message", sendMessage = "send_message"
         case createDraft = "create_draft", updateDraft = "update_draft"
         case listFiles = "list_files", copyFiles = "copy_files", moveFiles = "move_files", renameFile = "rename_file", writeFile = "write_file"
         case readDocument = "read_document", editDocument = "edit_document"
 
         public var changesSomething: Bool {
             switch self {
-            case .findEvents, .findReminders, .findContacts, .listFiles, .readDocument: false
+            case .findEvents, .findReminders, .findContacts, .listMessages, .readMessage, .listFiles, .readDocument: false
             default: true
             }
         }
 
         var required: [String] {
             switch self {
-            case .findEvents, .findReminders: []
+            case .findEvents, .findReminders, .listMessages, .sendMessage: []
+            case .readMessage: ["id"]
+            case .replyMessage: ["id", "body"]
             case .createEvent: ["title", "start"]
             case .updateEvent, .updateReminder, .updateDraft: ["id"]
             case .createReminder: ["title"]
@@ -36,6 +39,10 @@ public struct NativeCommand: Codable, Sendable, Equatable {
         var optional: [String] {
             switch self {
             case .findEvents: ["query", "from", "to", "calendar"]
+            case .listMessages: ["mailbox", "query", "sender", "unread", "limit"]
+            case .readMessage: ["mailbox"]
+            case .replyMessage: ["all", "send", "attachments"]
+            case .sendMessage: ["id", "to", "cc", "bcc", "subject", "body", "attachments"]
             case .createEvent: ["end", "all_day", "calendar", "time_zone", "location", "notes", "duplicate"]
             case .updateEvent: ["title", "start", "end", "all_day", "calendar", "time_zone", "location", "notes", "scope"]
             case .findReminders: ["query", "list", "completed"]

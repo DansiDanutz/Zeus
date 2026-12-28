@@ -1456,6 +1456,28 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.autoFailoverOnRefusal) { _, _ in controller.saveConfig() }
 
+                Toggle(isOn: $controller.config.unlimitedMissionLimits) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Unlimited steps & mission duration")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Removes the 50-step and 45-minute ceiling so long negotiations and multi-site missions run until done or stopped.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.unlimitedMissionLimits) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.autoMatchMandates) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-apply matching mandates")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Automatically attaches active standing rules from zeus mandate when your request matches them.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoMatchMandates) { _, _ in controller.saveConfig() }
+
                 Stepper(
                     "Most steps in one task: \(controller.config.maxSteps)",
                     value: $controller.config.maxSteps,

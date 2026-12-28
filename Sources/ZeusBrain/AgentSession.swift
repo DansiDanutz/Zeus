@@ -174,6 +174,7 @@ public actor AgentSession {
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
     let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
     let blindVault: (any BlindVaultReading)?
+    let activeMandate: MissionMandate?
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
@@ -263,6 +264,7 @@ public actor AgentSession {
         browserLink: (any BrowserLinking)? = nil,
         nativeDesk: NativeDesk? = nil,
         blindVault: (any BlindVaultReading)? = nil,
+        activeMandate: MissionMandate? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -311,6 +313,7 @@ public actor AgentSession {
         self.escalationPlannerProvider = escalationPlannerProvider
         self.refusalFallbackProvider = refusalFallbackProvider
         self.blindVault = blindVault
+        self.activeMandate = activeMandate
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
@@ -1787,7 +1790,7 @@ public actor AgentSession {
 
         mutating func recordNative(_ command: NativeCommand, step: Int) {
             lastInputStep = step
-            guard [.createDraft, .updateDraft].contains(command.operation) else { return }
+            guard [.createDraft, .updateDraft, .replyMessage, .sendMessage].contains(command.operation) else { return }
             performedMailComposeAction = true
             // Whether they are really there was read from the draft.
             if !command.list("attachments").isEmpty { performedMailAttachAction = true }
@@ -2920,8 +2923,9 @@ public actor AgentSession {
                     resolvedTargetLabel: nil,
                     sessionApprovedElevated: sessionApprovedElevated,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
-                    executorPolicyMode: config.executorPolicyMode,
-                    maxAutoSpendUSD: config.maxAutoSpendUSD
+                    executorPolicyMode: effectiveExecutorPolicyMode,
+                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    mandateCapabilities: effectiveMandateCapabilities
                 )
             }
             let fastSafetyMs = safetyStart.elapsedMilliseconds
@@ -3034,16 +3038,18 @@ public actor AgentSession {
 
         let startedWorking = ContinuousClock.now
         waitedForPerson = .zero
-        let totalSteps = Self.effectiveStepLimit(
+        let isUnlimitedSteps = effectiveUnlimitedLimits
+        let totalSteps = isUnlimitedSteps ? Int.max : Self.effectiveStepLimit(
             configuredMaxSteps: config.maxSteps, goal: goal,
             hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
             needsDraft: evidence.needsDraft,
-            executorMode: config.executorPolicyMode
+            executorMode: effectiveExecutorPolicyMode
         )
+        let isUnlimitedTime = !longestTask.isFinite || (effectiveUnlimitedLimits && longestTask == TaskLimits.longestTask)
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
             await waitIfPaused()
-            if (startedWorking.duration(to: .now) - waitedForPerson) >= .seconds(longestTask) {
+            if !isUnlimitedTime, (startedWorking.duration(to: .now) - waitedForPerson) >= .seconds(longestTask) {
                 let limit = "Stopped after working on this for \(Int((longestTask / 60).rounded(.up))) minutes, the most for one task."
                 announce(.failed(error: limit))
                 return .failure(AgentSessionError.stopped(limit))
@@ -3489,7 +3495,7 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
+                let sections = [mandateSection(), combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
                 let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
@@ -3506,7 +3512,7 @@ public actor AgentSession {
                 return PlannerRequest(
                     goal: goal,
                     step: step,
-                    maxSteps: totalSteps,
+                    maxSteps: isUnlimitedSteps ? 0 : totalSteps,
                     interactionMode: interactionMode,
                     frame: frame,
                     windowContext: axSnapshot.windowContext,
@@ -3578,7 +3584,7 @@ public actor AgentSession {
                     usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge || usedPlaybookLaunchFastPath),
                     modelUsed: resolvedModel
                 ))
-                let budget = SessionBudget(maxSteps: totalSteps, maxCostUSD: config.costBudgetUSD)
+                let budget = SessionBudget(maxSteps: isUnlimitedSteps ? 0 : totalSteps, maxCostUSD: config.costBudgetUSD)
                 let snapshot = budget.snapshot(
                     step: step,
                     inputTokens: sessionTokenUsage.inputTokens,
@@ -5100,8 +5106,9 @@ public actor AgentSession {
                     resolvedTargetLabel: effectiveTargetLabel,
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
                     allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode,
-                    executorPolicyMode: suspendStandingApprovals ? false : config.executorPolicyMode,
-                    maxAutoSpendUSD: config.maxAutoSpendUSD
+                    executorPolicyMode: suspendStandingApprovals ? false : effectiveExecutorPolicyMode,
+                    maxAutoSpendUSD: effectiveMaxAutoSpend,
+                    mandateCapabilities: effectiveMandateCapabilities
                 )
                 // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
                 if isReplayed, risk == .destructive || decision2FlaggedDestructive {
@@ -5127,8 +5134,9 @@ public actor AgentSession {
                        action: judgedAction, context: safetyContext, interactionMode: interactionMode, reviewMode: reviewMode,
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
                        allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
-                       executorPolicyMode: config.executorPolicyMode,
-                       maxAutoSpendUSD: config.maxAutoSpendUSD
+                       executorPolicyMode: effectiveExecutorPolicyMode,
+                       maxAutoSpendUSD: effectiveMaxAutoSpend,
+                       mandateCapabilities: effectiveMandateCapabilities
                    ) {
                     let refused = !evidence.shellLineIsEmpty(in: safetyContext)
                         ? "text may already be on the line" : containedShell.check(command, in: evidence.shellFolder).refused

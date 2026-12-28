@@ -75,7 +75,7 @@ extension AgentSession {
     /// What the planner is told about web pages in this step.
     func webSection(frontmostPID: Int32) -> String? {
         // With another page of the same browser in front, the tabs say how to get there.
-        let vaultSlots = config.allowVaultAutofill ? (blindVault?.availableSlots() ?? []) : []
+        let vaultSlots = effectiveAllowVaultAutofill ? (blindVault?.availableSlots() ?? []) : []
         let sections = [web.page?.section(availableVaultSlots: vaultSlots), WebWork.section(tabs: web.tabs, page: web.page)].compactMap { $0 }
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
@@ -104,7 +104,7 @@ extension AgentSession {
             return .refused("\(command.target) was \"\(shown.control.label)\" and is \"\(target.control.label)\" now, so nothing was done with it. Look at the list again.")
         }
         if command.operation == .fillVault {
-            guard config.allowVaultAutofill else {
+            guard effectiveAllowVaultAutofill else {
                 return .refused("Blind vault autofill is turned off in Settings.")
             }
             guard let slot = command.value, blindVault?.value(forSlot: slot) != nil else {
@@ -129,7 +129,7 @@ extension AgentSession {
         web.workedIn = step.page.browser
         let secretValue: String?
         if step.command.operation == .fillVault {
-            guard config.allowVaultAutofill, let slot = step.command.value, let resolved = blindVault?.value(forSlot: slot) else {
+            guard effectiveAllowVaultAutofill, let slot = step.command.value, let resolved = blindVault?.value(forSlot: slot) else {
                 return (nil, "Vault slot \"\(step.command.value ?? "")\" is unavailable.")
             }
             secretValue = resolved

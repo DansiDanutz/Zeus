@@ -39,11 +39,11 @@ struct NativeWork: Sendable {
 
     // MARK: - For the planner
 
-    static func section(goal: String, desk: NativeDesk, readings: [NativeReading]) -> String? {
+    static func section(goal: String, desk: NativeDesk, readings: [NativeReading], forceEmailOperations: Bool = false) -> String? {
         let text = goal.lowercased()
         let able = desk.capabilities.flatMap { capability in
             capability.operations.filter { operation in
-                guard isAbout(operation, text) else { return false }
+                guard isAbout(operation, text, forceEmailOperations: forceEmailOperations) else { return false }
                 return switch capability.access(for: operation) {
                 case .allowed, .notAsked: true
                 case .denied, .unavailable: false
@@ -62,11 +62,13 @@ struct NativeWork: Sendable {
     }
 
     /// Keeps the list short: a task about a web page needs none of this.
-    private static func isAbout(_ operation: NativeCommand.Operation, _ goal: String) -> Bool {
+    private static func isAbout(_ operation: NativeCommand.Operation, _ goal: String, forceEmailOperations: Bool = false) -> Bool {
         switch operation {
         case .findEvents, .createEvent, .updateEvent: goal.contains(#/\b(?:calendars?|events?|meetings?|appointments?|schedule\w*|agenda|invit\w+|dentist|lunch|birthdays?|free\s+(?:time|slot))\b/#)
         case .findReminders, .createReminder, .updateReminder: goal.contains(#/\b(?:remind\w*|to-?dos?|tasks?\s+list|errands?)\b/#)
         case .findContacts: goal.contains(#/\b(?:contacts?|address(?:es)?|e-?mails?|phone|numbers?\s+of|draft\w*|mail)\b/#)
+        case .listMessages, .readMessage, .replyMessage, .sendMessage:
+            forceEmailOperations || goal.contains(#/\b(?:e-?mails?|mail|inbox|messages?|repl(?:y|ies)|respond|sellers?|negotiat\w*|confirmations?|verifications?|codes?|bookings?|tickets?|send)\b/#)
         case .createDraft, .updateDraft: goal.contains(#/\b(?:draft\w*|e-?mails?|mail)\b/#)
         case .listFiles, .copyFiles, .moveFiles, .renameFile, .writeFile:
             goal.contains(#/\b(?:files?|folders?|desktop|documents|downloads|finder|rename|directory)\b|(?:^|[\s"'(])[~\/][\w.]|\.(?:txt|md|csv|json|pdf|docx|xlsx|pptx)\b/#)
@@ -87,11 +89,15 @@ extension NativeCommand {
     /// same one, also when its text is worded differently.
     func isSame(as other: NativeCommand) -> Bool {
         guard operation == other.operation else { return false }
-        guard operation == .createDraft else { return fields == other.fields }
+        if operation == .replyMessage {
+            let norm = { (s: String?) in (s ?? "").lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            return self["id"] == other["id"] && norm(self["body"]) == norm(other["body"])
+        }
+        guard operation == .createDraft || operation == .sendMessage else { return fields == other.fields }
         func people(_ command: NativeCommand) -> Set<String> {
             Set(["to", "cc", "bcc"].flatMap { (command[$0] ?? "").lowercased().split(whereSeparator: { ",; \n".contains($0) }).map(String.init) })
         }
         func subject(_ command: NativeCommand) -> String { (command["subject"] ?? "").lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        return people(self) == people(other) && subject(self) == subject(other)
+        return self["id"] == other["id"] && people(self) == people(other) && subject(self) == subject(other)
     }
 }

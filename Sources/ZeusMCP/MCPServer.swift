@@ -803,6 +803,29 @@ public final class MCPServer: @unchecked Sendable {
                 if dryRun {
                     config.reviewMode = .dryRun
                 }
+                if !dryRun && config.interactionMode != .guide {
+                    if args["executor"] as? Bool == true {
+                        config.executorPolicyMode = true
+                        config.reviewMode = .never
+                        config.allowVaultAutofill = true
+                    }
+                    if args["unlimited"] as? Bool == true {
+                        config.unlimitedMissionLimits = true
+                    }
+                }
+                let mandateStore = MandateStore()
+                let activeMandate: MissionMandate?
+                if let mandateID = args["mandate_id"] as? String, !mandateID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    guard let found = mandateStore.mandate(id: mandateID), found.isActive() else {
+                        return errorResult("Mandate \"\(mandateID)\" was not found or is inactive.")
+                    }
+                    activeMandate = found
+                } else if config.autoMatchMandates {
+                    activeMandate = mandateStore.match(goal: goal)
+                } else {
+                    activeMandate = nil
+                }
+                let needsVault = config.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true
                 let client = ProviderFactory.makeClient(config: config, keychain: keychainStore)
                 let session = AgentSession(
                     goal: goal,
@@ -813,7 +836,8 @@ public final class MCPServer: @unchecked Sendable {
                     auditLogger: auditLogger,
                     sessionsDirectory: historyStore.directory,
                     learningStore: learningStore,
-                    blindVault: config.allowVaultAutofill ? KeychainBlindVault() : nil,
+                    blindVault: needsVault ? KeychainBlindVault() : nil,
+                    activeMandate: activeMandate,
                     confirmationHandler: taskConfirmation,
                     screenLockChecker: screenLockChecker,
                     escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore),
