@@ -4,6 +4,25 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.
+
+- **Works in web pages while you work elsewhere.** A small extension for Chrome, Edge, Brave, Vivaldi and Chromium reads and fills in the sites you allow, without the pointer, the keyboard or a window in front. Passwords, codes and card numbers stay with you.
+- **Calendar, reminders, Mail drafts, files and documents without a window.** Zeus adds and changes them directly and reads the result again. It reads PDF, Word, Excel, PowerPoint and CSV files, and changes cells and words in the simple ones. What is replaced goes to the Trash.
+- **Says exactly how a task ended.** "Done and checked" only when everything that was changed was read again. When something may have been sent, Zeus says so and does not call it a failure.
+- **An order is sent once.** When the page does not answer, Zeus looks for a confirmation and never presses again by itself, also in live voice.
+- **Presses the order button, not Return.** Return often does nothing, and then nobody can tell whether the form was sent.
+- **Looks again just before each click.** When another control, window or screen is there by then, nothing is clicked.
+- **Notices when scrolling does nothing**, or goes the wrong way, and stops pressing a button that has no effect.
+- **A limit of 50 steps and 45 minutes** for one task.
+- **Optional: a Dexter server** helps to find things on the screen. Off by default.
+- **An answer such as "Not allowed: the hotel bans pets" is an answer**, not a failed task.
+- **Zeus chooses the model for each task.** By the type of task and by what worked before on this Mac, among your model and your backups. It never starts with a paid service you did not choose, a setup that stays on this Mac stays there, and your own model is the first backup. Switch it off in Settings.
+- **A budget counts what is really spent**, in any common currency and way of writing prices. A refused order is given back.
+- **A sent mail is looked for in Sent as a new message**, a saved card is only filled into card fields, and a document survives a failed save.
+- **Works with your other tools directly.** Zeus runs shell commands, Shortcuts, AppleScript and registered MCP servers, and gives work to an agent in T3 Code and brings the reply back. A job may take up to an hour. Switch it off in Settings.
+- **Missions go on for days.** Start one with "Mission: find and buy a used car". Zeus works on it whenever it is free, waits for mail replies without asking the AI, tries again after a failure, and never runs the same mission twice at once. Zeus has to be open.
+- **With full permissions, only real wipes are stopped.** Writing a file or deleting a build folder no longer asks. Erasing a disk, your home folder, the system or a database, and forced pushes still do.
+
 ## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
 
 - **The more you use it, the faster it gets.** After a task has worked twice in the same way, Zeus does those steps again without asking the AI at each one, and asks only once at the end to check the result. A request with another text in quotes uses the same steps. Each step is looked up on the live screen; when something is not as before, the AI goes on from there and the old way is forgotten. Sending, deleting and paying are always decided anew. What you typed is not saved.

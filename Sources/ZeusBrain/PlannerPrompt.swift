@@ -415,7 +415,7 @@ public enum PlannerPrompt {
             lines.append("LIVE STEERING FROM USER (HIGHEST PRIORITY): \(steeringDirectives.joined(separator: " | "))")
             lines.append("These rules override conflicting parts of the original goal and any prior workflow steps. When two rules conflict, the newer rule overrides the older one. If a steering rule tells you to stop, cancel, or show only a subset, immediately abandon remaining original steps (do not write extra files or open Mail/other apps) and return only what was requested; if they asked for only some items, do not name or count the others unless they asked for that too. Before calling done, verify that written output satisfies every active steering rule that does not conflict with a newer rule, and never claim you created a file or draft unless you actually created and verified it in this session.")
         }
-        lines.append("STEP: \(step) of \(maxSteps)")
+        lines.append(maxSteps > 0 ? "STEP: \(step) of \(maxSteps)" : "STEP: \(step) (unlimited)")
         lines.append("")
         lines.append("[ZEUS FRAME METADATA]")
         lines.append("submitted_image_px: \(geometry.imageWidth)x\(geometry.imageHeight)")
@@ -675,6 +675,44 @@ public enum PlannerPrompt {
                     "type": "object",
                     "properties": ["path": ["type": "string", "description": "For example File > Export > PDF"]],
                     "required": ["path"],
+                ]
+            ),
+            (
+                "page",
+                "A step inside the web page listed under [WEB PAGE], done by the browser itself. Only for the P and T numbers listed there.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "operation": ["type": "string", "enum": PageCommand.Operation.allCases.map(\.rawValue)],
+                        "target": ["type": "string", "description": "P12 for a control, T2 for a tab, or up/down to scroll the page"],
+                        "value": ["type": "string", "description": "The text to fill in, vault slot name for fill_vault, the choice to select, or on/off"],
+                    ],
+                    "required": ["operation", "target"],
+                ]
+            ),
+            (
+                "mac",
+                "Calendar, reminders, contacts, mail drafts, files and documents, done by macOS itself without a window. Fields as listed under [WITHOUT A WINDOW].",
+                [
+                    "type": "object",
+                    "properties": ["operation": ["type": "string", "enum": NativeCommand.Operation.allCases.map(\.rawValue)]]
+                        .merging(NativeCommand.Operation.allFields.map { ($0, ["type": "string"]) }) { $1 },
+                    "required": ["operation"],
+                ]
+            ),
+            (
+                "orchestrate",
+                "Delegate structured work to local shell CLI, T3 Code, external stdio MCP servers (server:tool), Apple Shortcuts, or AppleScript.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "kind": ["type": "string", "enum": OrchestrateCommand.Kind.allCases.map(\.rawValue)],
+                        "target": ["type": "string", "description": "Shell command, T3 Code task prompt, MCP server:tool, Shortcut name, or AppleScript"],
+                        "input": ["type": "string", "description": "Optional. shell: text for its standard input. mcp: JSON arguments. t3: JSON with provider and model, or thread to go on in an earlier thread (target \"show\" looks at it)."],
+                        "cwd": ["type": "string", "description": "Folder to work in. For t3 the project folder; default is the home folder."],
+                        "timeout_seconds": ["type": "integer", "description": "Most seconds it may take (default 120, for t3 1800, at most 3600). Give builds, exports and long jobs enough."],
+                    ],
+                    "required": ["kind", "target"],
                 ]
             ),
             (

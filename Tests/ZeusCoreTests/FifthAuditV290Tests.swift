@@ -75,7 +75,7 @@ struct FifthAuditRelatedV290Tests {
 
     @Test func aPlaceThatIsNotShownIsMentioned() async throws {
         let run = try await book("Reservation confirmed for 4 people at 19:00.")
-        #expect(run.succeeded && run.summary.contains("the place Bistro Red"), "\(run.summary)")
+        #expect(!run.succeeded && run.outcome?.status == .unverified && run.summary.contains("the place Bistro Red"), "\(run.summary)")
     }
 
     @Test func thePlaceIsReadFromTheRequest() {
@@ -125,9 +125,9 @@ struct FifthAuditRelatedV290Tests {
             try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test with subject \"Report\"", app: "com.apple.mail").start([.keys(["cmd", "n"])] + calls + [.keys(["cmd", "s"]), .done("The draft is ready.")])
         }
         let full = try await run([.type("ana@example.test"), .keys(["tab"]), .type("Report")])
-        #expect(full.succeeded && full.summary.contains(MailDraftCheck.unreadNote), "\(full.summary)")
+        #expect(full.outcome?.status == .unverified && full.summary.contains(MailDraftCheck.unreadNote), "\(full.summary)")
         let half = try await run([.type("ana@example.test")])
-        #expect(!half.succeeded && half.summary.contains("Report"), "\(half.summary)")
+        #expect(half.outcome?.status == .incomplete && half.summary.contains("Report"), "\(half.summary)")
     }
 
     @Test func shortcutsForANamedDocumentStayInIt() throws {

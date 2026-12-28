@@ -13,6 +13,11 @@ indirect enum ScriptedCall {
     case fill(Int, String)
     case namedClick(x: Int, y: Int, String)
     case pointClick(button: String, clicks: Int)
+    /// A page step on the control with this name, or on the first tab for "use".
+    case page(String, String, String? = nil)
+    /// A step through macOS itself. "$id" stands for the identifier found last.
+    case mac(String, [String: String])
+    case find(String), scrollAt(Int, Int, dy: Int)
     case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -30,13 +35,36 @@ indirect enum ScriptedCall {
         case let .namedClick(x, y, name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"point\":{\"x\":\(x),\"y\":\(y),\"unit\":\"px\"}},\"name\":\"\(name)\"}")
         case let .pointClick(button, clicks): ToolCallPayload(name: "click", argumentsJSON: "{\"x\":300,\"y\":300,\"button\":\"\(button)\",\"clicks\":\(clicks)}")
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
+        case let .page(operation, target, value):
+            ToolCallPayload(name: "page", argumentsJSON: String(decoding: try! JSONEncoder().encode(["operation": operation, "target": target].merging(value.map { ["value": $0] } ?? [:]) { $1 }), as: UTF8.self))
+        case let .mac(operation, fields):
+            ToolCallPayload(name: "mac", argumentsJSON: String(decoding: try! JSONEncoder().encode(fields.merging(["operation": operation]) { $1 }), as: UTF8.self))
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
         case let .menu(path): ToolCallPayload(name: "menu", argumentsJSON: "{\"path\":\"\(path)\"}")
         case let .ink(text): ToolCallPayload(name: "ink", argumentsJSON: "{\"command\":\"\(text)\"}")
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
+        case let .find(name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"query\":\"\(name)\"}}")
+        case let .scrollAt(x, y, dy): ToolCallPayload(name: "scroll", argumentsJSON: "{\"x\":\(x),\"y\":\(y),\"unit\":\"px\",\"delta_y\":\(dy)}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
+        }
+    }
+
+    /// Finds the number that the page has given the control, as a planner does.
+    func finding(in section: String) -> ScriptedCall {
+        switch self {
+        case let .turn(calls): return .turn(calls.map { $0.finding(in: section) })
+        case let .page(operation, name, value):
+            for line in section.split(separator: "\n") {
+                let words = line.split(separator: " ", maxSplits: 1)
+                if let number = words.first, number.contains(#/^[PT]\d/#), words.count == 2, words[1].contains("\"\(name)\"") { return .page(operation, String(number), value) }
+            }
+            return self
+        case let .mac(operation, fields):
+            guard let id = section.matches(of: #/ id: (\S+)/#).last.map({ String($0.1) }) else { return self }
+            return .mac(operation, fields.mapValues { $0 == "$id" ? id : $0 })
+        default: return self
         }
     }
 
@@ -64,7 +92,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
         memorySections.withLock { $0.append(request.learnedMemorySection) }
         if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
-        let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
+        let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }.finding(in: request.learnedMemorySection ?? "")
         return PlannerResponse(toolCalls: call.payloads, assistantText: nil, modelUsed: "mock", latencyMs: 1)
     }
 
@@ -130,6 +158,7 @@ struct ScriptedRun {
     var app = "com.example.browser"
     var appAtStep: (@Sendable (Int) -> String)?
     var elements: [UIElementSummary] = []
+    var elementsNow: (@Sendable () -> [UIElementSummary])?
     var page: @Sendable (Int) -> WindowText = { _ in WindowText() }
     var entries: [String]?
     var unsaved = false
@@ -156,6 +185,13 @@ struct ScriptedRun {
     var titleNow: (@Sendable () -> String)?
     var stills: VideoStills?
     var windowFrame: CGRect?
+    var windowFrameNow: (@Sendable () -> CGRect?)?
+    var displayNow: (@Sendable () -> DisplayGeometry?)?
+    var pointer: CGPoint?
+    var longestTask = TaskLimits.longestTask
+    var dexterURL: String?
+    /// Takes the place of the pictures of an empty screen.
+    var screen: (any ScreenCapturing)?
     /// Where a control is after the page has scrolled to it.
     var revealed: @Sendable (UIElementSummary) -> CGPoint? = { _ in nil }
     var eventBox: (@Sendable (Int) -> CalendarEventBox?)?
@@ -179,8 +215,18 @@ struct ScriptedRun {
     var pressesMenu: @Sendable (String) -> Bool = { _ in true }
     /// Set to let Zeus learn from this run and use what it learned.
     var memory: SelfLearningStore?
+    var browser: (any BrowserLinking)?
+    var frontPID: Int32 = 7
+    var desk = NativeDesk([])
+    var mandate: MissionMandate?
+    var mandateStore: MandateStore?
+    /// Called when Zeus asks the person.
+    var onQuestion: @Sendable () -> Void = {}
+    var spendCap = 0.0
+    var isExecutor = false
+    var modelResults: ModelResultStore?
 
-    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String] }
+    struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let modelCalls: Int; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
     func start(_ calls: [ScriptedCall]) async throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -190,42 +236,56 @@ struct ScriptedRun {
         config.reviewMode = reviewMode
         config.selfLearningEnabled = memory != nil
         config.maxSteps = maxSteps
+        (config.maxAutoSpendUSD, config.executorPolicyMode) = (spendCap, isExecutor)
         config.autoCleanupOpenedWindows = false
         config.preferBackgroundAXClicks = false
         config.fastCommandRoutingEnabled = usesShortcuts
         config.escalateModelOnStuck = escalates
+        (config.enableDexterLocator, config.dexterServerURL) = (dexterURL != nil, dexterURL ?? "")
         let planner = ScriptedPlanner(calls, onHint: onHint), dry = DryRunInputDriver()
         let escalations = Mutex(0)
         let session = AgentSession(
             goal: goal, config: config, planner: planner,
-            capturer: movingScreen ? MovingScreen() as any ScreenCapturing : SyntheticScreenCapture(), inputDriver: driver ?? dry,
+            capturer: screen ?? (movingScreen ? MovingScreen() as any ScreenCapturing : SyntheticScreenCapture()), inputDriver: driver ?? dry,
             auditLogger: AuditLogger(logURL: root.appendingPathComponent("audit.jsonl")),
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: frontPID, windowNumber: windowNow?() ?? 9), elements: elementsNow?() ?? elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
-            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
-            searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
+            windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame, windowFrameNow] _ in windowFrameNow?() ?? windowFrame }, displayReader: { [displayNow] in displayNow?() }, longestTask: longestTask,
+            browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, activeMandate: mandate, mandateStore: mandateStore, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
+            searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight }, pointerReader: { [pointer] in pointer },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
-            confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
+            confirmationHandler: { [allows, onQuestion] _ in onQuestion(); return allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
+            modelResults: modelResults,
             conversationContext: conversation
         )
         onSession(session)
         if let steer { await session.steer(steer) }
         for correction in moreCorrections { await session.steer(correction) }
         async let outcome = session.run()
-        for await event in session.events { if case .paused = event { await session.resume() } }
+        var events: [String] = []
+        for await event in session.events {
+            switch event {
+            case .paused: await session.resume()
+            case let .outcome(outcome): events.append("outcome:\(outcome.status.rawValue)")
+            case .completed: events.append("completed")
+            case .stopped: events.append("stopped")
+            case .failed: events.append("failed")
+            default: break
+            }
+        }
         let (summary, succeeded) = switch await outcome {
         case let .success(text): (text, true)
         case let .failure(error): (error.localizedDescription, false)
         }
-        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
-                       clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations)
+        return Outcome(succeeded: succeeded, summary: summary, hints: planner.hints.withLock { $0 }, pictureNotes: planner.pictureNotes.withLock { $0 }, fileTexts: planner.fileTexts.withLock { $0 }, modelCalls: planner.index.withLock { $0 }, memorySections: planner.memorySections.withLock { $0 },
+                       clicks: await dry.recordedOperations.count { $0.hasPrefix("click") }, escalations: escalations.withLock { $0 }, operations: await dry.recordedOperations,
+                       outcome: await session.lastOutcome, events: events, transcript: await session.lastTranscript)
     }
 }

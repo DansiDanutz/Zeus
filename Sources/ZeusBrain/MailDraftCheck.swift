@@ -31,6 +31,9 @@ enum MailDraftCheck {
         let subject: String?
     }
 
+    /// Without an address in the request there is nothing to compare a draft with.
+    static func isComparable(goal: String, corrections: [String]) -> Bool { wanted(goal: goal, corrections: corrections) != nil }
+
     static func isAddress(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/) != nil
     }

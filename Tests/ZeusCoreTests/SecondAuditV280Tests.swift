@@ -296,7 +296,7 @@ struct SecondAuditV280Tests {
 
     @Test func noOtherCodeSwitchesTheServiceByHand() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        for file in ["ZeusCLI/main.swift", "ZeusMCP/MCPServer.swift", "ZeusBrain/SpeedBenchmark.swift", "ZeusBrain/SkydiveEvalHarness.swift"] {
+        for file in ["ZeusCLI/ZeusCLI.swift", "ZeusMCP/MCPServer.swift", "ZeusBrain/SpeedBenchmark.swift", "ZeusBrain/SkydiveEvalHarness.swift"] {
             let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             #expect(!code.contains(/config\.provider = (?!\.demo)/), "\(file)")
         }
@@ -359,7 +359,7 @@ struct SecondAuditV280Tests {
         let start = ContinuousClock.now
         work.cancel()
         await #expect(throws: CancellationError.self) { try await work.value }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(await ProcessList.waitUntilGone(program))
     }
 

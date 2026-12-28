@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Zeus</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 260px; margin: 0; padding: 16px; font: 13px/1.45 -apple-system, system-ui, sans-serif; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 12px; opacity: .8; }
+  button { font: inherit; width: 100%; padding: 7px; border-radius: 7px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: inherit; }
+  button.main { background: #2563eb; border-color: #2563eb; color: white; }
+</style>
+<h1 id="site">Zeus</h1>
+<p id="state" role="status">Checking…</p>
+<button id="allow" hidden></button>
+<button id="allow-all" style="margin-top:8px"></button>
+<script src="popup.js"></script>
+</html>

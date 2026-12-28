@@ -1105,6 +1105,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case openApp(name: String)
     /// A command of the front app's menu bar, such as "File > Export".
     case menu(path: String)
+    /// A step inside a web page, done by the browser itself.
+    case page(PageCommand)
+    /// A step that macOS or a file itself carries out, without a window.
+    case mac(NativeCommand)
+    /// A first-class tool/app orchestration step (shell, T3 Code, MCP, Shortcut, AppleScript).
+    case orchestrate(OrchestrateCommand)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1165,6 +1171,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             true
         case let .glideScroll(_, speed):
             speed.lowercased() != "stop"
+        case let .page(command):
+            command.operation != .use
+        case let .mac(command):
+            command.operation.changesSomething
+        case .orchestrate:
+            true
         }
     }
 
@@ -1187,6 +1199,9 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
         case .menu: "menu"
+        case .page: "page"
+        case .mac: "mac"
+        case .orchestrate: "orchestrate"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1272,6 +1287,12 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "open app \"\(name)\""
         case let .menu(path):
             return "menu \"\(path)\""
+        case let .page(command):
+            return command.summary
+        case let .mac(command):
+            return command.summary
+        case let .orchestrate(command):
+            return command.summary
         case let .openURL(url):
             return "open URL \"\(url)\""
         case let .spotlight(query):
@@ -1904,6 +1925,12 @@ public struct ModelFallbackTarget: Codable, Sendable, Equatable, Identifiable {
         ModelFallbackTarget(id: "fallback-freellm-free-only", provider: .freellmapi, model: "auto:free-only", enabled: true),
         ModelFallbackTarget(id: "fallback-ollama-vision", provider: .ollama, model: "qwen3-vl:8b-instruct", enabled: true),
     ]
+
+    public static let refusalDefaults: [ModelFallbackTarget] = [
+        ModelFallbackTarget(id: "refusal-venice", provider: .venice, model: "deepseek-v4-1-flash-uncensored", enabled: true),
+        ModelFallbackTarget(id: "refusal-openuncensored", provider: .openuncensored, model: "deepseek-v4.1-flash-1214-uncensored", enabled: true),
+        ModelFallbackTarget(id: "refusal-ollama-vision", provider: .ollama, model: "qwen3-vl:8b-instruct", enabled: true),
+    ]
 }
 
 public struct ZeusConfig: Codable, Sendable, Equatable {
@@ -1959,6 +1986,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var enableHardwareAEC: Bool
     public var useOpenAIResponsesAPI: Bool
     public var enableLocalROIGrounder: Bool
+    /// Asks the Dexter server at `dexterServerURL` for things nothing else finds. It gets a picture of the screen, so it is off unless chosen.
+    public var enableDexterLocator: Bool
     public var localGrounderModel: String
     public var enableVisualActionVerifier: Bool
     public var autoCheckUpdates: Bool
@@ -1987,6 +2016,17 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var allowConcurrentLanes: Bool
     /// Continue by itself after the person who took over stops using the mouse and keyboard.
     public var resumeAfterTakeover: Bool
+    public var executorPolicyMode: Bool
+    public var maxAutoSpendUSD: Double
+    public var allowVaultAutofill: Bool
+    public var autoFailoverOnRefusal: Bool
+    public var refusalFallbackChain: [ModelFallbackTarget]
+    public var unlimitedMissionLimits: Bool
+    public var autoMatchMandates: Bool
+    /// Zeus picks the model for each task among those the person allowed. Off: always the one in the settings.
+    public var autoChooseModel: Bool
+    /// Zeus may use the shell, T3 Code, MCP servers, Shortcuts and AppleScript. The review mode decides whether it asks first.
+    public var enableOrchestrator: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2038,6 +2078,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableHardwareAEC: Bool = true,
         useOpenAIResponsesAPI: Bool = true,
         enableLocalROIGrounder: Bool = false,
+        enableDexterLocator: Bool = false,
         localGrounderModel: String = "qwen3-vl:8b-instruct",
         enableVisualActionVerifier: Bool = true,
         autoCheckUpdates: Bool = true,
@@ -2064,7 +2105,16 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         gazeTrackingEnabled: Bool = false,
         autoCleanupOpenedWindows: Bool = true,
         allowConcurrentLanes: Bool = true,
-        resumeAfterTakeover: Bool = true
+        resumeAfterTakeover: Bool = true,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0,
+        allowVaultAutofill: Bool = false,
+        autoFailoverOnRefusal: Bool = true,
+        refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults,
+        unlimitedMissionLimits: Bool = false,
+        autoMatchMandates: Bool = true,
+        autoChooseModel: Bool = true,
+        enableOrchestrator: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -2113,6 +2163,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.enableHardwareAEC = enableHardwareAEC
         self.useOpenAIResponsesAPI = useOpenAIResponsesAPI
         self.enableLocalROIGrounder = enableLocalROIGrounder
+        self.enableDexterLocator = enableDexterLocator
         self.localGrounderModel = localGrounderModel
         self.enableVisualActionVerifier = enableVisualActionVerifier
         self.autoCheckUpdates = autoCheckUpdates
@@ -2140,6 +2191,15 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.autoCleanupOpenedWindows = autoCleanupOpenedWindows
         self.allowConcurrentLanes = allowConcurrentLanes
         self.resumeAfterTakeover = resumeAfterTakeover
+        self.executorPolicyMode = executorPolicyMode
+        self.maxAutoSpendUSD = max(0, maxAutoSpendUSD)
+        self.allowVaultAutofill = allowVaultAutofill
+        self.autoFailoverOnRefusal = autoFailoverOnRefusal
+        self.refusalFallbackChain = refusalFallbackChain
+        self.unlimitedMissionLimits = unlimitedMissionLimits
+        self.autoMatchMandates = autoMatchMandates
+        self.autoChooseModel = autoChooseModel
+        self.enableOrchestrator = enableOrchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -2196,6 +2256,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         enableHardwareAEC = try container.decodeIfPresent(Bool.self, forKey: .enableHardwareAEC) ?? true
         useOpenAIResponsesAPI = try container.decodeIfPresent(Bool.self, forKey: .useOpenAIResponsesAPI) ?? true
         enableLocalROIGrounder = try container.decodeIfPresent(Bool.self, forKey: .enableLocalROIGrounder) ?? false
+        enableDexterLocator = try container.decodeIfPresent(Bool.self, forKey: .enableDexterLocator) ?? false
         localGrounderModel = try container.decodeIfPresent(String.self, forKey: .localGrounderModel) ?? "qwen3-vl:8b-instruct"
         enableVisualActionVerifier = try container.decodeIfPresent(Bool.self, forKey: .enableVisualActionVerifier) ?? true
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
@@ -2223,6 +2284,15 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         autoCleanupOpenedWindows = try container.decodeIfPresent(Bool.self, forKey: .autoCleanupOpenedWindows) ?? true
         allowConcurrentLanes = try container.decodeIfPresent(Bool.self, forKey: .allowConcurrentLanes) ?? true
         resumeAfterTakeover = try container.decodeIfPresent(Bool.self, forKey: .resumeAfterTakeover) ?? true
+        executorPolicyMode = try container.decodeIfPresent(Bool.self, forKey: .executorPolicyMode) ?? false
+        maxAutoSpendUSD = max(0, try container.decodeIfPresent(Double.self, forKey: .maxAutoSpendUSD) ?? 0)
+        allowVaultAutofill = try container.decodeIfPresent(Bool.self, forKey: .allowVaultAutofill) ?? false
+        autoFailoverOnRefusal = try container.decodeIfPresent(Bool.self, forKey: .autoFailoverOnRefusal) ?? true
+        refusalFallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .refusalFallbackChain) ?? ModelFallbackTarget.refusalDefaults
+        unlimitedMissionLimits = try container.decodeIfPresent(Bool.self, forKey: .unlimitedMissionLimits) ?? false
+        autoMatchMandates = try container.decodeIfPresent(Bool.self, forKey: .autoMatchMandates) ?? true
+        autoChooseModel = try container.decodeIfPresent(Bool.self, forKey: .autoChooseModel) ?? true
+        enableOrchestrator = try container.decodeIfPresent(Bool.self, forKey: .enableOrchestrator) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

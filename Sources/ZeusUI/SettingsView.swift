@@ -1279,6 +1279,8 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.enableLocalROIGrounder) { _, _ in controller.saveConfig() }
 
+                DexterSettingsView(isOn: $controller.config.enableDexterLocator, address: $controller.config.dexterServerURL) { controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.enableVisualActionVerifier) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Check that each step worked")
@@ -1300,6 +1302,17 @@ public struct SettingsView: View {
                     }
                 }
                 .onChange(of: controller.config.useWarmCLISessions) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.autoChooseModel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let Zeus choose the model for each task")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("By the type of task and by what worked before, among your model and your backups. It never starts with a paid service you did not choose.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoChooseModel) { _, _ in controller.saveConfig() }
 
                 Toggle(isOn: $controller.config.escalateModelOnStuck) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1421,7 +1434,77 @@ public struct SettingsView: View {
                     }
                 }
 
-                Stepper("Most steps in one task: \(controller.config.maxSteps)", value: $controller.config.maxSteps, in: 1...50)
+                Toggle(isOn: $controller.config.executorPolicyMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Executor mode (5 hard guards only)")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Auto-approves purchases, checkout, mail and form actions within your spend cap. Only wipe/system destruction, spend cap, vault isolation and Esc kill-switch remain.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.executorPolicyMode) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.allowVaultAutofill) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Allow blind vault autofill")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Lets Zeus inject Keychain card or OTP slots directly into protected web fields without exposing secrets to the model.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.allowVaultAutofill) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.autoFailoverOnRefusal) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-failover on model refusal")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Switches automatically to the next configured fallback model when the primary planner refuses or hits a content filter.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoFailoverOnRefusal) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.unlimitedMissionLimits) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Unlimited steps & mission duration")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Removes the 50-step and 45-minute ceiling so long negotiations and multi-site missions run until done or stopped.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.unlimitedMissionLimits) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.autoMatchMandates) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-apply matching mandates")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Automatically attaches active standing rules from zeus mandate when your request matches them.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoMatchMandates) { _, _ in controller.saveConfig() }
+
+                Toggle(isOn: $controller.config.enableOrchestrator) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable tool & app orchestrator (T3 Code, CLI, MCP, Shortcuts)")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Allows Zeus to run shell commands, T3 Code tasks, registered MCP tools, Shortcuts, and AppleScript directly.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.enableOrchestrator) { _, _ in controller.saveConfig() }
+
+                Stepper(
+                    "Most steps in one task: \(controller.config.maxSteps)",
+                    value: $controller.config.maxSteps,
+                    in: 1...(controller.config.executorPolicyMode ? TaskLimits.executorMostSteps : TaskLimits.mostSteps)
+                )
                     .onChange(of: controller.config.maxSteps) { _, _ in controller.saveConfig() }
 
                 Toggle("Click and type without moving your pointer when possible", isOn: $controller.config.preferBackgroundAXClicks)
@@ -1768,6 +1851,8 @@ public struct SettingsView: View {
         let genericJSON = MCPServer.printClientConfigJSON(binaryPath: binaryPath)
 
         return VStack(alignment: .leading, spacing: 14) {
+            BrowserConnectionsView()
+            NativeCapabilitiesView()
             settingsCard(title: "Use Zeus from other AI apps", subtitle: "Copy these settings into Claude Code, Codex, Cursor, OpenCode or another app that supports MCP.") {
                 ScrollView {
                     Text(genericJSON)

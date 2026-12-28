@@ -883,7 +883,8 @@ public final class SelfLearningStore: @unchecked Sendable {
         return false
     }
 
-    public static func isIncompleteDoneSummary(_ summary: String) -> Bool {
+    /// `question` when the person asked whether something is so: then "Not allowed: …" can be the right answer.
+    public static func isIncompleteDoneSummary(_ summary: String, answering question: String? = nil) -> Bool {
         var unquoted = summary
             .replacing(#/(\w)[\u{2018}\u{2019}](\w)/#) { "\($0.1)'\($0.2)" }
             .replacing(#/"[^"\n]*"|`[^`\n]*`|“[^”\n]*”/#, with: " ")
@@ -899,6 +900,15 @@ public final class SelfLearningStore: @unchecked Sendable {
         }) {
             return true
         }
+        // "Not possible: Zeus may not use Calendar." is an honest answer and no success.
+        let isAnswer = question.map { question in
+            // "Not possible" only answers whether something is possible, and missing access is about Zeus.
+            !unquoted.contains(/\b(?:zeus|macos|i|my|me|access|permissions?|denied|blocked)\b/)
+                && (!unquoted.contains("not possible") || question.localizedCaseInsensitiveContains("possible"))
+        } ?? false
+        if !isAnswer, let first = sentences.first, first.contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:(?:this|that|it)\s+(?:is|was)\s+)?not (?:possible|allowed|permitted)(?:$|\s*[:,\-—]|\s+(?:because|as|since|without)\b)/) { return true }
+        if sentences.count == 1, sentences[0].contains(/^(?:(?:sorry|unfortunately)[,:]?\s+)?(?:i|zeus)\s+(?:could not|couldn't|cannot|can't|was unable to|am unable to|is unable to)\s+(?:add|create|change|open|send|save|move|copy|fill|press|click|book|reach|write|edit|delete|set|schedule|enter|do|use|access)\b/),
+           !sentences[0].contains(/\b(?:instead|but|so i|other than|anything (?:else|wrong))\b/) { return true }
         return unquoted.contains(/\b(?:have|has|had|'ve)\s+not\s+(?:completed|finished|verified|created|written)\b/)
             || unquoted.contains(/\b(?:haven't|hasn't|hadn't)\s+(?:completed|finished|verified|created|written)\b/)
             || unquoted.contains(/\b(?:task|goal|run|workflow|request|it)\s+(?:is|was|remains)\s+(?:not completed|not finished|incomplete|unfinished)\b/)
@@ -1370,6 +1380,9 @@ extension SelfLearningStore {
         switch action {
         case let .typeText(typed, _): text = typed
         case let .paste(pasted): text = pasted
+        case let .page(command): text = command.value ?? ""
+        case let .mac(command): text = command.fields.values.joined(separator: "\n")
+        case let .orchestrate(command): text = command.target + "\n" + (command.input ?? "")
         default: return false
         }
         // Real XML can use the same names, but closes each of them.

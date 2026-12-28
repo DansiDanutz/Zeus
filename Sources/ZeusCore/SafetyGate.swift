@@ -222,6 +222,20 @@ public enum SafetyGate {
         case let .menu(path):
             return isDestructiveMenuCommand(path) ? .destructive : .elevated
 
+        case let .page(command):
+            guard command.operation == .click else { return .low }
+            let label = (resolvedTargetLabel ?? "").lowercased()
+            // Nobody can say what a button without a name does.
+            return label.isEmpty ? .elevated : containsDestructiveUILabel(label) ? .destructive : .low
+
+        case let .mac(command):
+            // Nothing here deletes or sends. Replacing a file and writing to guests is for the person to decide.
+            guard command.operation.changesSomething else { return .low }
+            return command.effect == .ordinary ? .elevated : .destructive
+
+        case .orchestrate:
+            return .destructive
+
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {
@@ -540,6 +554,167 @@ public enum SafetyGate {
         }
     }
 
+    private static let hardWipeUILabels: [String] = [
+        "empty trash", "vaciar papelera", "vaciar la papelera", "vider la corbeille",
+        "papierkorb leeren", "golește coșul", "format disk", "format drive", "format volume",
+        "reformat", "factory reset", "reset all", "erase all", "wipe",
+    ].map(foldForMatching)
+
+    private static let hardWipeHotkeyChords: Set<String> = [
+        "cmd+shift+backspace", "cmd+opt+shift+backspace",
+        "cmd+ctrl+power", "cmd+opt+power", "cmd+ctrl+opt+power",
+        "cmd+ctrl+eject", "cmd+opt+eject", "cmd+ctrl+opt+eject",
+    ]
+
+    private static let spendUILabels: [String] = [
+        "purchase", "buy now", "buy ", "pay ", "place order", "submit order", "order now", "complete order", "confirm order", "place your order",
+        "checkout", "confirm payment", "send money", "transfer money", "transfer funds",
+        "bank transfer", "wire transfer", "wire funds",
+        "comprar", "pagar", "realizar pedido", "confirmar pago",
+        "acheter", "payer", "passer la commande", "confirmer le paiement",
+        "kaufen", "bezahlen", "bestellung aufgeben", "zahlung bestätigen", "zahlungspflichtig bestellen",
+        "cumpără", "plătește", "plasează comanda", "confirmă plata", "comandă acum", "trimite comanda", "finalizează comanda",
+    ].map(foldForMatching)
+
+    /// Returns a confirmation reason when an action hits one of Zeus's 5 hard guards in executor mode.
+    public static func isHardGuardTriggered(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        resolvedTargetLabel: String? = nil,
+        spendLimit: SpendLimit? = nil,
+        price: SpendAmount? = nil
+    ) -> String? {
+        func matchesHardWipe(_ candidate: String) -> Bool {
+            let folded = foldForMatching(candidate)
+            return hardWipeUILabels.contains { label in
+                let pattern = #"(?<!\w)"# + NSRegularExpression.escapedPattern(for: label) + #"(?!\w)"#
+                return folded.range(of: pattern, options: .regularExpression) != nil
+            }
+        }
+        func checkSpendGuard(label: String) -> String? {
+            guard let spendLimit, isSpendLabel(label),
+                  let price = price ?? SpendAmount.price(button: label, page: [context.windowTitle]), !spendLimit.allows(price) else { return nil }
+            return "\(price.described) is more than the \(String(format: "%.2f %@", spendLimit.amount, spendLimit.currency)) that may still be spent."
+        }
+
+        switch action {
+        case let .typeText(text, _), let .paste(text):
+            if WipeShellText.isWipe(text) {
+                return "Irreversible destructive shell command blocked by hard guard."
+            }
+            return nil
+        case let .hotkey(keys):
+            let (modifiers, nonModifiers) = normalizedChordParts(keys)
+            var candidates: [String] = []
+            if !nonModifiers.isEmpty {
+                candidates.append((modifiers + nonModifiers).joined(separator: "+"))
+                for nonMod in nonModifiers { candidates.append((modifiers + [nonMod]).joined(separator: "+")) }
+            }
+            if candidates.contains(where: hardWipeHotkeyChords.contains) {
+                return "System power or Empty Trash shortcut blocked by hard guard."
+            }
+            return nil
+        case let .openURL(raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil { return nil }
+            guard let parsed = URL(string: trimmed),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  parsed.host != nil else {
+                return "Unsupported or unsafe URL scheme blocked by hard guard."
+            }
+            return nil
+        case let .menu(path):
+            if matchesHardWipe(path) {
+                return "Irreversible wipe or Empty Trash menu command blocked by hard guard."
+            }
+            return checkSpendGuard(label: path)
+        case let .page(command):
+            guard command.operation == .click else { return nil }
+            let label = resolvedTargetLabel ?? ""
+            if matchesHardWipe(label) {
+                return "Irreversible wipe or Empty Trash action blocked by hard guard."
+            }
+            return checkSpendGuard(label: label)
+        case let .click(target, _, _), let .doubleClick(target), let .tripleClick(target), let .rightClick(target):
+            let label = resolvedTargetLabel ?? target.queryText ?? ""
+            if matchesHardWipe(label) {
+                return "Irreversible wipe or Empty Trash action blocked by hard guard."
+            }
+            return checkSpendGuard(label: label)
+        case let .orchestrate(command):
+            guard command.kind == .shell || command.kind == .applescript else { return nil }
+            if WipeShellText.isWipe(command.target, in: command.cwd ?? "~") {
+                return "Irreversible destructive command blocked by hard guard."
+            }
+            let lower = command.target.lowercased()
+            let credentials = [".ssh/id_", "security find-generic-password", "security dump-keychain"]
+            if credentials.contains(where: lower.contains) {
+                return "Credential extraction blocked by hard guard."
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// Pressing this spends the money, and does not only lead to the next page or fill the basket.
+    public static func isFinalSpend(_ label: String) -> Bool {
+        isSpendLabel(label) && !foldForMatching(label).contains(/\b(?:check ?out|proceed|continue|add|cart|basket|later|history|cancel|view|how|why)\b/)
+    }
+
+    public static func isSpendLabel(_ candidate: String) -> Bool {
+        let folded = foldForMatching(candidate)
+        let exact = folded.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if exact.contains(/\b(?:pay|buy)\b/) { return true }
+        return spendUILabels.contains { folded.contains($0) }
+    }
+
+    private static func missingMandateCapabilityReason(
+        action: DesktopAction,
+        context: WindowContextSnapshot,
+        resolvedTargetLabel: String?,
+        capabilities: Set<MandateCapability>
+    ) -> String? {
+        switch action {
+        case let .mac(command):
+            if (command.operation == .sendMessage || (command.operation == .replyMessage && command.effect == .tellsOthers)),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize email sending."
+            }
+            if command.effect == .replaces, !capabilities.contains(.files) {
+                return "Active mandate does not pre-authorize replacing files."
+            }
+            return nil
+        case let .page(command) where command.operation == .click:
+            let label = resolvedTargetLabel ?? ""
+            if isSpendLabel(label), !capabilities.contains(.checkout) {
+                return "Active mandate does not pre-authorize checkout or payments."
+            }
+            if isSendOrDiscardLabel(foldForMatching(label).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize sending messages."
+            }
+            return nil
+        case let .click(target, _, _), let .doubleClick(target), let .tripleClick(target), let .rightClick(target):
+            let label = resolvedTargetLabel ?? target.queryText ?? ""
+            if isSpendLabel(label), !capabilities.contains(.checkout) {
+                return "Active mandate does not pre-authorize checkout or payments."
+            }
+            let exact = foldForMatching(label).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if isSendOrDiscardLabel(exact),
+               isEstablishedMessagingSurface(title: context.windowTitle, bundleID: context.frontmostBundleID),
+               !capabilities.contains(.email) {
+                return "Active mandate does not pre-authorize sending messages."
+            }
+            return nil
+        case .orchestrate:
+            return capabilities.contains(.orchestrate) ? nil : "Active mandate does not pre-authorize tool/app orchestration."
+        default:
+            return nil
+        }
+    }
+
     public static func evaluate(
         action: DesktopAction,
         context: WindowContextSnapshot,
@@ -547,7 +722,12 @@ public enum SafetyGate {
         reviewMode: ReviewMode,
         resolvedTargetLabel: String? = nil,
         sessionApprovedElevated: Bool = false,
-        allowDestructiveInNeverMode: Bool = false
+        allowDestructiveInNeverMode: Bool = false,
+        executorPolicyMode: Bool = false,
+        maxAutoSpendUSD: Double = 0,
+        spendLimit: SpendLimit? = nil,
+        price: SpendAmount? = nil,
+        mandateCapabilities: Set<MandateCapability>? = nil
     ) -> SafetyVerdict {
         if !action.isMutating {
             return .allow
@@ -562,6 +742,25 @@ public enum SafetyGate {
             return .block(reason: "The target control did not respond. Retry after the app responds.")
         }
         let safeDesc = safeActionSummary(action, context: context)
+        if reviewMode == .dryRun {
+            return .dryRunPreview(reason: "Dry-run preview: \(safeDesc)")
+        }
+        if executorPolicyMode {
+            if let reason = isHardGuardTriggered(
+                action: action,
+                context: context,
+                resolvedTargetLabel: resolvedTargetLabel,
+                spendLimit: spendLimit ?? (maxAutoSpendUSD > 0 ? SpendLimit(maxAutoSpendUSD, "USD") : nil),
+                price: price
+            ) {
+                return .confirm(reason: "\(reason) (\(safeDesc))")
+            }
+            // What the mandate leaves out is not forbidden. It is decided as it would be without the mandate.
+            let isLeftOut = mandateCapabilities.map {
+                missingMandateCapabilityReason(action: action, context: context, resolvedTargetLabel: resolvedTargetLabel, capabilities: $0) != nil
+            } ?? false
+            if !isLeftOut { return .allow }
+        }
         switch reviewMode {
         case .dryRun:
             return .dryRunPreview(reason: "Dry-run preview: \(safeDesc)")

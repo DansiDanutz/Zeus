@@ -184,8 +184,10 @@ public final class NumberedControls: Sendable {
             naming ? "Pressed number \(number), “\(control.title.isEmpty ? control.label : control.title)”." : "Pressed number \(number)."
         }
 
-        static func gone(_ number: Int) -> String {
-            "Nothing was pressed: number \(number) is not there, or the window has changed. Say \"show numbers\" again."
+        /// `isRefreshed`: the numbers were drawn again for what the window shows now.
+        static func gone(_ number: Int, isRefreshed: Bool = false) -> String {
+            "Nothing was pressed: number \(number) is not there, or the window has changed. "
+                + (isRefreshed ? "The numbers are up to date again, so choose once more, or say \"show numbers\"." : "Say \"show numbers\" again.")
         }
     }
 }

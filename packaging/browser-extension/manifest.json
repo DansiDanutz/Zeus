@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Zeus for your browser",
+  "version": "3.0.0",
+  "description": "Lets Zeus on this Mac read and fill in pages of the sites you allow.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1n0NoVeUtHEHUbz+LecFpO585doNU37tHFg7bmFUNnT5wg4zBOhoouao0tq0lwHNl8XSTlvOh0Ahj4SxcKYMgChHPZ8hU6Sc0Fh0uhrK6m/kWG1SGgtE4JYTqUjWm3AXxPcTkq0fyUnUZDaWKZCkafmrO5Z/n0c6SoTFobWgNRpSsEvzCu2yX2fe45t6MbUyr60YA2ZX/pUf1ard1ZWHqV+w+lm/2Nl99y7sxubtZ2t2iERxTVpY/gQ4HctRsNxfQtUHtAsON5aXxCkteqhPagoQBc27XKoeB7mhsxSWkWboiR2MbZlHfa8Ev/I+kpug2zwTXVQX1hOlWOaaw783uQIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": [
+    "nativeMessaging",
+    "scripting",
+    "activeTab",
+    "alarms"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Zeus",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  }
+}

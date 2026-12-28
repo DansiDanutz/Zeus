@@ -110,7 +110,10 @@ struct FourthAuditV282Tests {
 
     @Test func onlyABegunMailIsADraft() async throws {
         func run(_ title: String, _ calls: [ScriptedCall], draft: MailDraftFields? = nil) async throws -> Bool {
-            try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test", app: "com.apple.mail", elements: [Self.button(title)], draft: draft).start(calls + [.done("The draft is ready.")]).succeeded
+            let run = try await ScriptedRun(goal: "Create a draft in Mail to ana@example.test", app: "com.apple.mail", elements: [Self.button(title)], draft: draft).start(calls + [.done("The draft is ready.")])
+            // A draft that Mail does not let Zeus read is one, but it is not confirmed.
+            #expect(run.succeeded == (draft != nil), "\(title): \(run.summary)")
+            return run.succeeded || run.outcome?.status == .unverified
         }
         let written: [ScriptedCall] = [.type("ana@example.test"), .keys(["cmd", "s"])]
         for title in ["Inbox", "Drafts", "Get Mail", "New Mailbox…"] { #expect(try await !run(title, [.click]), "\(title)") }

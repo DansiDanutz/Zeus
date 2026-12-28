@@ -94,6 +94,8 @@ cp "$CLI_BIN" "$APP_BUNDLE/Contents/Helpers/zeus"
 cp "$HELPER_BIN" "$HELPER_APP/Contents/MacOS/ZeusHelper"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/Zeus.icns"
 cp "$ROOT_DIR/NOTICES.md" "$APP_BUNDLE/Contents/Resources/NOTICES.md"
+rm -rf "$APP_BUNDLE/Contents/Resources/browser-extension"
+cp -R "$ROOT_DIR/packaging/browser-extension" "$APP_BUNDLE/Contents/Resources/browser-extension"
 cp "$ROOT_DIR/packaging/com.danslab.zeus.agent.plist" "$APP_BUNDLE/Contents/Library/LaunchAgents/com.danslab.zeus.agent.plist"
 if [[ -d "$BIN_DIR/Zeus_ZeusUI.bundle" ]]; then
   cp -R "$BIN_DIR/Zeus_ZeusUI.bundle" "$APP_BUNDLE/Contents/Resources/Zeus_ZeusUI.bundle"
@@ -184,7 +186,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Zeus captures your screen (excluding Zeus HUD and Privacy Blackout apps) so your selected vision model can inspect and guide or automate tasks.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Zeus launches and focuses desktop applications requested by your tasks.</string>
+	<string>Zeus opens the apps your tasks need, and writes Mail drafts for you. It never sends one by itself.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Zeus finds, adds and changes events when a task asks for it.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Zeus finds, adds and changes reminders when a task asks for it.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Zeus looks up the address or number of a person your task names.</string>
 </dict>
 </plist>
 EOF

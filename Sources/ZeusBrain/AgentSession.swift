@@ -35,6 +35,8 @@ public enum SessionEvent: Sendable {
     case glideScrollRequested(direction: String, speed: String)
     case inkCommand(InkCommand)
     case fallbackActivated(from: String, to: String, reason: String)
+    /// Comes right before the event that ends the task, and says how far its result can be trusted.
+    case outcome(TaskOutcome)
     case completed(summary: String)
     case failed(error: String)
 }
@@ -82,7 +84,7 @@ public struct SpeculativePreplan: Sendable {
 public actor AgentSession {
     public let sessionID: String
     public nonisolated let goal: String
-    private let config: ZeusConfig
+    let config: ZeusConfig
     private let planner: VisionPlannerClient
     private let capturer: ScreenCapturing
     private let inputDriver: DesktopInputDriver
@@ -114,7 +116,20 @@ public actor AgentSession {
     private let offScreenReader: @Sendable (CGPoint) -> Bool
     private let pageRevealer: @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
+    private let displayReader: @Sendable () -> DisplayGeometry?
+    /// Longest time Zeus works on one task, without the time it waits for the person.
+    private let longestTask: Double
+    /// Where the window and the screen were when Zeus last looked.
+    private var aim: AimBaseline?
+    private var scrollWatch = ScrollWatch()
+    /// A click that did nothing again and again, until something changes.
+    private var deadClick: ExecutedMutatingRecord?
+    private var clickPictures = WindowPictures()
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
+    let browserLink: any BrowserLinking
+    var web = WebWork()
+    let nativeDesk: NativeDesk
+    var native = NativeWork()
     /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
     private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
     private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
@@ -139,6 +154,10 @@ public actor AgentSession {
     /// A page can take a few looks to load.
     private static let stepsToShowResult = 3
     private var lastSentInputStep = -10
+    /// The apps and pages in which something was typed or pressed.
+    private var inputPlaces: Set<String> = []
+    /// Where the confirmation of the order stood.
+    var confirmedIn: String?
     private var awaitedResult: AwaitedResult?
     private var lastLookStep = 0
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
@@ -153,6 +172,15 @@ public actor AgentSession {
     private let postActionSettler: PostActionSettler
     private let decision2Judge: (any Decision2Judging)?
     private let escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)?
+    let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
+    let blindVault: (any BlindVaultReading)?
+    var activeMandate: MissionMandate?
+    let mandateStore: MandateStore?
+    var openSpending: Spending?
+    var spendingOfStep = SpendingOfStep.none
+    var priceLooks = 0
+    let toolOrchestrator: any ToolOrchestrating
+    var orchestrationResults: [String] = []
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
@@ -163,14 +191,20 @@ public actor AgentSession {
     private let initialPrefetchedPlan: SpeculativePreplan?
     private let matchedWorkflowID: String?
     private let matchedWorkflowName: String?
-    private let eventContinuation: AsyncStream<SessionEvent>.Continuation
+    let eventContinuation: AsyncStream<SessionEvent>.Continuation
 
     public nonisolated let events: AsyncStream<SessionEvent>
 
-    private var activePlanner: VisionPlannerClient
+    var activePlanner: VisionPlannerClient
+    var activePlannerLabel: String
+    /// The model that carried on last, when it is not the one the task began with.
+    var lastModelSwitch: String?
+    let modelResults: ModelResultStore?
+    var refusalFallbackCandidates: [(label: String, client: VisionPlannerClient)]?
+    var refusalFallbackIndex: Int = 0
     private var didEscalateModel: Bool = false
-    private var fallbackPlannerBeforeEscalation: VisionPlannerClient?
-    private var escalatedPlannerLabel: String?
+    var fallbackPlannerBeforeEscalation: VisionPlannerClient?
+    var escalatedPlannerLabel: String?
     private var needsVisionImage: Bool = true
     private var glimpsesSent: Int = 0
     private var targetingNotificationCenter: Bool = false
@@ -189,11 +223,11 @@ public actor AgentSession {
     /// The answer card shown last, unless the task changed since.
     /// The answers shown on cards, oldest first. A card with the same label, or also without one, replaces the earlier.
     private var answerCards: [String] = []
-    private var history: [String] = []
+    var history: [String] = []
     private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
     /// response produced under an older epoch must be observed again, not run.
-    private var interruptionEpoch: UInt64 = 0
+    var interruptionEpoch: UInt64 = 0
     /// Counts the pauses, in which the person may have used any app. A typed correction only uses Zeus's own window.
     private var takeoverEpoch: UInt64 = 0
 
@@ -234,6 +268,14 @@ public actor AgentSession {
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
+        displayReader: (@Sendable () -> DisplayGeometry?)? = nil,
+        longestTask: Double = TaskLimits.longestTask,
+        browserLink: (any BrowserLinking)? = nil,
+        nativeDesk: NativeDesk? = nil,
+        blindVault: (any BlindVaultReading)? = nil,
+        activeMandate: MissionMandate? = nil,
+        mandateStore: MandateStore? = nil,
+        toolOrchestrator: (any ToolOrchestrating)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -258,6 +300,8 @@ public actor AgentSession {
         visualVerifierEscalator: (@Sendable (String, CapturedFrame, CapturedFrame) async -> ActionVerificationVerdict?)? = nil,
         decision2Judge: (any Decision2Judging)? = nil,
         escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = nil,
+        refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])? = nil,
+        modelResults: ModelResultStore? = nil,
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         laneID: String? = nil,
@@ -277,7 +321,14 @@ public actor AgentSession {
         self.reviewMode = config.reviewMode
         self.planner = planner
         self.activePlanner = planner
+        self.activePlannerLabel = config.model
+        self.modelResults = modelResults
         self.escalationPlannerProvider = escalationPlannerProvider
+        self.refusalFallbackProvider = refusalFallbackProvider
+        self.blindVault = blindVault
+        self.activeMandate = activeMandate
+        self.mandateStore = mandateStore
+        self.toolOrchestrator = toolOrchestrator ?? LocalToolOrchestrator()
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
@@ -341,6 +392,8 @@ public actor AgentSession {
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.pageRevealer = pageRevealer
+        self.browserLink = browserLink ?? (synthetic ? NoBrowserLink() : BrowserLink())
+        self.nativeDesk = nativeDesk ?? (synthetic ? NativeDesk([]) : .standard)
         self.menuReader = menuReader
         self.wholeMenuReader = wholeMenuReader
         self.menuTitleReader = menuTitleReader
@@ -351,6 +404,8 @@ public actor AgentSession {
         self.privacyPromptReader = privacyPromptReader ?? { synthetic ? false : PrivacyPrompt.isAsking(at: $0) }
         self.videoStillsMaker = videoStillsMaker
         self.windowFrameReader = windowFrameReader ?? { synthetic ? nil : WindowOwner.frame(of: $0) }
+        self.displayReader = displayReader ?? { synthetic ? nil : ScreenCaptureKitDriver.currentPrimaryGeometry() }
+        self.longestTask = longestTask
         self.searchFieldReader = searchFieldReader ?? { synthetic ? false : AccessibilityInspector.isInSearchField(pid: $0) }
         self.eventBoxReader = eventBoxReader ?? { synthetic ? nil : AccessibilityInspector.openCalendarEvent() }
         self.closeButtonInspector = closeButtonInspector ?? { point in
@@ -382,7 +437,8 @@ public actor AgentSession {
             localGrounderProvider: localGrounderProvider,
             ocrProvider: ocrProvider,
             enableLocalROIGrounder: config.enableLocalROIGrounder,
-            localGrounderModel: config.localGrounderModel
+            localGrounderModel: config.localGrounderModel,
+            dexterURL: config.enableDexterLocator && !config.dexterServerURL.isEmpty ? config.dexterServerURL : nil
         )
         self.postActionSettler = PostActionSettler(
             capturer: capturer,
@@ -645,7 +701,7 @@ public actor AgentSession {
             confirmationContinuation = nil
             confirm.continuation.resume(returning: .deny)
         }
-        eventContinuation.yield(.stopped(reason: reason))
+        announce(.stopped(reason: reason))
     }
 
     public func resolveConfirmation(_ choice: ConfirmationChoice) {
@@ -675,6 +731,17 @@ public actor AgentSession {
         completedExplicitly = false
         endedIncomplete = false
         endedByAskUser = false
+        sentWrite = nil
+        openSpending = nil
+        beginSpendingStep()
+        priceLooks = 0
+        native = NativeWork()
+        ending = Ending()
+        orchestrationResults = []
+        activePlannerLabel = config.model
+        lastModelSwitch = nil
+        refusalFallbackCandidates = nil
+        refusalFallbackIndex = 0
         observedApps = []
         launchedAppNames = []
         openedURLInSession = false
@@ -706,6 +773,7 @@ public actor AgentSession {
         fallbackPlannerBeforeEscalation = nil
         escalatedPlannerLabel = nil
         lastTranscript = nil
+        let started = ContinuousClock.now
         sessionTokenUsage = .zero
         frameEpochCounter = 0
         stepFrameData = [:]
@@ -764,7 +832,11 @@ public actor AgentSession {
             // Tidying up can look at the browser once more.
             WebPageControls.endUse()
         }
+        let outcome = settledOutcome(of: result, isMemoryCommand: command != nil)
+        lastOutcome = outcome
         transcript.finalize(with: result, askedUser: endedByAskUser, endedIncomplete: endedIncomplete)
+        transcript.taskOutcome = outcome
+        if !endedByAskUser, let word = outcome.transcriptWord { transcript.outcome = word }
         transcript.pauses = pauseLog
         lastTranscript = transcript
         if !stepFrameData.isEmpty {
@@ -779,13 +851,16 @@ public actor AgentSession {
             try? SQLiteHistoryStore(url: url).upsert(transcript)
         }
 
+        if command == nil, reviewMode != .dryRun, interactionMode == .act, !usedFastPathOnly {
+            recordModelResult(outcome: outcome, result: result, seconds: started.elapsedMilliseconds / 1000)
+        }
         if command != nil {
             switch result {
-            case .success(let summary): eventContinuation.yield(.completed(summary: summary))
-            case .failure(let error): eventContinuation.yield(.failed(error: error.localizedDescription))
+            case .success(let summary): announce(.completed(summary: summary))
+            case .failure(let error): announce(.failed(error: error.localizedDescription))
             }
-        } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly {
-            let isSuccess = completedExplicitly
+        } else if shouldRecordLearning && reviewMode != .dryRun && !usedFastPathOnly && outcome.teaches {
+            let isSuccess = completedExplicitly && outcome.isSuccess
             let executedEntries = transcript.steps.enumerated().filter {
                 $0.element.verdict == "executed"
             }
@@ -821,9 +896,17 @@ public actor AgentSession {
                 eventContinuation.yield(.learned(learnedSummary))
             }
         }
-        return result
+        return outcome.replacing(result)
     }
 
+    /// How the last run ended. Set before `run` returns.
+    public private(set) var lastOutcome: TaskOutcome?
+    var sentWrite: SentWrite?
+    /// What was known before the latest press, for when that press did not leave this Mac.
+    var sentWriteBefore: SentWrite?
+    /// The action that is being carried out noted the sending.
+    var isSendingInAction = false
+    var ending = Ending()
     public private(set) var lastTranscript: SessionTranscript?
     public private(set) var sessionTokenUsage: TokenUsage = .zero
     private var frameEpochCounter: UInt64 = 0
@@ -1107,7 +1190,18 @@ public actor AgentSession {
     }
 
     /// "Tomorrow" means the day after it was said, also when the task runs past midnight.
-    private func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+    func heardAt(_ text: String) -> Date { steeredAt[text] ?? createdAt }
+
+    // What the outcome is decided from.
+    func yieldEvent(_ event: SessionEvent) { eventContinuation.yield(event) }
+    var correctionsSoFar: [String] { activeSteeringDirectives + pendingSteering }
+    var hasSentInput: Bool { lastSentInputStep >= 0 }
+    var reviewModeIsDryRun: Bool { reviewMode == .dryRun }
+    var isGuiding: Bool { interactionMode == .guide }
+    var mayReadPages: Bool { interactionMode == .act && config.includeAccessibilityContext }
+    func isHiddenFromPages(_ bundleID: String) -> Bool { isHiddenApp(bundleID) }
+    func isShieldedForPages(_ context: WindowContextSnapshot) -> Bool { isShielded(context) }
+    var wasCancelled: Bool { stopReason != nil || Task.isCancelled }
 
     private func isHiddenApp(_ bundleID: String) -> Bool {
         config.privacyBlackoutBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
@@ -1116,6 +1210,7 @@ public actor AgentSession {
     /// Compares what Calendar or Reminders now shows with the request, also when another app is in front.
     private func savedEntryResult() async -> SavedEntryCheck.Result {
         guard interactionMode == .act, reviewMode != .dryRun else { return .nothingToCompare }
+        var isRight = false
         for bundleID in typedIn.keys.sorted() where !isHiddenApp(bundleID) {
             func check() -> SavedEntryCheck.Result {
                 SavedEntryCheck.check(
@@ -1123,13 +1218,15 @@ public actor AgentSession {
                     shown: savedEntryReader(bundleID) ?? [], bundleID: bundleID, heardAt: heardAt)
             }
             let first = check()
+            if first == .right { isRight = true }
             if first == .right || first == .nothingToCompare { continue }
             // The app may still be drawing it.
             try? await Task.sleep(for: .milliseconds(300))
             let second = check()
             if second != .right { return second }
+            isRight = true
         }
-        return .nothingToCompare
+        return isRight ? .right : .nothingToCompare
     }
 
     /// True when marking something on the screen is all that was asked for.
@@ -1150,15 +1247,21 @@ public actor AgentSession {
     private var instructionsStopBeforeSending: Bool { ([goal] + activeSteeringDirectives).contains(where: OrderCheck.stopsBeforeSending) }
 
     /// The text of the page in front, unless the person keeps it from the planner.
-    private func pageText(_ context: WindowContextSnapshot) -> WindowText {
+    func pageText(_ context: WindowContextSnapshot) -> WindowText {
+        if let page = web.page { return WindowText(texts: page.text.texts, fields: page.text.fields.map(Self.withoutLongNumbers)) }
+        // What the person has in front says nothing about the page Zeus worked on.
+        if let browser = web.workedIn, browser != context.frontmostPID { return WindowText() }
         let visible = plannerVisible(context)
         guard config.includeAccessibilityContext, visible.frontmostPID > 0, !isHiddenApp(visible.frontmostBundleID),
               !SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                                             incognitoShieldEnabled: config.incognitoShieldEnabled) else { return WindowText() }
         let page = windowTextReader(visible.frontmostPID)
-        // Card and account numbers are not needed to compare a booking.
-        let fields = page.fields.map { SessionTranscript.sanitize($0.replacing(#/\d(?:[ \-]?\d){11,}/#, with: "a long number")) }
-        return WindowText(texts: page.texts, fields: fields)
+        return WindowText(texts: page.texts, fields: page.fields.map(Self.withoutLongNumbers))
+    }
+
+    /// Card and account numbers are not needed to compare a booking.
+    private static func withoutLongNumbers(_ field: String) -> String {
+        SessionTranscript.sanitize(field.replacing(#/\d(?:[ \-]?\d){11,}/#, with: "a long number"))
     }
 
     /// Whether Return would send the form in front, and was not just held back for that.
@@ -1183,43 +1286,20 @@ public actor AgentSession {
         }
     }
 
-    /// What the page shows instead of what was asked for, what it does not show at all, and whether it says that it went through.
-    private func orderFindings(_ page: WindowText, elements: [UIElementSummary], sent: [String]) -> (wrong: String?, unseen: [String], isConfirmed: Bool, waiting: String?) {
-        let request = OrderCheck.request(goal: goal, corrections: activeSteeringDirectives + pendingSteering, heardAt: heardAt)
-        let outcome = OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
-                                   isPaymentEnough: OrderCheck.isPaymentEnough([goal] + activeSteeringDirectives),
-                                   isAccountEnough: OrderCheck.isAccountEnough([goal] + activeSteeringDirectives))
-        if case let .failed(words) = outcome.status { return (OrderCheck.message(failed: words), [], false, nil) }
-        let waiting: String? = if case let .pending(words) = outcome.status { words } else { nil }
-        let isConfirmed = outcome.status == .confirmed
-        func wrong(in findings: [OrderCheck.Finding]) -> String? {
-            for case let .wrong(text) in findings { return OrderCheck.message(wrong: text) }
-            return nil
-        }
-        if let text = outcome.decidingText, let problem = wrong(in: OrderCheck.findings(asked: request, shown: [text], isBooking: true)) { return (problem, [], isConfirmed, waiting) }
-        let fields = page.fields.isEmpty ? sent : page.fields
-        let place = OrderPlace.finding(asked: OrderPlace.asked(in: [goal] + activeSteeringDirectives + pendingSteering),
-                                       confirming: outcome.confirming, details: outcome.details, fields: fields).map { [$0] } ?? []
-        // What the page says counts more than a form that is still filled in.
-        let said = OrderCheck.findings(asked: request, shown: outcome.details) + place
-        if let problem = wrong(in: said) { return (problem, [], isConfirmed, waiting) }
-        guard !said.isEmpty else { return (nil, [], isConfirmed, waiting) }
-        let held = OrderCheck.findings(asked: request, shown: outcome.details + fields) + place
-        if let problem = wrong(in: held) { return (problem, [], isConfirmed, waiting) }
-        return (nil, held.compactMap { if case let .unseen(text) = $0 { text } else { nil } }, isConfirmed, waiting)
-    }
-
     /// Mail does not always answer, and then no draft of this task could be compared with the request.
     private var hasReadMailDraft = false
+    /// The latest attempt to read it worked.
+    private var isDraftReadNow = false
 
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
         let visible = plannerVisible(context)
         // A correction that just came in already counts.
         let corrections = activeSteeringDirectives + pendingSteering
+        isDraftReadNow = false
         guard needsDraft, interactionMode == .act, reviewMode != .dryRun, visible.frontmostBundleID == MailDraftCheck.bundleID,
               !Self.steeringDropsMailDraft(corrections), !isPersonsWindow(visible.windowNumber), let draft = mailDraftReader(visible.frontmostPID) else { return nil }
-        hasReadMailDraft = true
+        (hasReadMailDraft, isDraftReadNow) = (true, true)
         return MailDraftCheck.problem(in: draft, goal: goal, corrections: corrections, isFinished: isFinished)
     }
 
@@ -1351,18 +1431,9 @@ public actor AgentSession {
         guard let command = NumberedControls.command(in: goal) else { return nil }
         switch command {
         case .show:
-            let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
-            let controls = AccessibilityInspector.privacyFilteredSnapshot(
-                numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
-                incognitoShieldEnabled: config.incognitoShieldEnabled)
-            let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
-                // 0 stands for a window that could not be told.
-                controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
-            }
-            eraseNumbers(replaced)
-            for badge in badges { eventContinuation.yield(.annotated(badge)) }
-            return badges.isEmpty ? "This window has no buttons or fields that can be numbered."
-                : "\(badges.count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
+            let count = showNumbers()
+            return count == 0 ? "This window has no buttons or fields that can be numbered."
+                : "\(count) numbers are shown for 20 seconds. Say or type \"click 2\" to press one."
         case .hide:
             eraseNumbers(numberedControls.hide())
             return "The numbers are hidden."
@@ -1377,11 +1448,31 @@ public actor AgentSession {
 
     private var chosenNumberIsGone = false
 
+    /// Numbers the controls that are there now. Returns how many got one.
+    private func showNumbers() -> Int {
+        let geometry = ScreenCaptureKitDriver.currentPrimaryGeometry()
+        let controls = AccessibilityInspector.privacyFilteredSnapshot(
+            numberableControlsReader(geometry), blackoutBundleIDs: config.privacyBlackoutBundleIDs,
+            incognitoShieldEnabled: config.incognitoShieldEnabled)
+        let (badges, replaced) = numberedControls.show(controls, on: geometry, identify: clickTargetIdentityInspector) {
+            // 0 stands for a window that could not be told.
+            controls.windowContext.windowNumber > 0 && windowContextReader(geometry).windowNumber == controls.windowContext.windowNumber
+        }
+        eraseNumbers(replaced)
+        for badge in badges { eventContinuation.yield(.annotated(badge)) }
+        return badges.count
+    }
+
+    /// The chosen control is not what it was. No other one is pressed instead: the numbers are drawn again, and the person chooses.
+    private func chooseAgain(_ number: Int) -> Result<String, Error> {
+        nothingPressed(NumberedControls.Choice.gone(number, isRefreshed: stopReason == nil && !Task.isCancelled && showNumbers() > 0))
+    }
+
     /// The person asked for a click that did not happen, so the request has not succeeded.
     private func nothingPressed(_ reason: String) -> Result<String, Error> {
         usedFastPathOnly = true
         endedIncomplete = true
-        eventContinuation.yield(.stopped(reason: reason))
+        announce(.stopped(reason: reason))
         return .failure(AgentSessionError.stopped(reason))
     }
 
@@ -1418,9 +1509,9 @@ public actor AgentSession {
     private var lastObservedBundleID: String = ""
     private var lastObservedAppName: String = ""
     private var hadStuckLoopRecovery: Bool = false
-    private var completedExplicitly: Bool = false
-    private var endedIncomplete = false
-    private var endedByAskUser: Bool = false
+    var completedExplicitly: Bool = false
+    var endedIncomplete = false
+    var endedByAskUser: Bool = false
     private var usedFastPathOnly: Bool = false
 
     private struct StreamMeta {
@@ -1714,6 +1805,21 @@ public actor AgentSession {
                 && namedInputs.contains { FileManager.default.fileExists(atPath: $0) }
         }
 
+        /// Files that macOS read for Zeus count as opened.
+        mutating func recordReading(_ files: [String], step: Int) {
+            guard !files.isEmpty else { return }
+            firstOpeningStep = firstOpeningStep ?? step
+            openedOrReferencedInputPath = true
+        }
+
+        mutating func recordNative(_ command: NativeCommand, step: Int) {
+            lastInputStep = step
+            guard [.createDraft, .updateDraft, .replyMessage, .sendMessage].contains(command.operation) else { return }
+            performedMailComposeAction = true
+            // Whether they are really there was read from the draft.
+            if !command.list("attachments").isEmpty { performedMailAttachAction = true }
+        }
+
         mutating func recordOpening(_ action: DesktopAction, inTerminal: Bool, step: Int) {
             lastInputStep = step
             if canShowInput(action, inTerminal: inTerminal) { firstOpeningStep = firstOpeningStep ?? step }
@@ -1734,6 +1840,8 @@ public actor AgentSession {
                 // Space alone is Quick Look; with Cmd it opens Spotlight.
                 return !inTerminal && (!lowered.isDisjoint(with: ["o", "down"]) || lowered == ["space"])
             case .click, .doubleClick, .rightClick, .tripleClick: return !inTerminal
+            case let .orchestrate(command):
+                return canShowInput(.paste(text: [command.target, command.input ?? "", command.cwd ?? ""].joined(separator: " ")), inTerminal: false)
             default: return false
             }
         }
@@ -2432,9 +2540,9 @@ public actor AgentSession {
 
     /// The same as long as the names and values of the window and its controls are the same.
     /// `ignoringClocks`: also when the window title or a clock changed, which may have nothing to do with a click.
-    private static func contentHash(of snapshot: AccessibilitySnapshot, ignoringClocks: Bool = false) -> Int {
+    private static func contentHash(of snapshot: AccessibilitySnapshot, page: WebPage? = nil, ignoringClocks: Bool = false) -> Int {
         func text(_ text: String) -> String {
-            ignoringClocks ? text.replacing(/(?i)\b\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\b|\b\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/, with: "") : text
+            ignoringClocks ? ClockText.removed(from: text) : text
         }
         var hasher = Hasher()
         hasher.combine(snapshot.windowContext.windowNumber)
@@ -2446,6 +2554,8 @@ public actor AgentSession {
             hasher.combine(text(element.label))
             hasher.combine(text(element.value))
         }
+        for words in page?.words ?? [] { hasher.combine(text(words)) }
+        for document in page?.documents ?? [] { hasher.combine(document.document) }
         return hasher.finalize()
     }
 
@@ -2521,9 +2631,9 @@ public actor AgentSession {
     }
 
     static func effectiveStepLimit(
-        configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool
+        configuredMaxSteps: Int, goal: String, hasOutputFiles: Bool, needsDraft: Bool, executorMode: Bool = false
     ) -> Int {
-        let base = max(1, configuredMaxSteps)
+        let base = TaskLimits.steps(configuredMaxSteps, executorMode: executorMode)
         guard base >= 20 else { return base }
         let forbidsTerminal = PlannerPrompt.goalForbidsTerminal(goal)
         if forbidsTerminal && hasOutputFiles && needsDraft {
@@ -2572,6 +2682,7 @@ public actor AgentSession {
     private static func textToEnter(_ action: DesktopAction) -> String? {
         switch action {
         case let .typeText(text, _), let .paste(text), let .openURL(text), let .spotlight(text): text
+        case let .page(command): command.operation == .fill ? command.value : nil
         default: nil
         }
     }
@@ -2796,10 +2907,10 @@ public actor AgentSession {
         }
 
         if config.fastCommandRoutingEnabled, pendingSteering.isEmpty, let summary = await runNumberCommand() {
-            if chosenNumberIsGone { return nothingPressed(summary) }
+            if chosenNumberIsGone, case let .pick(number)? = NumberedControls.command(in: goal) { return chooseAgain(number) }
             completedExplicitly = true
             usedFastPathOnly = true
-            eventContinuation.yield(.completed(summary: summary))
+            announce(.completed(summary: summary))
             return .success(summary)
         }
 
@@ -2837,7 +2948,10 @@ public actor AgentSession {
                     reviewMode: reviewMode,
                     resolvedTargetLabel: nil,
                     sessionApprovedElevated: sessionApprovedElevated,
-                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: effectiveExecutorPolicyMode,
+                    spendLimit: spendLimit(for: nil),
+                    mandateCapabilities: effectiveMandateCapabilities
                 )
             }
             let fastSafetyMs = safetyStart.elapsedMilliseconds
@@ -2855,7 +2969,7 @@ public actor AgentSession {
                     usedFastPath: true,
                     modelUsed: "fast-path"
                 ))
-                eventContinuation.yield(.stopped(reason: reason))
+                announce(.stopped(reason: reason))
                 return .failure(AgentSessionError.blocked(reason))
 
             case let .dryRunPreview(reason):
@@ -2873,7 +2987,7 @@ public actor AgentSession {
                 eventContinuation.yield(.dryRunPreview(step: 1, action: fastReport, logicalX: nil, logicalY: nil, reason: reason))
                 let summary = "Dry run previewed (fast-path): \(fastReport.summary). No live actions were executed."
                 eventContinuation.yield(.stepCompleted(step: 1, summary: "[Dry Run] \(fastReport.summary)", frameChanged: false, durationMs: duration))
-                eventContinuation.yield(.completed(summary: summary))
+                announce(.completed(summary: summary))
                 usedFastPathOnly = true
                 return .success(summary)
 
@@ -2892,7 +3006,7 @@ public actor AgentSession {
                         usedFastPath: true,
                         modelUsed: "fast-path"
                     ))
-                    eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                    announce(.stopped(reason: "Action denied by user."))
                     return .failure(AgentSessionError.stopped("Action denied by user."))
                 }
                 await auditLogger.append(sessionID: sessionID, step: 1, action: fastReport.summary, risk: risk, verdict: "approved", durationMs: elapsedMs(since: fastStart), note: "fast-path")
@@ -2929,7 +3043,7 @@ public actor AgentSession {
                     usedFastPathOnly = true
                     let summary = "Fast-path: \(fastReport.summary)"
                     eventContinuation.yield(.stepCompleted(step: 1, summary: summary, frameChanged: true, durationMs: duration))
-                    eventContinuation.yield(.completed(summary: summary))
+                    announce(.completed(summary: summary))
                     return .success(summary)
                 } catch let notSent as InputNotSentError where notSent.isDueToThePerson && stopReason == nil && !Task.isCancelled {
                     // Continue into the planning loop below, which honours the pause or new instruction.
@@ -2941,21 +3055,31 @@ public actor AgentSession {
                 } catch {
                     let duration = elapsedMs(since: fastStart)
                     transcript.append(TranscriptStep(step: 1, actionSummary: "\(fastReport.summary) [error: \(error.localizedDescription)]", risk: risk.rawValue, verdict: "failed", frameChanged: false, latencyMs: duration))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
             }
             }
         }
 
-        let totalSteps = Self.effectiveStepLimit(
+        let startedWorking = ContinuousClock.now
+        waitedForPerson = .zero
+        let isUnlimitedSteps = effectiveUnlimitedLimits
+        let totalSteps = isUnlimitedSteps ? Int.max : Self.effectiveStepLimit(
             configuredMaxSteps: config.maxSteps, goal: goal,
             hasOutputFiles: !evidence.outputs.isEmpty || Self.goalRequestsOutputFile(goal),
-            needsDraft: evidence.needsDraft
+            needsDraft: evidence.needsDraft,
+            executorMode: effectiveExecutorPolicyMode
         )
+        let isUnlimitedTime = !longestTask.isFinite || (effectiveUnlimitedLimits && longestTask == TaskLimits.longestTask)
         for step in 1...totalSteps {
             if step > expectedLaunchThroughStep { expectedLaunchedAppName = nil }
             await waitIfPaused()
+            if !isUnlimitedTime, (startedWorking.duration(to: .now) - waitedForPerson) >= .seconds(longestTask) {
+                let limit = "Stopped after working on this for \(Int((longestTask / 60).rounded(.up))) minutes, the most for one task."
+                announce(.failed(error: limit))
+                return .failure(AgentSessionError.stopped(limit))
+            }
             if let reason = stopReason {
                 return .failure(AgentSessionError.stopped(reason))
             }
@@ -2981,7 +3105,7 @@ public actor AgentSession {
             }
             if config.reviewMode != .dryRun && screenLockChecker() {
                 let err = AgentSessionError.stopped("macOS screen is locked — pausing desktop control.")
-                eventContinuation.yield(.failed(error: err.localizedDescription))
+                announce(.failed(error: err.localizedDescription))
                 return .failure(err)
             }
 
@@ -3036,7 +3160,7 @@ public actor AgentSession {
                             frameChanged: false,
                             latencyMs: elapsedMs(since: stepStart)
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     captureMs = captureStart.elapsedMilliseconds
@@ -3061,7 +3185,7 @@ public actor AgentSession {
                         frameChanged: false,
                         latencyMs: elapsedMs(since: stepStart)
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
                 captureMs = captureStart.elapsedMilliseconds
@@ -3074,7 +3198,7 @@ public actor AgentSession {
                     : frame.epoch > barrier.epoch
                 guard fresh else {
                     let error = AgentSessionError.blocked("No fresh frame after click target changed.")
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
                 driftCaptureBarrier = nil
@@ -3108,6 +3232,9 @@ public actor AgentSession {
                     incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
             }
+            aim = AimBaseline(display: displayReader(), windowNumber: rawStepWindowContext.windowNumber,
+                              windowOrigin: windowFrameReader(rawStepWindowContext.windowNumber)?.origin)
+            await lookAtWebPage(rawStepWindowContext)
             let displayed = axSnapshot.windowContext.frontmostBundleID == CalculatorCheck.bundleID
                 ? LateVerification.AppText(
                     pid: axSnapshot.windowContext.frontmostPID,
@@ -3140,6 +3267,10 @@ public actor AgentSession {
                 for element in axSnapshot.elements where !element.value.isEmpty {
                     if let hit = SafetyGate.detectPromptInjection(in: element.value) { return hit }
                 }
+                // The page is only read by the planner.
+                for words in (web.page?.words ?? []) + native.words {
+                    if let hit = SafetyGate.detectPromptInjection(in: words) { return hit }
+                }
                 guard decision2Judge == nil else { return nil }
                 if let titleHit = SafetyGate.detectPromptInjection(in: axSnapshot.windowContext.windowTitle) {
                     return titleHit
@@ -3166,19 +3297,26 @@ public actor AgentSession {
             }
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
-            let content = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot)
-            let steadyContent = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot, ignoringClocks: true)
+            let content = axSnapshot.elements.isEmpty && web.page == nil ? nil : Self.contentHash(of: axSnapshot, page: web.page)
+            let steadyContent = axSnapshot.elements.isEmpty && web.page == nil ? nil : Self.contentHash(of: axSnapshot, page: web.page, ignoringClocks: true)
             let targetChanged: Bool? = if stuckLoop.needsPicture(content: content, steadyContent: steadyContent), let previousFrame, let point = stuckLoop.watchedPoint {
                 TargetSample.changed(from: previousFrame, to: frame, around: point)
             } else { nil }
+            if !stuckLoop.repeatsSameClick { clickPictures = WindowPictures() }
+            let isSamePicture = stuckLoop.repeatsSameClick
+                && clickPictures.isUnchanged(from: previousFrame, to: frame, window: windowFrameReader(rawStepWindowContext.windowNumber))
             stuckLoop.observeStep(
                 frameChanged: frameChangedSincePreviousCapture,
                 hasPreviousFrame: previousFrame != nil,
                 content: content,
                 steadyContent: steadyContent,
-                targetChanged: targetChanged
+                targetChanged: targetChanged,
+                isSamePicture: isSamePicture
             )
 
+            let scrollHint = scrollWatch.look(from: previousFrame, to: frame, window: rawStepWindowContext.windowNumber, content: steadyContent)
+            if pendingOverrideHint == nil { pendingOverrideHint = scrollHint }
+            deadClick = stuckLoop.deadClick
             if pendingOverrideHint == nil, GuessCheck.isWandering(step: step, openedAt: evidence.firstOpeningStep), !evidence.namedInputs.isEmpty,
                GuessCheck.applies(to: instructions) {
                 pendingOverrideHint = GuessCheck.lookNoFurther
@@ -3229,11 +3367,12 @@ public actor AgentSession {
                     fallbackPlannerBeforeEscalation = activePlanner
                     escalatedPlannerLabel = escalated.label
                     activePlanner = escalated.client
-                    eventContinuation.yield(.fallbackActivated(
+                    activePlannerLabel = escalated.label
+                    reportModelSwitch(
                         from: config.model,
                         to: escalated.label,
                         reason: "Escalated after \(stuckLoop.repeatCount) steps without effect"
-                    ))
+                    )
                 }
             }
             let hints = [otherHint, stuckHint].compactMap { $0 }
@@ -3242,6 +3381,7 @@ public actor AgentSession {
             if !axSnapshot.windowContext.frontmostBundleID.isEmpty {
                 // Before the launch checks: they must know which windows are the person's.
                 lastLookStep = step
+                reconcileSentWrite(axSnapshot)
                 noteResultWindow(axSnapshot.windowContext, isRecent: step - lastSentInputStep <= Self.stepsToShowResult)
                 if let expected = expectedLaunchedAppName,
                    Self.matchesLaunch(expected, context: axSnapshot.windowContext) {
@@ -3280,7 +3420,7 @@ public actor AgentSession {
             // The number is meant for the first click only. Later clicks have their own checks.
             // A bare number means nothing to an AI, so without a correction an unused one ends the request.
             if step > 1, steeringNow.isEmpty, let numberedChoice, !pressedNumberedChoice {
-                return .failure(AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number)))
+                return chooseAgain(numberedChoice.number)
             }
             if step > 1 || !steeringNow.isEmpty { numberedChoice = nil }
             // Mode changes are already represented by interactionMode on every request.
@@ -3381,7 +3521,7 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext)].compactMap { $0 }
+                let sections = [mandateSection(), orchestrateSection(), combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
                 let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
@@ -3398,7 +3538,7 @@ public actor AgentSession {
                 return PlannerRequest(
                     goal: goal,
                     step: step,
-                    maxSteps: totalSteps,
+                    maxSteps: isUnlimitedSteps ? 0 : totalSteps,
                     interactionMode: interactionMode,
                     frame: frame,
                     windowContext: axSnapshot.windowContext,
@@ -3470,7 +3610,7 @@ public actor AgentSession {
                     usedFastPath: usedFastPathOverride ?? (isContextualFastPath || usedDecision2FastJudge || usedPlaybookLaunchFastPath),
                     modelUsed: resolvedModel
                 ))
-                let budget = SessionBudget(maxSteps: totalSteps, maxCostUSD: config.costBudgetUSD)
+                let budget = SessionBudget(maxSteps: isUnlimitedSteps ? 0 : totalSteps, maxCostUSD: config.costBudgetUSD)
                 let snapshot = budget.snapshot(
                     step: step,
                     inputTokens: sessionTokenUsage.inputTokens,
@@ -3491,7 +3631,7 @@ public actor AgentSession {
                 if let numberedChoice {
                     let control = numberedChoice.control
                     guard numberedChoice.isReached(by: clickTargetIdentityInspector(control.center)) else {
-                        return nothingPressed(NumberedControls.Choice.gone(numberedChoice.number))
+                        return chooseAgain(numberedChoice.number)
                     }
                     let center = PointSpec(x: control.normalizedCenterX, y: control.normalizedCenterY, unit: .grid1000)
                     fastPathHit = (.click(target: .point(center), button: .left, clicks: 1), "The control with the chosen number", "fast-path")
@@ -3681,7 +3821,7 @@ public actor AgentSession {
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(sessionID: sessionID, step: step, action: reason, risk: .destructive, verdict: "blocked", durationMs: duration)
                     transcript.append(TranscriptStep(step: step, actionSummary: reason, risk: RiskLevel.destructive.rawValue, verdict: "blocked", frameChanged: frameChangedSincePreviousCapture, latencyMs: duration))
-                    eventContinuation.yield(.stopped(reason: reason))
+                    announce(.stopped(reason: reason))
                     return .failure(AgentSessionError.blocked(reason))
                 } catch {
                     // Unavailable / budget exhausted falls through to main VLM unless caller enforces fail-closed policy externally.
@@ -3775,6 +3915,15 @@ public actor AgentSession {
                               reason.lowercased() == "length" || reason.lowercased() == "max_tokens" {
                         correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
                         firstAttempt = 1
+                    } else if case let .providerRefused(reason) = sessionError,
+                              tryFailoverOnRefusal(reason: reason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                        firstAttempt = 0
+                        correctionFeedback = nil
+                    } else if case let .incompleteResponse(reason) = sessionError,
+                              Self.isRefusalFinishReason(reason),
+                              tryFailoverOnRefusal(reason: reason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                        firstAttempt = 0
+                        correctionFeedback = nil
                     } else {
                         transcript.append(TranscriptStep(
                             step: step,
@@ -3785,7 +3934,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        announce(.failed(error: sessionError.localizedDescription))
                         return .failure(sessionError)
                     }
                 } catch is CancellationError {
@@ -3834,17 +3983,17 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                     } else {
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                     }
                 }
                 if let reason = stopReason {
@@ -3896,6 +4045,11 @@ public actor AgentSession {
                     }
                     if let refusal = response.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !refusal.isEmpty {
+                        if tryFailoverOnRefusal(reason: refusal, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                            attempt = 0
+                            shouldAdvanceAttempt = false
+                            continue
+                        }
                         let error = AgentSessionError.providerRefused(refusal)
                         transcript.append(TranscriptStep(
                             step: step,
@@ -3906,11 +4060,17 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     if let finishReason = response.finishReason?.lowercased(),
                        finishReason != "stop", finishReason != "tool_calls" {
+                        if Self.isRefusalFinishReason(finishReason),
+                           tryFailoverOnRefusal(reason: finishReason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                            attempt = 0
+                            shouldAdvanceAttempt = false
+                            continue
+                        }
                         let isTruncation = finishReason == "length" || finishReason == "max_tokens"
                         if isTruncation, attempt < 2 {
                             correctionFeedback = "The previous answer was cut off by the output token limit. Reply with the smallest valid tool call only."
@@ -3924,11 +4084,11 @@ public actor AgentSession {
                             fallbackPlannerBeforeEscalation = nil
                             escalatedPlannerLabel = nil
                             correctionFeedback = nil
-                            eventContinuation.yield(.fallbackActivated(
+                            reportModelSwitch(
                                 from: failedLabel,
                                 to: config.model,
                                 reason: "Escalated planner failed (incomplete response: \(finishReason)); restored original planner"
-                            ))
+                            )
                             restoredFromFailedEscalation = true
                             attempt = 0
                             shouldAdvanceAttempt = false
@@ -3944,12 +4104,12 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: error.localizedDescription))
+                        announce(.failed(error: error.localizedDescription))
                         return .failure(error)
                     }
                     pendingZoomCrop = nil
                     if let notice = response.fallbackNotice {
-                        eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
+                        reportModelSwitch(from: config.model, to: response.modelUsed, reason: notice)
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
                     if let parsedTurn, !parsedTurn.actions.isEmpty {
@@ -3970,7 +4130,7 @@ public actor AgentSession {
                     let summary = "Highlighted \(marks.items().count) target(s) on screen."
                     completedExplicitly = true
                     await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
-                    eventContinuation.yield(.completed(summary: summary))
+                    announce(.completed(summary: summary))
                     return .success(summary)
                 } catch ActionParseError.missingActionName where attempt == 2 && step > 1 && step < totalSteps && emptyPlanRelookCount < 1 && !planInvalidated {
                     emptyPlanRelookCount += 1
@@ -4027,11 +4187,11 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                         if !restoredFromFailedEscalation {
                             restoredFromFailedEscalation = true
                             shouldAdvanceAttempt = false
@@ -4047,7 +4207,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: steeringNow
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
             }
@@ -4072,7 +4232,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: steeringNow
                     ))
-                    eventContinuation.yield(.failed(error: err.localizedDescription))
+                    announce(.failed(error: err.localizedDescription))
                     return .failure(err)
                 }
                 queuedActions = turn.actions
@@ -4130,6 +4290,18 @@ public actor AgentSession {
                             history.append("Step \(step): Command stream truncated after \(actionIndex + 1) action(s). Verify the screen before continuing.")
                             break
                         }
+                        if actionIndex < 0 {
+                            let refusalReason: String? = switch sessionError {
+                            case let .providerRefused(reason): reason
+                            case let .incompleteResponse(reason) where Self.isRefusalFinishReason(reason): reason
+                            default: nil
+                            }
+                            if let refusalReason,
+                               tryFailoverOnRefusal(reason: refusalReason, step: step, stepStart: stepStart, frameChanged: frameChangedSincePreviousCapture, steeringNow: steeringNow, transcript: &transcript) {
+                                planInvalidated = true
+                                break turnLoop
+                            }
+                        }
                         transcript.append(TranscriptStep(
                             step: step,
                             actionSummary: sessionError.localizedDescription,
@@ -4139,7 +4311,7 @@ public actor AgentSession {
                             latencyMs: elapsedMs(since: stepStart),
                             steeringDirectives: steeringNow
                         ))
-                        eventContinuation.yield(.failed(error: sessionError.localizedDescription))
+                        announce(.failed(error: sessionError.localizedDescription))
                         return .failure(sessionError)
                     } catch is CancellationError {
                         inFlightPlannerCancel = nil
@@ -4187,11 +4359,11 @@ public actor AgentSession {
                         }
                         // Executed actions cannot be replayed; re-observe on the next step instead.
                         history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                         break
                     }
                 } else {
@@ -4219,6 +4391,51 @@ public actor AgentSession {
                     }
                     action = command
                     menuTitle = AppMenu.title(of: path)
+                }
+                isSendingInAction = false
+                beginSpendingStep()
+                var pageStep: PageStep?
+                var nativeStep: NativeStep?
+                var orchestrateCommand: OrchestrateCommand?
+                var settled: (record: String, verdict: String, hint: String)?
+                if case let .page(command) = action {
+                    switch await resolvePage(command) {
+                    case let .step(step): (pageStep, action) = (step, .page(step.described))
+                    case let .moved(note): settled = (command.summary, "executed", note)
+                    case let .refused(reason): settled = ("not on the page: \(command.summary)", "rejected", reason)
+                    }
+                } else if case let .mac(command) = action {
+                    switch await resolveNative(command) {
+                    case let .step(step): (nativeStep, action) = (step, .mac(step.command))
+                    case let .found(note):
+                        settled = (command.summary, "executed", note)
+                        evidence.recordReading(native.readings.last?.files ?? [], step: step)
+                    case let .refused(reason): settled = ("not possible: \(command.summary)", "rejected", reason)
+                    }
+                } else if case let .orchestrate(command) = action {
+                    if !isOrchestratorAvailable {
+                        settled = ("orchestrator disabled: \(command.summary)", "rejected", "Enable the tool & app orchestrator in Settings or run with --executor / an active mandate.")
+                    } else if isGuiding {
+                        settled = ("guide mode: \(command.summary)", "rejected", "In guide mode only the person runs tools.")
+                    } else {
+                        orchestrateCommand = command
+                    }
+                }
+                /// The pointer, the keyboard and the front window have no part in it.
+                let isWindowless = pageStep != nil || nativeStep != nil || orchestrateCommand != nil
+                do {
+                    if let (record, verdict, hint) = settled {
+                        let duration = elapsedMs(since: stepStart), summary = SessionTranscript.sanitize(record)
+                        await auditLogger.append(sessionID: sessionID, step: step, action: summary, risk: .low, verdict: verdict, durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: summary, risk: RiskLevel.low.rawValue, verdict: verdict,
+                            frameChanged: false, latencyMs: duration, steeringDirectives: steeringNow
+                        ))
+                        if verdict == "rejected" { pendingOverrideHint = hint }
+                        history.append("Step \(step): \(summary) — \(SessionTranscript.sanitize(hint))")
+                        planInvalidated = true
+                        break turnLoop
+                    }
                 }
 
                 switch action {
@@ -4433,7 +4650,7 @@ public actor AgentSession {
                         rawEffectiveSummary = summary
                     }
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
-                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary)
+                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary, answering: AnswerSummary.asksYesOrNo(instructions) ? instructions : nil)
                     endedIncomplete = modelSummaryEndedIncomplete
                     let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
                         ? observeAXSnapshot(geometry: frame.geometry)
@@ -4538,8 +4755,9 @@ public actor AgentSession {
                         evidence.lastDraftProblem = draftProblem
                         madeUp = draftProblem.message
                     }
-                    var uncheckedNote: String?
-                    var unverified: String?
+                    var unverified: [String] = []
+                    var checked: [TaskOutcome.Change] = []
+                    var placesRead: Set<String> = []
                     if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
                         madeUp = UnsavedEditCheck.message(bundleID: app)
                     } else if madeUp == nil, !endedIncomplete, let problem = wrongCalendar() {
@@ -4548,22 +4766,35 @@ public actor AgentSession {
                         evidence.remindedOfCalendar = true
                         madeUp = NamedCalendar.unseen(asked: asked)
                     } else if madeUp == nil, !endedIncomplete {
-                        if let asked = askedCalendar, seenEvent == nil { uncheckedNote = NamedCalendar.note(asked: asked) }
+                        if let asked = askedCalendar, seenEvent == nil { unverified.append(OrderCheck.notConfirmed + NamedCalendar.note(asked: asked)) }
                         switch await savedEntryResult() {
-                        case .right, .nothingToCompare: break
+                        case .nothingToCompare: break
+                        case .right:
+                            checked.append(TaskOutcome.Change(requested: [instructions], destination: askedCalendar, observed: "The saved entry fits the request."))
+                            placesRead.formUnion(["com.apple.iCal", "com.apple.reminders"])
                         case let .wrong(text): madeUp = SavedEntryCheck.message(wrong: text)
                         case let .unseen(app):
                             if canRemind, !evidence.remindedToShowEntry {
                                 evidence.remindedToShowEntry = true
                                 madeUp = SavedEntryCheck.message(unseen: app)
                             } else {
-                                unverified = SavedEntryCheck.unverified(app)
+                                unverified.append(SavedEntryCheck.unverified(app))
                             }
                         }
                     }
+                    if madeUp == nil, !endedIncomplete {
+                        let report = nativeReport()
+                        madeUp = report.wrong
+                        unverified += report.unverified
+                        checked += report.checked
+                        if !isGuiding, !reviewModeIsDryRun, let openWeb = web.uncertain.first {
+                            unverified.append(Self.uncertainPageNote(openWeb.step))
+                        }
+                    }
                     if madeUp == nil, !endedIncomplete, isOrder {
+                        await refreshWebPage()
                         let page = pageText(doneSnapshot.windowContext)
-                        let result = orderFindings(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
+                        let result = orderReport(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
                         if let wrong = result.wrong {
                             madeUp = wrong
                         } else if canRemind, evidence.orderReviews == 0, !page.fields.isEmpty {
@@ -4571,12 +4802,13 @@ public actor AgentSession {
                             madeUp = OrderCheck.reviewAfterwards(fields: page.fields, request: instructions)
                         } else if !result.isConfirmed, canRemind, !evidence.remindedToConfirm, result.waiting != nil || !instructionsStopBeforeSending {
                             evidence.remindedToConfirm = true
-                            madeUp = result.waiting.map(OrderCheck.pending) ?? OrderCheck.unconfirmed
-                        } else if !result.isConfirmed, result.waiting != nil || !instructionsStopBeforeSending {
-                            unverified = OrderCheck.unverified(result.waiting.map(SessionTranscript.sanitize))
-                        } else {
-                            let notes = [result.isConfirmed || instructionsStopBeforeSending ? nil : OrderCheck.unconfirmedNote, result.unseen.isEmpty ? nil : OrderCheck.note(unseen: result.unseen)]
-                            uncheckedNote = notes.contains { $0 != nil } ? notes.compactMap(\.self).joined(separator: " ") : nil
+                            madeUp = result.waiting.map(OrderCheck.pending) ?? (result.isStale ? OrderCheck.stale : OrderCheck.unconfirmed)
+                        } else if let reason = result.doubt(stopsBeforeSending: instructionsStopBeforeSending) {
+                            unverified.append(reason)
+                        }
+                        if madeUp == nil, result.isConfirmed || !result.unseen.isEmpty {
+                            checked.append(result.change)
+                            if !result.isRemembered { placesRead.insert(placeOfPage(doneSnapshot.windowContext)) } else if let confirmedIn { placesRead.insert(confirmedIn) }
                         }
                     }
                     let wrongAnswer = endedIncomplete ? nil
@@ -4615,15 +4847,34 @@ public actor AgentSession {
                         }
                         endedIncomplete = true
                         effectiveSummary = SessionTranscript.sanitize("Not completed: \(reason)")
-                    } else if let unverified {
-                        endedIncomplete = true
-                        effectiveSummary = unverified
+                    } else {
+                        if !endedIncomplete, hasDraft, isMailInFront, reviewMode != .dryRun {
+                            if let draftProblem { unverified.append(OrderCheck.notConfirmed + draftProblem.note) }
+                            else if !MailDraftCheck.isComparable(goal: goal, corrections: activeSteeringDirectives) {}
+                            else if !hasReadMailDraft { unverified.append(OrderCheck.notConfirmed + MailDraftCheck.unreadNote) }
+                            else if isDraftReadNow {
+                                checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request."))
+                                placesRead.insert(MailDraftCheck.bundleID)
+                            }
+                        }
+                        // A heading that says "done" above a warning would be believed, not the warning.
+                        if !unverified.isEmpty, !endedIncomplete {
+                            endedIncomplete = true
+                            ending.isUnverified = true
+                            // The warning comes first, and what the person wanted to know is still told.
+                            let answer = AnswerSummary.asksToBeTold(instructions) ? AnswerSummary.including(cards: currentCards, in: rawEffectiveSummary, goal: goal) : ""
+                            effectiveSummary = SessionTranscript.sanitize((unverified + [answer]).filter { !$0.isEmpty }.joined(separator: " "))
+                        }
                     }
-                    if hasDraft, isMailInFront, !hasReadMailDraft, uncheckedNote == nil { uncheckedNote = MailDraftCheck.unreadNote }
+                    ending.changes = checked
+                    // What was typed somewhere nobody looked at again keeps the whole task from being called checked.
+                    // Which app wrote a file is not known, so each file that macOS did not write itself stands for one.
+                    let nativeFiles = Set(native.changes.flatMap(\.check.files))
+                    let typedFiles = evidence.outputs.count { !nativeFiles.contains($0.path) }
+                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty) && inputPlaces.subtracting(placesRead).count <= typedFiles
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
-                                + (draftProblem.map { " " + $0.note } ?? "") + (uncheckedNote.map { " " + $0 } ?? "")
                         )
                     }
                     completedExplicitly = !endedIncomplete
@@ -4652,10 +4903,10 @@ public actor AgentSession {
                         if modelSummaryEndedIncomplete && !effectiveSummary.isEmpty {
                             eventContinuation.yield(.spoke(effectiveSummary))
                         }
-                        eventContinuation.yield(.stopped(reason: effectiveSummary))
+                        announce(.stopped(reason: effectiveSummary))
                     } else {
                         await cleanupDesktop(transcript: &transcript, needsDraft: evidence.needsDraft)
-                        eventContinuation.yield(.completed(summary: effectiveSummary))
+                        announce(.completed(summary: effectiveSummary))
                     }
                     if var stream = commandStream, !streamMeta.completed {
                         await drainStreamMeta(&stream, meta: &streamMeta)
@@ -4754,7 +5005,7 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
@@ -4849,9 +5100,9 @@ public actor AgentSession {
                 let safetyStart = ContinuousClock.now
                 var observedHit: String?
                 var initialMailClick: MailClickTarget?
-                var effectiveTargetLabel = menuTitle ?? resolution.resolvedLabel
+                var effectiveTargetLabel = menuTitle ?? pageStep?.label ?? resolution.resolvedLabel
                 /// What was asked for: the menu command, also when its shortcut is pressed instead.
-                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? action
+                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? pageStep?.judged ?? action
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
@@ -4882,6 +5133,7 @@ public actor AgentSession {
                 )
                 // On an injected screen, standing approvals must not wave through destructive actions.
                 // Plain Cmd+W keeps the user's setting so Zeus can still close the injected file.
+                let price = price(of: effectiveTargetLabel, in: safetyContext)
                 let suspendStandingApprovals = stepDetectedPromptInjection && !Self.isPlainCloseWindowChord(action)
                 var verdict = SafetyGate.evaluate(
                     action: judgedAction,
@@ -4890,8 +5142,15 @@ public actor AgentSession {
                     reviewMode: reviewMode,
                     resolvedTargetLabel: effectiveTargetLabel,
                     sessionApprovedElevated: suspendStandingApprovals ? false : sessionApprovedElevated,
-                    allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: suspendStandingApprovals ? false : config.allowDestructiveInNeverMode,
+                    executorPolicyMode: suspendStandingApprovals ? false : effectiveExecutorPolicyMode,
+                    spendLimit: spendLimit(for: price),
+                    price: price,
+                    mandateCapabilities: effectiveMandateCapabilities
                 )
+                if case .allow = verdict, isPriceUnknown(judgedAction, label: effectiveTargetLabel, price: price) {
+                    verdict = .confirm(reason: "The price is not shown, so it may be more than your budget: \(safeSummary)")
+                }
                 // A step from memory is only repeated while it is harmless; the AI decides about the rest with the screen before it.
                 if isReplayed, risk == .destructive || decision2FlaggedDestructive {
                     let duration = elapsedMs(since: stepStart)
@@ -4915,7 +5174,11 @@ public actor AgentSession {
                    case .allow = SafetyGate.evaluate(
                        action: judgedAction, context: safetyContext, interactionMode: interactionMode, reviewMode: reviewMode,
                        resolvedTargetLabel: effectiveTargetLabel, sessionApprovedElevated: sessionApprovedElevated,
-                       allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                       allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                       executorPolicyMode: effectiveExecutorPolicyMode,
+                       spendLimit: spendLimit(for: price),
+                       price: price,
+                       mandateCapabilities: effectiveMandateCapabilities
                    ) {
                     let refused = !evidence.shellLineIsEmpty(in: safetyContext)
                         ? "text may already be on the line" : containedShell.check(command, in: evidence.shellFolder).refused
@@ -5141,6 +5404,49 @@ public actor AgentSession {
                     }
                 }
 
+                if step < totalSteps, Self.presses(askedAction), let hint = hintToFindPrice(effectiveTargetLabel, price: price) {
+                    let rejection = "look for the price first: \(safeSummary)", duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = hint
+                    history.append("Step \(step): \(hint)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext),
+                   let objection = objectionToSending(button, context: axSnapshot.windowContext, elements: axSnapshot.elements) {
+                    let duration = elapsedMs(since: stepStart)
+                    let rejection = "not sent a second time: \(safeSummary)"
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = objection
+                    history.append("Step \(step): \(button) was not pressed again — \(objection)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if isOrder, step < totalSteps, orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) == "Return",
+                   let button = SentWrite.buttonInstead(ofReturnIn: axSnapshot.elements) {
+                    let rejection = "press the button instead: \(safeSummary)", duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = "Not done: Return may send the form, or do nothing, and nobody could tell which. Enter the text without Return, "
+                        + "click a suggestion if one is offered, and press \"\(SessionTranscript.sanitize(button))\" when everything is filled in."
+                    history.append("Step \(step): Return was not pressed — the button \"\(SessionTranscript.sanitize(button))\" sends the form.")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
                 if isOrder, step < totalSteps,
                    let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
                     let fields = pageText(axSnapshot.windowContext).fields
@@ -5202,13 +5508,13 @@ public actor AgentSession {
                         latencyMs: duration,
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.stopped(reason: reason))
+                    announce(.stopped(reason: reason))
                     return .failure(AgentSessionError.blocked(reason))
 
                 case let .dryRunPreview(reason):
                     if reviewMode == .dryRun, actionSteering.isEmpty, let prev = lastDryRunAction, prev == action {
                         let summary = "Dry run previewed: \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
-                        eventContinuation.yield(.completed(summary: summary))
+                        announce(.completed(summary: summary))
                         recordStepTrace(settledChangeMs: 0, totalStepMs: stepStart.elapsedMilliseconds)
                         return .success(summary)
                     }
@@ -5290,7 +5596,7 @@ public actor AgentSession {
                             latencyMs: duration,
                             steeringDirectives: actionSteering
                         ))
-                        eventContinuation.yield(.stopped(reason: "Action denied by user."))
+                        announce(.stopped(reason: "Action denied by user."))
                         return .failure(AgentSessionError.stopped("Action denied by user."))
                     case .allowSession:
                         sessionApprovedElevated = true
@@ -5361,7 +5667,7 @@ public actor AgentSession {
                         if TerminalWindow.isInput(judgedAction), SafetyGate.isTerminalApp(liveWindowContext.frontmostBundleID), !TerminalWindow.isMeant(by: instructions),
                            !evidence.terminal.accepts(windowContextReader(frame.geometry)) {
                             leftAlone = ("not typed, another program may be running in this Terminal window", TerminalWindow.hint)
-                        } else if Self.isPointerPress(action) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
+                        } else if Self.isPointerPress(askedAction) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
                                   PointingRequest.mayBeAskedFor(label, in: instructions), controlsLeftAlone.insert(label).inserted {
                             leftAlone = ("left to the person, who wants to press it", PointingRequest.leftToThePerson(SessionTranscript.sanitize(label)))
                         }
@@ -5394,7 +5700,8 @@ public actor AgentSession {
                             break
                         }
                     }
-                    if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
+                    // A step inside a page does not depend on what the person has in front.
+                    if !isWindowless, case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
                         expected: rawStepWindowContext,
                         current: liveWindowContext
                     ) {
@@ -5502,16 +5809,28 @@ public actor AgentSession {
                             break
                         }
                         if Self.isPointerPress(action) { clickedOwner = resolution.primaryPoint.flatMap { windowOwnerReader($0) } }
+                        if isOrder, let button = orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) {
+                            noteSending(button, step: step, context: axSnapshot.windowContext, elements: axSnapshot.elements)
+                        }
+                        if Self.presses(action) { noteSpending(effectiveTargetLabel, price: price) }
                         let execStart = ContinuousClock.now
                         evidence.expectShellInput(action, in: safetyContext)
                         // Part of it may be typed when something interrupts, so it counts from now on.
                         let enteredText: String? = switch action {
                         case let .typeText(text, _), let .paste(text), let .spotlight(text): text
+                        case let .page(command): command.value
+                        case let .mac(command): command["text"] ?? command["body"] ?? command["title"]
                         default: nil
                         }
                         if let enteredText { typedTexts.append(enteredText) }
                         if enteredText != nil { unfinishedTexts += 1 }
-                        let executionResult = try await executeResolvedAction(
+                        let executionResult = if let orchestrateCommand {
+                            try await execute(orchestrateCommand, history: { history.append("Step \(step): \($0)") })
+                        } else if let nativeStep {
+                            try await execute(nativeStep, history: { history.append("Step \(step): \($0)") })
+                        } else if let pageStep {
+                            try await execute(pageStep, history: { history.append("Step \(step): \($0)") })
+                        } else { try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
                             initialMailClick: risk == .low && !awaitedConfirmationInAction ? initialMailClick : nil,
@@ -5520,7 +5839,7 @@ public actor AgentSession {
                             lookAgainWhenFocusMoved: !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges,
                             lookAgainWhenClickMoved: evidence.lastInputStep != nil && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                                 && !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges
-                        )
+                        ) }
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
                         if enteredText != nil { unfinishedTexts -= 1 }
@@ -5578,7 +5897,7 @@ public actor AgentSession {
                                 break turnLoop
                             }
                             let reason = "Input was interrupted and may have partially completed. Check the target before retrying."
-                            eventContinuation.yield(.failed(error: reason))
+                            announce(.failed(error: reason))
                             return .failure(AgentSessionError.stopped(reason))
                         default: break
                         }
@@ -5624,9 +5943,14 @@ public actor AgentSession {
                     await capturer.invalidateCachedFrame()
                     break turnLoop
                 } catch let notSent as InputNotSentError {
+                    forgetSending()
+                    takeBackUnsentSpending()
                     evidence.settleShellInput()
                     if Self.textToEnter(action) != nil { unfinishedTexts = max(0, unfinishedTexts - 1) }
-                    if case .targetChanged = notSent { targetChanges += 1 }
+                    switch notSent {
+                    case .targetChanged, .aimOutdated: targetChanges += 1
+                    default: break
+                    }
                     if case .keyboardFocusLost = notSent, !Task.isCancelled, stopReason == nil {
                         await pause(reason: "\(notSent.localizedDescription) Paused for safety.")
                     }
@@ -5649,6 +5973,23 @@ public actor AgentSession {
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
+                } catch let uncertain as PageStepUncertain {
+                    // It counts as attempted, so that nobody asks for a second one.
+                    if let nativeStep { evidence.recordNative(nativeStep.command, step: step) }
+                    if case .createDraft? = nativeStep?.command.operation { hasReadMailDraft = true }
+                    // Never repeated by itself: the page has to say what became of it.
+                    doneSteps.append((.onlyByPlanning, LearnedWorkflow.Place(safetyContext, isSettled: false)))
+                    let duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: safeSummary, risk: risk, verdict: "failed", durationMs: duration, note: "Uncertain: \(SessionTranscript.sanitize(uncertain.reason))")
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "\(safeSummary) [uncertain: \(SessionTranscript.sanitize(uncertain.reason))]", risk: risk.rawValue, verdict: "failed",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): [\(safeSummary)] may have been done, but \(uncertain.place ?? "the page") did not confirm it: \(uncertain.reason)")
+                    pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may already have been done. \(uncertain.reason) Look at \(uncertain.place ?? "the page") first, never repeat what is already there, and do only what is still missing."
+                    lastSentInputStep = step
+                    planInvalidated = true
+                    break turnLoop
                 } catch InputExecutionError.appNotFound(let name) {
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "\(safeSummary) [no app has this name]", risk: risk.rawValue, verdict: "skipped",
@@ -5658,7 +5999,18 @@ public actor AgentSession {
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
+                } catch let gone as ChosenControlGoneError {
+                    forgetSending()
+                    takeBackUnsentSpending()
+                    if Task.isCancelled || stopReason != nil { return .failure(AgentSessionError.stopped(stopReason ?? "Stopped by user.")) }
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "not sent: \(safeSummary) — number \(gone.number) changed", risk: risk.rawValue, verdict: "skipped",
+                        logicalX: logicalX, logicalY: logicalY, frameChanged: false, latencyMs: elapsedMs(since: stepStart), steeringDirectives: actionSteering
+                    ))
+                    return chooseAgain(gone.number)
                 } catch let shift as MidBatchFocusShiftError {
+                    forgetSending()
+                    takeBackUnsentSpending()
                     let duration = elapsedMs(since: stepStart)
                     await auditLogger.append(
                         sessionID: sessionID, step: step, action: safeSummary, risk: risk,
@@ -5693,7 +6045,15 @@ public actor AgentSession {
                         latencyMs: elapsedMs(since: stepStart),
                         steeringDirectives: actionSteering
                     ))
-                    eventContinuation.yield(.failed(error: error.localizedDescription))
+                    if sentWrite?.step == step, step < totalSteps {
+                        // The press may have arrived all the same, so the page has to say what became of it.
+                        history.append("Step \(step): [\(safeSummary)] reported an error, but it may have arrived. Look at the page before anything else.")
+                        pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may have been sent although it reported an error. Do not send it again. Look whether the page confirms it."
+                        planInvalidated = true
+                        await capturer.invalidateCachedFrame()
+                        break turnLoop
+                    }
+                    announce(.failed(error: error.localizedDescription))
                     return .failure(error)
                 }
 
@@ -5705,45 +6065,49 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
-                    evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
-                    evidence.recordShell(action, in: safetyContext, check: containedShell)
-                    noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
-                    evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
-                    evidence.record(
-                        action,
-                        in: axSnapshot.windowContext,
-                        elements: axSnapshot.elements,
-                        resolvedPoint: resolvedPt,
-                        resolvedLabel: resolvedLbl
-                    )
-                    let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
-                        || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
-                    let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
-                        || axSnapshot.windowContext.frontmostAppName == "Mail"
-                    let isTextEditSaveSubmit: Bool = {
-                        guard textEditFrontmost, evidence.prefersTextEdit,
-                              case let .typeText(text, true) = action else { return false }
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return evidence.outputs.contains(where: {
-                            trimmed == URL(fileURLWithPath: $0.path).lastPathComponent
-                        })
-                    }()
-                    let isMailChooseFileClick = mailFrontmost
-                        && evidence.needsDraft
-                        && CompletionEvidence.isChooseFileClick(
+                    if let nativeStep { evidence.recordNative(nativeStep.command, step: step) }
+                    if case .createDraft? = nativeStep?.command.operation { hasReadMailDraft = true }
+                    if !isWindowless {
+                        evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
+                        evidence.recordShell(action, in: safetyContext, check: containedShell)
+                        noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
+                        evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
+                        evidence.record(
                             action,
+                            in: axSnapshot.windowContext,
                             elements: axSnapshot.elements,
                             resolvedPoint: resolvedPt,
                             resolvedLabel: resolvedLbl
                         )
-                    if isTextEditSaveSubmit || isMailChooseFileClick {
-                        needsPostDialogSettle = true
-                        waitedAfterDialogSubmit = false
-                    }
-                    await capturer.invalidateCachedFrame()
-                    let streamEpoch = await capturer.currentFrameEpoch()
-                    if streamEpoch > postMutatingEpoch {
-                        postMutatingEpoch = streamEpoch
+                        let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
+                            || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
+                        let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
+                            || axSnapshot.windowContext.frontmostAppName == "Mail"
+                        let isTextEditSaveSubmit: Bool = {
+                            guard textEditFrontmost, evidence.prefersTextEdit,
+                                  case let .typeText(text, true) = action else { return false }
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return evidence.outputs.contains(where: {
+                                trimmed == URL(fileURLWithPath: $0.path).lastPathComponent
+                            })
+                        }()
+                        let isMailChooseFileClick = mailFrontmost
+                            && evidence.needsDraft
+                            && CompletionEvidence.isChooseFileClick(
+                                action,
+                                elements: axSnapshot.elements,
+                                resolvedPoint: resolvedPt,
+                                resolvedLabel: resolvedLbl
+                            )
+                        if isTextEditSaveSubmit || isMailChooseFileClick {
+                            needsPostDialogSettle = true
+                            waitedAfterDialogSubmit = false
+                        }
+                        await capturer.invalidateCachedFrame()
+                        let streamEpoch = await capturer.currentFrameEpoch()
+                        if streamEpoch > postMutatingEpoch {
+                            postMutatingEpoch = streamEpoch
+                        }
                     }
                 } else if !skippedRedundantExecution,
                           needsPostDialogSettle,
@@ -5792,7 +6156,21 @@ public actor AgentSession {
                     }
                 }
 
-                if action.isMutating && !skippedRedundantExecution && actionSentInput {
+                if actionSentInput, !skippedRedundantExecution, reviewMode != .dryRun {
+                    scrollWatch.noteSent(action, at: resolution.primaryPoint ?? pointerReader(),
+                                         window: axSnapshot.windowContext.windowNumber, frame: windowFrameReader(axSnapshot.windowContext.windowNumber),
+                                         geometry: frame.geometry, content: steadyContent)
+                }
+                if isWindowless, actionSentInput, !skippedRedundantExecution {
+                    // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
+                    // What macOS itself changed was already looked at again.
+                    inputToLookAt = inputToLookAt || pageStep?.command.changesPage == true
+                    if let pageStep, pageStep.command.changesPage { inputPlaces.insert(Self.place(of: pageStep.page)) }
+                    lastSentInputStep = step
+                    stuckLoop.recordExecuted(ExecutedMutatingRecord(action: report, resolvedPoint: nil))
+                } else if action.isMutating && !skippedRedundantExecution && actionSentInput {
+                    // Zeus went on with the browser itself, so the page in front counts again.
+                    if web.page?.isInFront != false, action.mayLeavePage { (web.bound, web.workedIn) = (nil, nil) }
                     // An open action targets the next window, not the one in the pre-action snapshot.
                     switch action {
                     case let .openApp(name):
@@ -5805,7 +6183,9 @@ public actor AgentSession {
                     sentInputInTurn = true
                     switch action {
                     case .openApp, .openURL, .spotlight, .openNotificationCenter, .scroll, .glideScroll, .move: break
-                    default: inputToLookAt = interactionMode == .act && reviewMode != .dryRun
+                    default:
+                        inputToLookAt = interactionMode == .act && reviewMode != .dryRun
+                        inputPlaces.insert(web.page.flatMap { $0.isInFront ? Self.place(of: $0) : nil } ?? axSnapshot.windowContext.frontmostBundleID)
                     }
                     // The actions of one turn are looked at together.
                     let mayOpenWindow = AwaitedResult.mayOpenWindow(action, in: axSnapshot.windowContext.frontmostBundleID)
@@ -5913,7 +6293,7 @@ public actor AgentSession {
                 let summary = dryRunPreviewedSummaries.isEmpty
                     ? numberedChoice?.pressed(naming: config.includeAccessibilityContext) ?? "Fast-path: \(localStep.actionSummary)"
                     : "Dry run previewed (fast-path): \(dryRunPreviewedSummaries.joined(separator: " → ")). No live actions were executed."
-                eventContinuation.yield(.completed(summary: summary))
+                announce(.completed(summary: summary))
                 return .success(summary)
             }
 
@@ -5982,7 +6362,7 @@ public actor AgentSession {
                     latencyMs: elapsedMs(since: stepStart),
                     steeringDirectives: []
                 ))
-                eventContinuation.yield(.stopped(reason: reason))
+                announce(.stopped(reason: reason))
                 return .failure(AgentSessionError.blocked(reason))
             }
             let settledChangeMs: Double
@@ -6074,7 +6454,7 @@ public actor AgentSession {
         // Without this the person cannot see that Zeus was held back, and by what.
         let heldBack = lastUnsentReason.flatMap { $0.step == totalSteps ? " The last action was not sent: \($0.reason)" : nil } ?? ""
         let msg = "Reached max steps (\(totalSteps)).\(heldBack)"
-        eventContinuation.yield(.failed(error: msg))
+        announce(.failed(error: msg))
         return .failure(AgentSessionError.stopped(msg))
     }
 
@@ -6139,7 +6519,7 @@ public actor AgentSession {
             case let .action(action):
                 return action
             case let .fallbackActivated(from, to, reason):
-                eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
             case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                 if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                 if let ttftMs { meta.ttftMs = ttftMs }
@@ -6163,7 +6543,7 @@ public actor AgentSession {
                 case .action:
                     continue
                 case let .fallbackActivated(from, to, reason):
-                    eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                    reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
                 case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                     if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                     if let ttftMs { meta.ttftMs = ttftMs }
@@ -6466,26 +6846,31 @@ public actor AgentSession {
         }
     }
 
+    private struct ChosenControlGoneError: Error { let number: Int }
+
     private struct ClickTargetDriftError: Error {
         let target: MailClickTarget
     }
 
     /// Nothing was sent, so planning again from the current screen is always safe.
-    private enum InputNotSentError: LocalizedError {
+    enum InputNotSentError: LocalizedError {
         /// The user steered, paused or stopped while keyboard focus was being checked.
         case superseded
         case keyboardFocusLost(appName: String)
         case spotlightUnavailable
         case targetChanged
+        /// The place was read from a picture that no longer holds.
+        case aimOutdated(String)
         case anotherAppInFront(expected: String)
         case appMayHaveChanged(from: String, to: String)
         case unfilledPlaceholder
         case menuCommandGone
+        case pageRefused(String)
 
         /// The person acted meanwhile; nothing about the action itself is wrong.
         var isDueToThePerson: Bool {
             switch self {
-            case .superseded, .targetChanged: true
+            case .superseded, .targetChanged, .aimOutdated: true
             default: false
             }
         }
@@ -6496,18 +6881,20 @@ public actor AgentSession {
             case let .keyboardFocusLost(appName):
                 "\(appName.isEmpty ? "The target app" : appName) lost keyboard focus before typing; nothing was sent."
             case .spotlightUnavailable: "Spotlight was not open, so not everything was typed; use open_app instead."
-            case .targetChanged: "The front window changed while waiting for the person to stop moving the mouse."
+            case .targetChanged: "What is at that place, or the window in front, changed just before it was sent."
+            case let .aimOutdated(change): "\(change) Read the place again."
             case let .anotherAppInFront(expected):
                 "Another app is in front of \(expected.isEmpty ? "the app in use" : expected). Bring the right app forward with open_app before using the keyboard."
             case let .appMayHaveChanged(from, to):
                 "\(to.isEmpty ? "Another app" : to) is now in front instead of \(from). If your last action opened it, send the same keys again; otherwise use open_app for the right app first."
             case .menuCommandGone: "The menu command could not be used just now."
+            case let .pageRefused(reason): reason
             case .unfilledPlaceholder: "It contains a placeholder from a remembered example. Use the real text for this task."
             }
         }
     }
 
-    private func isInputCurrent(epoch: UInt64) -> Bool {
+    func isInputCurrent(epoch: UInt64) -> Bool {
         epoch == interruptionEpoch && !isPaused && stopReason == nil
     }
 
@@ -6545,6 +6932,28 @@ public actor AgentSession {
     }
 
     @discardableResult
+    /// A step the browser does. The pointer, the keyboard, the clipboard and the front window stay the person's.
+    private func execute(_ step: PageStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
+        if SelfLearningStore.hasUnfilledPlaceholder(.page(step.command)) { throw InputNotSentError.unfilledPlaceholder }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw InputNotSentError.superseded }
+        guard !screenLockChecker() else { throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.") }
+        let result = try await carryOut(step)
+        if let refusal = result.refusal { throw InputNotSentError.pageRefused(refusal) }
+        if let note = result.note { history(note) }
+        return (nil, step.command.changesPage)
+    }
+
+    /// A step macOS does. What it made is looked at before anything else is planned.
+    private func execute(_ step: NativeStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
+        if SelfLearningStore.hasUnfilledPlaceholder(.mac(step.command)) { throw InputNotSentError.unfilledPlaceholder }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw InputNotSentError.superseded }
+        let result = try await carryOut(step)
+        guard let check = result.change?.check else { throw InputNotSentError.pageRefused(result.refusal ?? "It was not possible.") }
+        let words = check.problems.isEmpty && check.missing.isEmpty ? "Checked: \(check.observed)." : (check.problems + check.missing.map { "Not checked: \($0)." }).joined(separator: " ")
+        history(SessionTranscript.sanitize([words, check.note].filter { !$0.isEmpty }.joined(separator: " ")))
+        return (nil, true)
+    }
+
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
@@ -6554,6 +6963,10 @@ public actor AgentSession {
     ) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         let epoch = interruptionEpoch
         if SelfLearningStore.hasUnfilledPlaceholder(action) { throw InputNotSentError.unfilledPlaceholder }
+        if let deadClick, StuckLoopDetector.areSimilarMutatingActions(deadClick, ExecutedMutatingRecord(action: action, resolvedPoint: resolution.primaryPoint)) {
+            throw InputNotSentError.pageRefused("This click had no effect several times. Do something else.")
+        }
+        if let refusal = scrollWatch.refusal(of: action, at: resolution.primaryPoint ?? pointerReader()) { throw InputNotSentError.pageRefused(refusal) }
         try checkKeyboardHome(for: action, in: expected)
         // Notification Center and Spotlight take keys without becoming the active app.
         let focusEnsurer = Self.sendsKeysToActiveApp(action) && !targetingNotificationCenter
@@ -6575,6 +6988,12 @@ public actor AgentSession {
             let incognitoShieldEnabled = config.incognitoShieldEnabled
             let point = resolution.primaryPoint
             let numberedChoice = numberedChoice
+            // While Zeus holds the mouse button it may be moving the window itself.
+            let aim = Self.movesPointer(action) && point != nil && !isMouseHeldAcrossTurns ? aim : nil
+            let readDisplay = displayReader, readFrame = windowFrameReader
+            let requireSameAim: @Sendable () throws -> Void = {
+                if let change = aim?.change(display: readDisplay(), windowFrame: readFrame) { throw InputNotSentError.aimOutdated(change) }
+            }
             let dispatch: @Sendable () async throws -> InputRoute = {
                 try Task.checkCancellation()
                 // Waits first, so every check below describes the screen as it is when input is sent.
@@ -6635,6 +7054,7 @@ public actor AgentSession {
                         throw InputNotSentError.targetChanged
                     }
                 }
+                try requireSameAim()
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     // The person may have been asked first, or have used the mouse meanwhile.
@@ -6692,7 +7112,7 @@ public actor AgentSession {
                 @Sendable func requireChosenControl() throws {
                     guard let numberedChoice else { return }
                     guard let point, numberedChoice.isReached(by: inspectIdentity(point)) else {
-                        throw AgentSessionError.stopped(NumberedControls.Choice.gone(numberedChoice.number))
+                        throw ChosenControlGoneError(number: numberedChoice.number)
                     }
                 }
                 try requireChosenControl()
@@ -6705,10 +7125,10 @@ public actor AgentSession {
                 // The way there can take a moment. What was judged safe must not have become something else meanwhile.
                 let beforePress: @Sendable () throws -> Void = {
                     try requireChosenControl()
-                    guard let point, let observedHit, let now = hitTest(point), now != observedHit else { return }
-                    let judged = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: observedHit)
-                    let current = SafetyGate.classifyRisk(action: action, context: expected, resolvedTargetLabel: now)
-                    guard current == .low || current == judged || judged == .destructive else { throw InputNotSentError.targetChanged }
+                    try requireSameAim()
+                    guard let point, let observedHit, let now = hitTest(point) else { return }
+                    // "Next Page" may have become "Previous Page" or "Next Chapter": as harmless, and still not what was meant.
+                    guard AimBaseline.isSameLabel(observedHit, now) else { throw InputNotSentError.targetChanged }
                 }
                 do {
                     try await KeyDestination.$pid.withValue(destination) {
@@ -6850,6 +7270,14 @@ public actor AgentSession {
             try await runLockedInput {
                 guard press(path, expected.frontmostPID) else { throw InputNotSentError.menuCommandGone }
             }
+        case .mac:
+            // Needs what was looked up before; see `execute(_:history:)`.
+            throw InputNotSentError.pageRefused("It was not looked up yet.")
+        case .orchestrate:
+            throw InputNotSentError.pageRefused("Orchestrate actions execute windowlessly.")
+        case .page:
+            // Needs the page that was read in this step; see `execute(_:history:)`.
+            throw InputNotSentError.pageRefused("The page was not read yet.")
         case let .openURL(url):
             try await runLockedInput {
                 try await driver.openURL(url)
@@ -6950,8 +7378,13 @@ public actor AgentSession {
         return (nil, sentInput)
     }
 
+    /// Time in which the person paused Zeus or was asked something.
+    private var waitedForPerson = Duration.zero
+
     private func waitIfPaused() async {
         guard isPaused && stopReason == nil && !Task.isCancelled else { return }
+        let start = ContinuousClock.now
+        defer { waitedForPerson += start.duration(to: .now) }
         let waiterID = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -6968,6 +7401,8 @@ public actor AgentSession {
 
     private func reviewAction(_ reason: String, autoDeny: Bool) async -> ConfirmationChoice {
         guard !autoDeny, !Task.isCancelled, stopReason == nil else { return .deny }
+        let start = ContinuousClock.now
+        defer { waitedForPerson += start.duration(to: .now) }
         guard let confirmationHandler else { return await awaitUserConfirmation() }
         guard !screenLockChecker(), await confirmationHandler(reason),
               !Task.isCancelled, stopReason == nil, !screenLockChecker() else { return .deny }
@@ -7004,7 +7439,7 @@ public actor AgentSession {
         return choice
     }
 
-    private func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+    func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let dur = start.duration(to: .now)
         return max(1, Int(dur.components.seconds * 1000) + Int(dur.components.attoseconds / 1_000_000_000_000_000))
     }

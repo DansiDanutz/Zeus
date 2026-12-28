@@ -10,7 +10,8 @@ public struct SessionBudget: Sendable, Equatable {
     public let maxCostUSD: Double
 
     public init(maxSteps: Int, maxCostUSD: Double = 0) {
-        self.maxSteps = max(1, maxSteps)
+        // 0 disables the step cap for unlimited mission runs while still honoring maxCostUSD.
+        self.maxSteps = max(0, maxSteps)
         self.maxCostUSD = max(0, maxCostUSD)
     }
 
@@ -54,7 +55,7 @@ public struct SessionBudget: Sendable, Equatable {
         outputTokens: Int,
         provider: ProviderKind
     ) -> SessionBudgetSnapshot {
-        let stepFraction = Double(max(0, step)) / Double(maxSteps)
+        let stepFraction = maxSteps > 0 ? Double(max(0, step)) / Double(maxSteps) : 0.0
         let cost = Self.estimateCostUSD(
             provider: provider,
             inputTokens: inputTokens,

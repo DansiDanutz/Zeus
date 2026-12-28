@@ -188,6 +188,45 @@ public enum ActionParser {
             }
             return .menu(path: path.trimmingCharacters(in: .whitespacesAndNewlines))
 
+        case "page", "web_page":
+            let value = (args["value"] as? String) ?? (args["value"] as? Bool).map { $0 ? "on" : "off" } ?? doubleValue(args["value"]).map { $0 == $0.rounded() && abs($0) < 1e15 ? String(Int($0)) : String($0) }
+            guard let operation = args["operation"] as? String, let target = args["target"] as? String,
+                  let command = PageCommand(operation: operation, target: target, value: value) else {
+                throw ActionParseError.missingRequiredArgument("operation/target/value")
+            }
+            return .page(command)
+
+        case "mac", "native":
+            return .mac(try NativeCommand(arguments: args))
+
+        case "orchestrate", "run_tool":
+            let kind = (args["kind"] as? String) ?? ""
+            let target = (args["target"] as? String)
+                ?? (args["command"] as? String)
+                ?? (args["task"] as? String)
+                ?? (args["name"] as? String)
+                ?? (args["script"] as? String)
+                ?? ""
+            let input: String?
+            if let s = args["input"] as? String {
+                input = s
+            } else if let s = args["arguments_json"] as? String {
+                input = s
+            } else if let dict = (args["input"] ?? args["arguments"]) as? [String: Any],
+                      let data = try? JSONSerialization.data(withJSONObject: dict) {
+                input = String(decoding: data, as: UTF8.self)
+            } else if let s = args["arguments"] as? String {
+                input = s
+            } else {
+                input = nil
+            }
+            let cwd = args["cwd"] as? String
+            let timeout = doubleValue(args["timeout_seconds"]).map { Int(min(max($0, 1), Double(OrchestrateCommand.longestSeconds))) }
+            guard let command = OrchestrateCommand(kind: kind, target: target, input: input, cwd: cwd, timeoutSeconds: timeout) else {
+                throw ActionParseError.missingRequiredArgument("kind/target")
+            }
+            return .orchestrate(command)
+
         case "open_url", "open_link", "navigate":
             guard let raw = (args["url"] as? String) ?? (args["value"] as? String),
                   let url = URL(string: raw), let scheme = url.scheme?.lowercased(),

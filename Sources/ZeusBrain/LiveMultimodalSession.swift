@@ -1345,6 +1345,8 @@ public actor LiveMultimodalCoordinator {
         }
     }
 
+    private var sendGuard = LiveSendGuard()
+
     private struct BatchFailure: LocalizedError {
         let message: String
         var blocked = false
@@ -1372,10 +1374,13 @@ public actor LiveMultimodalCoordinator {
                               observed: WindowContextSnapshot) async {
         let initialFP = call.lines.count > 1 ? frame.cgImage.map(FrameLumaFingerprint.compute) : nil
         var executed = 0
+        var hasSent = false
         for (index, line) in call.lines.enumerated() {
             let start = ContinuousClock.now
             var risk = RiskLevel.low
             var actionName = "act"
+            let hadSent = hasSent
+            var isAdmitted = false
             do {
                 try checkActive()
                 if line.allSatisfy(\.isWhitespace) { continue }
@@ -1463,7 +1468,9 @@ public actor LiveMultimodalCoordinator {
                 let verdict = SafetyGate.evaluate(
                     action: action, context: context, interactionMode: config.interactionMode,
                     reviewMode: config.reviewMode, resolvedTargetLabel: label,
-                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                    allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD
                 )
                 switch verdict {
                 case .allow: break
@@ -1473,6 +1480,13 @@ public actor LiveMultimodalCoordinator {
                     guard approved else { throw BatchFailure(message: "Confirmation denied", blocked: true) }
                 case let .block(reason), let .dryRunPreview(reason):
                     throw BatchFailure(message: reason, blocked: true)
+                }
+
+                if LiveSendGuard.isFinal(action, label: label ?? observedHit) {
+                    guard sendGuard.admit(label: label ?? observedHit ?? "", window: context.windowNumber, elements: ax.elements) else {
+                        throw BatchFailure(message: LiveSendGuard.refusal, blocked: true)
+                    }
+                    (hasSent, isAdmitted) = (true, true)
                 }
 
                 let operation: @Sendable () async throws -> Bool = { [context, rawContext, observedHit] in
@@ -1510,14 +1524,17 @@ public actor LiveMultimodalCoordinator {
                     verdict: verdict, durationMs: Int(start.elapsedMilliseconds)
                 )
                 onActionLog("Live act: \(verdict)")
-                await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message])
+                // Only this step did not leave the Mac. What an earlier one sent stays sent.
+                if error is BatchFailure, isAdmitted { sendGuard.forget(); hasSent = hadSent }
+                await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message, "may_have_been_sent": hasSent])
                 return
             }
         }
         if Task.isCancelled || isStopped {
             await respond(call, ["ok": false, "executed": executed, "error": "cancelled"])
         } else {
-            await respond(call, ["ok": true, "executed": executed])
+            // A press is a step, not a result.
+            await respond(call, hasSent ? ["ok": true, "executed": executed, "outcome": "unverified", "note": LiveSendGuard.notConfirmed] : ["ok": true, "executed": executed])
         }
     }
 
@@ -1553,7 +1570,9 @@ public actor LiveMultimodalCoordinator {
             let current = SafetyGate.evaluate(
                 action: action, context: currentContext,
                 interactionMode: config.interactionMode, reviewMode: config.reviewMode,
-                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+                allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                executorPolicyMode: config.executorPolicyMode,
+                maxAutoSpendUSD: config.maxAutoSpendUSD
             )
             guard current == .allow || current == approvedVerdict else {
                 throw BatchFailure(message: "Text input focus changed before dispatch", blocked: true)
@@ -1590,6 +1609,14 @@ public actor LiveMultimodalCoordinator {
                 try Task.checkCancellation()
                 throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
             }
+        case .page:
+            // Live voice does not read pages through the browser yet, so it has no numbers to use.
+            throw BatchFailure(message: "Web page commands are not available in live voice; use the controls on the screen")
+        case .mac:
+            // Its results are read back by a task, which live voice hands over to.
+            throw BatchFailure(message: "This is not available in live voice; use the controls on the screen")
+        case .orchestrate:
+            throw BatchFailure(message: "Orchestration runs inside full tasks; hand off to a task.")
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):

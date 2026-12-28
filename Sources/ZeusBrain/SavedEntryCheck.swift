@@ -36,7 +36,7 @@ enum SavedEntryCheck {
         // An event from 15:00 to 16:00 that did not move shows 16:00 too, so then the start counts.
         // So does a new one from 15:00 to 16:00 that was to start at 16:00.
         let start = moves.contains(where: \.movesStart) ? asked.times.first
-            : moves.isEmpty && !isUnclear && bundleID == "com.apple.iCal" ? newStart(of: request, corrections: corrections, heardAt: heard) : nil
+            : moves.isEmpty && (!isUnclear || onlyReplaces(request, corrections)) && bundleID == "com.apple.iCal" ? newStart(of: request, corrections: corrections, heardAt: heard) : nil
         if own.contains(where: { line in
             fits(asked, RequestedDetails(line, now: now), isUnclear: isUnclear) && (start == nil || start == startTime(of: line, bundleID: bundleID, now: now))
         }) { return .right }
@@ -135,6 +135,11 @@ enum SavedEntryCheck {
     }
 
     private static func withoutNames(_ text: String) -> String { text.replacing(#/"[^"\n]*"|“[^”\n]*”/#, with: " ") }
+
+    /// "Add … at 15:00", and then "make it 16:00 instead": the new time takes the place of the old one, and nothing is unclear.
+    private static func onlyReplaces(_ request: String, _ corrections: [String]) -> Bool {
+        !changesEntry(request) && corrections.filter(changesEntry).allSatisfy { $0.lowercased().contains(/\binstead\b/) && RequestedDetails(withoutOldValue(withoutNames($0))).times.count == 1 }
+    }
 
     private static func removes(_ text: String) -> Bool {
         instructs(text, /(?:delete|remove|cancel|complete|(?:mark|tick|check)\b[^.;\n]*\b(?:completed?|done|finished|off))\b/)

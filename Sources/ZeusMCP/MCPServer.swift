@@ -361,6 +361,9 @@ public final class MCPServer: @unchecked Sendable {
                         "mode": ["type": "string", "enum": ["act", "guide"]],
                         "dry_run": ["type": "boolean"],
                         "max_steps": ["type": "integer"],
+                        "executor": ["type": "boolean", "description": "Carry the task through without asking, except at the hard guards."],
+                        "unlimited": ["type": "boolean", "description": "No limit on steps and time."],
+                        "mandate_id": ["type": "string", "description": "Use this standing mandate."],
                     ],
                     "required": ["goal"],
                 ],
@@ -797,11 +800,38 @@ public final class MCPServer: @unchecked Sendable {
                     config.interactionMode = .guide
                 }
                 if let maxSteps = args["max_steps"] as? Int, maxSteps > 0 {
-                    config.maxSteps = min(50, maxSteps)
+                    config.maxSteps = TaskLimits.steps(maxSteps, executorMode: config.executorPolicyMode)
                 }
                 let dryRun = effectiveDryRun
                 if dryRun {
                     config.reviewMode = .dryRun
+                }
+                if !dryRun && config.interactionMode != .guide {
+                    if args["executor"] as? Bool == true {
+                        config.executorPolicyMode = true
+                        config.reviewMode = .never
+                        config.allowVaultAutofill = true
+                    }
+                    if args["unlimited"] as? Bool == true {
+                        config.unlimitedMissionLimits = true
+                    }
+                }
+                let mandateStore = MandateStore()
+                let modelResults = ModelResultStore()
+                let activeMandate: MissionMandate?
+                if let mandateID = args["mandate_id"] as? String, !mandateID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    guard let found = mandateStore.mandate(id: mandateID), found.isActive() else {
+                        return errorResult("Mandate \"\(mandateID)\" was not found or is inactive.")
+                    }
+                    activeMandate = found
+                } else if config.autoMatchMandates {
+                    activeMandate = mandateStore.match(goal: goal)
+                } else {
+                    activeMandate = nil
+                }
+                let needsVault = config.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true
+                if args["provider"] == nil, args["model"] == nil {
+                    config = ProviderFactory.choice(for: goal, config: config, store: modelResults).config
                 }
                 let client = ProviderFactory.makeClient(config: config, keychain: keychainStore)
                 let session = AgentSession(
@@ -813,9 +843,14 @@ public final class MCPServer: @unchecked Sendable {
                     auditLogger: auditLogger,
                     sessionsDirectory: historyStore.directory,
                     learningStore: learningStore,
+                    blindVault: needsVault ? KeychainBlindVault() : nil,
+                    activeMandate: activeMandate,
+                    mandateStore: mandateStore,
                     confirmationHandler: taskConfirmation,
                     screenLockChecker: screenLockChecker,
-                    escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore)
+                    escalationPlannerProvider: ProviderFactory.escalation(for: config, keychain: keychainStore),
+                    refusalFallbackProvider: ProviderFactory.refusalFallback(for: config, keychain: keychainStore),
+                    modelResults: modelResults
                 )
                 let res = await session.run(autoDenyConfirmations: taskConfirmation == nil)
                 switch res {
@@ -823,12 +858,18 @@ public final class MCPServer: @unchecked Sendable {
                     return textResult(encodePrettyJSON([
                         "ok": true,
                         "summary": summary,
+                        "outcome": await session.lastOutcome?.json ?? [:],
                         "effective_mode": config.interactionMode.rawValue,
                         "effective_review_mode": config.reviewMode.rawValue,
                         "dry_run": dryRun,
+                        "model": "\(config.provider.rawValue)/\(config.model)",
                     ]))
                 case let .failure(err):
-                    return errorResult(err.localizedDescription)
+                    return errorResult(encodePrettyJSON([
+                        "ok": false,
+                        "error": err.localizedDescription,
+                        "outcome": await session.lastOutcome?.json ?? [:],
+                    ]))
                 }
 
             default:
@@ -918,7 +959,9 @@ public final class MCPServer: @unchecked Sendable {
             interactionMode: config.interactionMode,
             reviewMode: isDryRun ? .dryRun : config.reviewMode,
             resolvedTargetLabel: effectiveInitialLabel,
-            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+            executorPolicyMode: config.executorPolicyMode,
+            maxAutoSpendUSD: config.maxAutoSpendUSD
         )
 
         switch verdict {
@@ -986,7 +1029,9 @@ public final class MCPServer: @unchecked Sendable {
                                         originalLabel: initialHit, currentLabel: hit),
               SafetyGate.evaluate(action: action, context: current, interactionMode: config.interactionMode,
                                   reviewMode: config.reviewMode, resolvedTargetLabel: hit ?? resolvedLabel,
-                                  allowDestructiveInNeverMode: config.allowDestructiveInNeverMode) == .allow else {
+                                  allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                                  executorPolicyMode: config.executorPolicyMode,
+                                  maxAutoSpendUSD: config.maxAutoSpendUSD) == .allow else {
             await auditLogger.append(
                 sessionID: "mcp",
                 step: 0,
@@ -1272,6 +1317,7 @@ public final class MCPServer: @unchecked Sendable {
                         "ended_at": transcript.endedAt ?? NSNull(),
                         "outcome": transcript.outcome,
                         "final_summary": transcript.finalSummary ?? NSNull(),
+                        "task_outcome": transcript.taskOutcome?.json ?? NSNull(),
                     ] as [String: Any],
                     "steps": steps,
                 ]))
@@ -1352,6 +1398,8 @@ public final class MCPServer: @unchecked Sendable {
                         interactionMode: config.interactionMode,
                         reviewMode: config.reviewMode,
                         allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                        executorPolicyMode: config.executorPolicyMode,
+                        maxAutoSpendUSD: config.maxAutoSpendUSD,
                         privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
                         incognitoShieldEnabled: config.incognitoShieldEnabled,
                         auditLogger: auditLogger,

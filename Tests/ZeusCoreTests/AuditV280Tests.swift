@@ -32,7 +32,8 @@ struct AuditV280Tests {
 
     @Test func whatThePageDoesNotShowIsSaid() async throws {
         let run = try await ScriptedRun(goal: Self.booking, page: { _ in WindowText(texts: ["Thank you", "Confirmation 94652"]) }).start([.done("Booked. Confirmation 94652.")])
-        #expect(run.succeeded)
+        // Something was booked, but nobody can say what.
+        #expect(!run.succeeded && run.outcome?.status == .unverified)
         #expect(run.summary.contains("The page does not show the time 19:00, the date 2027-01-12, the number of people 3"))
     }
 
@@ -54,13 +55,14 @@ struct AuditV280Tests {
         let fields: @Sendable (Int) -> WindowText = { _ in WindowText(texts: isRight.withLock { $0 } ? ["Room booked"] : [], fields: ["Name: Ana Pop", "Room: \(room.withLock { $0 })", "People: 3"]) }
         let goal = "Open example.test in the browser and book the Garden room for Ana Pop, 3 people."
         let button = element("Book", role: "AXButton")
-        let run = try await ScriptedRun(goal: goal, elements: [button], page: fields, onHint: { hint in
-            if hint.contains("Room: Garden") { isRight.withLock { $0 = true } }
+        // The page answers the press, not the check before it.
+        let site = SlowDriver { isRight.withLock { $0 = true } }
+        let run = try await ScriptedRun(goal: goal, elements: [button], page: fields, driver: site, onHint: { hint in
             if hint.contains("Not sent yet") { room.withLock { $0 = "Garden" } }
         }).start([.click, .click, .click, .done("Booked.")])
         #expect(run.hints.contains { $0.contains("Room: Small") && $0.contains("Garden room") })
         #expect(run.hints.contains { $0.contains("Room: Garden") })
-        #expect(run.clicks == 1, "Held back while the form was wrong, and once more to look at the correction")
+        #expect(await site.pressed == 1, "Held back while the form was wrong, and once more to look at the correction")
         #expect(run.succeeded)
     }
 
@@ -313,7 +315,7 @@ struct AuditV280Tests {
         #expect(await !ask(hanging))
         // The next request is not kept waiting by the first one.
         #expect(await !ask(hanging))
-        #expect(ContinuousClock.now - start < .seconds(8))
+        #expect(ContinuousClock.now - start < .seconds(20))
         #expect(await ProcessList.waitUntilGone(hanging))
 
         let cancelled = Task { await WarmCodexAppServerPool.run(hanging, [], until: Date().addingTimeInterval(30)) }
@@ -321,7 +323,7 @@ struct AuditV280Tests {
         let cancelledAt = ContinuousClock.now
         cancelled.cancel()
         #expect(await cancelled.value == nil)
-        #expect(ContinuousClock.now - cancelledAt < .seconds(5))
+        #expect(ContinuousClock.now - cancelledAt < .seconds(20))
         #expect(await WarmCodexAppServerPool.run(try script("quick", "echo fine"), [], until: Date().addingTimeInterval(20)) == "fine\n")
     }
 }

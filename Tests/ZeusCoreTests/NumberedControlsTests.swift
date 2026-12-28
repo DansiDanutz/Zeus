@@ -249,7 +249,10 @@ struct NumberedControlsTests {
             looks.add()
             return (looks.value < look ? screen : Screen(elements: screen.elements, page: 2)).hit(point)
         }) { screen }
-        #expect(looks.value == look)
+        // The new numbers look at the control as well.
+        #expect(looks.value > look)
+        #expect(result.badges == 1)
+        #expect(numbers.currentList?.isEmpty == false)
         #expect(!result.operations.contains { $0.hasPrefix("click") })
         #expect(result.plannerCalls == 0)
         #expect(result.summary.contains("show numbers"))
@@ -278,6 +281,9 @@ struct NumberedControlsTests {
         let changed = try await run("click 1", numbers: numbers) { Screen(elements: [button("Delete", x: 200)]) }
         #expect(changed.summary.contains("Nothing was pressed"))
         #expect(!changed.succeeded && changed.ending == "stopped")
+        // The new list means what the window shows now, and only what the person chooses from it.
+        #expect(changed.badges == 1 && missing.badges == 1)
+        #expect(numbers.take(1, from: numbers.currentList)?.control.title == "Delete")
         #expect(!(missing.operations + changed.operations).contains { $0.hasPrefix("click") })
     }
 

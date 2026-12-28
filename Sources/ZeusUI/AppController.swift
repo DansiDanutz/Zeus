@@ -144,6 +144,9 @@ public final class AppController: ObservableObject {
     private var sessionQuestionFlags: [ObjectIdentifier: Bool] = [:]
     /// Latest answer card per question session. It outranks the model's closing summary.
     private var sessionCardAnswers: [ObjectIdentifier: String] = [:]
+    /// How each task ended, for the event that follows it.
+    private var outcomes: [ObjectIdentifier?: TaskOutcome] = [:]
+    private func outcome(of session: AgentSession?) -> TaskOutcome? { outcomes[session.map(ObjectIdentifier.init)] }
     var sessionWorkflowNames: [ObjectIdentifier: String] = [:]
 
     func workflowName(for session: AgentSession?) -> String? {
@@ -861,7 +864,9 @@ public final class AppController: ObservableObject {
             context: WindowContextSnapshot(),
             interactionMode: config.interactionMode,
             reviewMode: config.reviewMode,
-            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode
+            allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+            executorPolicyMode: config.executorPolicyMode,
+            maxAutoSpendUSD: config.maxAutoSpendUSD
         ) {
             return true
         }
@@ -921,7 +926,7 @@ public final class AppController: ObservableObject {
     private func launchSpeculativePreplan(for clause: String) {
         speculativeTask?.cancel()
         let epochSnapshot = voiceInterruptionEpoch
-        let runConfig = config
+        let runConfig = ProviderFactory.choice(for: clause, config: config).config
         let stream = liveScreenStream
         let conversationActive: Bool = {
             guard let turnTimestamp = lastTurnTimestamp else { return true }
@@ -1639,6 +1644,10 @@ public final class AppController: ObservableObject {
 
     // MARK: - Sessions & Workflows
 
+    /// The missions that a running lane works for.
+    var missionRuns: [String: MissionRun] = [:]
+    var missionLoop: Task<Void, Never>?
+
     @Published var parallelPrompt = ""
     @Published var showingParallelPrompt = false
 
@@ -1676,6 +1685,7 @@ public final class AppController: ObservableObject {
             sessionQuestionFlags[ObjectIdentifier(session)] = updated
             // A card drawn before the new directive no longer answers the whole request.
             sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+            outcomes[ObjectIdentifier(session)] = nil
             isActiveGoalQuestion = updated
             Task {
                 await session.steer(prompt)
@@ -1683,6 +1693,7 @@ public final class AppController: ObservableObject {
             return
         }
 
+        if startMission(from: prompt) { return }
         startSession(goal: prompt, useFakeDemo: config.provider == .demo)
     }
 
@@ -1824,10 +1835,12 @@ public final class AppController: ObservableObject {
         useFakeDemo: Bool = false,
         forcedMode: InteractionMode? = nil,
         forcedReview: ReviewMode? = nil,
-        matchedWorkflow: SavedWorkflow? = nil
+        matchedWorkflow: SavedWorkflow? = nil,
+        mission: MissionRun? = nil
     ) {
         if config.allowConcurrentLanes && !useFakeDemo && activeLanes.count >= TaskLaneCoordinator.maxConcurrentLanes {
             appendLog("Task refused: concurrent lane capacity reached.")
+            mission?.end(.replaced)
             return
         }
         if let turnTimestamp = lastTurnTimestamp,
@@ -1849,7 +1862,7 @@ public final class AppController: ObservableObject {
         let wasAnsweringClarification = (pendingQuestion != nil)
         let priorTurns = conversationTurns
         let sessionGoal = consumeSessionGoal(goal)
-        let (resolvedWorkflow, isExplicitWorkflowTrigger) = resolveSessionWorkflow(
+        let (resolvedWorkflow, isExplicitWorkflowTrigger) = mission != nil ? (nil, false) : resolveSessionWorkflow(
             goal: goal,
             useFakeDemo: useFakeDemo,
             forcedMode: forcedMode,
@@ -1864,7 +1877,7 @@ public final class AppController: ObservableObject {
         isActiveGoalQuestion = sessionIsQuestion
 
         var runConfig = config
-        if sessionGoal != goal || resolvedWorkflow != nil { runConfig.fastCommandRoutingEnabled = false }
+        if sessionGoal != goal || resolvedWorkflow != nil || mission != nil { runConfig.fastCommandRoutingEnabled = false }
         if let forcedMode { runConfig.interactionMode = forcedMode }
         if let forcedReview { runConfig.reviewMode = forcedReview }
         if let workflow = resolvedWorkflow {
@@ -1882,6 +1895,8 @@ public final class AppController: ObservableObject {
             )
             runConfig.fastCommandRoutingEnabled = false
         }
+        let modelChoice = useFakeDemo ? nil : ProviderFactory.choice(for: mission?.goal ?? effectiveSessionGoal, config: runConfig)
+        if let modelChoice { runConfig = modelChoice.config }
 
         let driver: DesktopInputDriver = (useFakeDemo || runConfig.reviewMode == .dryRun || runConfig.interactionMode == .guide)
             ? DryRunInputDriver()
@@ -1918,6 +1933,7 @@ public final class AppController: ObservableObject {
 
         if !canAddConcurrentLane {
             for (oldID, oldLane) in activeLanes {
+                missionRuns.removeValue(forKey: oldID)?.end(.replaced)
                 oldLane.task.cancel()
                 let s = oldLane.session
                 Task {
@@ -1958,6 +1974,7 @@ public final class AppController: ObservableObject {
             statusLabel = liveActionVerb
             appendLog("Goal: \(goal)")
         }
+        if let reason = modelChoice?.reason { appendLog("Model: \(reason)") }
 
         activeRunMode = runConfig.interactionMode
         activeRunReview = runConfig.reviewMode
@@ -1985,6 +2002,13 @@ public final class AppController: ObservableObject {
         let store = keychainStore
         let escalationConfig = runConfig
         let escalationProvider = ProviderFactory.escalation(for: escalationConfig, keychain: store)
+        let refusalProvider = ProviderFactory.refusalFallback(for: escalationConfig, keychain: store)
+        let activeMandate: MissionMandate? = mission != nil ? mission?.mandate : (!useFakeDemo && runConfig.autoMatchMandates)
+            ? MandateStore().match(goal: effectiveSessionGoal)
+            : nil
+        let vault: (any BlindVaultReading)? = (runConfig.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true)
+            ? KeychainBlindVault()
+            : nil
         let gazeProvider: (@Sendable () -> PointSpec?)? = runConfig.gazeTrackingEnabled
             ? { @Sendable in GazeTracker.shared.currentFixationGridPoint() }
             : nil
@@ -1995,7 +2019,12 @@ public final class AppController: ObservableObject {
             capturer: capturer,
             inputDriver: driver,
             learningStore: learningStore,
+            blindVault: vault,
+            activeMandate: activeMandate,
+            mandateStore: MandateStore(),
             escalationPlannerProvider: escalationProvider,
+            refusalFallbackProvider: refusalProvider,
+            modelResults: useFakeDemo ? nil : ModelResultStore(),
             gazeHintProvider: gazeProvider,
             taskArbiter: runConfig.allowConcurrentLanes ? ConcurrentTaskArbiter.shared : nil,
             laneID: runConfig.allowConcurrentLanes ? laneID : nil,
@@ -2021,8 +2050,11 @@ public final class AppController: ObservableObject {
             runConfig.fastCommandRoutingEnabled &&
             FastCommandRouter.isInstant(goal, interactionMode: runConfig.interactionMode)
         let useLiveStream = !useFakeDemo && !isInstantFastPath
+        missionRuns[laneID] = mission
         let task = Task { [weak self] in
             guard let self else { return }
+            // Also when it never began.
+            defer { self.missionRuns.removeValue(forKey: laneID)?.end(.replaced) }
             guard !Task.isCancelled else { return }
             if runConfig.allowConcurrentLanes {
                 // Defer target-app ownership until AgentSession.dispatch calls waitForAppAvailability
@@ -2033,6 +2065,7 @@ public final class AppController: ObservableObject {
                     self.laneCoordinator.removeLane(id: laneID)
                     self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                     self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                    self.outcomes[ObjectIdentifier(session)] = nil
                     self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                     self.isRunning = !self.activeLanes.isEmpty
                     self.syncAggregatePausedState()
@@ -2071,7 +2104,8 @@ public final class AppController: ObservableObject {
                     }
                 }
             }
-            _ = await session.run(autoDenyConfirmations: false)
+            let result = await session.run(autoDenyConfirmations: false)
+            self.missionRuns.removeValue(forKey: laneID)?.end(.finished(result, await session.lastOutcome))
             _ = await consumer.value
             if runConfig.allowConcurrentLanes {
                 await ConcurrentTaskArbiter.shared.releaseLane(id: laneID)
@@ -2082,6 +2116,7 @@ public final class AppController: ObservableObject {
                 self.laneCoordinator.discardPrompts(for: session)
                 self.sessionQuestionFlags.removeValue(forKey: ObjectIdentifier(session))
                 self.sessionCardAnswers.removeValue(forKey: ObjectIdentifier(session))
+                self.outcomes[ObjectIdentifier(session)] = nil
                 self.sessionWorkflowNames.removeValue(forKey: ObjectIdentifier(session))
                 let stillHasStreamLane = self.activeLanes.values.contains(where: \.useLiveStream)
                 if let remaining = self.activeLanes.values.first {
@@ -3785,6 +3820,7 @@ public final class AppController: ObservableObject {
             "enableHardwareAEC": config.enableHardwareAEC,
             "useOpenAIResponsesAPI": config.useOpenAIResponsesAPI,
             "enableLocalROIGrounder": config.enableLocalROIGrounder,
+            "enableDexterLocator": config.enableDexterLocator,
             "enableVisualActionVerifier": config.enableVisualActionVerifier,
             "autoCheckUpdates": config.autoCheckUpdates,
             "incognitoShieldEnabled": config.incognitoShieldEnabled,
@@ -3801,6 +3837,7 @@ public final class AppController: ObservableObject {
             "useWarmCLISessions": config.useWarmCLISessions,
             "preferAXFirstOnDemandVision": config.preferAXFirstOnDemandVision,
             "escalateModelOnStuck": config.escalateModelOnStuck,
+            "autoChooseModel": config.autoChooseModel,
             "gazeTrackingEnabled": config.gazeTrackingEnabled,
             "allowConcurrentLanes": config.allowConcurrentLanes,
             "resumeAfterTakeover": config.resumeAfterTakeover,
@@ -3984,6 +4021,10 @@ public final class AppController: ObservableObject {
                             appendConversationTurn(ConversationTurn(role: .assistant, text: answer, isQuestion: false))
                             speakUpdate(answer, isQuestionAnswer: true, isNewReply: !alreadyDisplayed, workflowName: wfName)
                         }
+                    } else if let outcome = outcome(of: session), outcome.status == .unverified {
+                        appendLog("Lane finished: \(outcome.headline) — \(outcome.summary)")
+                        appendConversationTurn(ConversationTurn(role: .assistant, text: outcome.summary, isQuestion: false))
+                        speakUpdate(outcome.summary, workflowName: workflowName(for: session))
                     } else {
                         appendLog("Lane finished: \(event)")
                     }
@@ -3998,6 +4039,7 @@ public final class AppController: ObservableObject {
         }
         switch event {
         case let .started(_, _, mode):
+            outcomes[session.map(ObjectIdentifier.init)] = nil
             activeRunMode = mode
             donePillResetTask?.cancel()
             donePillResetTask = nil
@@ -4221,6 +4263,12 @@ public final class AppController: ObservableObject {
             }
             appendLog("Resumed")
 
+        case let .outcome(outcome):
+            outcomes[session.map(ObjectIdentifier.init)] = outcome
+
+        case let .stopped(reason) where outcome(of: session)?.status == .unverified:
+            showUnconfirmed(reason, headline: outcome(of: session)?.headline ?? "", workflowName: workflowName(for: session))
+
         case let .stopped(reason):
             onSpatialTargetUpdated?(nil)
             reviewClearTask?.cancel()
@@ -4341,6 +4389,25 @@ public final class AppController: ObservableObject {
         }
     }
 
+    /// Something may have been sent and nobody could check it: neither done nor simply stopped, so it is said aloud.
+    private func showUnconfirmed(_ reason: String, headline: String, workflowName: String?) {
+        onSpatialTargetUpdated?(nil)
+        reviewClearTask?.cancel()
+        reviewClearTask = nil
+        pendingReview = nil
+        isRunning = false
+        isPaused = false
+        liveActionVerb = ""
+        isShowingDonePill = false
+        statusLabel = headline
+        appendConversationTurn(ConversationTurn(role: .assistant, text: reason, isQuestion: false))
+        appendLog("? \(headline): \(reason)")
+        playCueKind("confirm")
+        if config.showCompanionPointer { buddy.setDone(ok: false, verb: headline) }
+        speakUpdate(reason, workflowName: workflowName)
+        scheduleCompanionClear()
+    }
+
     private func triggerDonePill(message: String) {
         donePillResetTask?.cancel()
         donePillMessage = message
@@ -4407,6 +4474,12 @@ public final class AppController: ObservableObject {
             return "Opening \(short)…"
         case .menu:
             return "Using the menu…"
+        case .page:
+            return "Working in the web page…"
+        case let .mac(command):
+            return command.operation.changesSomething ? "Making the change…" : "Looking it up…"
+        case let .orchestrate(command):
+            return "Running \(command.kind.rawValue)…"
         case .openURL:
             return "Opening link…"
         case .spotlight:
@@ -4545,7 +4618,7 @@ public final class AppController: ObservableObject {
         }
     }
 
-    private func appendLog(_ text: String) {
+    func appendLog(_ text: String) {
         stepLogs.append(text)
         if stepLogs.count > 40 {
             stepLogs.removeFirst(stepLogs.count - 40)

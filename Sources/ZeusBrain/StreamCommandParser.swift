@@ -8,7 +8,15 @@ import ZeusCore
 public enum StreamCommandParser {
     public static let answerCardPoint = PointSpec(x: 500, y: 260, unit: .grid1000)
 
+    /// `mac create_event {"title":"Dentist","start":"2027-01-12T15:00"}`
+    private static func nativeAction(_ line: String) -> DesktopAction? {
+        guard let match = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/mac\s+([a-z_]+)\s*(\{.*\})?/#),
+              let fields = try? JSONSerialization.jsonObject(with: Data((match.2 ?? "{}").utf8)) as? [String: Any] else { return nil }
+        return (try? NativeCommand(arguments: fields.merging(["operation": String(match.1)]) { $1 })).map { .mac($0) }
+    }
+
     public static func parse(line: String) -> DesktopAction? {
+        if let native = nativeAction(line) { return native }
         guard let command = Command(line: line), let args = Arguments(command.rest) else { return nil }
 
         if let ink = inkAction(verb: command.verb, rest: command.rest) {
@@ -59,6 +67,14 @@ public enum StreamCommandParser {
         case "menu":
             guard args.head.isEmpty, let path = args.text, !path.isEmpty else { return nil }
             return .menu(path: path)
+        case "page":
+            guard args.head.count >= 2, args.tail.isEmpty else { return nil }
+            // on, off and numbers may stand without quotes.
+            guard args.head.count == 2 || (args.head.count == 3 && args.text == nil) else { return nil }
+            return PageCommand(operation: args.head[0], target: args.head[1], value: args.text ?? (args.head.count == 3 ? args.head[2] : nil)).map { .page($0) }
+        case "orchestrate":
+            guard let kind = args.head.first, args.head.count == 1, let target = args.text, !target.isEmpty else { return nil }
+            return OrchestrateCommand(kind: kind, target: target).map { .orchestrate($0) }
         case "spotlight":
             return spotlightAction(args)
         case "paste":
@@ -121,7 +137,7 @@ public enum StreamCommandParser {
 
     private static let inputVerbs: Set<String> = [
         "click", "double", "double-click", "right", "right-click", "move", "drag", "draw_path", "draw_circle", "draw_arc",
-        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "spotlight",
+        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "page", "orchestrate", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
         "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
         "pen7", "eraser", "bg", "selection", "up", "text1",

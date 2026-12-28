@@ -15,8 +15,23 @@ struct ZeusCLI {
             return
         }
 
+        // The browser starts this program itself, with the extension's address.
+        if BrowserHost.isCalledByBrowser(args) { exit(BrowserHost.run(arguments: args)) }
+
         let rest = Array(args.dropFirst())
         switch subcommand {
+        case "browser":
+            exit(await BrowserCommand.run(args: rest, program: browserProgram, extensionFolder: browserExtensionFolder))
+        case "vault":
+            runVault(args: rest)
+        case "mandate":
+            runMandate(args: rest)
+        case "mission":
+            await runMission(args: rest)
+        case "tools":
+            await runTools(args: rest)
+        case "mac":
+            exit(NativeCommandLine.run(args: rest))
         case "doctor":
             await runDoctor(args: rest)
         case "run":
@@ -124,6 +139,19 @@ struct ZeusCLI {
 
     private static var defaultInstalledGUIBinary: String {
         "\(resolveInstalledBundlePath())/Contents/MacOS/Zeus"
+    }
+
+    /// The program that is running now, so that a browser never starts an older Zeus.
+    private static var browserProgram: String {
+        Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? defaultInstalledCLIBinary
+    }
+
+    private static var browserExtensionFolder: String {
+        let program = URL(fileURLWithPath: browserProgram)
+        if program.path.contains(".app/Contents/") {
+            return program.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/browser-extension").path
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("packaging/browser-extension").path
     }
 
     private static var defaultInstalledCLIBinary: String {
@@ -337,7 +365,10 @@ struct ZeusCLI {
                 case "--mode": valid = InteractionMode(rawValue: value) != nil
                 case "--review": valid = ReviewMode(rawValue: value) != nil
                 case "--max-steps": valid = (Int(value) ?? 0) > 0
-                case "--fake", "--dry-run", "--yes": valid = !arg.contains("=")
+                case "--max-spend": valid = (Double(value) ?? -1) >= 0
+                case "--mandate": valid = !value.isEmpty && !value.hasPrefix("--")
+                case "--timeout-minutes": valid = (Double(value) ?? -1) >= 0
+                case "--fake", "--dry-run", "--yes", "--executor", "--unlimited": valid = !arg.contains("=")
                 default: valid = false
                 }
                 guard valid, seen.insert(flag).inserted else {
@@ -370,8 +401,28 @@ struct ZeusCLI {
         if args.contains("--dry-run") {
             config.reviewMode = .dryRun
         }
+        if args.contains("--executor") {
+            config.executorPolicyMode = true
+            config.reviewMode = .never
+            config.allowVaultAutofill = true
+            config.autoFailoverOnRefusal = true
+        }
+        if args.contains("--unlimited") {
+            config.unlimitedMissionLimits = true
+        }
+        if let spendStr = flagValue("--max-spend", in: args), let spend = Double(spendStr), spend >= 0 {
+            config.maxAutoSpendUSD = spend
+        }
+        let longestTask: Double
+        if let timeoutStr = flagValue("--timeout-minutes", in: args), let mins = Double(timeoutStr), mins >= 0 {
+            longestTask = mins == 0 ? TaskLimits.unlimitedDuration : mins * 60.0
+        } else {
+            longestTask = config.unlimitedMissionLimits ? TaskLimits.unlimitedDuration : TaskLimits.longestTask
+        }
         if let maxStr = flagValue("--max-steps", in: args), let maxVal = Int(maxStr), maxVal > 0 {
-            config.maxSteps = maxVal
+            let cap = config.executorPolicyMode ? TaskLimits.executorMostSteps : TaskLimits.mostSteps
+            if maxVal > cap { FileHandle.standardError.write(Data("Zeus takes at most \(cap) steps for one task.\n".utf8)) }
+            config.maxSteps = TaskLimits.steps(maxVal, executorMode: config.executorPolicyMode)
         }
 
         let explicitMode = flagValue("--mode", in: args) != nil
@@ -405,20 +456,49 @@ struct ZeusCLI {
         let driver: DesktopInputDriver = (fake || config.reviewMode == .dryRun || config.interactionMode == .guide)
             ? DryRunInputDriver()
             : CoreGraphicsInputDriver(mouseSpeed: config.mouseSpeed)
+        // A model named on the command line is the person's choice.
+        if !fake, flagValue("--provider", in: args) == nil, flagValue("--model", in: args) == nil {
+            let choice = ProviderFactory.choice(for: effectiveGoal, config: config)
+            config = choice.config
+            if let reason = choice.reason { print("Model: \(reason)") }
+        }
         let planner = ProviderFactory.makeClient(config: config)
 
+        let mandateStore = MandateStore()
+        let activeMandate: MissionMandate?
+        if let mandateID = flagValue("--mandate", in: args) {
+            guard let found = mandateStore.mandate(id: mandateID), found.isActive() else {
+                fputs("Mandate \"\(mandateID)\" was not found or is inactive.\n", stderr)
+                exit(2)
+            }
+            activeMandate = found
+            print("⚡ Mandate: \(found.title) [id: \(found.id)]")
+        } else if !fake && config.autoMatchMandates, let matched = mandateStore.match(goal: effectiveGoal) {
+            activeMandate = matched
+            print("⚡ Mandate (matched): \(matched.title) [id: \(matched.id)]")
+        } else {
+            activeMandate = nil
+        }
+        let needsVault = config.allowVaultAutofill || activeMandate?.allows(.vaultFill) == true
         let session = AgentSession(
             goal: effectiveGoal,
             config: config,
             planner: planner,
             capturer: capturer,
             inputDriver: driver,
+            longestTask: longestTask,
+            blindVault: needsVault ? KeychainBlindVault() : nil,
+            activeMandate: activeMandate,
+            mandateStore: mandateStore,
             escalationPlannerProvider: fake ? nil : ProviderFactory.escalation(for: config),
+            refusalFallbackProvider: fake ? nil : ProviderFactory.refusalFallback(for: config),
+            modelResults: fake ? nil : ModelResultStore(),
             matchedWorkflowID: matchedWorkflow?.id,
             matchedWorkflowName: matchedWorkflow?.name
         )
 
         let loggerTask = Task {
+            var headline: String?
             for await event in session.events {
                 switch event {
                 case let .started(_, goal, mode):
@@ -442,12 +522,14 @@ struct ZeusCLI {
                     } else {
                         await session.resolveConfirmation(.deny)
                     }
+                case let .outcome(outcome):
+                    headline = outcome.headline
                 case let .completed(summary):
-                    print("✓ Done: \(summary)")
+                    print("✓ \(headline ?? "Done"): \(summary)")
                 case let .failed(error):
-                    fputs("✗ Failed: \(error)\n", stderr)
+                    fputs("✗ \(headline ?? "Failed"): \(error)\n", stderr)
                 case let .stopped(reason):
-                    print("■ Stopped: \(reason)")
+                    print("■ \(headline ?? "Stopped"): \(reason)")
                 default:
                     break
                 }
@@ -456,8 +538,9 @@ struct ZeusCLI {
 
         let result = await session.run(autoDenyConfirmations: !autoAllow)
         _ = await loggerTask.value
+        // 1 failed, 2 not completed, 3 not confirmed, 4 stopped.
         if case .failure = result {
-            exit(1)
+            exit(await session.lastOutcome?.exitCode ?? 1)
         }
     }
 
@@ -1281,7 +1364,10 @@ struct ZeusCLI {
 
     private static func isFlagValueArg(_ value: String, in args: [String]) -> Bool {
         let valuedFlags: Set<String> = [
-            "--provider", "--model", "--mode", "--review", "--max-steps", "--limit",
+            "--provider", "--model", "--mode", "--review", "--max-steps", "--max-spend", "--mandate", "--timeout-minutes",
+            "--criteria", "--currency", "--allow", "--expires-hours", "--value", "--limit",
+            "--goal", "--watch-mail-query", "--watch-mail-sender", "--phase", "--note", "--interval-seconds",
+            "--input", "--cwd", "--timeout",
             "--client", "--binary", "--app", "--engine", "--voice", "--rate", "--out",
             "--port", "--scale", "--fps", "--codec", "--session", "--audio",
             "--seconds-per-step", "--threshold", "--ollama-model", "--priority",
@@ -1632,7 +1718,11 @@ struct ZeusCLI {
 
         USAGE:
           zeus doctor [--json] [--ping] [--check-bundle] [--provider <p>] [--model <m>]
-          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--max-steps N] [--yes]
+          zeus run "<goal>" [--provider deepseek|anthropic|openai|kimi|freellmapi|ollama|gemini|openrouter|chatgpt|claudecode|openuncensored|venice|custom|demo] [--model <id>] [--mode act|guide] [--dry-run] [--fake] [--review safe|always|never|dry-run] [--executor] [--mandate <id>] [--unlimited] [--timeout-minutes N] [--max-spend N] [--max-steps N] [--yes]
+          zeus mandate [list|add "<title>" [--criteria "<text>"] [--max-spend N] [--currency USD] [--allow browse,email,...] [--expires-hours N]|pause <id>|resume <id>|delete <id>] [--json]
+          zeus mission [list [--active]|create "<title>" --goal "<goal>" [--mandate <id>] [--watch-mail-query "<q>"] [--watch-mail-sender "<s>"] [--phase searching]|show <id>|step <id> [--fake]|tick [--daemon] [--interval-seconds N] [--fake]|phase <id> <phase> [--note "<text>"]|delete <id>] [--json]
+          zeus tools [list|add-mcp <name> <command> [args...]|remove-mcp <name>|run <shell|t3|mcp|shortcut|applescript> "<target>" [--input "<text>"] [--cwd "<dir>"] [--timeout N]] [--json]
+          zeus vault [list|set <slot> [--value <secret>]|delete <slot>]     (blind Keychain vault for protected web fields)
           zeus speak "<text>" [--engine fish-s2|kokoro|chatterbox|fish-cloud|apple] [--voice af_heart] [--rate 1.05] [--out /path/to.wav] [--no-play]
           zeus voice [fish-status|fish-voices|fish-setup] [--voice <id>] [--json]
           zeus demo [--mode act|guide]
@@ -1652,11 +1742,366 @@ struct ZeusCLI {
           zeus helper [status|ping|sync [--borrow|--no-borrow]|restore|unregister] [--json]
           zeus bench [--live] [--trials N] [--json] [--grid|--no-grid] [--screenshot-capture]
           zeus benchmark-speed [--live] [--trials N] [--json] [--provider <p>] [--model <m>]
-          zeus eval [--live] [--audio-hw] [--local-grounder] [--speaker-to-mic] [--provider <p>] [--model <m>] [--json]
+          zeus eval [--live] [--executor] [--audio-hw] [--local-grounder] [--speaker-to-mic] [--provider <p>] [--model <m>] [--json]
+          zeus mac [status]                             (calendar, contacts, drafts, files and documents without a window)
+          zeus browser [status|install [<browser>] [--all-sites]|tabs|uninstall]     (work inside web pages, in the background)
           zeus models [--provider <p>] [--all]
           zeus update [--check] [--install] [--json]
           zeus version
         """)
+    }
+
+    // MARK: - Persistent Missions & Tool Orchestrator
+
+    private static func runMission(args: [String]) async {
+        let store: SQLiteMissionStore
+        do {
+            store = try SQLiteMissionStore()
+        } catch {
+            fputs("Failed to open mission store: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+        let jsonOutput = hasFlag("--json", in: args)
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "list"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        switch action {
+        case "list":
+            let missions = store.list(activeOnly: hasFlag("--active", in: args))
+            if jsonOutput {
+                print(String(decoding: (try? encoder.encode(missions)) ?? Data("[]".utf8), as: UTF8.self))
+            } else if missions.isEmpty {
+                print("No missions found.")
+            } else {
+                for m in missions {
+                    print("[\(m.phase.rawValue)] \(m.id) — \(m.title) (runs: \(m.sessionsRun))")
+                }
+            }
+        case "create":
+            guard positional.count >= 2, let goal = flagValue("--goal", in: args), !goal.isEmpty else {
+                fputs("Usage: zeus mission create \"<title>\" --goal \"<goal>\" [--mandate <id>] [--watch-mail-query \"<q>\"] [--watch-mail-sender \"<s>\"] [--phase searching]\n", stderr)
+                exit(2)
+            }
+            let phase = flagValue("--phase", in: args).flatMap(MissionPhase.init(rawValue:)) ?? .searching
+            let mission = MissionRecord(
+                title: positional[1],
+                goal: goal,
+                mandateID: flagValue("--mandate", in: args),
+                phase: phase,
+                watchMailQuery: flagValue("--watch-mail-query", in: args),
+                watchMailSender: flagValue("--watch-mail-sender", in: args),
+                history: [MissionEvent(phase: phase, kind: "created", summary: "Mission created.")]
+            )
+            do {
+                try store.create(mission)
+                if jsonOutput {
+                    print(String(decoding: (try? encoder.encode(mission)) ?? Data("{}".utf8), as: UTF8.self))
+                } else {
+                    print("Created mission \(mission.id): \(mission.title) [\(mission.phase.rawValue)]")
+                }
+            } catch {
+                fputs("Failed to create mission: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "show":
+            guard positional.count >= 2, let mission = store.get(id: positional[1]) else {
+                fputs("Mission not found.\n", stderr)
+                exit(1)
+            }
+            if jsonOutput {
+                print(String(decoding: (try? encoder.encode(mission)) ?? Data("{}".utf8), as: UTF8.self))
+            } else {
+                print("\(mission.title) [\(mission.phase.rawValue)] id=\(mission.id)")
+                print("Goal: \(mission.goal)")
+                if let mid = mission.mandateID { print("Mandate: \(mid)") }
+                if !mission.notes.isEmpty { print("Notes: \(mission.notes)") }
+                print("Sessions run: \(mission.sessionsRun) | Events: \(mission.history.count)")
+                for event in mission.history {
+                    print("  - [\(event.phase.rawValue)] \(event.kind): \(event.summary)")
+                }
+            }
+        case "step":
+            guard positional.count >= 2 else { fputs("Usage: zeus mission step <id> [--fake] [--json]\n", stderr); exit(2) }
+            let config = ConfigStore().load()
+            let fake = hasFlag("--fake", in: args)
+            let runner = MissionRunner(store: store, sessionLauncher: MissionRunner.defaultSessionLauncher(config: config, fake: fake))
+            guard let result = await runner.runMission(id: positional[1]) else {
+                fputs("Mission not found or inactive.\n", stderr)
+                exit(1)
+            }
+            if jsonOutput {
+                print(String(decoding: (try? encoder.encode(result)) ?? Data("{}".utf8), as: UTF8.self))
+            } else {
+                print("[\(result.previousPhase.rawValue) -> \(result.newPhase.rawValue)] ran=\(result.ranSession) mail=\(result.newMailCount): \(result.summary)")
+            }
+        case "tick":
+            let config = ConfigStore().load()
+            let fake = hasFlag("--fake", in: args)
+            let daemon = hasFlag("--daemon", in: args)
+            let interval = max(10, flagValue("--interval-seconds", in: args).flatMap(Double.init) ?? 300)
+            let runner = MissionRunner(store: store, mailPollIntervalSeconds: interval, sessionLauncher: MissionRunner.defaultSessionLauncher(config: config, fake: fake))
+            repeat {
+                let results = await runner.tick()
+                if jsonOutput {
+                    print(String(decoding: (try? encoder.encode(results)) ?? Data("[]".utf8), as: UTF8.self))
+                } else {
+                    print("Tick processed \(results.count) mission(s).")
+                    for r in results { print("  \(r.missionID): \(r.previousPhase.rawValue) -> \(r.newPhase.rawValue) (ran=\(r.ranSession), mail=\(r.newMailCount))") }
+                }
+                if daemon { try? await Task.sleep(for: .seconds(interval)) }
+            } while daemon && !Task.isCancelled
+        case "phase":
+            guard positional.count >= 3, let phase = MissionPhase(rawValue: positional[2]) else {
+                fputs("Usage: zeus mission phase <id> <\(MissionPhase.allCases.map(\.rawValue).joined(separator: "|"))> [--note \"<text>\"]\n", stderr)
+                exit(2)
+            }
+            let note = flagValue("--note", in: args) ?? "Updated via CLI."
+            do {
+                guard let updated = try store.transition(id: positional[1], to: phase, note: note) else {
+                    fputs("Mission not found.\n", stderr)
+                    exit(1)
+                }
+                print("Mission \(updated.id) transitioned to \(updated.phase.rawValue).")
+            } catch {
+                fputs("Failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "delete", "rm":
+            guard positional.count >= 2 else { fputs("Usage: zeus mission delete <id>\n", stderr); exit(2) }
+            do {
+                guard try store.remove(id: positional[1]) else { fputs("Mission not found.\n", stderr); exit(1) }
+                print("Deleted mission \(positional[1]).")
+            } catch {
+                fputs("Failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        default:
+            fputs("Usage: zeus mission [list|create|show|step|tick|phase|delete] [--json]\n", stderr)
+            exit(2)
+        }
+    }
+
+    private static func runTools(args: [String]) async {
+        let registry = MCPClientRegistry()
+        let jsonOutput = hasFlag("--json", in: args)
+        let action = args.first?.lowercased() ?? "list"
+        let rest = Array(args.dropFirst())
+        switch action {
+        case "list":
+            let servers = registry.list()
+            if jsonOutput {
+                let payload: [String: Any] = [
+                    "kinds": OrchestrateCommand.Kind.allCases.map(\.rawValue),
+                    "mcp_servers": servers.map { ["name": $0.name, "command": $0.command, "args": $0.args] },
+                ]
+                let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
+                print(String(decoding: data, as: UTF8.self))
+            } else {
+                print("Orchestrator kinds: \(OrchestrateCommand.Kind.allCases.map(\.rawValue).joined(separator: ", "))")
+                if servers.isEmpty {
+                    print("Registered MCP servers: none")
+                } else {
+                    for s in servers { print("  - \(s.name): \(s.command) \(s.args.joined(separator: " "))") }
+                }
+            }
+        case "add-mcp":
+            guard rest.count >= 2 else {
+                fputs("Usage: zeus tools add-mcp <name> <command> [args...]\n", stderr)
+                exit(2)
+            }
+            let entry = MCPServerEntry(name: rest[0], command: rest[1], args: Array(rest.dropFirst(2)))
+            do {
+                try registry.save(entry)
+                print("Registered MCP server \"\(entry.name)\".")
+            } catch {
+                fputs("Failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "remove-mcp":
+            guard let name = rest.first else {
+                fputs("Usage: zeus tools remove-mcp <name>\n", stderr)
+                exit(2)
+            }
+            do {
+                guard try registry.remove(named: name) else { fputs("MCP server not found.\n", stderr); exit(1) }
+                print("Removed MCP server \"\(name)\".")
+            } catch {
+                fputs("Failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "run":
+            let positional = rest.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: rest) }
+            guard positional.count >= 2,
+                  let command = OrchestrateCommand(
+                      kind: positional[0],
+                      target: positional[1],
+                      input: flagValue("--input", in: rest),
+                      cwd: flagValue("--cwd", in: rest),
+                      timeoutSeconds: flagValue("--timeout", in: rest).flatMap(Int.init)
+                  ) else {
+                fputs("Usage: zeus tools run <shell|t3|mcp|shortcut|applescript> \"<target>\" [--input \"<text>\"] [--cwd \"<dir>\"] [--timeout N]\n", stderr)
+                exit(2)
+            }
+            let result = await LocalToolOrchestrator(mcpRegistry: registry).execute(command)
+            if jsonOutput {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                print(String(decoding: (try? encoder.encode(result)) ?? Data("{}".utf8), as: UTF8.self))
+            } else {
+                if !result.output.isEmpty { print(result.output) }
+                if let err = result.error, !err.isEmpty { fputs("\(err)\n", stderr) }
+            }
+            exit(result.ok ? 0 : (result.exitCode == 0 ? 1 : result.exitCode))
+        default:
+            fputs("Usage: zeus tools [list|add-mcp|remove-mcp|run] [--json]\n", stderr)
+            exit(2)
+        }
+    }
+
+    // MARK: - Mandates
+
+    private static func runMandate(args: [String]) {
+        let store = MandateStore()
+        let jsonOutput = hasFlag("--json", in: args)
+        let positional = args.filter { !$0.hasPrefix("--") && !isFlagValueArg($0, in: args) }
+        let action = positional.first?.lowercased() ?? "list"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        switch action {
+        case "list":
+            let all = store.list()
+            if jsonOutput {
+                print(String(decoding: (try? encoder.encode(all)) ?? Data("[]".utf8), as: UTF8.self))
+            } else if all.isEmpty {
+                print("No mandates configured.")
+            } else {
+                for m in all {
+                    let budget = m.maxSpend > 0 ? String(format: "%.2f/%.2f %@", m.remainingBudget, m.maxSpend, m.currency) : "unlimited"
+                    let caps = m.allowedCapabilities.map(\.rawValue).sorted().joined(separator: ",")
+                    print("\(m.isActive() ? "[active]" : "[paused]") \(m.id) — \(m.title) | budget: \(budget) | allow: \(caps)")
+                }
+            }
+        case "add":
+            guard positional.count >= 2, !positional[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                fputs("Usage: zeus mandate add \"<title>\" [--criteria \"<text>\"] [--max-spend N] [--currency USD] [--allow browse,email,...] [--expires-hours N]\n", stderr)
+                exit(2)
+            }
+            let title = positional[1]
+            let criteria = flagValue("--criteria", in: args) ?? ""
+            let maxSpend = flagValue("--max-spend", in: args).flatMap(Double.init) ?? 0
+            let currency = flagValue("--currency", in: args) ?? "USD"
+            let allowed: Set<MandateCapability>
+            if let allowRaw = flagValue("--allow", in: args) {
+                let parsed = allowRaw.split(separator: ",").compactMap { MandateCapability(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                guard !parsed.isEmpty else {
+                    fputs("Invalid --allow capabilities. Valid: \(MandateCapability.allCases.map(\.rawValue).joined(separator: ","))\n", stderr)
+                    exit(2)
+                }
+                allowed = Set(parsed)
+            } else {
+                allowed = MandateCapability.allFullAutonomy
+            }
+            let expiresAt = flagValue("--expires-hours", in: args).flatMap(Double.init).map { Date().addingTimeInterval($0 * 3600) }
+            let mandate = MissionMandate(title: title, criteria: criteria, maxSpend: maxSpend, currency: currency, allowedCapabilities: allowed, expiresAt: expiresAt)
+            do {
+                try store.save(mandate)
+                if jsonOutput {
+                    print(String(decoding: (try? encoder.encode(mandate)) ?? Data("{}".utf8), as: UTF8.self))
+                } else {
+                    print("Created mandate \(mandate.id): \(mandate.title)")
+                }
+            } catch {
+                fputs("Failed to save mandate: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "pause":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate pause <id>\n", stderr); exit(2) }
+            do {
+                guard try store.setActive(id: positional[1], active: false) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Paused mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        case "resume":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate resume <id>\n", stderr); exit(2) }
+            do {
+                guard try store.setActive(id: positional[1], active: true) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Resumed mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        case "delete", "rm":
+            guard positional.count >= 2 else { fputs("Usage: zeus mandate delete <id>\n", stderr); exit(2) }
+            do {
+                guard try store.remove(id: positional[1]) else { fputs("Mandate not found.\n", stderr); exit(1) }
+                print("Deleted mandate \(positional[1]).")
+            } catch { fputs("Failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        default:
+            fputs("Usage: zeus mandate [list|add \"<title>\"|pause <id>|resume <id>|delete <id>] [--json]\n", stderr)
+            exit(2)
+        }
+    }
+
+    // MARK: - Blind Vault
+
+    private static func runVault(args: [String]) {
+        let vault = KeychainBlindVault()
+        let action = args.first?.lowercased() ?? "list"
+        let rest = Array(args.dropFirst())
+        switch action {
+        case "list":
+            let slots = vault.availableSlots()
+            if slots.isEmpty {
+                print("No blind vault slots configured.")
+            } else {
+                for slot in slots { print(slot) }
+            }
+        case "set":
+            guard let slot = rest.first, BlindVaultSlot.isValid(slot) else {
+                fputs("Usage: zeus vault set <slot> [--value <secret>]\n", stderr)
+                exit(2)
+            }
+            let value: String
+            if let explicit = flagValue("--value", in: rest) {
+                value = explicit
+            } else if isatty(STDIN_FILENO) != 0 {
+                guard let cstr = getpass("Secret value for \(slot): ") else {
+                    fputs("No value entered.\n", stderr)
+                    exit(2)
+                }
+                value = String(cString: cstr)
+            } else {
+                let raw = FileHandle.standardInput.readDataToEndOfFile()
+                value = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? ""
+            }
+            guard !value.isEmpty else {
+                fputs("Secret value cannot be empty.\n", stderr)
+                exit(2)
+            }
+            do {
+                try vault.set(slot: slot, value: value)
+                print("Saved blind vault slot \"\(slot)\" in Keychain.")
+            } catch {
+                fputs("Failed to save vault slot: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        case "delete", "rm":
+            guard let slot = rest.first, BlindVaultSlot.isValid(slot) else {
+                fputs("Usage: zeus vault delete <slot>\n", stderr)
+                exit(2)
+            }
+            do {
+                try vault.delete(slot: slot)
+                print("Removed blind vault slot \"\(slot)\".")
+            } catch {
+                fputs("Failed to delete vault slot: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        default:
+            fputs("Usage: zeus vault [list|set <slot> [--value <secret>]|delete <slot>]\n", stderr)
+            exit(2)
+        }
     }
 
     // MARK: - Remote Desktop, Movie Export, Decision Model, Config
@@ -1698,6 +2143,8 @@ struct ZeusCLI {
                     interactionMode: config.interactionMode,
                     reviewMode: config.reviewMode,
                     allowDestructiveInNeverMode: config.allowDestructiveInNeverMode,
+                    executorPolicyMode: config.executorPolicyMode,
+                    maxAutoSpendUSD: config.maxAutoSpendUSD,
                     privacyBlackoutBundleIDs: config.privacyBlackoutBundleIDs,
                     incognitoShieldEnabled: config.incognitoShieldEnabled,
                     auditLogger: AuditLogger(),
