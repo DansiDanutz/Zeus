@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import ZeusCore
-import ZeusDesktop
+@testable import ZeusDesktop
 
 private final class ReloadCounter: @unchecked Sendable {
     private let lock = NSLock()
@@ -375,5 +375,30 @@ struct HelperAgentTests {
         #expect(failedRestartFallback.reachable == false)
         #expect(failedRestartFallback.hasRegisteredHotkeys == false)
         #expect(failedRestartFallback.lastError?.contains("in-process hotkeys") == true)
+    }
+}
+
+extension HelperAgentTests {
+    @Test func offlineRestoreSurvivesHelperRestart() throws {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let borrower = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: {})
+        var request = HelperSyncRequest(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", borrowSystemConflicts: true)
+        let key = ZeusHelperConstants.lastSyncRequestKey
+        temp.state.set(try JSONEncoder().encode(request), forKey: key)
+        _ = borrower.borrow(voiceHotkey: request.voiceHotkey, commandHotkey: request.commandHotkey)
+        #expect(borrower.activeBorrowed().count == 2)
+        let restored = HelperAgentManager.restoreLocally(defaults: temp.state, borrower: borrower)
+        #expect(restored.count == 2)
+        let restarted = try #require(UserDefaults(suiteName: temp.stateSuite))
+        let data = try #require(restarted.data(forKey: key))
+        request.borrowSystemConflicts = false
+        #expect(try JSONDecoder().decode(HelperSyncRequest.self, from: data) == request)
+        #expect(enabledMap(temp.hotkeys)["64"] == true)
+        #expect(enabledMap(temp.hotkeys)["60"] == true)
     }
 }

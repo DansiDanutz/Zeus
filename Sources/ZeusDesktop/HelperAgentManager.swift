@@ -178,6 +178,9 @@ public enum HelperAgentManager {
     @discardableResult
     private static func relaunchEmbeddedAgent() -> String? {
         guard embeddedPlistURL() != nil else { return nil }
+        // Release macOS shortcuts before the old helper can disappear. The replacement
+        // borrows them again only after it answers and receives a fresh sync.
+        _ = restoreBorrowed()
         let svc = service()
         if svc.status == .enabled || svc.status == .requiresApproval {
             try? svc.unregister()
@@ -261,9 +264,10 @@ public enum HelperAgentManager {
                 let upgradeDeadline = Date().addingTimeInterval(2.5)
                 repeat {
                     Thread.sleep(forTimeInterval: 0.15)
-                    if let refreshed = client.sync(request, timeout: 0.8) {
-                        latestResponse = refreshed
-                        if !shouldUpgradeHelper(runningVersion: refreshed.helperVersion) {
+                    if let status = client.status(timeout: 0.8) {
+                        latestResponse = status
+                        if !shouldUpgradeHelper(runningVersion: status.helperVersion),
+                           let refreshed = client.sync(request, timeout: 0.8) {
                             return makeStatus(response: refreshed, state: serviceState(), reachable: true)
                         }
                     }
@@ -311,7 +315,8 @@ public enum HelperAgentManager {
         if let response = client.restoreBorrowed(timeout: 1.5) {
             return makeStatus(response: response, state: serviceState(), reachable: true)
         }
-        let restored = SystemShortcutBorrower().restoreAll(reload: true)
+        let restored = restoreLocally(defaults: UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
+                                      borrower: SystemShortcutBorrower())
         let state = serviceState()
         return HelperAgentStatus(
             serviceState: state,
@@ -321,6 +326,19 @@ public enum HelperAgentManager {
                 : "Restored \(restored.count) borrowed shortcut(s) locally; helper not running",
             updatedAt: Date()
         )
+    }
+
+    static func restoreLocally(defaults: UserDefaults?, borrower: SystemShortcutBorrower) -> [HelperBorrowedShortcut] {
+        // A later helper launch reads this request before the desktop can sync.
+        let key = ZeusHelperConstants.lastSyncRequestKey
+        if let defaults, let data = defaults.data(forKey: key),
+           var request = try? JSONDecoder().decode(HelperSyncRequest.self, from: data),
+           request.borrowSystemConflicts {
+            request.borrowSystemConflicts = false
+            defaults.set(try? JSONEncoder().encode(request), forKey: key)
+            defaults.synchronize()
+        }
+        return borrower.restoreAll(reload: true)
     }
 
     private static func makeStatus(

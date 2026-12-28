@@ -10,7 +10,7 @@ Every task ends with one status, the same in the app, the command line and MCP (
 
 | Status | Meaning |
 |---|---|
-| `verified` | Zeus changed something and read everything it changed again |
+| `verified` | Zeus checked the recorded changes. For outgoing mail, see [Sent matching limits](MAC_WITHOUT_WINDOWS.md#mail-drafts-and-confirmation). |
 | `finished` | Done, or answered. Not everything was read again |
 | `unverified` | It may or may not have been done. Look before you try again. `mayHaveBeenSent` is set when something may have been sent |
 | `incomplete`, `failed`, `cancelled` | Not done, with the reason |
