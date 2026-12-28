@@ -9,6 +9,7 @@ public enum MandateCapability: String, CaseIterable, Codable, Sendable, Hashable
     case vaultFill = "vault"
     case files
     case calendar
+    case orchestrate
     case unlimitedSteps = "unlimited"
 
     public static let allFullAutonomy: Set<MandateCapability> = Set(allCases)

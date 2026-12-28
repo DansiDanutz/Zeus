@@ -701,6 +701,21 @@ public enum PlannerPrompt {
                 ]
             ),
             (
+                "orchestrate",
+                "Delegate structured work to local shell CLI, T3 Code, external stdio MCP servers (server:tool), Apple Shortcuts, or AppleScript.",
+                [
+                    "type": "object",
+                    "properties": [
+                        "kind": ["type": "string", "enum": OrchestrateCommand.Kind.allCases.map(\.rawValue)],
+                        "target": ["type": "string", "description": "Shell command, T3 Code task prompt, MCP server:tool, Shortcut name, or AppleScript"],
+                        "input": ["type": "string", "description": "Optional stdin text or JSON arguments for t3/mcp"],
+                        "cwd": ["type": "string", "description": "Optional working directory for shell/t3/mcp"],
+                        "timeout_seconds": ["type": "integer", "description": "Timeout in seconds (1-120, default 30)"],
+                    ],
+                    "required": ["kind", "target"],
+                ]
+            ),
+            (
                 "spotlight",
                 "Open Spotlight (Cmd+Space) and search for a query, then submit it.",
                 [

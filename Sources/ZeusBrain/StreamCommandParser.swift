@@ -72,6 +72,9 @@ public enum StreamCommandParser {
             // on, off and numbers may stand without quotes.
             guard args.head.count == 2 || (args.head.count == 3 && args.text == nil) else { return nil }
             return PageCommand(operation: args.head[0], target: args.head[1], value: args.text ?? (args.head.count == 3 ? args.head[2] : nil)).map { .page($0) }
+        case "orchestrate":
+            guard let kind = args.head.first, args.head.count == 1, let target = args.text, !target.isEmpty else { return nil }
+            return OrchestrateCommand(kind: kind, target: target).map { .orchestrate($0) }
         case "spotlight":
             return spotlightAction(args)
         case "paste":
@@ -134,7 +137,7 @@ public enum StreamCommandParser {
 
     private static let inputVerbs: Set<String> = [
         "click", "double", "double-click", "right", "right-click", "move", "drag", "draw_path", "draw_circle", "draw_arc",
-        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "page", "spotlight",
+        "hold", "release", "scroll", "type", "press", "hotkey", "open", "launch", "menu", "page", "orchestrate", "spotlight",
         "paste", "space_left", "spaceleft", "space_right", "spaceright", "screenshot", "confirm",
         "hangup", "glide", "glide_scroll", "notifications", "notification_center", "open_notification_center", "wait", "sleep", "zoom", "ink", "pen1", "pen2", "pen3", "pen4", "pen5", "pen6",
         "pen7", "eraser", "bg", "selection", "up", "text1",

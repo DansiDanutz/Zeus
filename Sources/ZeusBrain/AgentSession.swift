@@ -175,6 +175,8 @@ public actor AgentSession {
     let refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])?
     let blindVault: (any BlindVaultReading)?
     let activeMandate: MissionMandate?
+    let toolOrchestrator: any ToolOrchestrating
+    var orchestrationResults: [String] = []
     private let gazeHintProvider: (@Sendable () -> PointSpec?)?
     private let taskArbiter: ConcurrentTaskArbiter?
     private let laneID: String?
@@ -218,7 +220,7 @@ public actor AgentSession {
     private var stepFrameData: [Int: Data] = [:]
     /// Bumped whenever user intent or execution control changes. A planner
     /// response produced under an older epoch must be observed again, not run.
-    private var interruptionEpoch: UInt64 = 0
+    var interruptionEpoch: UInt64 = 0
     /// Counts the pauses, in which the person may have used any app. A typed correction only uses Zeus's own window.
     private var takeoverEpoch: UInt64 = 0
 
@@ -265,6 +267,7 @@ public actor AgentSession {
         nativeDesk: NativeDesk? = nil,
         blindVault: (any BlindVaultReading)? = nil,
         activeMandate: MissionMandate? = nil,
+        toolOrchestrator: (any ToolOrchestrating)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -314,6 +317,7 @@ public actor AgentSession {
         self.refusalFallbackProvider = refusalFallbackProvider
         self.blindVault = blindVault
         self.activeMandate = activeMandate
+        self.toolOrchestrator = toolOrchestrator ?? LocalToolOrchestrator()
         self.gazeHintProvider = gazeHintProvider
         self.taskArbiter = taskArbiter
         self.laneID = laneID
@@ -719,6 +723,7 @@ public actor AgentSession {
         sentWrite = nil
         native = NativeWork()
         ending = Ending()
+        orchestrationResults = []
         activePlannerLabel = config.model
         refusalFallbackCandidates = nil
         refusalFallbackIndex = 0
@@ -3495,7 +3500,7 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                let sections = [mandateSection(), combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
+                let sections = [mandateSection(), orchestrateSection(), combinedMemorySection, appSections(for: axSnapshot.windowContext), nativeSection(), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
                 let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
@@ -4369,6 +4374,7 @@ public actor AgentSession {
                 isSendingInAction = false
                 var pageStep: PageStep?
                 var nativeStep: NativeStep?
+                var orchestrateCommand: OrchestrateCommand?
                 var settled: (record: String, verdict: String, hint: String)?
                 if case let .page(command) = action {
                     switch await resolvePage(command) {
@@ -4384,9 +4390,17 @@ public actor AgentSession {
                         evidence.recordReading(native.readings.last?.files ?? [], step: step)
                     case let .refused(reason): settled = ("not possible: \(command.summary)", "rejected", reason)
                     }
+                } else if case let .orchestrate(command) = action {
+                    if !isOrchestratorAvailable {
+                        settled = ("orchestrator disabled: \(command.summary)", "rejected", "Enable the tool & app orchestrator in Settings or run with --executor / an active mandate.")
+                    } else if isGuiding {
+                        settled = ("guide mode: \(command.summary)", "rejected", "In guide mode only the person runs tools.")
+                    } else {
+                        orchestrateCommand = command
+                    }
                 }
                 /// The pointer, the keyboard and the front window have no part in it.
-                let isWindowless = pageStep != nil || nativeStep != nil
+                let isWindowless = pageStep != nil || nativeStep != nil || orchestrateCommand != nil
                 do {
                     if let (record, verdict, hint) = settled {
                         let duration = elapsedMs(since: stepStart), summary = SessionTranscript.sanitize(record)
@@ -5768,7 +5782,9 @@ public actor AgentSession {
                         }
                         if let enteredText { typedTexts.append(enteredText) }
                         if enteredText != nil { unfinishedTexts += 1 }
-                        let executionResult = if let nativeStep {
+                        let executionResult = if let orchestrateCommand {
+                            try await execute(orchestrateCommand, history: { history.append("Step \(step): \($0)") })
+                        } else if let nativeStep {
                             try await execute(nativeStep, history: { history.append("Step \(step): \($0)") })
                         } else if let pageStep {
                             try await execute(pageStep, history: { history.append("Step \(step): \($0)") })
@@ -6792,7 +6808,7 @@ public actor AgentSession {
     }
 
     /// Nothing was sent, so planning again from the current screen is always safe.
-    private enum InputNotSentError: LocalizedError {
+    enum InputNotSentError: LocalizedError {
         /// The user steered, paused or stopped while keyboard focus was being checked.
         case superseded
         case keyboardFocusLost(appName: String)
@@ -6833,7 +6849,7 @@ public actor AgentSession {
         }
     }
 
-    private func isInputCurrent(epoch: UInt64) -> Bool {
+    func isInputCurrent(epoch: UInt64) -> Bool {
         epoch == interruptionEpoch && !isPaused && stopReason == nil
     }
 
@@ -7212,6 +7228,8 @@ public actor AgentSession {
         case .mac:
             // Needs what was looked up before; see `execute(_:history:)`.
             throw InputNotSentError.pageRefused("It was not looked up yet.")
+        case .orchestrate:
+            throw InputNotSentError.pageRefused("Orchestrate actions execute windowlessly.")
         case .page:
             // Needs the page that was read in this step; see `execute(_:history:)`.
             throw InputNotSentError.pageRefused("The page was not read yet.")

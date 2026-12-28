@@ -1109,6 +1109,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case page(PageCommand)
     /// A step that macOS or a file itself carries out, without a window.
     case mac(NativeCommand)
+    /// A first-class tool/app orchestration step (shell, T3 Code, MCP, Shortcut, AppleScript).
+    case orchestrate(OrchestrateCommand)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1173,6 +1175,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             command.operation != .use
         case let .mac(command):
             command.operation.changesSomething
+        case .orchestrate:
+            true
         }
     }
 
@@ -1197,6 +1201,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .menu: "menu"
         case .page: "page"
         case .mac: "mac"
+        case .orchestrate: "orchestrate"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1285,6 +1290,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case let .page(command):
             return command.summary
         case let .mac(command):
+            return command.summary
+        case let .orchestrate(command):
             return command.summary
         case let .openURL(url):
             return "open URL \"\(url)\""
@@ -2016,6 +2023,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var refusalFallbackChain: [ModelFallbackTarget]
     public var unlimitedMissionLimits: Bool
     public var autoMatchMandates: Bool
+    public var enableOrchestrator: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2101,7 +2109,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         autoFailoverOnRefusal: Bool = true,
         refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults,
         unlimitedMissionLimits: Bool = false,
-        autoMatchMandates: Bool = true
+        autoMatchMandates: Bool = true,
+        enableOrchestrator: Bool = false
     ) {
         self.provider = provider
         self.model = model
@@ -2185,6 +2194,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.refusalFallbackChain = refusalFallbackChain
         self.unlimitedMissionLimits = unlimitedMissionLimits
         self.autoMatchMandates = autoMatchMandates
+        self.enableOrchestrator = enableOrchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -2276,6 +2286,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         refusalFallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .refusalFallbackChain) ?? ModelFallbackTarget.refusalDefaults
         unlimitedMissionLimits = try container.decodeIfPresent(Bool.self, forKey: .unlimitedMissionLimits) ?? false
         autoMatchMandates = try container.decodeIfPresent(Bool.self, forKey: .autoMatchMandates) ?? true
+        enableOrchestrator = try container.decodeIfPresent(Bool.self, forKey: .enableOrchestrator) ?? false
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.

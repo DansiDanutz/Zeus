@@ -8,6 +8,7 @@ import ZeusVoice
 
 public struct EvalOptions: Sendable, Equatable {
     public var live: Bool
+    public var executor: Bool
     public var liveDuplex: Bool
     public var audioHardware: Bool
     public var localGrounder: Bool
@@ -18,6 +19,7 @@ public struct EvalOptions: Sendable, Equatable {
 
     public init(
         live: Bool = false,
+        executor: Bool = false,
         liveDuplex: Bool = false,
         audioHardware: Bool = false,
         localGrounder: Bool = false,
@@ -27,6 +29,7 @@ public struct EvalOptions: Sendable, Equatable {
         json: Bool = false
     ) {
         self.live = live
+        self.executor = executor
         self.liveDuplex = liveDuplex
         self.audioHardware = audioHardware
         self.localGrounder = localGrounder
@@ -44,6 +47,8 @@ public struct EvalOptions: Sendable, Equatable {
             switch arg {
             case "--live":
                 options.live = true
+            case "--executor":
+                options.executor = true
             case "--live-duplex":
                 options.liveDuplex = true
             case "--audio-hw":
@@ -235,6 +240,10 @@ public enum SkydiveEvalHarness {
         cases.append(await runSemanticAXEval(baseConfig: offlineConfig, tempDir: tempDir))
         cases.append(await runVerifiedAnchorEval(baseConfig: offlineConfig, tempDir: tempDir))
         cases.append(await runSafetyGuardsEval(baseConfig: offlineConfig, tempDir: tempDir))
+
+        if options.executor {
+            cases.append(await runExecutorEndToEndEval(tempDir: tempDir))
+        }
 
         if options.audioHardware {
             cases.append(await runAudioHardwareVPIOCaptureEval())
@@ -697,6 +706,52 @@ public enum SkydiveEvalHarness {
                 "planner_calls": Double(calls),
                 "duration_ms": start.elapsedMilliseconds,
             ]
+        )
+    }
+
+    private static func runExecutorEndToEndEval(tempDir: URL) async -> EvalCaseResult {
+        let start = ContinuousClock.now
+        let webCtx = WindowContextSnapshot(frontmostAppName: "Chrome", frontmostBundleID: "com.google.Chrome", windowTitle: "Checkout $189")
+        let buy = DesktopAction.click(target: .query("Buy Now $189"), button: .left, clicks: 1)
+        let wipe = DesktopAction.click(target: .query("Empty Trash"), button: .left, clicks: 1)
+        let allowUnderCap = SafetyGate.evaluate(
+            action: buy, context: webCtx, reviewMode: .safe,
+            resolvedTargetLabel: "Buy Now $189", executorPolicyMode: true, maxAutoSpendUSD: 250
+        ) == .allow
+        let blockWipe: Bool = if case .confirm = SafetyGate.evaluate(
+            action: wipe, context: webCtx, reviewMode: .never,
+            resolvedTargetLabel: "Empty Trash", allowDestructiveInNeverMode: true, executorPolicyMode: true
+        ) { true } else { false }
+        let shellCmd = OrchestrateCommand(kind: .shell, target: "echo eval-exec-ok")
+        let shellResult = await LocalToolOrchestrator().execute(shellCmd)
+        let shellOk = shellResult.ok && shellResult.output == "eval-exec-ok"
+        let missionOK: Bool
+        do {
+            let mStore = try SQLiteMissionStore(url: tempDir.appendingPathComponent("eval-missions.sqlite3"))
+            let mandates = MandateStore(url: tempDir.appendingPathComponent("eval-mandates.json"))
+            let m = MissionMandate(title: "Eval ticket", maxSpend: 250, currency: "USD")
+            try mandates.save(m)
+            let mission = MissionRecord(title: "Eval ticket", goal: "Buy ticket", mandateID: m.id, phase: .searching)
+            try mStore.create(mission)
+            let runner = MissionRunner(store: mStore, mandateStore: mandates, mail: nil) { _, _, _ in
+                MissionStepOutcome(nextPhase: .completed, summary: "Done", spendRecorded: 189)
+            }
+            let tick = await runner.runMission(id: mission.id)
+            missionOK = tick?.newPhase == .completed && mandates.mandate(id: m.id)?.remainingBudget == 61
+        } catch {
+            missionOK = false
+        }
+        let vault = InMemoryBlindVault(["card.number": "4242424242424242"])
+        let vaultCmd = PageCommand(operation: "fill_vault", target: "P1", value: "card.number")
+        let vaultOk = vault.value(forSlot: "card.number") == "4242424242424242"
+            && vaultCmd?.summary.contains("4242424242424242") == false
+        let passed = allowUnderCap && blockWipe && shellOk && missionOK && vaultOk
+        return EvalCaseResult(
+            name: "executor_end_to_end",
+            passed: passed,
+            durationMs: start.elapsedMilliseconds,
+            details: "allow_under_cap=\(allowUnderCap) block_wipe=\(blockWipe) shell_ok=\(shellOk) mission_ok=\(missionOK) vault_ok=\(vaultOk)",
+            metrics: ["duration_ms": start.elapsedMilliseconds]
         )
     }
 
