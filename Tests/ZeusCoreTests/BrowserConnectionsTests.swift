@@ -26,7 +26,7 @@ struct BrowserConnectionsTests {
         return (root, root.appendingPathComponent("Zeus.app"))
     }
 
-    @Test func `a browser is set up, counted and removed from Settings`() async throws {
+    @Test func aBrowserIsSetUpCountedAndRemovedFromSettings() async throws {
         let (support, app) = try place()
         defer { try? FileManager.default.removeItem(at: support) }
         let setup = BrowserSetup(support: support)
@@ -47,7 +47,7 @@ struct BrowserConnectionsTests {
     }
 
     @Test(arguments: [([], "Connected. No site is allowed yet."), (["a"], "Connected. 1 site allowed."), (["a", "b"], "Connected. 2 sites allowed.")])
-    func `allowed sites are counted`(sites: [String], expected: String) async throws {
+    func allowedSitesAreCounted(sites: [String], expected: String) async throws {
         let (support, app) = try place()
         defer { try? FileManager.default.removeItem(at: support) }
         let setup = BrowserSetup(support: support)
@@ -57,7 +57,7 @@ struct BrowserConnectionsTests {
         #expect(state.rows.first?.status == expected)
     }
 
-    @Test func `a missing program is reported and nothing is written`() async throws {
+    @Test func aMissingProgramIsReportedAndNothingIsWritten() async throws {
         let (support, _) = try place()
         defer { try? FileManager.default.removeItem(at: support) }
         let state = BrowserConnectionsState(setup: BrowserSetup(support: support), link: NoBrowserLink(), app: support.appendingPathComponent("Gone.app"))

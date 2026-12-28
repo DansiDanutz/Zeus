@@ -24,7 +24,7 @@ struct CalendarCapabilityTests {
         return (proposal.command.summary, proposal.command.effect, check)
     }
 
-    @Test func `a new event has exactly the title, calendar, times and zone that were asked for`() async throws {
+    @Test func aNewEventHasExactlyTheTitleCalendarTimesAndZoneThatWereAskedFor() async throws {
         let store = FakeCalendar()
         let done = try await change(store, "create_event", ["title": "Dentist", "start": "2027-01-12T15:00", "end": "2027-01-12T15:45", "calendar": "work", "time_zone": "Europe/Bucharest", "location": "Cluj", "notes": "Bring x-ray"])
         let saved = try #require(store.events.first)
@@ -33,13 +33,13 @@ struct CalendarCapabilityTests {
         #expect(saved.start == Date(timeIntervalSince1970: 1_799_758_800) && saved.end == saved.start.addingTimeInterval(2_700) && saved.zone == bucharest)
     }
 
-    @Test func `looking up what will be done changes nothing`() async throws {
+    @Test func lookingUpWhatWillBeDoneChangesNothing() async throws {
         let store = FakeCalendar()
         _ = try await CalendarCapability(store: store).propose(NativeCommand(operation: "create_event", fields: ["title": "Dentist", "start": "2027-01-12T15:00"]))
         #expect(store.saves == 0 && store.events.isEmpty)
     }
 
-    @Test func `the same event is not added twice`() async throws {
+    @Test func theSameEventIsNotAddedTwice() async throws {
         let store = FakeCalendar(), fields = ["title": "Dentist", "start": "2027-01-12T15:00"]
         _ = try await change(store, "create_event", fields)
         await #expect(throws: NativeFailure.self) { try await change(store, "create_event", fields) }
@@ -48,7 +48,7 @@ struct CalendarCapabilityTests {
         #expect(store.events.count == 2)
     }
 
-    @Test func `a calendar name that two accounts use is asked about, and the full name settles it`() async throws {
+    @Test func aCalendarNameThatTwoAccountsUseIsAskedAboutAndTheFullNameSettlesIt() async throws {
         let store = FakeCalendar(), fields = ["title": "Match", "start": "2027-01-12T15:00", "calendar": "Club"]
         await #expect { try await change(store, "create_event", fields) } throws: { error in
             guard case let NativeFailure.ambiguous(_, choices) = error else { return false }
@@ -60,13 +60,13 @@ struct CalendarCapabilityTests {
     }
 
     @Test(arguments: [("Holidays", "can only be read"), ("Garden", "no calendar called")])
-    func `an event does not end up in another calendar`(name: String, reason: String) async throws {
+    func anEventDoesNotEndUpInAnotherCalendar(name: String, reason: String) async throws {
         let store = FakeCalendar()
         await #expect { try await change(store, "create_event", ["title": "A", "start": "2027-01-12T15:00", "calendar": name]) } throws: { $0.localizedDescription.contains(reason) }
         #expect(store.saves == 0)
     }
 
-    @Test func `moving an event keeps its length, place and calendar`() async throws {
+    @Test func movingAnEventKeepsItsLengthPlaceAndCalendar() async throws {
         var known = try event("Review", "2027-01-12T15:00", id: "e1", calendar: FakeCalendar.work)
         (known.location, known.end) = ("Room 4", known.start.addingTimeInterval(5_400))
         let store = FakeCalendar(events: [known, try event("Review", "2027-01-13T15:00", id: "e2")])
@@ -77,7 +77,7 @@ struct CalendarCapabilityTests {
         #expect(saved.location == "Room 4" && saved.calendar == FakeCalendar.work && store.events.first { $0.id == "e2" }?.start == untouched)
     }
 
-    @Test func `a repeating event needs one of its days and how far the change goes`() async throws {
+    @Test func aRepeatingEventNeedsOneOfItsDaysAndHowFarTheChangeGoes() async throws {
         let known = try event("Standup", "2027-01-12T09:00", id: "r1", repeats: true)
         let store = FakeCalendar(events: [known]), id = CalendarCapability.identifier(known)
         await #expect { try await change(store, "update_event", ["id": "r1", "title": "Daily", "scope": "this"]) } throws: { $0.localizedDescription.contains("the id with the @") }
@@ -87,7 +87,7 @@ struct CalendarCapabilityTests {
         #expect(done.preview.contains("only on this day") && store.events.first?.title == "Daily" && done.check.problems.isEmpty)
     }
 
-    @Test func `a change that guests hear about is marked for the person to confirm`() async throws {
+    @Test func aChangeThatGuestsHearAboutIsMarkedForThePersonToConfirm() async throws {
         let store = FakeCalendar(events: [try event("Review", "2027-01-12T15:00", id: "e1", guests: true)])
         let done = try await change(store, "update_event", ["id": "e1", "title": "Audit"])
         #expect(done.effect == .tellsOthers && done.preview.hasSuffix("the guests get a message"))
@@ -95,7 +95,7 @@ struct CalendarCapabilityTests {
         #expect(SafetyGate.classifyRisk(action: .mac(command), context: WindowContextSnapshot(frontmostAppName: "", frontmostBundleID: "", windowTitle: "")) == .destructive)
     }
 
-    @Test func `what the store saved differently is noticed`() async throws {
+    @Test func whatTheStoreSavedDifferentlyIsNoticed() async throws {
         let done = try await change(FakeCalendar(.changedOnSaving), "create_event", ["title": "Dentist", "start": "2027-01-12T15:00"])
         #expect(done.check.problems == ["Its start is not what was asked for.", "Its end is not what was asked for."])
         let lost = try await change(FakeCalendar(.notSaved), "create_event", ["title": "Dentist", "start": "2027-01-12T15:00"])
@@ -104,14 +104,14 @@ struct CalendarCapabilityTests {
 
     // MARK: - Days and clocks
 
-    @Test func `an event for whole days begins and ends with those days`() async throws {
+    @Test func anEventForWholeDaysBeginsAndEndsWithThoseDays() async throws {
         let store = FakeCalendar()
         _ = try await change(store, "create_event", ["title": "Fair", "start": "2027-03-27", "end": "2027-03-29"])
         let saved = try #require(store.events.first)
         #expect(saved.isAllDay && saved.zone == nil && WallTime.stamp(saved.start, isDay: true, zone: .current) == "2027-03-27" && WallTime.stamp(saved.end, isDay: true, zone: .current) == "2027-03-29")
     }
 
-    @Test func `an hour that the clocks skip is refused and one that comes twice is asked about`() throws {
+    @Test func anHourThatTheClocksSkipIsRefusedAndOneThatComesTwiceIsAskedAbout() throws {
         // In Bucharest the clocks go from 03:00 to 04:00 on 28 March 2027, and from 04:00 back to 03:00 on 31 October.
         #expect(throws: NativeFailure.self) { try time("2027-03-28T03:30") }
         #expect { try time("2027-10-31T03:30") } throws: { error in
@@ -124,9 +124,9 @@ struct CalendarCapabilityTests {
     }
 
     @Test(arguments: ["2027-02-29", "2027-13-01", "tomorrow", "12/01/2027", "2027-01-12T25:00", ""])
-    func `a date that is none is refused`(text: String) { #expect(throws: NativeFailure.self) { try WallTime.parse(text, zone: .current) } }
+    func aDateThatIsNoneIsRefused(text: String) { #expect(throws: NativeFailure.self) { try WallTime.parse(text, zone: .current) } }
 
-    @Test func `an event across a change of the clocks lasts as long as asked`() async throws {
+    @Test func anEventAcrossAChangeOfTheClocksLastsAsLongAsAsked() async throws {
         let store = FakeCalendar()
         _ = try await change(store, "create_event", ["title": "Night shift", "start": "2027-03-27T22:00", "end": "2027-03-28T06:00", "time_zone": "Europe/Bucharest"])
         let event = try #require(store.events.first)
@@ -135,7 +135,7 @@ struct CalendarCapabilityTests {
 
     // MARK: - Reminders
 
-    @Test func `a reminder keeps a day apart from a time`() async throws {
+    @Test func aReminderKeepsADayApartFromATime() async throws {
         let store = FakeCalendar()
         let day = try await change(store, "create_reminder", ["title": "Pay rent", "due": "2027-01-05"])
         let hour = try await change(store, "create_reminder", ["title": "Call Ana", "due": "2027-01-05T09:00", "list": "Office", "time_zone": "Europe/Bucharest"])
@@ -147,7 +147,7 @@ struct CalendarCapabilityTests {
 
     // MARK: - EventKit's own objects, which need no permission as long as nothing is saved
 
-    @Test func `EventKit's events carry over every field in both directions`() throws {
+    @Test func eventKitsEventsCarryOverEveryFieldInBothDirections() throws {
         let store = EKEventStore(), event = EKEvent(eventStore: store)
         var record = EventRecord(title: "Dentist", calendar: CalendarInfo(id: "", title: "", account: ""), start: try time("2027-01-12T15:00"), end: try time("2027-01-12T16:00"))
         (record.zone, record.location, record.notes) = (TimeZone(identifier: "Asia/Tokyo"), "Cluj", "x-ray")
@@ -156,7 +156,7 @@ struct CalendarCapabilityTests {
         #expect(EventKitStore.record(event, in: store) == record)
     }
 
-    @Test func `EventKit's reminders keep the day, the time and the alarm that goes with it`() throws {
+    @Test func eventKitsRemindersKeepTheDayTheTimeAndTheAlarmThatGoesWithIt() throws {
         let store = EKEventStore(), reminder = EKReminder(eventStore: store)
         var record = ReminderRecord(title: "Call Ana", list: CalendarInfo(id: "", title: "", account: ""))
         (record.due, record.zone, record.notes) = (try time("2027-01-05T09:00"), bucharest, "about the lease")

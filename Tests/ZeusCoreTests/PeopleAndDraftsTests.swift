@@ -11,7 +11,7 @@ struct PeopleAndDraftsTests {
         return (proposal.command, try await proposal.check(try await proposal.apply()))
     }
 
-    @Test func `people are found with everything needed to tell them apart`() async throws {
+    @Test func peopleAreFoundWithEverythingNeededToTellThemApart() async throws {
         let people = [ContactRecord(id: "1", name: "Ana Pop", organization: "Bistro", emails: ["ana@example.com", "pop@example.com"], phones: ["0700 1"]), ContactRecord(id: "2", name: "Ana Popa")]
         let contacts = ContactsCapability(store: FakeContacts(people: people))
         #expect(try await contacts.read(NativeCommand(operation: "find_contacts", fields: ["query": "ana"])).lines
@@ -21,7 +21,7 @@ struct PeopleAndDraftsTests {
         await #expect(throws: NativeFailure.self) { try await contacts.read(NativeCommand(operation: "find_contacts", fields: ["query": "a"])) }
     }
 
-    @Test func `everything in a draft is written and compared`() async throws {
+    @Test func everythingInADraftIsWrittenAndCompared() async throws {
         let folder = try TestFolder(), mail = FakeMail(), capability = MailDraftCapability(mail: mail)
         defer { folder.remove() }
         let file = try folder.write("lease.txt")
@@ -32,7 +32,7 @@ struct PeopleAndDraftsTests {
         #expect(changed.check.problems.isEmpty && mail.drafts == [MailDraft(to: ["ion@example.com"], cc: ["eva@example.com"], bcc: ["dan@example.com"], subject: "Lease 2027", body: "Hello", attachments: ["lease.txt"])])
     }
 
-    @Test func `names, unknown drafts and files that are not there are refused`() async throws {
+    @Test func namesUnknownDraftsAndFilesThatAreNotThereAreRefused() async throws {
         let mail = FakeMail()
         for fields in [["to": "Ana"], ["to": "Ana <ana@example.com>"], ["to": "ana@example"], ["to": ""], ["to": "ana@example.com", "attachments": "/tmp/zeus-no-such-file.pdf"], ["to": "ana@example.com", "attachments": "/tmp"]] {
             await #expect(throws: (any Error).self) { try await change(MailDraftCapability(mail: mail), "create_draft", fields.merging(["subject": "A", "body": "B"]) { $1 }) }
@@ -41,7 +41,7 @@ struct PeopleAndDraftsTests {
         #expect(mail.drafts.isEmpty)
     }
 
-    @Test func `sending and replying require confirmation in safe mode and there is no delete operation`() throws {
+    @Test func sendingAndReplyingRequireConfirmationInSafeModeAndThereIsNoDeleteOperation() throws {
         #expect(!NativeCommand.Operation.allCases.contains { $0.rawValue.contains("delete") })
         let context = WindowContextSnapshot(frontmostAppName: "Mail", frontmostBundleID: "com.apple.mail")
         let send = try NativeCommand(operation: "send_message", fields: ["to": "ana@example.com", "subject": "Hi", "body": "Hello"])
@@ -59,7 +59,7 @@ struct PeopleAndDraftsTests {
 
     // MARK: - Risk and status
 
-    @Test func `looking is low, changing is elevated, replacing and telling others is destructive`() throws {
+    @Test func lookingIsLowChangingIsElevatedReplacingAndTellingOthersIsDestructive() throws {
         let context = WindowContextSnapshot(frontmostAppName: "Finder", frontmostBundleID: "com.apple.finder")
         let look = try NativeCommand(operation: "find_events", fields: [:]), add = try NativeCommand(operation: "create_event", fields: ["title": "A", "start": "2027-01-12"])
         #expect(SafetyGate.classifyRisk(action: .mac(look), context: context) == .low)
@@ -67,7 +67,7 @@ struct PeopleAndDraftsTests {
         for effect in [NativeCommand.Effect.replaces, .tellsOthers] { #expect(SafetyGate.classifyRisk(action: .mac(add.described(as: "x", effect: effect)), context: context) == .destructive) }
     }
 
-    @MainActor @Test func `Settings say what is ready, what is denied and what is not supported`() {
+    @MainActor @Test func settingsSayWhatIsReadyWhatIsDeniedAndWhatIsNotSupported() {
         let desk = NativeDesk([CalendarCapability(store: FakeCalendar(.denied)), ContactsCapability(store: FakeContacts(isDenied: true)), MailDraftCapability(mail: FakeMail())])
         let rows = NativeCapabilitiesState(desk: desk).rows
         #expect(rows.map(\.name) == ["Calendar and Reminders", "Contacts", "Mail"] && rows.map(\.isReady) == [false, false, true])

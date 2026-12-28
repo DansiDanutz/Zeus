@@ -10,7 +10,7 @@ struct FilesCapabilityTests {
         return (proposal.command, try await proposal.check(try await proposal.apply()))
     }
 
-    @Test func `files are listed without hidden ones`() async throws {
+    @Test func filesAreListedWithoutHiddenOnes() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         try ["a.txt", ".secret", "Sub/b.txt", "note 10.md", "note 9.md"].forEach { try folder.write($0) }
@@ -18,7 +18,7 @@ struct FilesCapabilityTests {
         #expect(reading.lines.map { $0.prefix { $0 != "(" }.trimmingCharacters(in: .whitespaces) } == ["a.txt", "note 9.md", "note 10.md", "Sub/", "Trash/"])
     }
 
-    @Test func `several files are copied and moved, whole folders too`() async throws {
+    @Test func severalFilesAreCopiedAndMovedWholeFoldersToo() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let files = try [folder.write("a.txt", "A"), folder.write("Sub/b.txt", "B")]
@@ -30,7 +30,7 @@ struct FilesCapabilityTests {
         #expect(moved.check.problems.isEmpty && folder.text("Target/Sub/b.txt") == "B" && folder.names() == ["Target", "a.txt"])
     }
 
-    @Test func `a taken name stops everything, and replacing has to be asked for`() async throws {
+    @Test func aTakenNameStopsEverythingAndReplacingHasToBeAskedFor() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let files = try [folder.write("new.txt", "N"), folder.write("a.txt", "A")].joined(separator: "\n")
@@ -41,7 +41,7 @@ struct FilesCapabilityTests {
         #expect(done.command.effect == .replaces && done.check.problems.isEmpty && folder.text("Target/a.txt") == "A" && folder.text("Trash/a.txt") == "old")
     }
 
-    @Test func `when one of several cannot be done the others are taken back`() async throws {
+    @Test func whenOneOfSeveralCannotBeDoneTheOthersAreTakenBack() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let files = try [folder.write("a.txt", "A"), folder.write("b.txt", "B")].joined(separator: "\n")
@@ -52,7 +52,7 @@ struct FilesCapabilityTests {
         #expect(folder.text("a.txt") == "A" && folder.text("b.txt") == "B" && folder.names("Target") == ["b.txt", "x.txt"] && folder.text("Target/b.txt") == "someone else")
     }
 
-    @Test func `a file is renamed with its ending, also when only capital letters change`() async throws {
+    @Test func aFileIsRenamedWithItsEndingAlsoWhenOnlyCapitalLettersChange() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("Report.txt", "R")
@@ -64,7 +64,7 @@ struct FilesCapabilityTests {
         #expect(folder.names() == ["report.txt"])
     }
 
-    @Test func `a text is written, and what was there goes to the Trash only when asked`() async throws {
+    @Test func aTextIsWrittenAndWhatWasThereGoesToTheTrashOnlyWhenAsked() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = folder.path("notes.md")
@@ -76,7 +76,7 @@ struct FilesCapabilityTests {
         for name in ["run.command", "a.docx", "plain", "launch.plist"] { await #expect(throws: NativeFailure.self) { try await change(folder, "write_file", ["file": folder.path(name), "text": "x"]) } }
     }
 
-    @Test func `a copy that was spoiled is noticed`() async throws {
+    @Test func aCopyThatWasSpoiledIsNoticed() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("a.txt", "A"), target = folder.path("Target/a.txt")
@@ -86,12 +86,12 @@ struct FilesCapabilityTests {
     }
 
     @Test(arguments: ["~/.ssh/config", "~/Library/Preferences/a.plist", "/etc/hosts", "/Applications/Mail.app/Contents/Info.plist", "/System/x.txt", "notes.txt", "~/Pictures/Photos Library.photoslibrary/a.jpg", "~/Documents/../.zshrc"])
-    func `settings, keys and programs are out of reach`(path: String) { #expect(throws: NativeFailure.self) { try FilePolicy.url(path) } }
+    func settingsKeysAndProgramsAreOutOfReach(path: String) { #expect(throws: NativeFailure.self) { try FilePolicy.url(path) } }
 
     @Test(arguments: ["~/Documents/a.txt", "~/Desktop/My folder/a.txt", "/Volumes/Backup/a.txt", "~/Library/Mobile Documents/com~apple~CloudDocs/a.txt"])
-    func `the person's own folders are not`(path: String) throws { _ = try FilePolicy.url(path) }
+    func thePersonsOwnFoldersAreNot(path: String) throws { _ = try FilePolicy.url(path) }
 
-    @Test func `a link does not lead out of the allowed folders`() throws {
+    @Test func aLinkDoesNotLeadOutOfTheAllowedFolders() throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         try FileManager.default.createSymbolicLink(atPath: folder.path("link"), withDestinationPath: "/etc")
@@ -100,7 +100,7 @@ struct FilesCapabilityTests {
     }
 
     @Test(arguments: ["Demo.app", "Photos.photoslibrary"])
-    func `app bundles and libraries cannot be moved, copied, renamed, or replaced`(packageName: String) async throws {
+    func appBundlesAndLibrariesCannotBeMovedCopiedRenamedOrReplaced(packageName: String) async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let src = try folder.write("src/\(packageName)/Contents/Info.plist", "a")

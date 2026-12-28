@@ -32,7 +32,7 @@ struct DocumentCapabilityTests {
 
     // MARK: - Excel
 
-    @Test func `a workbook is read with its dates and formulas`() async throws {
+    @Test func aWorkbookIsReadWithItsDatesAndFormulas() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx")
@@ -41,7 +41,7 @@ struct DocumentCapabilityTests {
         #expect(try await read(book, ["sheet": "people", "range": "B1:B2"]) == ["[sheet People]", "B1: City", "B2: Cluj"])
     }
 
-    @Test func `cells are changed and styles, formulas, pictures and charts stay`() async throws {
+    @Test func cellsAreChangedAndStylesFormulasPicturesAndChartsStay() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx"), copy = folder.path("budget new.xlsx")
@@ -61,13 +61,13 @@ struct DocumentCapabilityTests {
     }
 
     @Test(arguments: [("Budget!B5=1", "formula"), ("Budget!G2=1", "merged"), ("People!A1=Person", "heading of a table"), ("Budget!A9==SUM(A1:A2)", "not formulas"), ("B2=1", "several sheets"), ("Other!B2=1", "no sheet"), ("Budget!B2", "not a change of a cell")])
-    func `what would be lost or is unclear in a workbook is refused`(cells: String, reason: String) async throws {
+    func whatWouldBeLostOrIsUnclearInAWorkbookIsRefused(cells: String, reason: String) async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         try await isRefused(try folder.fixture("budget.xlsx"), ["cells": cells], reason)
     }
 
-    @Test func `a text that looks like a number stays a text when asked`() async throws {
+    @Test func aTextThatLooksLikeANumberStaysATextWhenAsked() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx")
@@ -77,7 +77,7 @@ struct DocumentCapabilityTests {
 
     // MARK: - Word
 
-    @Test func `words are replaced across runs of one style, and the rest stays`() async throws {
+    @Test func wordsAreReplacedAcrossRunsOfOneStyleAndTheRestStays() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let contract = try folder.fixture("contract.docx"), copy = folder.path("new.docx")
@@ -94,13 +94,13 @@ struct DocumentCapabilityTests {
     }
 
     @Test(arguments: [("halfway", "several styles"), ("EUR", "2 times"), ("Mr Nobody", "not in the document")])
-    func `words that are unclear, missing or in several styles are refused`(words: String, reason: String) async throws {
+    func wordsThatAreUnclearMissingOrInSeveralStylesAreRefused(words: String, reason: String) async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         try await isRefused(try folder.fixture("contract.docx"), ["find": words, "with": "x"], reason)
     }
 
-    @Test func `every place is changed when that was asked for`() async throws {
+    @Test func everyPlaceIsChangedWhenThatWasAskedFor() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let contract = try folder.fixture("contract.docx")
@@ -110,7 +110,7 @@ struct DocumentCapabilityTests {
 
     @Test(arguments: [("<w:r><w:t>Client: Ana </w:t></w:r>", "<w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Client: Ana </w:t></w:r></w:ins>", "tracked change"),
                       ("<w:r><w:t>Client: Ana </w:t></w:r>", "<w:fldSimple w:instr=\"AUTHOR\"><w:r><w:t>Client: Ana </w:t></w:r></w:fldSimple>", "field")])
-    func `tracked changes and fields are left alone`(old: String, new: String, reason: String) async throws {
+    func trackedChangesAndFieldsAreLeftAlone(old: String, new: String, reason: String) async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = URL(fileURLWithPath: try folder.fixture("contract.docx")), package = try ZipPackage(Data(contentsOf: file))
@@ -123,7 +123,7 @@ struct DocumentCapabilityTests {
 
     // MARK: - PowerPoint
 
-    @Test func `one slide is changed and the others stay`() async throws {
+    @Test func oneSlideIsChangedAndTheOthersStay() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let slides = try folder.fixture("results.pptx"), copy = folder.path("new.pptx")
@@ -138,7 +138,7 @@ struct DocumentCapabilityTests {
 
     // MARK: - CSV
 
-    @Test func `a CSV file keeps its own quotes, separators, letters and line ends`() async throws {
+    @Test func aCSVFileKeepsItsOwnQuotesSeparatorsLettersAndLineEnds() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let original = "\u{FEFF}Name;Note;Sum\r\n\"Ana\";\"said \"\"hi\"\"; left\";10\r\nIoană; plain ;20\r\n"
@@ -167,7 +167,7 @@ struct DocumentCapabilityTests {
         return data as Data
     }
 
-    @Test func `a PDF is read page by page`() async throws {
+    @Test func aPDFIsReadPageByPage() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = folder.path("report.pdf")
@@ -183,7 +183,7 @@ struct DocumentCapabilityTests {
 
     // MARK: - Damage
 
-    @Test func `damaged, old and encrypted files are refused`() async throws {
+    @Test func damagedOldAndEncryptedFilesAreRefused() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let good = try Data(contentsOf: URL(fileURLWithPath: try folder.fixture("budget.xlsx")))
@@ -198,7 +198,7 @@ struct DocumentCapabilityTests {
         #expect(throws: NativeFailure.self) { let package = try ZipPackage(broken); for name in package.names { _ = try package.contents(name) } }
     }
 
-    @Test func `a result that was spoiled afterwards is noticed`() async throws {
+    @Test func aResultThatWasSpoiledAfterwardsIsNoticed() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx"), old = try Data(contentsOf: URL(fileURLWithPath: book))
@@ -206,7 +206,7 @@ struct DocumentCapabilityTests {
         #expect(check.problems == ["The cells are not what was asked for."])
     }
 
-    @Test func `a file that changed after it was looked at is not written over`() async throws {
+    @Test func aFileThatChangedAfterItWasLookedAtIsNotWrittenOver() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("a.csv", "a,b\n1,2\n")
@@ -216,7 +216,7 @@ struct DocumentCapabilityTests {
         #expect(folder.text("a.csv") == "a,b\n7,8\n")
     }
 
-    @Test func `an open Office file and a taken name are left alone`() async throws {
+    @Test func anOpenOfficeFileAndATakenNameAreLeftAlone() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let book = try folder.fixture("budget.xlsx")
@@ -226,7 +226,7 @@ struct DocumentCapabilityTests {
         try await isRefused(book, ["cells": "Budget!B3=1"], "open in Office")
     }
 
-    @Test func `truncated Office lock file blocks editing and unrelated lock does not`() async throws {
+    @Test func truncatedOfficeLockFileBlocksEditingAndUnrelatedLockDoesNot() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let contract = try folder.fixture("contract.docx")
@@ -237,7 +237,7 @@ struct DocumentCapabilityTests {
         try await isRefused(contract, ["find": "Ana Popescu", "with": "Maria Ionescu"], "open in Office")
     }
 
-    @Test func `in-place edit trashes the original from its real folder`() async throws {
+    @Test func inPlaceEditTrashesTheOriginalFromItsRealFolder() async throws {
         let folder = try TestFolder()
         defer { folder.remove() }
         let file = try folder.write("notes.csv", "a,b\n1,2\n")
