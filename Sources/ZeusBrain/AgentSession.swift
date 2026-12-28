@@ -194,6 +194,9 @@ public actor AgentSession {
 
     var activePlanner: VisionPlannerClient
     var activePlannerLabel: String
+    /// The model that carried on last, when it is not the one the task began with.
+    var lastModelSwitch: String?
+    let modelResults: ModelResultStore?
     var refusalFallbackCandidates: [(label: String, client: VisionPlannerClient)]?
     var refusalFallbackIndex: Int = 0
     private var didEscalateModel: Bool = false
@@ -294,6 +297,7 @@ public actor AgentSession {
         decision2Judge: (any Decision2Judging)? = nil,
         escalationPlannerProvider: (@Sendable () -> (label: String, client: VisionPlannerClient)?)? = nil,
         refusalFallbackProvider: (@Sendable () -> [(label: String, client: VisionPlannerClient)])? = nil,
+        modelResults: ModelResultStore? = nil,
         gazeHintProvider: (@Sendable () -> PointSpec?)? = nil,
         taskArbiter: ConcurrentTaskArbiter? = nil,
         laneID: String? = nil,
@@ -314,6 +318,7 @@ public actor AgentSession {
         self.planner = planner
         self.activePlanner = planner
         self.activePlannerLabel = config.model
+        self.modelResults = modelResults
         self.escalationPlannerProvider = escalationPlannerProvider
         self.refusalFallbackProvider = refusalFallbackProvider
         self.blindVault = blindVault
@@ -727,6 +732,7 @@ public actor AgentSession {
         native = NativeWork()
         ending = Ending()
         activePlannerLabel = config.model
+        lastModelSwitch = nil
         refusalFallbackCandidates = nil
         refusalFallbackIndex = 0
         observedApps = []
@@ -760,6 +766,7 @@ public actor AgentSession {
         fallbackPlannerBeforeEscalation = nil
         escalatedPlannerLabel = nil
         lastTranscript = nil
+        let started = ContinuousClock.now
         sessionTokenUsage = .zero
         frameEpochCounter = 0
         stepFrameData = [:]
@@ -837,6 +844,9 @@ public actor AgentSession {
             try? SQLiteHistoryStore(url: url).upsert(transcript)
         }
 
+        if command == nil, reviewMode != .dryRun, interactionMode == .act, !usedFastPathOnly {
+            recordModelResult(outcome: outcome, result: result, seconds: started.elapsedMilliseconds / 1000)
+        }
         if command != nil {
             switch result {
             case .success(let summary): announce(.completed(summary: summary))
@@ -3349,11 +3359,11 @@ public actor AgentSession {
                     escalatedPlannerLabel = escalated.label
                     activePlanner = escalated.client
                     activePlannerLabel = escalated.label
-                    eventContinuation.yield(.fallbackActivated(
+                    reportModelSwitch(
                         from: config.model,
                         to: escalated.label,
                         reason: "Escalated after \(stuckLoop.repeatCount) steps without effect"
-                    ))
+                    )
                 }
             }
             let hints = [otherHint, stuckHint].compactMap { $0 }
@@ -3964,17 +3974,17 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                     } else {
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                     }
                 }
                 if let reason = stopReason {
@@ -4065,11 +4075,11 @@ public actor AgentSession {
                             fallbackPlannerBeforeEscalation = nil
                             escalatedPlannerLabel = nil
                             correctionFeedback = nil
-                            eventContinuation.yield(.fallbackActivated(
+                            reportModelSwitch(
                                 from: failedLabel,
                                 to: config.model,
                                 reason: "Escalated planner failed (incomplete response: \(finishReason)); restored original planner"
-                            ))
+                            )
                             restoredFromFailedEscalation = true
                             attempt = 0
                             shouldAdvanceAttempt = false
@@ -4090,7 +4100,7 @@ public actor AgentSession {
                     }
                     pendingZoomCrop = nil
                     if let notice = response.fallbackNotice {
-                        eventContinuation.yield(.fallbackActivated(from: config.model, to: response.modelUsed, reason: notice))
+                        reportModelSwitch(from: config.model, to: response.modelUsed, reason: notice)
                     }
                     parsedTurn = try ActionParser.parse(toolCalls: response.toolCalls, assistantText: response.assistantText)
                     if let parsedTurn, !parsedTurn.actions.isEmpty {
@@ -4168,11 +4178,11 @@ public actor AgentSession {
                         activePlanner = previousPlanner
                         fallbackPlannerBeforeEscalation = nil
                         escalatedPlannerLabel = nil
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: failedLabel,
                             to: config.model,
                             reason: "Escalated planner failed (\(error.localizedDescription)); restored original planner"
-                        ))
+                        )
                         if !restoredFromFailedEscalation {
                             restoredFromFailedEscalation = true
                             shouldAdvanceAttempt = false
@@ -4340,11 +4350,11 @@ public actor AgentSession {
                         }
                         // Executed actions cannot be replayed; re-observe on the next step instead.
                         history.append("Step \(step): Command stream interrupted after \(actionIndex + 1) action(s). Verify the screen before continuing.")
-                        eventContinuation.yield(.fallbackActivated(
+                        reportModelSwitch(
                             from: "\(config.model) (streaming)",
                             to: config.model,
                             reason: error.localizedDescription
-                        ))
+                        )
                         break
                     }
                 } else {
@@ -6488,7 +6498,7 @@ public actor AgentSession {
             case let .action(action):
                 return action
             case let .fallbackActivated(from, to, reason):
-                eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
             case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                 if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                 if let ttftMs { meta.ttftMs = ttftMs }
@@ -6512,7 +6522,7 @@ public actor AgentSession {
                 case .action:
                     continue
                 case let .fallbackActivated(from, to, reason):
-                    eventContinuation.yield(.fallbackActivated(from: from.isEmpty ? config.model : from, to: to, reason: reason))
+                    reportModelSwitch(from: from.isEmpty ? config.model : from, to: to, reason: reason)
                 case let .completed(modelUsed, _, ttftMs, usage, rawAssistantText):
                     if !modelUsed.isEmpty { meta.modelUsed = modelUsed }
                     if let ttftMs { meta.ttftMs = ttftMs }

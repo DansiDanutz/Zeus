@@ -1303,6 +1303,17 @@ public struct SettingsView: View {
                 }
                 .onChange(of: controller.config.useWarmCLISessions) { _, _ in controller.saveConfig() }
 
+                Toggle(isOn: $controller.config.autoChooseModel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let Zeus choose the model for each task")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("By the type of task and by what worked before, among your model and your backups. It never starts with a paid service you did not choose.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZeusTheme.textSecondary)
+                    }
+                }
+                .onChange(of: controller.config.autoChooseModel) { _, _ in controller.saveConfig() }
+
                 Toggle(isOn: $controller.config.escalateModelOnStuck) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Use a stronger model when stuck")

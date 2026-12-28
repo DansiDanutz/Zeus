@@ -224,6 +224,7 @@ struct ScriptedRun {
     var onQuestion: @Sendable () -> Void = {}
     var spendCap = 0.0
     var isExecutor = false
+    var modelResults: ModelResultStore?
 
     struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let modelCalls: Int; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
@@ -261,6 +262,7 @@ struct ScriptedRun {
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows, onQuestion] _ in onQuestion(); return allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
             decision2Judge: judge, escalationPlannerProvider: { escalations.withLock { $0 += 1 }; return ("Stronger", planner) },
+            modelResults: modelResults,
             conversationContext: conversation
         )
         onSession(session)

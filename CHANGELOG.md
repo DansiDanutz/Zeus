@@ -16,6 +16,9 @@ Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the lim
 - **A limit of 50 steps and 45 minutes** for one task.
 - **Optional: a Dexter server** helps to find things on the screen. Off by default.
 - **An answer such as "Not allowed: the hotel bans pets" is an answer**, not a failed task.
+- **Zeus chooses the model for each task.** By the type of task and by what worked before on this Mac, among your model and your backups. It never starts with a paid service you did not choose, a setup that stays on this Mac stays there, and your own model is the first backup. Switch it off in Settings.
+- **A budget counts what is really spent**, in any common currency and way of writing prices. A refused order is given back.
+- **A sent mail is looked for in Sent as a new message**, a saved card is only filled into card fields, and a document survives a failed save.
 
 ## [2.9.0] — Learns your tasks, uses every menu, knows coding and video tools
 

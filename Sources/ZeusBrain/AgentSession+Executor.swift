@@ -62,11 +62,11 @@ extension AgentSession {
         fallbackPlannerBeforeEscalation = nil
         escalatedPlannerLabel = nil
         let safeReason = SessionTranscript.sanitize(reason)
-        eventContinuation.yield(.fallbackActivated(
+        reportModelSwitch(
             from: previous,
             to: next.label,
             reason: "Model refused (\(safeReason)); switched to fallback model \(next.label)"
-        ))
+        )
         transcript.append(TranscriptStep(
             step: step,
             actionSummary: "Refusal failover \(previous) → \(next.label)",

@@ -2016,6 +2016,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
     public var refusalFallbackChain: [ModelFallbackTarget]
     public var unlimitedMissionLimits: Bool
     public var autoMatchMandates: Bool
+    /// Zeus picks the model for each task among those the person allowed. Off: always the one in the settings.
+    public var autoChooseModel: Bool
 
     public static let customInstructionsMaxBytes = 32_768
 
@@ -2101,7 +2103,8 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         autoFailoverOnRefusal: Bool = true,
         refusalFallbackChain: [ModelFallbackTarget] = ModelFallbackTarget.refusalDefaults,
         unlimitedMissionLimits: Bool = false,
-        autoMatchMandates: Bool = true
+        autoMatchMandates: Bool = true,
+        autoChooseModel: Bool = true
     ) {
         self.provider = provider
         self.model = model
@@ -2185,6 +2188,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         self.refusalFallbackChain = refusalFallbackChain
         self.unlimitedMissionLimits = unlimitedMissionLimits
         self.autoMatchMandates = autoMatchMandates
+        self.autoChooseModel = autoChooseModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -2276,6 +2280,7 @@ public struct ZeusConfig: Codable, Sendable, Equatable {
         refusalFallbackChain = try container.decodeIfPresent([ModelFallbackTarget].self, forKey: .refusalFallbackChain) ?? ModelFallbackTarget.refusalDefaults
         unlimitedMissionLimits = try container.decodeIfPresent(Bool.self, forKey: .unlimitedMissionLimits) ?? false
         autoMatchMandates = try container.decodeIfPresent(Bool.self, forKey: .autoMatchMandates) ?? true
+        autoChooseModel = try container.decodeIfPresent(Bool.self, forKey: .autoChooseModel) ?? true
     }
 
     /// Custom instructions capped at 32 KiB (Skydive parity) on a UTF-8 boundary.
