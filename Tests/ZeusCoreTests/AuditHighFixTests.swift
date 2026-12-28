@@ -251,7 +251,7 @@ struct AuditHighFixTests {
 
         // `zeus run` and MCP once left it out, so they gave up where the app went on.
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        for file in ["ZeusUI/AppController.swift", "ZeusCLI/main.swift", "ZeusMCP/MCPServer.swift"] {
+        for file in ["ZeusUI/AppController.swift", "ZeusCLI/ZeusCLI.swift", "ZeusMCP/MCPServer.swift"] {
             let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             #expect(code.contains("ProviderFactory.escalation(for:"), "\(file)")
         }
