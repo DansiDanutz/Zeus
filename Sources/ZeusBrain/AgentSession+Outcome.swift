@@ -154,7 +154,8 @@ extension AgentSession {
     }
 
     private func orderOutcome(_ page: WindowText, elements: [UIElementSummary]) -> OrderOutcome {
-        OrderOutcome([page.texts, elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
+        // The page came from the browser itself; the elements may belong to another window.
+        OrderOutcome([page.texts, web.page != nil ? [] : elements.filter { $0.role == "AXStaticText" }.flatMap { [$0.title, $0.label, $0.value] }],
                      isPaymentEnough: OrderCheck.isPaymentEnough([goal] + correctionsSoFar),
                      isAccountEnough: OrderCheck.isAccountEnough([goal] + correctionsSoFar))
     }

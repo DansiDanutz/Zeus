@@ -117,6 +117,8 @@ public actor AgentSession {
     private let pageRevealer: @Sendable (UIElementSummary, WindowContextSnapshot) async -> CGPoint?
     private let windowFrameReader: @Sendable (UInt32) -> CGRect?
     private let menuReader: @Sendable (Int32) -> [AppMenuCommand]
+    let browserLink: any BrowserLinking
+    var web = WebWork()
     /// Every command, or nil: from a part of them, one of two alike would seem to be the only one.
     private let wholeMenuReader: @Sendable (Int32) -> [AppMenuCommand]?
     private let menuTitleReader: @Sendable (Int32) -> [UIElementSummary]
@@ -236,6 +238,7 @@ public actor AgentSession {
         privacyPromptReader: (@Sendable (CGPoint) -> Bool)? = nil,
         videoStillsMaker: @escaping @Sendable (URL) async -> VideoStills? = { await VideoStills.make(from: $0) },
         windowFrameReader: (@Sendable (UInt32) -> CGRect?)? = nil,
+        browserLink: (any BrowserLinking)? = nil,
         menuReader: @escaping @Sendable (Int32) -> [AppMenuCommand] = { AppMenuReader.commands(pid: $0) },
         wholeMenuReader: @escaping @Sendable (Int32) -> [AppMenuCommand]? = { AppMenuReader.allCommands(pid: $0) },
         menuTitleReader: @escaping @Sendable (Int32) -> [UIElementSummary] = { AppMenuReader.titles(pid: $0) },
@@ -343,6 +346,7 @@ public actor AgentSession {
         self.windowOwnerReader = windowOwnerReader ?? { synthetic ? nil : WindowOwner.at($0) }
         self.windowBehindReader = windowBehindReader ?? { synthetic ? nil : WindowOwner.behind(front: $0, at: $1) }
         self.pageRevealer = pageRevealer
+        self.browserLink = browserLink ?? (synthetic ? NoBrowserLink() : BrowserLink())
         self.menuReader = menuReader
         self.wholeMenuReader = wholeMenuReader
         self.menuTitleReader = menuTitleReader
@@ -1129,6 +1133,9 @@ public actor AgentSession {
     var hasSentInput: Bool { lastSentInputStep >= 0 }
     var reviewModeIsDryRun: Bool { reviewMode == .dryRun }
     var isGuiding: Bool { interactionMode == .guide }
+    var mayReadPages: Bool { interactionMode == .act && config.includeAccessibilityContext }
+    func isHiddenFromPages(_ bundleID: String) -> Bool { isHiddenApp(bundleID) }
+    func isShieldedForPages(_ context: WindowContextSnapshot) -> Bool { isShielded(context) }
     var wasCancelled: Bool { stopReason != nil || Task.isCancelled }
 
     private func isHiddenApp(_ bundleID: String) -> Bool {
@@ -1176,14 +1183,20 @@ public actor AgentSession {
 
     /// The text of the page in front, unless the person keeps it from the planner.
     func pageText(_ context: WindowContextSnapshot) -> WindowText {
+        if let page = web.page { return WindowText(texts: page.text.texts, fields: page.text.fields.map(Self.withoutLongNumbers)) }
+        // What the person has in front says nothing about the page Zeus worked on.
+        if let browser = web.workedIn, browser != context.frontmostPID { return WindowText() }
         let visible = plannerVisible(context)
         guard config.includeAccessibilityContext, visible.frontmostPID > 0, !isHiddenApp(visible.frontmostBundleID),
               !SafetyGate.isProtectedWindow(context, blackoutBundleIDs: config.privacyBlackoutBundleIDs,
                                             incognitoShieldEnabled: config.incognitoShieldEnabled) else { return WindowText() }
         let page = windowTextReader(visible.frontmostPID)
-        // Card and account numbers are not needed to compare a booking.
-        let fields = page.fields.map { SessionTranscript.sanitize($0.replacing(#/\d(?:[ \-]?\d){11,}/#, with: "a long number")) }
-        return WindowText(texts: page.texts, fields: fields)
+        return WindowText(texts: page.texts, fields: page.fields.map(Self.withoutLongNumbers))
+    }
+
+    /// Card and account numbers are not needed to compare a booking.
+    private static func withoutLongNumbers(_ field: String) -> String {
+        SessionTranscript.sanitize(field.replacing(#/\d(?:[ \-]?\d){11,}/#, with: "a long number"))
     }
 
     /// Whether Return would send the form in front, and was not just held back for that.
@@ -2431,7 +2444,7 @@ public actor AgentSession {
 
     /// The same as long as the names and values of the window and its controls are the same.
     /// `ignoringClocks`: also when the window title or a clock changed, which may have nothing to do with a click.
-    private static func contentHash(of snapshot: AccessibilitySnapshot, ignoringClocks: Bool = false) -> Int {
+    private static func contentHash(of snapshot: AccessibilitySnapshot, page: WebPage? = nil, ignoringClocks: Bool = false) -> Int {
         func text(_ text: String) -> String {
             ignoringClocks ? text.replacing(/(?i)\b\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\b|\b\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/, with: "") : text
         }
@@ -2445,6 +2458,8 @@ public actor AgentSession {
             hasher.combine(text(element.label))
             hasher.combine(text(element.value))
         }
+        for words in page?.words ?? [] { hasher.combine(text(words)) }
+        for document in page?.documents ?? [] { hasher.combine(document.document) }
         return hasher.finalize()
     }
 
@@ -2571,6 +2586,7 @@ public actor AgentSession {
     private static func textToEnter(_ action: DesktopAction) -> String? {
         switch action {
         case let .typeText(text, _), let .paste(text), let .openURL(text), let .spotlight(text): text
+        case let .page(command): command.operation == .fill ? command.value : nil
         default: nil
         }
     }
@@ -3107,6 +3123,7 @@ public actor AgentSession {
                     incognitoShieldEnabled: config.incognitoShieldEnabled
                 )
             }
+            await lookAtWebPage(rawStepWindowContext)
             let displayed = axSnapshot.windowContext.frontmostBundleID == CalculatorCheck.bundleID
                 ? LateVerification.AppText(
                     pid: axSnapshot.windowContext.frontmostPID,
@@ -3139,6 +3156,10 @@ public actor AgentSession {
                 for element in axSnapshot.elements where !element.value.isEmpty {
                     if let hit = SafetyGate.detectPromptInjection(in: element.value) { return hit }
                 }
+                // The page is only read by the planner.
+                for words in web.page?.words ?? [] {
+                    if let hit = SafetyGate.detectPromptInjection(in: words) { return hit }
+                }
                 guard decision2Judge == nil else { return nil }
                 if let titleHit = SafetyGate.detectPromptInjection(in: axSnapshot.windowContext.windowTitle) {
                     return titleHit
@@ -3165,8 +3186,8 @@ public actor AgentSession {
             }
             let frameChangedSincePreviousCapture = pixelChanged || focusedChanged
             let diffMs = diffStart.elapsedMilliseconds
-            let content = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot)
-            let steadyContent = axSnapshot.elements.isEmpty ? nil : Self.contentHash(of: axSnapshot, ignoringClocks: true)
+            let content = axSnapshot.elements.isEmpty && web.page == nil ? nil : Self.contentHash(of: axSnapshot, page: web.page)
+            let steadyContent = axSnapshot.elements.isEmpty && web.page == nil ? nil : Self.contentHash(of: axSnapshot, page: web.page, ignoringClocks: true)
             let targetChanged: Bool? = if stuckLoop.needsPicture(content: content, steadyContent: steadyContent), let previousFrame, let point = stuckLoop.watchedPoint {
                 TargetSample.changed(from: previousFrame, to: frame, around: point)
             } else { nil }
@@ -3381,7 +3402,7 @@ public actor AgentSession {
             var stepOCRItems: [OCRTextItem]?
 
             func plannerRequest(attempt: Int, streaming: Bool) -> PlannerRequest {
-                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext)].compactMap { $0 }
+                let sections = [combinedMemorySection, appSections(for: axSnapshot.windowContext), webSection(frontmostPID: axSnapshot.windowContext.frontmostPID)].compactMap { $0 }
                 let learnedMemorySection = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
                 let ocrLines: [String]
                 if config.includeOCRContext, let stepOCRItems {
@@ -4220,6 +4241,27 @@ public actor AgentSession {
                     action = command
                     menuTitle = AppMenu.title(of: path)
                 }
+                var pageStep: PageStep?
+                if case let .page(command) = action {
+                    let (record, verdict, hint): (String, String, String?)
+                    switch await resolvePage(command) {
+                    case let .step(step): (pageStep, record, verdict, hint) = (step, "", "", nil)
+                    case let .moved(note): (record, verdict, hint) = (command.summary, "executed", note)
+                    case let .refused(reason): (record, verdict, hint) = ("not on the page: \(command.summary)", "rejected", reason)
+                    }
+                    if pageStep == nil {
+                        let duration = elapsedMs(since: stepStart), summary = SessionTranscript.sanitize(record)
+                        await auditLogger.append(sessionID: sessionID, step: step, action: summary, risk: .low, verdict: verdict, durationMs: duration)
+                        transcript.append(TranscriptStep(
+                            step: step, actionSummary: summary, risk: RiskLevel.low.rawValue, verdict: verdict,
+                            frameChanged: false, latencyMs: duration, steeringDirectives: steeringNow
+                        ))
+                        if verdict == "rejected" { pendingOverrideHint = hint }
+                        history.append("Step \(step): \(summary) — \(hint ?? "")")
+                        planInvalidated = true
+                        break turnLoop
+                    }
+                }
 
                 switch action {
                 case .holdMouse:
@@ -4563,6 +4605,7 @@ public actor AgentSession {
                         }
                     }
                     if madeUp == nil, !endedIncomplete, isOrder {
+                        await refreshWebPage()
                         let page = pageText(doneSnapshot.windowContext)
                         let result = orderReport(page, elements: doneSnapshot.elements, sent: evidence.sentFields)
                         if let wrong = result.wrong {
@@ -4857,9 +4900,9 @@ public actor AgentSession {
                 let safetyStart = ContinuousClock.now
                 var observedHit: String?
                 var initialMailClick: MailClickTarget?
-                var effectiveTargetLabel = menuTitle ?? resolution.resolvedLabel
+                var effectiveTargetLabel = menuTitle ?? pageStep?.label ?? resolution.resolvedLabel
                 /// What was asked for: the menu command, also when its shortcut is pressed instead.
-                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? action
+                let askedAction = menuTitle.map { DesktopAction.menu(path: $0) } ?? pageStep?.judged ?? action
                 switch action {
                 case .click, .doubleClick, .tripleClick, .rightClick:
                     if let pt = resolution.primaryPoint {
@@ -5384,7 +5427,7 @@ public actor AgentSession {
                         if TerminalWindow.isInput(judgedAction), SafetyGate.isTerminalApp(liveWindowContext.frontmostBundleID), !TerminalWindow.isMeant(by: instructions),
                            !evidence.terminal.accepts(windowContextReader(frame.geometry)) {
                             leftAlone = ("not typed, another program may be running in this Terminal window", TerminalWindow.hint)
-                        } else if Self.isPointerPress(action) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
+                        } else if Self.isPointerPress(askedAction) || menuTitle != nil, PointingRequest.applies(to: instructions), let label = effectiveTargetLabel ?? observedHit,
                                   PointingRequest.mayBeAskedFor(label, in: instructions), controlsLeftAlone.insert(label).inserted {
                             leftAlone = ("left to the person, who wants to press it", PointingRequest.leftToThePerson(SessionTranscript.sanitize(label)))
                         }
@@ -5417,7 +5460,8 @@ public actor AgentSession {
                             break
                         }
                     }
-                    if case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
+                    // A step inside a page does not depend on what the person has in front.
+                    if pageStep == nil, case let .appChanged(fromApp, toApp) = SafetyGate.checkPreFlightStability(
                         expected: rawStepWindowContext,
                         current: liveWindowContext
                     ) {
@@ -5533,11 +5577,14 @@ public actor AgentSession {
                         // Part of it may be typed when something interrupts, so it counts from now on.
                         let enteredText: String? = switch action {
                         case let .typeText(text, _), let .paste(text), let .spotlight(text): text
+                        case let .page(command): command.value
                         default: nil
                         }
                         if let enteredText { typedTexts.append(enteredText) }
                         if enteredText != nil { unfinishedTexts += 1 }
-                        let executionResult = try await executeResolvedAction(
+                        let executionResult = if let pageStep {
+                            try await execute(pageStep, history: { history.append("Step \(step): \($0)") })
+                        } else { try await executeResolvedAction(
                             action: action, resolution: resolution, step: step,
                             expected: safetyContext, observedHit: observedHit,
                             initialMailClick: risk == .low && !awaitedConfirmationInAction ? initialMailClick : nil,
@@ -5546,7 +5593,7 @@ public actor AgentSession {
                             lookAgainWhenFocusMoved: !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges,
                             lookAgainWhenClickMoved: evidence.lastInputStep != nil && !isMouseHeldInTurn && !isMouseHeldAcrossTurns
                                 && !awaitedConfirmationInAction && targetChanges < Self.maxTargetChanges
-                        )
+                        ) }
                         let emittedAnnotation = executionResult.annotation
                         actionSentInput = executionResult.sentInput
                         if enteredText != nil { unfinishedTexts -= 1 }
@@ -5676,6 +5723,20 @@ public actor AgentSession {
                     planInvalidated = true
                     await capturer.invalidateCachedFrame()
                     break turnLoop
+                } catch let uncertain as PageStepUncertain {
+                    // Never repeated by itself: the page has to say what became of it.
+                    doneSteps.append((.onlyByPlanning, LearnedWorkflow.Place(safetyContext, isSettled: false)))
+                    let duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: safeSummary, risk: risk, verdict: "failed", durationMs: duration, note: "Uncertain: \(SessionTranscript.sanitize(uncertain.reason))")
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: "\(safeSummary) [uncertain: \(SessionTranscript.sanitize(uncertain.reason))]", risk: risk.rawValue, verdict: "failed",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    history.append("Step \(step): [\(safeSummary)] may have been done, but the page did not confirm it: \(uncertain.reason)")
+                    pendingOverrideHint = "UNCERTAIN: [\(safeSummary)] may already have been done. \(uncertain.reason) Look at the page first, never repeat what is already there, and do only what is still missing."
+                    lastSentInputStep = step
+                    planInvalidated = true
+                    break turnLoop
                 } catch InputExecutionError.appNotFound(let name) {
                     transcript.append(TranscriptStep(
                         step: step, actionSummary: "\(safeSummary) [no app has this name]", risk: risk.rawValue, verdict: "skipped",
@@ -5741,45 +5802,47 @@ public actor AgentSession {
                         nil
                     }
                     let resolvedLbl = effectiveTargetLabel ?? observedHit
-                    evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
-                    evidence.recordShell(action, in: safetyContext, check: containedShell)
-                    noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
-                    evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
-                    evidence.record(
-                        action,
-                        in: axSnapshot.windowContext,
-                        elements: axSnapshot.elements,
-                        resolvedPoint: resolvedPt,
-                        resolvedLabel: resolvedLbl
-                    )
-                    let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
-                        || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
-                    let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
-                        || axSnapshot.windowContext.frontmostAppName == "Mail"
-                    let isTextEditSaveSubmit: Bool = {
-                        guard textEditFrontmost, evidence.prefersTextEdit,
-                              case let .typeText(text, true) = action else { return false }
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return evidence.outputs.contains(where: {
-                            trimmed == URL(fileURLWithPath: $0.path).lastPathComponent
-                        })
-                    }()
-                    let isMailChooseFileClick = mailFrontmost
-                        && evidence.needsDraft
-                        && CompletionEvidence.isChooseFileClick(
+                    if pageStep == nil {
+                        evidence.recordOpening(judgedAction, inTerminal: SafetyGate.isTerminalApp(safetyContext.frontmostBundleID), step: step)
+                        evidence.recordShell(action, in: safetyContext, check: containedShell)
+                        noteMenuCommand(action, label: resolvedLbl, isMenuOpen: openMenu != nil, window: safetyContext.windowNumber)
+                        evidence.newDocument.record(action, label: effectiveTargetLabel, app: safetyContext.frontmostBundleID, window: safetyContext.windowNumber)
+                        evidence.record(
                             action,
+                            in: axSnapshot.windowContext,
                             elements: axSnapshot.elements,
                             resolvedPoint: resolvedPt,
                             resolvedLabel: resolvedLbl
                         )
-                    if isTextEditSaveSubmit || isMailChooseFileClick {
-                        needsPostDialogSettle = true
-                        waitedAfterDialogSubmit = false
-                    }
-                    await capturer.invalidateCachedFrame()
-                    let streamEpoch = await capturer.currentFrameEpoch()
-                    if streamEpoch > postMutatingEpoch {
-                        postMutatingEpoch = streamEpoch
+                        let textEditFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.TextEdit"
+                            || axSnapshot.windowContext.frontmostAppName.lowercased() == "textedit"
+                        let mailFrontmost = axSnapshot.windowContext.frontmostBundleID == "com.apple.mail"
+                            || axSnapshot.windowContext.frontmostAppName == "Mail"
+                        let isTextEditSaveSubmit: Bool = {
+                            guard textEditFrontmost, evidence.prefersTextEdit,
+                                  case let .typeText(text, true) = action else { return false }
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return evidence.outputs.contains(where: {
+                                trimmed == URL(fileURLWithPath: $0.path).lastPathComponent
+                            })
+                        }()
+                        let isMailChooseFileClick = mailFrontmost
+                            && evidence.needsDraft
+                            && CompletionEvidence.isChooseFileClick(
+                                action,
+                                elements: axSnapshot.elements,
+                                resolvedPoint: resolvedPt,
+                                resolvedLabel: resolvedLbl
+                            )
+                        if isTextEditSaveSubmit || isMailChooseFileClick {
+                            needsPostDialogSettle = true
+                            waitedAfterDialogSubmit = false
+                        }
+                        await capturer.invalidateCachedFrame()
+                        let streamEpoch = await capturer.currentFrameEpoch()
+                        if streamEpoch > postMutatingEpoch {
+                            postMutatingEpoch = streamEpoch
+                        }
                     }
                 } else if !skippedRedundantExecution,
                           needsPostDialogSettle,
@@ -5828,7 +5891,14 @@ public actor AgentSession {
                     }
                 }
 
-                if action.isMutating && !skippedRedundantExecution && actionSentInput {
+                if let pageStep, actionSentInput, !skippedRedundantExecution {
+                    // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
+                    inputToLookAt = inputToLookAt || pageStep.command.changesPage
+                    lastSentInputStep = step
+                    stuckLoop.recordExecuted(ExecutedMutatingRecord(action: report, resolvedPoint: nil))
+                } else if action.isMutating && !skippedRedundantExecution && actionSentInput {
+                    // Zeus went on with the browser itself, so the page in front counts again.
+                    if web.page?.isInFront != false, action.mayLeavePage { (web.bound, web.workedIn) = (nil, nil) }
                     // An open action targets the next window, not the one in the pre-action snapshot.
                     switch action {
                     case let .openApp(name):
@@ -6517,6 +6587,7 @@ public actor AgentSession {
         case appMayHaveChanged(from: String, to: String)
         case unfilledPlaceholder
         case menuCommandGone
+        case pageRefused(String)
 
         /// The person acted meanwhile; nothing about the action itself is wrong.
         var isDueToThePerson: Bool {
@@ -6538,6 +6609,7 @@ public actor AgentSession {
             case let .appMayHaveChanged(from, to):
                 "\(to.isEmpty ? "Another app" : to) is now in front instead of \(from). If your last action opened it, send the same keys again; otherwise use open_app for the right app first."
             case .menuCommandGone: "The menu command could not be used just now."
+            case let .pageRefused(reason): reason
             case .unfilledPlaceholder: "It contains a placeholder from a remembered example. Use the real text for this task."
             }
         }
@@ -6581,6 +6653,17 @@ public actor AgentSession {
     }
 
     @discardableResult
+    /// A step the browser does. The pointer, the keyboard, the clipboard and the front window stay the person's.
+    private func execute(_ step: PageStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
+        if SelfLearningStore.hasUnfilledPlaceholder(.page(step.command)) { throw InputNotSentError.unfilledPlaceholder }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw CancellationError() }
+        guard !screenLockChecker() else { throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.") }
+        let result = try await carryOut(step)
+        if let refusal = result.refusal { throw InputNotSentError.pageRefused(refusal) }
+        if let note = result.note { history(note) }
+        return (nil, step.command.changesPage)
+    }
+
     private func executeResolvedAction(
         action: DesktopAction, resolution: ResolvedTargets, step: Int,
         expected: WindowContextSnapshot, observedHit: String?,
@@ -6886,6 +6969,9 @@ public actor AgentSession {
             try await runLockedInput {
                 guard press(path, expected.frontmostPID) else { throw InputNotSentError.menuCommandGone }
             }
+        case .page:
+            // Needs the page that was read in this step; see `execute(_:history:)`.
+            throw InputNotSentError.pageRefused("The page was not read yet.")
         case let .openURL(url):
             try await runLockedInput {
                 try await driver.openURL(url)

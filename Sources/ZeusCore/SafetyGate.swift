@@ -222,6 +222,12 @@ public enum SafetyGate {
         case let .menu(path):
             return isDestructiveMenuCommand(path) ? .destructive : .elevated
 
+        case let .page(command):
+            guard command.operation == .click else { return .low }
+            let label = (resolvedTargetLabel ?? "").lowercased()
+            // Nobody can say what a button without a name does.
+            return label.isEmpty ? .elevated : containsDestructiveUILabel(label) ? .destructive : .low
+
         case let .openURL(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeSpotifyURI(trimmed) || StandardFolder(link: trimmed) != nil {

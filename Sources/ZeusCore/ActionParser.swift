@@ -188,6 +188,14 @@ public enum ActionParser {
             }
             return .menu(path: path.trimmingCharacters(in: .whitespacesAndNewlines))
 
+        case "page", "web_page":
+            let value = (args["value"] as? String) ?? (args["value"] as? Bool).map { $0 ? "on" : "off" } ?? doubleValue(args["value"]).map { $0 == $0.rounded() && abs($0) < 1e15 ? String(Int($0)) : String($0) }
+            guard let operation = args["operation"] as? String, let target = args["target"] as? String,
+                  let command = PageCommand(operation: operation, target: target, value: value) else {
+                throw ActionParseError.missingRequiredArgument("operation/target/value")
+            }
+            return .page(command)
+
         case "open_url", "open_link", "navigate":
             guard let raw = (args["url"] as? String) ?? (args["value"] as? String),
                   let url = URL(string: raw), let scheme = url.scheme?.lowercased(),

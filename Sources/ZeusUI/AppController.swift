@@ -4443,6 +4443,8 @@ public final class AppController: ObservableObject {
             return "Opening \(short)…"
         case .menu:
             return "Using the menu…"
+        case .page:
+            return "Working in the web page…"
         case .openURL:
             return "Opening link…"
         case .spotlight:

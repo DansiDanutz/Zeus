@@ -15,8 +15,13 @@ struct ZeusCLI {
             return
         }
 
+        // The browser starts this program itself, with the extension's address.
+        if BrowserHost.isCalledByBrowser(args) { exit(BrowserHost.run(arguments: args)) }
+
         let rest = Array(args.dropFirst())
         switch subcommand {
+        case "browser":
+            exit(await BrowserCommand.run(args: rest, program: browserProgram, extensionFolder: browserExtensionFolder))
         case "doctor":
             await runDoctor(args: rest)
         case "run":
@@ -124,6 +129,19 @@ struct ZeusCLI {
 
     private static var defaultInstalledGUIBinary: String {
         "\(resolveInstalledBundlePath())/Contents/MacOS/Zeus"
+    }
+
+    /// The program that is running now, so that a browser never starts an older Zeus.
+    private static var browserProgram: String {
+        Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? defaultInstalledCLIBinary
+    }
+
+    private static var browserExtensionFolder: String {
+        let program = URL(fileURLWithPath: browserProgram)
+        if program.path.contains(".app/Contents/") {
+            return program.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/browser-extension").path
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("packaging/browser-extension").path
     }
 
     private static var defaultInstalledCLIBinary: String {

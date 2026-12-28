@@ -1,0 +1,240 @@
+// Runs in the extension's isolated world of one document. It only knows the fixed operations below: what a page
+// says is returned as data, and nothing from Zeus or from the page is ever run as code.
+(() => {
+  if (globalThis.zeusPage) return;
+
+  const MAX_CONTROLS = 250, MAX_TEXTS = 200, MAX_TEXT = 400, MAX_OPTIONS = 60;
+  // crypto.randomUUID is missing on pages without https.
+  const token = [...crypto.getRandomValues(new Uint32Array(4))].map((part) => part.toString(16)).join('-');
+  const elements = new Map(), numbers = new WeakMap();
+  let count = 0;
+
+  const CONTROLS = 'input, select, textarea, button, a[href], summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], '
+    + '[role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"], [role="combobox"], [role="textbox"], [role="spinbutton"]';
+
+  const clean = (text) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+
+  function isShown(element) {
+    if (!element.isConnected || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    if (element.checkVisibility && !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  }
+
+  // Shadow roots that the page keeps open hold ordinary controls too.
+  function* all(root, selector) {
+    for (const element of root.querySelectorAll('*')) {
+      if (element.matches(selector)) yield element;
+      if (element.shadowRoot) yield* all(element.shadowRoot, selector);
+    }
+  }
+
+  function label(element) {
+    const root = element.getRootNode();
+    const named = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+      .map((id) => root.getElementById?.(id)?.textContent).join(' ');
+    if (clean(named)) return clean(named);
+    if (clean(element.getAttribute('aria-label'))) return clean(element.getAttribute('aria-label'));
+    const labels = [...(element.labels ?? [])].map((one) => {
+      // The value of a list inside its label is not part of the name.
+      const copy = one.cloneNode(true);
+      copy.querySelectorAll('input, select, textarea, button').forEach((inner) => inner.remove());
+      return copy.textContent;
+    }).join(' ');
+    if (clean(labels)) return clean(labels);
+    if (element.matches('input[type="submit"], input[type="button"], input[type="reset"]')) return clean(element.value) || element.type;
+    if (!element.matches('input, select, textarea') && clean(element.innerText)) return clean(element.innerText);
+    return clean(element.getAttribute('placeholder') || element.getAttribute('title') || element.querySelector?.('img[alt]')?.alt || element.getAttribute('name'));
+  }
+
+  function kind(element) {
+    const role = element.getAttribute('role');
+    if (element.matches('select')) return 'list';
+    if (element.matches('input[type="checkbox"], [role="checkbox"], [role="switch"]')) return 'checkbox';
+    if (element.matches('input[type="radio"], [role="radio"]')) return 'radio';
+    if (element.matches('input[type="submit"], input[type="button"], input[type="reset"], input[type="image"], button, summary, [role="button"]')) return 'button';
+    if (element.matches('input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], input[type="file"]')) return element.type;
+    if (element.matches('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="spinbutton"]')) return 'field';
+    return role || 'link';
+  }
+
+  // Passwords, codes and cards are neither read nor filled in.
+  function isProtected(element) {
+    const purpose = `${element.getAttribute('autocomplete') ?? ''}`.toLowerCase();
+    if (element.matches('input[type="password"]') || /\bcc-|one-time-code|(?:current|new)-password/.test(purpose)) return true;
+    return element.matches('input, textarea')
+      && /\b(?:password|passcode|passwort|parol[aă]|cvv|cvc|security code|card number|credit card|iban|pin)\b/i.test(`${label(element)} ${element.name ?? ''}`);
+  }
+
+  // Says that this is still the control that was read, also when the page reuses the same element for another one.
+  const signature = (element) => [element.localName, element.type ?? '', element.getAttribute('name') ?? '', kind(element), label(element)].join('|');
+
+  function value(element) {
+    if (isProtected(element)) return element.value ? '(hidden)' : '';
+    if (element.matches('select')) return [...element.selectedOptions].map((option) => clean(option.textContent)).join(', ');
+    if (['checkbox', 'radio'].includes(kind(element))) return isChecked(element) ? 'on' : 'off';
+    if ('value' in element && !element.matches('button, input[type="submit"], input[type="button"], input[type="reset"], li')) return String(element.value).slice(0, 2000);
+    return element.isContentEditable ? element.innerText.slice(0, 2000) : '';
+  }
+
+  const isChecked = (element) => 'checked' in element ? element.checked : element.getAttribute('aria-checked') === 'true';
+  const isDisabled = (element) => element.disabled === true || element.getAttribute('aria-disabled') === 'true' || element.closest('fieldset[disabled]') !== null;
+
+  function problem(element) {
+    const described = (element.getAttribute('aria-errormessage') ?? '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent).join(' ');
+    if (element.getAttribute('aria-invalid') === 'true') return clean(described) || 'marked as wrong';
+    return element.willValidate && !element.checkValidity() && element.value ? clean(element.validationMessage) : '';
+  }
+
+  function group(element) {
+    const near = element.closest('fieldset, form, [role="group"], [role="dialog"], dialog, section, article, tr, li');
+    if (!near) return '';
+    if (near.matches('tr, li')) return clean(near.innerText).slice(0, 80);
+    return clean(near.getAttribute('aria-label') || near.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4')?.textContent).slice(0, 80);
+  }
+
+  const openDialog = () => [...all(document, 'dialog[open], [role="dialog"], [role="alertdialog"]')].filter(isShown).at(-1) ?? null;
+
+  function number(element) {
+    if (!numbers.has(element)) {
+      numbers.set(element, ++count);
+      elements.set(count, new WeakRef(element));
+    }
+    return numbers.get(element);
+  }
+
+  function describe(element) {
+    const dialog = openDialog();
+    const entry = { element: number(element), signature: signature(element), kind: kind(element), label: label(element), value: value(element), group: group(element) };
+    if (isDisabled(element)) entry.disabled = true;
+    if (element.required || element.getAttribute('aria-required') === 'true') entry.required = true;
+    if (isProtected(element)) entry.protected = true;
+    if (dialog && !dialog.contains(element)) entry.covered = true;
+    if (problem(element)) entry.problem = problem(element);
+    if (element.matches('select')) entry.options = [...element.options].slice(0, MAX_OPTIONS).map((option) => clean(option.textContent));
+    return entry;
+  }
+
+  function texts() {
+    const found = [], walker = document.createTreeWalker(document.body ?? document, NodeFilter.SHOW_TEXT);
+    let block = null, line = '';
+    const finish = () => { if (clean(line)) found.push(clean(line)); line = ''; };
+    while (walker.nextNode() && found.length < MAX_TEXTS) {
+      const parent = walker.currentNode.parentElement;
+      if (!parent || parent.closest('script, style, noscript, template, select, textarea, button, label, option') || !isShown(parent)) continue;
+      const own = parent.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, dt, dd, div, section, article, output, [role="status"], [role="alert"]') ?? parent;
+      if (own !== block) finish();
+      block = own;
+      line += walker.currentNode.data;
+    }
+    finish();
+    return found;
+  }
+
+  function read() {
+    const controls = [];
+    let isCut = false;
+    for (const element of all(document, CONTROLS)) {
+      if (element.matches('input[type="hidden"]') || !isShown(element)) continue;
+      if (controls.length === MAX_CONTROLS) { isCut = true; break; }
+      controls.push(describe(element));
+    }
+    const dialog = openDialog();
+    return {
+      ok: true, document: token, title: document.title, url: location.origin + location.pathname, controls, texts: texts(), isCut,
+      frames: document.querySelectorAll('iframe, frame').length, dialog: dialog ? clean(dialog.innerText).slice(0, 300) : null,
+      isLoading: document.readyState !== 'complete',
+    };
+  }
+
+  const fail = (code, message, extra = {}) => ({ ok: false, code, message, ...extra });
+
+  function setText(element, text) {
+    element.focus({ preventScroll: true });
+    if (element.isContentEditable) {
+      getSelection().selectAllChildren(element);
+      document.execCommand('insertText', false, text);
+      return;
+    }
+    const owner = element.matches('textarea') ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(owner.prototype, 'value').set.call(element, text);
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  const later = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  // Everything is checked in the same turn as the change, so nothing can move in between.
+  function find(request) {
+    if (request.document !== token) return fail('document_changed', 'This page was loaded again since it was read.');
+    const element = elements.get(request.element)?.deref();
+    if (!element?.isConnected) return fail('control_gone', 'The control is no longer on the page.');
+    if (signature(element) !== request.signature) return fail('control_changed', `There is another control now: "${label(element)}".`);
+    if (!isShown(element)) return fail('control_hidden', 'The control is not shown now.');
+    if (isDisabled(element)) return fail('control_disabled', 'The control cannot be used now.');
+    const dialog = openDialog();
+    if (dialog && !dialog.contains(element)) return fail('control_covered', 'A dialog is open in front of it.');
+    return element;
+  }
+
+  async function act(request) {
+    if (request.op === 'scroll' && request.element == null) {
+      if (request.document !== token) return fail('document_changed', 'This page was loaded again since it was read.');
+      const root = document.scrollingElement ?? document.documentElement, before = root.scrollTop;
+      root.scrollBy({ top: Number(request.value) || 0, behavior: 'instant' });
+      return { ok: true, moved: Math.round(root.scrollTop - before) };
+    }
+    const element = find(request);
+    if (!(element instanceof Element)) return element;
+    if (request.op === 'scroll') {
+      element.scrollIntoView({ block: 'center', behavior: 'instant' });
+      return { ok: true };
+    }
+    if (isProtected(element) && request.op !== 'click') return fail('protected', 'Passwords, codes and card numbers are left to the person.');
+    switch (request.op) {
+      case 'fill': {
+        if (element.readOnly) return fail('control_disabled', 'The field cannot be changed.');
+        if (!['field', 'date', 'time', 'datetime-local', 'month', 'week', 'combobox'].includes(kind(element)) || element.matches('select')) return fail('wrong_kind', `This is a ${kind(element)}, not a field.`);
+        setText(element, request.value ?? '');
+        await later(60);
+        return settled(element, request.value ?? '');
+      }
+      case 'select': {
+        if (!element.matches('select')) return fail('wrong_kind', 'This is no choice list. Click it and then the choice.');
+        const fits = [...element.options].filter((option) => clean(option.textContent) === clean(request.value));
+        const loose = fits.length ? fits : [...element.options].filter((option) => clean(option.textContent).toLowerCase() === clean(request.value).toLowerCase());
+        if (loose.length !== 1) return fail(loose.length ? 'ambiguous' : 'no_such_choice', `The list holds: ${[...element.options].slice(0, MAX_OPTIONS).map((option) => clean(option.textContent)).join(', ')}`);
+        if (loose[0].disabled) return fail('control_disabled', 'This choice cannot be taken.');
+        element.focus({ preventScroll: true });
+        element.value = loose[0].value;
+        loose[0].selected = true;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+        await later(60);
+        return settled(element, clean(loose[0].textContent));
+      }
+      case 'check': {
+        if (!['checkbox', 'radio'].includes(kind(element))) return fail('wrong_kind', 'This is no checkbox.');
+        const wanted = request.value !== 'off';
+        if (isChecked(element) !== wanted) element.click();
+        await later(60);
+        return settled(element, wanted ? 'on' : 'off');
+      }
+      case 'click':
+        element.focus({ preventScroll: true });
+        element.click();
+        return { ok: true, sent: true };
+      default:
+        return fail('unknown_operation', 'Unknown operation.');
+    }
+  }
+
+  function settled(element, wanted) {
+    if (!element.isConnected) return fail('control_replaced', 'The page put another control in its place, so nobody knows what it holds. Read it again.', { sent: true });
+    const now = value(element);
+    return now === wanted ? { ok: true, value: now, problem: problem(element) || undefined }
+      : fail('not_accepted', `The control now holds "${now}" and not "${wanted}".`, { value: now, sent: true });
+  }
+
+  globalThis.zeusPage = (request) => (request.op === 'read' ? read() : act(request));
+})();

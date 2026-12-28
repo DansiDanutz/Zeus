@@ -1602,6 +1602,9 @@ public actor LiveMultimodalCoordinator {
                 try Task.checkCancellation()
                 throw BatchFailure(message: "The menu command could not be used just now; the steps after it were not run")
             }
+        case .page:
+            // Live voice does not read pages through the browser yet, so it has no numbers to use.
+            throw BatchFailure(message: "Web page commands are not available in live voice; use the controls on the screen")
         case let .openURL(url):
             try await inputDriver.openURL(url)
         case let .spotlight(query):

@@ -94,6 +94,8 @@ cp "$CLI_BIN" "$APP_BUNDLE/Contents/Helpers/zeus"
 cp "$HELPER_BIN" "$HELPER_APP/Contents/MacOS/ZeusHelper"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/Zeus.icns"
 cp "$ROOT_DIR/NOTICES.md" "$APP_BUNDLE/Contents/Resources/NOTICES.md"
+rm -rf "$APP_BUNDLE/Contents/Resources/browser-extension"
+cp -R "$ROOT_DIR/packaging/browser-extension" "$APP_BUNDLE/Contents/Resources/browser-extension"
 cp "$ROOT_DIR/packaging/com.danslab.zeus.agent.plist" "$APP_BUNDLE/Contents/Library/LaunchAgents/com.danslab.zeus.agent.plist"
 if [[ -d "$BIN_DIR/Zeus_ZeusUI.bundle" ]]; then
   cp -R "$BIN_DIR/Zeus_ZeusUI.bundle" "$APP_BUNDLE/Contents/Resources/Zeus_ZeusUI.bundle"

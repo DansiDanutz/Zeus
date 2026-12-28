@@ -1105,6 +1105,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
     case openApp(name: String)
     /// A command of the front app's menu bar, such as "File > Export".
     case menu(path: String)
+    /// A step inside a web page, done by the browser itself.
+    case page(PageCommand)
     case openURL(url: String)
     case spotlight(query: String)
     case paste(text: String)
@@ -1165,6 +1167,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             true
         case let .glideScroll(_, speed):
             speed.lowercased() != "stop"
+        case let .page(command):
+            command.operation != .use
         }
     }
 
@@ -1187,6 +1191,7 @@ public enum DesktopAction: Codable, Sendable, Equatable {
         case .openNotificationCenter: "open_notification_center"
         case .openApp: "open_app"
         case .menu: "menu"
+        case .page: "page"
         case .openURL: "open_url"
         case .spotlight: "spotlight"
         case .paste: "paste"
@@ -1272,6 +1277,8 @@ public enum DesktopAction: Codable, Sendable, Equatable {
             return "open app \"\(name)\""
         case let .menu(path):
             return "menu \"\(path)\""
+        case let .page(command):
+            return command.summary
         case let .openURL(url):
             return "open URL \"\(url)\""
         case let .spotlight(query):

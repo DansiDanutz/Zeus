@@ -13,6 +13,8 @@ indirect enum ScriptedCall {
     case fill(Int, String)
     case namedClick(x: Int, y: Int, String)
     case pointClick(button: String, clicks: Int)
+    /// A page step on the control with this name, or on the first tab for "use".
+    case page(String, String, String? = nil)
     case write(String), scroll, clearMarks, menu(String), open(String), paste(String), ink(String)
 
     var payload: ToolCallPayload {
@@ -30,6 +32,8 @@ indirect enum ScriptedCall {
         case let .namedClick(x, y, name): ToolCallPayload(name: "click", argumentsJSON: "{\"target\":{\"point\":{\"x\":\(x),\"y\":\(y),\"unit\":\"px\"}},\"name\":\"\(name)\"}")
         case let .pointClick(button, clicks): ToolCallPayload(name: "click", argumentsJSON: "{\"x\":300,\"y\":300,\"button\":\"\(button)\",\"clicks\":\(clicks)}")
         case .nothing, .turn: ToolCallPayload(name: "", argumentsJSON: "{}")
+        case let .page(operation, target, value):
+            ToolCallPayload(name: "page", argumentsJSON: String(decoding: try! JSONEncoder().encode(["operation": operation, "target": target].merging(value.map { ["value": $0] } ?? [:]) { $1 }), as: UTF8.self))
         case let .write(text): ToolCallPayload(name: "type_text", argumentsJSON: "{\"text\":\"\(text)\",\"submit\":true}")
         case let .open(name): ToolCallPayload(name: "open_app", argumentsJSON: "{\"name\":\"\(name)\"}")
         case let .menu(path): ToolCallPayload(name: "menu", argumentsJSON: "{\"path\":\"\(path)\"}")
@@ -37,6 +41,20 @@ indirect enum ScriptedCall {
         case let .paste(text): ToolCallPayload(name: "paste", argumentsJSON: "{\"text\":\"\(text)\"}")
         case .clearMarks: ToolCallPayload(name: "clear_annotations", argumentsJSON: "{}")
         case .scroll: ToolCallPayload(name: "scroll", argumentsJSON: #"{"direction":"down","amount":3}"#)
+        }
+    }
+
+    /// Finds the number that the page has given the control, as a planner does.
+    func finding(in section: String) -> ScriptedCall {
+        switch self {
+        case let .turn(calls): return .turn(calls.map { $0.finding(in: section) })
+        case let .page(operation, name, value):
+            for line in section.split(separator: "\n") {
+                let words = line.split(separator: " ", maxSplits: 1)
+                if let number = words.first, number.contains(#/^[PT]\d/#), words.count == 2, words[1].contains("\"\(name)\"") { return .page(operation, String(number), value) }
+            }
+            return self
+        default: return self
         }
     }
 
@@ -64,7 +82,7 @@ private final class ScriptedPlanner: VisionPlannerClient {
         memorySections.withLock { $0.append(request.learnedMemorySection) }
         if request.zoomedCropImageData != nil, let note = request.zoomedCropNote { pictureNotes.withLock { $0.append(note) } }
         onHint(request.recoveryHint ?? "")
-        let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }
+        let call = index.withLock { index in defer { index += 1 }; return calls[min(index, calls.count - 1)] }.finding(in: request.learnedMemorySection ?? "")
         return PlannerResponse(toolCalls: call.payloads, assistantText: nil, modelUsed: "mock", latencyMs: 1)
     }
 
@@ -179,6 +197,8 @@ struct ScriptedRun {
     var pressesMenu: @Sendable (String) -> Bool = { _ in true }
     /// Set to let Zeus learn from this run and use what it learned.
     var memory: SelfLearningStore?
+    var browser: (any BrowserLinking)?
+    var frontPID: Int32 = 7
 
     struct Outcome { let succeeded: Bool; let summary: String; let hints: [String]; let pictureNotes: [String]; let fileTexts: [String?]; let memorySections: [String?]; let clicks: Int; let escalations: Int; let operations: [String]; var outcome: TaskOutcome?; var events: [String] = []; var transcript: SessionTranscript? }
 
@@ -203,13 +223,13 @@ struct ScriptedRun {
             contextProvider: { [self] _ in
                 let step = planner.index.withLock { $0 }
                 return AccessibilitySnapshot(windowContext: WindowContextSnapshot(
-                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: 7, windowNumber: windowNow?() ?? 9), elements: elements)
+                    frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: frontPID, windowNumber: windowNow?() ?? 9), elements: elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             learningStore: memory,
             appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame] _ in windowFrame },
-            menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
+            browserLink: browser ?? NoBrowserLink(), menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },
             searchFieldReader: { [typesInSearch] _ in typesInSearch }, eventBoxReader: { [eventBox] in eventBox?(planner.index.withLock { $0 }) }, openWindowsReader: { [] }, windowsInSightReader: { [inSight] in inSight },
             closeButtonInspector: hit ?? { _ in elements.first?.title },
             confirmationHandler: { [allows] _ in allows }, screenLockChecker: { false }, keyboardFocusEnsurer: { _ in true },
