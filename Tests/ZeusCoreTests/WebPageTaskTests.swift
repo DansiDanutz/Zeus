@@ -14,7 +14,7 @@ struct WebPageTaskTests {
                                                  .page("select", "Time", "19:00"), .page("select", "People", "4")])
     private static let booked = ["name": "Ana", "branch": "Bistro Red East", "date": "2027-01-12", "time": "19:00", "people": "4"]
 
-    private func run(_ path: String, goal: String = Self.goal, maxSteps: Int = 12, _ calls: [ScriptedCall],
+    private func run(_ path: String, goal: String = Self.goal, maxSteps: Int = 12, isTypingInFront: Bool = false, _ calls: [ScriptedCall],
                      onSession: @escaping @Sendable (AgentSession) -> Void = { _ in }) async throws -> (ScriptedRun.Outcome, [FixtureWebsite.Submission]) {
         let site = try await FixtureWebsite()
         defer { site.stop() }
@@ -22,7 +22,7 @@ struct WebPageTaskTests {
         defer { browser.close() }
         _ = try await browser.tab(path)
         let run = try await ScriptedRun(goal: goal, app: "com.example.editor", maxSteps: maxSteps, title: "My own document", onSession: onSession, browser: browser.link).start(calls)
-        #expect(run.operations.isEmpty, "Something was sent to the person's window: \(run.operations)")
+        #expect(isTypingInFront || run.operations.isEmpty, "Something was sent to the person's window: \(run.operations)")
         return (run, site.submissions)
     }
 
@@ -34,6 +34,12 @@ struct WebPageTaskTests {
         #expect(sent == [.init(path: "/book", fields: Self.booked)], "\(sent) \(run.hints)")
         #expect(run.succeeded && run.outcome?.status == .verified, "\(run.summary) \(run.hints)")
         #expect(run.outcome?.changes.first?.destination == "Bistro Red East", "\(String(describing: run.outcome))")
+    }
+
+    /// The confirmation was read in the page, and nobody read what was typed into the document in front.
+    @Test func aBackgroundPageDoesNotVouchForTheWindowInFront() async throws {
+        let (run, sent) = try await run("/book", isTypingInFront: true, [.type("hello"), .page("use", "Book a table"), Self.fill, Self.press, Self.press, .done("Both done."), .done("Both done.")])
+        #expect(sent.count == 1 && run.succeeded && run.outcome?.status == .finished, "\(run.summary) \(run.hints)")
     }
 
     @Test func aWrongBranchIsSeen() async throws {

@@ -66,12 +66,17 @@ struct CSVTable: Equatable {
         return rows[place.row - 1][place.column - 1].value
     }
 
+    /// "=A1", "@SUM(A1)" and "+cmd|x!A1" are run by Excel. "+40 700 100 200", "-5" and "@ana" are not.
+    private static func isFormula(_ value: String) -> Bool {
+        value.hasPrefix("=") || value.contains(#/^@[\p{L}\p{N}_.]+[(|]/#) || value.contains(#/^[+\-].*[(|!].*/#) && value.contains(#/\p{L}/#)
+    }
+
     func setting(_ changes: [CellChange]) throws -> CSVTable {
         var table = self
         for change in changes {
             guard change.sheet == nil else { throw NativeFailure.refused("A CSV file has no sheets.") }
             // Excel would run it when the file is opened.
-            guard !change.value.hasPrefix("=") else { throw NativeFailure.refused("\(change.place.name) cannot be set to \(change.value), as Zeus writes values, not formulas. Nothing was changed.") }
+            guard !Self.isFormula(change.value) else { throw NativeFailure.refused("\(change.place.name) cannot be set to \(change.value), as Zeus writes values, not formulas. Nothing was changed.") }
             let width = table.rows.first?.count ?? 0, row = change.place.row - 1, column = change.place.column - 1
             // Directly below the last line a new one may begin.
             guard row <= table.rows.count, column < max(width, table.rows.indices.contains(row) ? table.rows[row].count : 0) else {

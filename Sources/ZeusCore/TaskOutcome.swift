@@ -5,8 +5,8 @@ public struct TaskOutcome: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable, CaseIterable {
         /// The destination was read afterwards and shows what was asked for.
         case verified
-        /// The steps were carried out and the screen was looked at, but nothing independent was read. Never used
-        /// for bookings, orders, payments, drafts and calendar entries.
+        /// The steps were carried out and the screen was looked at, but not everything that was changed was read
+        /// again. A booking, order, payment, draft or calendar entry in it was checked.
         case finished
         /// Something was changed or sent, and nobody can tell whether it is right. Look before trying again.
         case unverified

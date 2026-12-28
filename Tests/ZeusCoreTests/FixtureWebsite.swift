@@ -138,11 +138,17 @@ final class FixtureWebsite: Sendable {
         <label>Number <input name=cardNumber value=4111111111111111></label><label>Digits <input id=card_number value=4111111111111111></label>
         <label>Verification code <input name=a value=918273></label><label>One-time code <input name=b value=918273></label><label>CVV2 <input name=c value=918273></label>
         <label>Parolă <input name=d value=918273></label><label>Card holder <input name=holder value=Ana></label><label>Pinned note <input name=note value=Milk></label><label>Discount code <input name=discount value=TEN></label>
+        <label>Place <input id=map-pin-search value=Cluj></label><label>Postal pin code <input name=zip autocomplete=postal-code value=400001></label><label>PIN <input name=e value=918273></label>
+        <label>Enter your 4-digit PIN <input name=f value=918273></label><label>PIN (4 digits) <input name=g value=918273></label><label>ATM PIN <input name=h value=918273></label><label>Secret <input name=i value=918273></label><label>Last field <input id=pin value=918273></label>
+        <label>Pin title <input name=j value=Garden></label><label>Drop pin <input name=k value=Park></label>
+        <div contenteditable=true>Your password is in the letter</div>
         """),
         // The list moves up, and the same button stands beside another invoice.
         "/rows": ("Invoices", """
-        <table><tr><td>Invoice 7</td><td><button onclick="fetch('/rows', { method: 'POST', body: 'pressed=' + encodeURIComponent(this.closest('tr').cells[0].textContent) })">Remove</button></td></tr></table>
+        <table><tr><td>Invoice 7</td><td id=clock>Offer ends in 00:12</td><td id=arrival>Check-in: 14:00</td><td><button onclick="fetch('/rows', { method: 'POST', body: 'pressed=' + encodeURIComponent(this.closest('tr').cells[0].textContent) })">Remove</button></td></tr></table>
         <button onclick="document.querySelector('td').textContent = 'Invoice 8'">Refresh</button>
+        <button onclick="document.getElementById('clock').textContent = 'Offer ends in 00:07'">Wait</button>
+        <button onclick="document.getElementById('arrival').textContent = 'Check-in: 16:00'">Later</button>
         """),
         "/links": ("Links", "<a href=/book target=_blank>Open booking</a>"),
         "/message": ("Message", "<button onclick=\"alert('Hello')\">Say hello</button>"),

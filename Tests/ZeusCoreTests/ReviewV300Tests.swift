@@ -23,21 +23,40 @@ struct ReviewV300Tests {
     }
 
     @Test func puttingSomethingInTheBasketIsNoOrder() {
-        for label in ["Add to order", "Add 2 to order", "Add to my order"] { #expect(!SentWrite.isFinal(label), "\(label)") }
-        for label in ["Order now", "Place order", "Book table", "Pay", "Return"] { #expect(SentWrite.isFinal(label), "\(label)") }
+        for label in ["Add to order", "Add 2 to order", "Add to my order", "Return to home", "Return home", "Return to cart"] { #expect(!SentWrite.isFinal(label), "\(label)") }
+        for label in ["Place order and add points to account", "Order now", "Place order", "Book table", "Pay", "Return"] { #expect(SentWrite.isFinal(label), "\(label)") }
     }
 
-    /// Return in the field for the name often does nothing, and then the button has to be free again. Not at once, as
-    /// a slow page looks the same.
-    @Test func aReturnThatDidNothingLeavesTheButtonFree() {
-        let form = WindowText(texts: ["Your order"], fields: ["Name: Ana"]), start = ContinuousClock.now
-        let sent = SentWrite(button: "Return", page: form, earlier: [], step: 3, sentAt: start)
-        func objection(_ button: String, after seconds: Int) -> String? { sent.objection(button: button, page: form, several: false, at: start + .seconds(seconds)) }
-        #expect(objection("Place order", after: 1)?.contains("Wait a few seconds") == true)
-        #expect(objection("Place order", after: 9) == nil)
-        #expect(objection("Return", after: 60) != nil)
-        let pressed = SentWrite(button: "Place order", page: form, earlier: [], step: 3, sentAt: start)
-        #expect(pressed.objection(button: "Place order", page: form, several: false, at: start + .seconds(60)) != nil)
+    /// Return in the field for the name often does nothing, and afterwards nobody could tell. So the button is pressed.
+    @Test func whereThereIsAButtonItIsPressedInsteadOfReturn() async throws {
+        let site = BookingSite(.confirms)
+        var script = ScriptedRun(goal: Self.booking, elements: [BookingSite.button], page: { _ in site.page() }, driver: BookingDriver(site))
+        script.focusedRole = "AXTextField"
+        let run = try await script.start([.keys(["return"]), .click, .click, .done("Booked."), .done("Booked.")])
+        #expect(run.hints.contains { $0.contains("press \"Book table\"") } && site.presses == 1 && run.outcome?.status == .verified, "\(run)")
+    }
+
+    @Test func returnStaysHeldWhileTheButtonIsThere() async throws {
+        let site = BookingSite(.confirms)
+        var script = ScriptedRun(goal: Self.booking, elements: [BookingSite.button], page: { _ in site.page() }, driver: BookingDriver(site))
+        script.focusedRole = "AXTextField"
+        let run = try await script.start([.keys(["return"]), .keys(["return"]), .keys(["return"]), .click, .click, .done("Booked."), .done("Booked.")])
+        #expect(run.hints.filter { $0.contains("Return may send the form") }.count == 3 && run.operations.allSatisfy { !$0.contains("return") }, "\(run)")
+        #expect(site.presses == 1 && run.outcome?.status == .verified, "\(run)")
+    }
+
+    @Test func aButtonIsOnlyNamedWhenItIsTheOnlyOne() {
+        func button(_ id: Int, _ name: String) -> UIElementSummary {
+            UIElementSummary(elementID: id, role: "AXButton", title: name, label: "", value: "", frameX: 10, frameY: 10, frameWidth: 80, frameHeight: 8, normalizedCenterX: 50, normalizedCenterY: 14)
+        }
+        #expect(SentWrite.buttonInstead(ofReturnIn: [button(1, "Book a demo"), button(2, "Place order")]) == nil)
+        #expect(SentWrite.buttonInstead(ofReturnIn: [button(1, "Place order"), button(2, "Return to home"), button(3, "Place order")]) == "Place order")
+    }
+
+    /// Time alone does not show that Return did nothing.
+    @Test func whatReturnMayHaveSentIsNotSentAgain() {
+        let form = WindowText(texts: ["Your order"], fields: ["Name: Ana"])
+        #expect(SentWrite(button: "Return", page: form, earlier: [], step: 3).objection(button: "Place order", page: form, several: false) != nil)
     }
 
     @Test func aRefusedLiveStepOnlyFreesItsOwnPress() {
@@ -59,7 +78,8 @@ struct ReviewV300Tests {
     @Test func anAnswerToAQuestionIsNoFailure() async throws {
         let answered = try await ScriptedRun(goal: "Are pets allowed in this hotel?").start([.done("Not allowed: the hotel bans pets.")])
         #expect(answered.succeeded, "\(answered)")
-        for (goal, text) in [("What is on my calendar today?", "Not possible: Zeus may not use Calendar."), ("Is the file saved?", "Not possible: Zeus may not open the folder."), ("Save the file", "Not allowed: the folder is locked.")] {
+        for (goal, text) in [("What is on my calendar today?", "Not possible: Zeus may not use Calendar."), ("Is the file saved?", "Not possible: Zeus may not open the folder."), ("Save the file", "Not allowed: the folder is locked."),
+                             ("Add the event. Is Friday free?", "Not possible: Calendar access is denied."), ("Add the event. Is Friday free?", "Not possible: there was an error.")] {
             let run = try await ScriptedRun(goal: goal).start([.done(text)])
             #expect(!run.succeeded, "\(goal): \(run)")
         }
@@ -103,6 +123,12 @@ struct ReviewV300Tests {
         #expect(both.succeeded && both.outcome?.status == .finished, "\(both)")
         let one = try await ScriptedRun(goal: goal, desk: NativeDesk([CalendarCapability(store: FakeCalendar())])).start([event, .done("Added.")])
         #expect(one.outcome?.status == .verified, "\(one)")
+        // A file that macOS wrote itself does not vouch for what was typed elsewhere either.
+        let folder = try TestFolder()
+        defer { folder.remove() }
+        let mixed = try await ScriptedRun(goal: "Write the text ok to \(folder.path("notes.txt")) and type the total into the sheet", app: "com.example.sheets", desk: NativeDesk([FilesCapability(trash: folder.trash)]))
+            .start([.mac("write_file", ["file": folder.path("notes.txt"), "text": "ok"]), .type("42"), .wait, .done("Both done.")])
+        #expect(mixed.succeeded && mixed.outcome?.status == .finished, "\(mixed)")
     }
 
     // MARK: - Clicking again
@@ -187,6 +213,8 @@ struct ReviewV300Tests {
     }
 
     @Test func aFormulaIsNotPutIntoATable() throws {
+        for value in ["@SUM(A1)", "+cmd|' /C calc'!A0"] { #expect(throws: NativeFailure.self, "\(value)") { try CSVTable(Data("a,b\n1,2\n".utf8)).setting([CellChange("A2=\(value)")]) } }
+        for value in ["+40 (700) 100 200", "-5", "- none", "@dansi", "@dansi (Cluj)"] { #expect(try CSVTable(Data("a,b\n1,2\n".utf8)).setting([CellChange("A2=\(value)")]).values[1][0] == value) }
         #expect(throws: NativeFailure.self) { try CSVTable(Data("a,b\n1,2\n".utf8)).setting([CellChange("A2==HYPERLINK(\"http://example.com\")")]) }
     }
 

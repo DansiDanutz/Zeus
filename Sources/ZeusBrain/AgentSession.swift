@@ -155,6 +155,8 @@ public actor AgentSession {
     private var lastSentInputStep = -10
     /// The apps and pages in which something was typed or pressed.
     private var inputPlaces: Set<String> = []
+    /// Where the confirmation of the order stood.
+    var confirmedIn: String?
     private var awaitedResult: AwaitedResult?
     private var lastLookStep = 0
     private let closeButtonInspector: @Sendable (CGPoint) -> String?
@@ -4554,7 +4556,7 @@ public actor AgentSession {
                         rawEffectiveSummary = summary
                     }
                     var effectiveSummary = SessionTranscript.sanitize(rawEffectiveSummary)
-                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary, answersYesOrNo: AnswerSummary.asksYesOrNo(instructions))
+                    let modelSummaryEndedIncomplete = reviewMode != .dryRun && SelfLearningStore.isIncompleteDoneSummary(effectiveSummary, answering: AnswerSummary.asksYesOrNo(instructions) ? instructions : nil)
                     endedIncomplete = modelSummaryEndedIncomplete
                     let doneSnapshot = (interactionMode == .act && reviewMode != .dryRun && !endedIncomplete && evidence.needsDraft)
                         ? observeAXSnapshot(geometry: frame.geometry)
@@ -4661,6 +4663,7 @@ public actor AgentSession {
                     }
                     var unverified: [String] = []
                     var checked: [TaskOutcome.Change] = []
+                    var placesRead: Set<String> = []
                     if !endedIncomplete, let app = appWithUnsavedEdit(in: doneSnapshot.windowContext, instructions: instructions) {
                         madeUp = UnsavedEditCheck.message(bundleID: app)
                     } else if madeUp == nil, !endedIncomplete, let problem = wrongCalendar() {
@@ -4672,7 +4675,9 @@ public actor AgentSession {
                         if let asked = askedCalendar, seenEvent == nil { unverified.append(OrderCheck.notConfirmed + NamedCalendar.note(asked: asked)) }
                         switch await savedEntryResult() {
                         case .nothingToCompare: break
-                        case .right: checked.append(TaskOutcome.Change(requested: [instructions], destination: askedCalendar, observed: "The saved entry fits the request."))
+                        case .right:
+                            checked.append(TaskOutcome.Change(requested: [instructions], destination: askedCalendar, observed: "The saved entry fits the request."))
+                            placesRead.formUnion(["com.apple.iCal", "com.apple.reminders"])
                         case let .wrong(text): madeUp = SavedEntryCheck.message(wrong: text)
                         case let .unseen(app):
                             if canRemind, !evidence.remindedToShowEntry {
@@ -4704,7 +4709,10 @@ public actor AgentSession {
                         } else if let reason = result.doubt(stopsBeforeSending: instructionsStopBeforeSending) {
                             unverified.append(reason)
                         }
-                        if madeUp == nil, result.isConfirmed || !result.unseen.isEmpty { checked.append(result.change) }
+                        if madeUp == nil, result.isConfirmed || !result.unseen.isEmpty {
+                            checked.append(result.change)
+                            if !result.isRemembered { placesRead.insert(placeOfPage(doneSnapshot.windowContext)) } else if let confirmedIn { placesRead.insert(confirmedIn) }
+                        }
                     }
                     let wrongAnswer = endedIncomplete ? nil
                         : await calculatorContradiction(of: rawEffectiveSummary, context: doneSnapshot.windowContext)
@@ -4747,7 +4755,10 @@ public actor AgentSession {
                             if let draftProblem { unverified.append(OrderCheck.notConfirmed + draftProblem.note) }
                             else if !MailDraftCheck.isComparable(goal: goal, corrections: activeSteeringDirectives) {}
                             else if !hasReadMailDraft { unverified.append(OrderCheck.notConfirmed + MailDraftCheck.unreadNote) }
-                            else if isDraftReadNow { checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request.")) }
+                            else if isDraftReadNow {
+                                checked.append(TaskOutcome.Change(requested: [instructions], destination: "Mail", observed: "The draft fits the request."))
+                                placesRead.insert(MailDraftCheck.bundleID)
+                            }
                         }
                         // A heading that says "done" above a warning would be believed, not the warning.
                         if !unverified.isEmpty, !endedIncomplete {
@@ -4759,9 +4770,11 @@ public actor AgentSession {
                         }
                     }
                     ending.changes = checked
-                    // Each look on the screen or into a file vouches for one place. What was typed elsewhere was not looked at.
-                    let looks = checked.count - native.changes.count + evidence.outputs.count
-                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty) && inputPlaces.count <= max(0, looks)
+                    // What was typed somewhere nobody looked at again keeps the whole task from being called checked.
+                    // Which app wrote a file is not known, so each file that macOS did not write itself stands for one.
+                    let nativeFiles = Set(native.changes.flatMap(\.check.files))
+                    let typedFiles = evidence.outputs.count { !nativeFiles.contains($0.path) }
+                    ending.isDestinationRead = !endedIncomplete && (!checked.isEmpty || !evidence.outputs.isEmpty) && inputPlaces.subtracting(placesRead).count <= typedFiles
                     if !endedIncomplete, reviewMode != .dryRun {
                         effectiveSummary = SessionTranscript.sanitize(
                             AnswerSummary.including(cards: currentCards.map(SessionTranscript.sanitize), in: effectiveSummary, goal: goal)
@@ -5293,6 +5306,21 @@ public actor AgentSession {
                     ))
                     pendingOverrideHint = objection
                     history.append("Step \(step): \(button) was not pressed again — \(objection)")
+                    planInvalidated = true
+                    break turnLoop
+                }
+
+                if isOrder, step < totalSteps, orderButton(for: askedAction, label: effectiveTargetLabel, in: axSnapshot.windowContext) == "Return",
+                   let button = SentWrite.buttonInstead(ofReturnIn: axSnapshot.elements) {
+                    let rejection = "press the button instead: \(safeSummary)", duration = elapsedMs(since: stepStart)
+                    await auditLogger.append(sessionID: sessionID, step: step, action: rejection, risk: risk, verdict: "rejected", durationMs: duration)
+                    transcript.append(TranscriptStep(
+                        step: step, actionSummary: rejection, risk: risk.rawValue, verdict: "rejected",
+                        frameChanged: false, latencyMs: duration, steeringDirectives: actionSteering
+                    ))
+                    pendingOverrideHint = "Not done: Return may send the form, or do nothing, and nobody could tell which. Enter the text without Return, "
+                        + "click a suggestion if one is offered, and press \"\(SessionTranscript.sanitize(button))\" when everything is filled in."
+                    history.append("Step \(step): Return was not pressed — the button \"\(SessionTranscript.sanitize(button))\" sends the form.")
                     planInvalidated = true
                     break turnLoop
                 }
@@ -6009,7 +6037,7 @@ public actor AgentSession {
                     // Nothing was sent to the front window, so there is no picture to wait for and no window to tidy up.
                     // What macOS itself changed was already looked at again.
                     inputToLookAt = inputToLookAt || pageStep?.command.changesPage == true
-                    if let pageStep, pageStep.command.changesPage { inputPlaces.insert("page \(pageStep.page.browser) \(pageStep.page.tab)") }
+                    if let pageStep, pageStep.command.changesPage { inputPlaces.insert(Self.place(of: pageStep.page)) }
                     lastSentInputStep = step
                     stuckLoop.recordExecuted(ExecutedMutatingRecord(action: report, resolvedPoint: nil))
                 } else if action.isMutating && !skippedRedundantExecution && actionSentInput {
@@ -6029,7 +6057,7 @@ public actor AgentSession {
                     case .openApp, .openURL, .spotlight, .openNotificationCenter, .scroll, .glideScroll, .move: break
                     default:
                         inputToLookAt = interactionMode == .act && reviewMode != .dryRun
-                        inputPlaces.insert(axSnapshot.windowContext.frontmostBundleID)
+                        inputPlaces.insert(web.page.flatMap { $0.isInFront ? Self.place(of: $0) : nil } ?? axSnapshot.windowContext.frontmostBundleID)
                     }
                     // The actions of one turn are looked at together.
                     let mayOpenWindow = AwaitedResult.mayOpenWindow(action, in: axSnapshot.windowContext.frontmostBundleID)
@@ -6779,7 +6807,7 @@ public actor AgentSession {
     /// A step the browser does. The pointer, the keyboard, the clipboard and the front window stay the person's.
     private func execute(_ step: PageStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         if SelfLearningStore.hasUnfilledPlaceholder(.page(step.command)) { throw InputNotSentError.unfilledPlaceholder }
-        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw CancellationError() }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw InputNotSentError.superseded }
         guard !screenLockChecker() else { throw AgentSessionError.stopped("macOS screen is locked — pausing desktop control.") }
         let result = try await carryOut(step)
         if let refusal = result.refusal { throw InputNotSentError.pageRefused(refusal) }
@@ -6790,7 +6818,7 @@ public actor AgentSession {
     /// A step macOS does. What it made is looked at before anything else is planned.
     private func execute(_ step: NativeStep, history: (String) -> Void) async throws -> (annotation: ScreenAnnotation?, sentInput: Bool) {
         if SelfLearningStore.hasUnfilledPlaceholder(.mac(step.command)) { throw InputNotSentError.unfilledPlaceholder }
-        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw CancellationError() }
+        guard isInputCurrent(epoch: interruptionEpoch), !Task.isCancelled else { throw InputNotSentError.superseded }
         let result = try await carryOut(step)
         guard let check = result.change?.check else { throw InputNotSentError.pageRefused(result.refusal ?? "It was not possible.") }
         let words = check.problems.isEmpty && check.missing.isEmpty ? "Checked: \(check.observed)." : (check.problems + check.missing.map { "Not checked: \($0)." }).joined(separator: " ")

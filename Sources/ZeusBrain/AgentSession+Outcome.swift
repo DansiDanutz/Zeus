@@ -20,6 +20,8 @@ struct OrderReport {
     var waiting: String?
     /// The confirmation was there before anything was sent.
     var isStale = false
+    /// The page that confirmed it is no longer the one that was read.
+    var isRemembered = false
     var requested: [String] = []
     var place: String?
     var observed: String?
@@ -123,9 +125,9 @@ extension AgentSession {
         let requests = [goal] + correctionsSoFar
         let request = OrderCheck.request(goal: goal, corrections: correctionsSoFar, heardAt: heardAt)
         let place = OrderPlace.asked(in: requests)
-        var outcome = orderOutcome(page, elements: elements)
-        if outcome.status == .unknown, let confirmation = sentWrite?.confirmation { outcome = confirmation }
-        var report = OrderReport(requested: request.described, place: place)
+        var outcome = orderOutcome(page, elements: elements), isRemembered = false
+        if outcome.status == .unknown, let confirmation = sentWrite?.confirmation { (outcome, isRemembered) = (confirmation, true) }
+        var report = OrderReport(isRemembered: isRemembered, requested: request.described, place: place)
         if case let .failed(words) = outcome.status {
             report.wrong = OrderCheck.message(failed: words)
             return report
@@ -171,13 +173,25 @@ extension AgentSession {
     /// Looks what became of the order after each step.
     func reconcileSentWrite(_ snapshot: AccessibilitySnapshot) {
         guard let write = sentWrite, write.state == .open else { return }
-        sentWrite = write.updated(by: orderOutcome(pageText(snapshot.windowContext), elements: snapshot.elements))
+        updateSentWrite(write, page: pageText(snapshot.windowContext), context: snapshot.windowContext, elements: snapshot.elements)
     }
+
+    private func updateSentWrite(_ write: SentWrite, page: WindowText, context: WindowContextSnapshot, elements: [UIElementSummary]) {
+        sentWrite = write.updated(by: orderOutcome(page, elements: elements))
+        if sentWrite?.state == .confirmed { confirmedIn = placeOfPage(context) }
+    }
+
+    /// Where the text of `pageText` comes from: a tab that the browser handed over, or the app in front.
+    func placeOfPage(_ context: WindowContextSnapshot) -> String {
+        web.page.map(Self.place) ?? context.frontmostBundleID
+    }
+
+    static func place(of page: WebPage) -> String { "page \(page.browser) \(page.tab)" }
 
     func objectionToSending(_ button: String, context: WindowContextSnapshot, elements: [UIElementSummary]) -> String? {
         guard sentWrite != nil else { return nil }
         let page = pageText(context)
-        if let write = sentWrite, write.state == .open { sentWrite = write.updated(by: orderOutcome(page, elements: elements)) }
+        if let write = sentWrite, write.state == .open { updateSentWrite(write, page: page, context: context, elements: elements) }
         return sentWrite?.objection(button: button, page: page, several: SentWrite.asksForSeveral([goal] + correctionsSoFar))
     }
 

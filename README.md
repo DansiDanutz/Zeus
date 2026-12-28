@@ -8,7 +8,7 @@ Skydive-inspired native macOS voice & vision agent (*top-center Blossom Metal li
 
 > **Honest capability boundary:** Zeus does not have OpenAI's proprietary continuous live-video + raw audio-token foundation model. Its live duplex socket path uses motion-gated screenshots (`2.0 fps` max on Gemini Live, `1.0 fps` max with 3-frame retention on OpenAI Realtime) while local `LiveScreenStream` captures at up to `20 fps` on-device.
 
-See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval Scoreboard](docs/SPEED_SCOREBOARD.md), and [the 4-Auditor Competitive Matrix](docs/COMPETITIVE_MATRIX.md) for verified evidence and caveats.
+See [the v2.0 Architecture & Safety Notes](docs/KYDIVE_V2.md), [the Speed & Eval Scoreboard](docs/SPEED_SCOREBOARD.md), and [the 4-Auditor Competitive Matrix](docs/COMPETITIVE_MATRIX.md) for verified evidence and caveats. What Zeus 3.0 adds, and what is not proven yet, is in [docs/v3](docs/v3/README.md).
 
 </div>
 

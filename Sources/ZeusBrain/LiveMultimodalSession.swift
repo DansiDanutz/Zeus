@@ -1380,6 +1380,7 @@ public actor LiveMultimodalCoordinator {
             var risk = RiskLevel.low
             var actionName = "act"
             let hadSent = hasSent
+            var isAdmitted = false
             do {
                 try checkActive()
                 if line.allSatisfy(\.isWhitespace) { continue }
@@ -1483,7 +1484,7 @@ public actor LiveMultimodalCoordinator {
                     guard sendGuard.admit(label: label ?? observedHit ?? "", window: context.windowNumber, elements: ax.elements) else {
                         throw BatchFailure(message: LiveSendGuard.refusal, blocked: true)
                     }
-                    hasSent = true
+                    (hasSent, isAdmitted) = (true, true)
                 }
 
                 let operation: @Sendable () async throws -> Bool = { [context, rawContext, observedHit] in
@@ -1522,7 +1523,7 @@ public actor LiveMultimodalCoordinator {
                 )
                 onActionLog("Live act: \(verdict)")
                 // Only this step did not leave the Mac. What an earlier one sent stays sent.
-                if error is BatchFailure, hasSent != hadSent { sendGuard.forget(); hasSent = hadSent }
+                if error is BatchFailure, isAdmitted { sendGuard.forget(); hasSent = hadSent }
                 await respond(call, ["ok": false, "executed": executed, "blocked": blocked, "error": message, "may_have_been_sent": hasSent])
                 return
             }

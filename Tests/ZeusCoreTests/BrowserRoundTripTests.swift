@@ -117,8 +117,8 @@ struct BrowserRoundTripTests {
             let answer = await browser.ask(BrowserRequest(op: .read, tab: tab))
             #expect(!"\(answer)".contains("4111111111111111") && !"\(answer)".contains("918273"), "\(answer)")
             let controls = try #require(answer.documents?.first).controls
-            #expect(controls.filter { $0.protected == true }.map(\.label) == ["Number", "Digits", "Verification code", "One-time code", "CVV2", "Parolă"], "\(controls)")
-            #expect(controls.filter { $0.protected != true }.map(\.value) == ["Ana", "Milk", "TEN"], "\(controls)")
+            #expect(controls.filter { $0.protected == true }.map(\.label) == ["Number", "Digits", "Verification code", "One-time code", "CVV2", "Parolă", "PIN", "Enter your 4-digit PIN", "PIN (4 digits)", "ATM PIN", "Secret", "Last field"], "\(controls)")
+            #expect(controls.filter { $0.protected != true }.map(\.value) == ["Ana", "Milk", "TEN", "Cluj", "400001", "Garden", "Park", "Your password is in the letter"], "\(controls)")
         }
     }
 
@@ -128,7 +128,11 @@ struct BrowserRoundTripTests {
             #expect(try await browser.act(.click, "Refresh", on: page, tab: tab).ok)
             let other = try await browser.act(.click, "Remove", on: page, tab: tab)
             #expect(other.code == "control_changed" && other.sent != true && site.submissions.isEmpty, "\(other)")
-            #expect(try await browser.act(.click, "Remove", on: try await browser.read(tab), tab: tab).ok)
+            let next = try await browser.read(tab)
+            #expect(try await browser.act(.click, "Wait", on: next, tab: tab).ok)
+            #expect(try await browser.act(.click, "Remove", on: next, tab: tab).ok, "A clock in the row is no other invoice")
+            #expect(try await browser.act(.click, "Later", on: next, tab: tab).ok)
+            #expect(try await browser.act(.click, "Remove", on: next, tab: tab).code == "control_changed", "Another arrival is another booking")
         }
     }
 
