@@ -21,7 +21,7 @@ Zeus can edit or send an ordinary draft by ID while it is open if Zeus created i
 
 For a new message, Zeus checks for a new Sent item matching the subject and first To recipient. For a reply, it checks the subject alone. Both subject and recipient checks use case-insensitive substring matching, so even xfoo@example.com can match foo@example.com. Even “Done and checked” cannot identify the exact message or prove delivery. Check Sent before retrying.
 
-Zeus looks into Sent for about 30 seconds. Mail can save a copy of a new message in Drafts just after it went out. When the message is in Sent, Zeus looks for such a copy for up to 35 more seconds and moves it to the Trash. It has to be saved by Mail itself, new since the message was sent, and have the same subject, To, Cc and text. If several fit, or Zeus is closed before then, the copy stays.
+Zeus looks into Sent for about 30 seconds. Mail can save a copy of a new message in Drafts just after it went out. When the message is in Sent, Zeus looks for such a copy for up to 35 more seconds and moves it to the Trash. It has to be saved by Mail itself, carry the same `X-Universally-Unique-Identifier` as the message in Sent, and have the same subject, To, Cc, Bcc, attachment names and whole text, apart from spacing and the case of addresses. If any of that differs or cannot be read, if several fit, or if Zeus is closed before then, the copy stays.
 
 Zeus can read a message in Drafts by its ID, but cannot reply to it.
 

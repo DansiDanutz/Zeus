@@ -74,22 +74,25 @@ public protocol MailMessaging: MailDrafting {
     /// The ids of the latest sent messages with this subject. With recipients, only those that went to the first of them.
     func sentMessages(subject: String, to: [String]) async throws -> Set<String>
     /// The drafts with this subject that Mail saved by itself.
-    func autosavedDrafts(subject: String) async throws -> [AutosavedDraft]
+    func autosavedDrafts(subject: String) async throws -> [MarkedMessage]
+    func sentMessage(id: String) async throws -> MarkedMessage?
     /// Moves one draft to the Trash.
     func trashDraft(id: String) async throws
 }
 
 extension MailMessaging {
-    public func autosavedDrafts(subject: String) async throws -> [AutosavedDraft] { [] }
+    public func autosavedDrafts(subject: String) async throws -> [MarkedMessage] { [] }
+    public func sentMessage(id: String) async throws -> MarkedMessage? { nil }
     public func trashDraft(id: String) async throws {}
 }
 
-/// A copy in Drafts that Mail saved by itself.
-public struct AutosavedDraft: Sendable, Equatable {
+/// A message with the mark Mail gives it. A copy that Mail saves of a message has the same one, a message written separately has another.
+public struct MarkedMessage: Sendable, Equatable {
     public let id: String
+    public let mark: String?
     public let draft: MailDraft
 
-    public init(id: String, draft: MailDraft) { (self.id, self.draft) = (id, draft) }
+    public init(id: String, mark: String?, draft: MailDraft) { (self.id, self.mark, self.draft) = (id, mark, draft) }
 }
 
 public typealias MailCapability = MailDraftCapability
@@ -267,10 +270,10 @@ public struct MailDraftCapability: NativeCapability {
             },
             check: { made in
                 if sendNow {
-                    let verified = await sent.hasNew(messaging)
+                    let new = await sent.new(messaging)
                     return NativeCheck(
                         observed: "reply sent to \(original.sender) (\"\(original.subject)\")",
-                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                         note: "id: \(made)"
                     )
                 }
@@ -283,7 +286,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let messaging = mail as? any MailMessaging else {
             throw NativeFailure.refused("This mail backend supports drafts only.")
         }
-        let sent = SentBefore(waits: waits), copy = LeftoverCopy(waits: copyWaits)
+        let sent = SentBefore(waits: waits), copyWaits = copyWaits
         let hasComposeFields = command["to"] != nil || command["subject"] != nil || command["body"] != nil
         if let id = command["id"], !hasComposeFields {
             guard written.contains(id), let found = try await mail.draft(id) else {
@@ -299,15 +302,14 @@ public struct MailDraftCapability: NativeCapability {
                 seesEarlier: false,
                 apply: {
                     await sent.look(messaging, subject: found.subject, to: found.to)
-                    await copy.look(messaging, for: found)
                     return try await messaging.sendDraft(id: id)
                 },
                 check: { made in
-                    let verified = await sent.hasNew(messaging)
-                    if verified { await copy.removeLater(messaging) }
+                    let new = await sent.new(messaging)
+                    LeftoverCopy.removeLater(messaging, ofSent: new, waits: copyWaits)
                     return NativeCheck(
                         observed: "mail sent to \(found.to.joined(separator: ", ")) (\"\(found.subject)\")",
-                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                         note: "id: \(made)"
                     )
                 }
@@ -337,15 +339,14 @@ public struct MailDraftCapability: NativeCapability {
             seesEarlier: false,
             apply: {
                 await sent.look(messaging, subject: wanted.subject, to: wanted.to)
-                await copy.look(messaging, for: wanted)
                 return try await messaging.sendMessage(wanted)
             },
             check: { made in
-                let verified = await sent.hasNew(messaging)
-                if verified { await copy.removeLater(messaging) }
+                let new = await sent.new(messaging)
+                LeftoverCopy.removeLater(messaging, ofSent: new, waits: copyWaits)
                 return NativeCheck(
                     observed: "mail sent to \(wanted.to.joined(separator: ", ")) (\"\(wanted.subject)\")",
-                    missing: verified ? [] : ["confirmation in Sent mailbox"],
+                    missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                     note: "id: \(made)"
                 )
             }
@@ -383,53 +384,43 @@ private actor SentBefore {
         earlier = try? await mail.sentMessages(subject: subject, to: to)
     }
 
-    /// Mail needs a few seconds to hand a message over.
-    func hasNew(_ mail: any MailMessaging) async -> Bool {
-        guard let earlier else { return false }
+    /// The ids of what came to Sent since then. Mail needs a few seconds to hand a message over.
+    func new(_ mail: any MailMessaging) async -> Set<String> {
+        guard let earlier else { return [] }
         for wait in [.zero] + waits {
-            if wait > .zero { do { try await Task.sleep(for: wait) } catch { return false } }
-            if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return true }
+            if wait > .zero { do { try await Task.sleep(for: wait) } catch { return [] } }
+            if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return now.subtracting(earlier) }
         }
-        return false
+        return []
     }
 }
 
 /// Mail saves a message it is sending as a draft, sometimes only after it went out, and then forgets that copy.
 /// It is only removed when the message is in Sent: otherwise it could be the only one.
-private actor LeftoverCopy {
-    private let waits: [Duration]
-    private var message: MailDraft?, earlier: Set<String>?
-
-    init(waits: [Duration]) { self.waits = waits }
-
-    /// What was in Drafts before is never touched.
-    func look(_ mail: any MailMessaging, for message: MailDraft) async {
-        self.message = message
-        earlier = (try? await mail.autosavedDrafts(subject: message.subject)).map { Set($0.map(\.id)) }
-    }
-
+private enum LeftoverCopy {
     /// The person does not have to wait for it.
-    func removeLater(_ mail: any MailMessaging) {
-        guard let message, let earlier else { return }
-        let waits = waits
+    static func removeLater(_ mail: any MailMessaging, ofSent ids: Set<String>, waits: [Duration]) {
+        // With several new ones, it is not clear which of them was sent now.
+        guard ids.count == 1, let id = ids.first else { return }
         Task.detached(priority: .utility) {
+            guard let sent = try? await mail.sentMessage(id: id), sent.mark != nil else { return }
             for wait in waits {
                 do { try await Task.sleep(for: wait) } catch { return }
-                guard let found = try? await mail.autosavedDrafts(subject: message.subject) else { continue }
-                let copies = found.filter { !earlier.contains($0.id) && Self.isCopy($0.draft, of: message) }
+                guard let found = try? await mail.autosavedDrafts(subject: sent.draft.subject) else { continue }
+                let copies = found.filter { $0.mark == sent.mark && Self.isSame($0.draft, sent.draft) }
                 guard let copy = copies.first else { continue }
-                // With several, one of them may be the person's.
                 if copies.count == 1 { try? await mail.trashDraft(id: copy.id) }
                 return
             }
         }
     }
 
-    /// A signature may stand below the text.
-    private static func isCopy(_ saved: MailDraft, of message: MailDraft) -> Bool {
+    /// Somebody may have opened the copy and gone on writing in it.
+    private static func isSame(_ one: MailDraft, _ other: MailDraft) -> Bool {
         func same(_ one: [String], _ other: [String]) -> Bool { one.map { $0.lowercased() }.sorted() == other.map { $0.lowercased() }.sorted() }
-        return saved.subject == message.subject && same(saved.to, message.to) && same(saved.cc, message.cc)
-            && MailDraftCapability.plain(saved.body).hasPrefix(MailDraftCapability.plain(message.body))
+        guard let files = one.attachments, let others = other.attachments else { return false }
+        return one.subject == other.subject && same(one.to, other.to) && same(one.cc, other.cc) && same(one.bcc, other.bcc) && same(files, others)
+            && MailDraftCapability.plain(one.body) == MailDraftCapability.plain(other.body)
     }
 }
 
@@ -677,13 +668,25 @@ public struct AppleMail: MailMessaging {
         tell application id "com.apple.mail"
             set found to {}
             repeat with msg in (get every message of drafts mailbox whose subject is theSubject)
-                if (all headers of msg) contains "X-Apple-Auto-Saved: 1" then
-                    set end of found to {(id of msg) as text, subject of msg, address of every to recipient of msg, address of every cc recipient of msg, (content of msg) as text}
-                end if
+                set end of found to my details(contents of msg)
             end repeat
             return found
         end tell
     end autosavedDrafts
+
+    on sentMessage(theID)
+        tell application id "com.apple.mail"
+            set found to (get every message of sent mailbox whose id is (theID as integer))
+            if found is {} then return {}
+            return my details(item 1 of found)
+        end tell
+    end sentMessage
+
+    on details(msg)
+        tell application id "com.apple.mail"
+            return {(id of msg) as text, subject of msg, address of every to recipient of msg, address of every cc recipient of msg, address of every bcc recipient of msg, (content of msg) as text, name of every mail attachment of msg, all headers of msg}
+        end tell
+    end details
 
     on trashDraft(theID)
         tell application id "com.apple.mail" to delete (first message of drafts mailbox whose id is (theID as integer))
@@ -795,14 +798,34 @@ public struct AppleMail: MailMessaging {
         return Set(Self.texts(found))
     }
 
-    public func autosavedDrafts(subject: String) async throws -> [AutosavedDraft] {
+    public func autosavedDrafts(subject: String) async throws -> [MarkedMessage] {
         let found = try await Self.call("autosavedDrafts", [.text(subject)], changes: false)
         guard found.numberOfItems > 0 else { return [] }
         return (1...found.numberOfItems).compactMap { index in
-            guard let item = found.atIndex(index), item.numberOfItems >= 5, let id = item.atIndex(1)?.stringValue else { return nil }
-            return AutosavedDraft(id: id, draft: MailDraft(to: Self.texts(item.atIndex(3)), cc: Self.texts(item.atIndex(4)), subject: item.atIndex(2)?.stringValue ?? "",
-                                                           body: item.atIndex(5)?.stringValue ?? ""))
+            guard let item = found.atIndex(index), Self.header("X-Apple-Auto-Saved", in: item.atIndex(8)?.stringValue ?? "") == "1" else { return nil }
+            return Self.marked(item)
         }
+    }
+
+    public func sentMessage(id: String) async throws -> MarkedMessage? {
+        guard Int(id) != nil else { return nil }
+        return Self.marked(try await Self.call("sentMessage", [.text(id)], changes: false))
+    }
+
+    private static func marked(_ item: NSAppleEventDescriptor) -> MarkedMessage? {
+        guard item.numberOfItems >= 8, let id = item.atIndex(1)?.stringValue, let body = item.atIndex(6)?.stringValue else { return nil }
+        return MarkedMessage(id: id, mark: header("X-Universally-Unique-Identifier", in: item.atIndex(8)?.stringValue ?? ""),
+                             draft: MailDraft(to: texts(item.atIndex(3)), cc: texts(item.atIndex(4)), bcc: texts(item.atIndex(5)), subject: item.atIndex(2)?.stringValue ?? "",
+                                              body: body, attachments: texts(item.atIndex(7))))
+    }
+
+    static func header(_ name: String, in headers: String) -> String? {
+        headers.split(whereSeparator: \.isNewline).lazy
+            .compactMap { line -> String? in
+                guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == name.lowercased() else { return nil }
+                return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            .first { !$0.isEmpty }
     }
 
     public func trashDraft(id: String) async throws {

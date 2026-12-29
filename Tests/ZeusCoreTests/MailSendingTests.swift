@@ -8,7 +8,7 @@ import ZeusCore
 private final class SlowMail: MailMessaging {
     struct State {
         var sends = 0, looksIntoSent = 0
-        var drafts: [AutosavedDraft] = []
+        var drafts: [MarkedMessage] = []
         var trashed: [String] = []
         var looksIntoDrafts = 0
     }
@@ -17,11 +17,13 @@ private final class SlowMail: MailMessaging {
     /// After how many looks Sent shows the message. Nil when it never does.
     private let shownAfter: Int?
     /// What Mail saves by itself, and after how many looks into Drafts.
-    private let saved: [AutosavedDraft], savedAfter: Int
+    private let saved: [MarkedMessage], savedAfter: Int
+    /// What Mail marks the sent message with.
+    private let mark: String?
 
-    init(shownAfter: Int?, drafts: [AutosavedDraft] = [], saves saved: [AutosavedDraft] = [], savedAfter: Int = 1) {
+    init(shownAfter: Int?, drafts: [MarkedMessage] = [], saves saved: [MarkedMessage] = [], savedAfter: Int = 1, mark: String? = "A") {
         state = Mutex(State(drafts: drafts))
-        (self.shownAfter, self.saved, self.savedAfter) = (shownAfter, saved, savedAfter)
+        (self.shownAfter, self.saved, self.savedAfter, self.mark) = (shownAfter, saved, savedAfter, mark)
     }
 
     var trashed: [String] { state.withLock { $0.trashed } }
@@ -52,13 +54,17 @@ private final class SlowMail: MailMessaging {
         }
     }
 
-    func autosavedDrafts(subject: String) async throws -> [AutosavedDraft] {
+    func autosavedDrafts(subject: String) async throws -> [MarkedMessage] {
         state.withLock {
             guard $0.sends > 0 else { return $0.drafts }
             $0.looksIntoDrafts += 1
             if $0.looksIntoDrafts == savedAfter { $0.drafts += saved }
             return $0.drafts
         }
+    }
+
+    func sentMessage(id: String) async throws -> MarkedMessage? {
+        id == "new" ? MarkedMessage(id: id, mark: mark, draft: MailDraft(to: ["ana@example.com"], subject: "Offer", body: "Yes, gladly\nAna's signature")) : nil
     }
 
     func trashDraft(id: String) async throws {
@@ -73,8 +79,9 @@ private final class SlowMail: MailMessaging {
 struct MailSendingTests {
     private static let looks = Array(repeating: Duration.milliseconds(1), count: 5)
 
-    private func copy(_ id: String, to: [String] = ["Ana@example.com"], cc: [String] = [], subject: String = "Offer", body: String = "\nYes, gladly\n\nAna's signature") -> AutosavedDraft {
-        AutosavedDraft(id: id, draft: MailDraft(to: to, cc: cc, subject: subject, body: body))
+    private func copy(_ id: String, mark: String? = "A", to: [String] = ["Ana@example.com"], cc: [String] = [], bcc: [String] = [], subject: String = "Offer",
+                      body: String = "\nYes, gladly\n\nAna's signature", files: [String]? = []) -> MarkedMessage {
+        MarkedMessage(id: id, mark: mark, draft: MailDraft(to: to, cc: cc, bcc: bcc, subject: subject, body: body, attachments: files))
     }
 
     /// Sends one message and waits until Zeus has stopped looking for a copy.
@@ -109,9 +116,9 @@ struct MailSendingTests {
 
     @Test(arguments: [1, 4])
     func theCopyMailLeavesInDraftsIsRemoved(after looks: Int) async throws {
-        let mail = SlowMail(shownAfter: 1, drafts: [copy("5")], saves: [copy("6")], savedAfter: looks)
+        let mail = SlowMail(shownAfter: 1, drafts: [copy("5", mark: "B")], saves: [copy("6")], savedAfter: looks)
         _ = try await send(mail)
-        #expect(mail.trashed == ["6"], "A draft that was there before stays")
+        #expect(mail.trashed == ["6"], "A draft of its own with the same text stays")
     }
 
     @Test func theCopyStaysWhenTheMessageIsNotInSent() async throws {
@@ -121,10 +128,27 @@ struct MailSendingTests {
     }
 
     @Test func otherDraftsStay() async throws {
-        let others = [copy("6", to: ["bob@example.com"]), copy("7", cc: ["bob@example.com"]), copy("8", body: "Something else"), copy("9", subject: "offer")]
-        let mail = SlowMail(shownAfter: 0, saves: others)
+        // One at a time, because several that fit would stay anyway.
+        let others = [copy("6", mark: "B"), copy("7", mark: nil), copy("8", to: ["bob@example.com"]), copy("9", cc: ["bob@example.com"]), copy("10", bcc: ["bob@example.com"]),
+                      copy("11", subject: "offer"), copy("12", body: "Something else"), copy("13", body: "Yes, gladly Ana's signature and more"), copy("14", body: "Yes, gladly"),
+                      copy("15", files: ["plan.pdf"]), copy("16", files: nil)]
+        for other in others {
+            let mail = SlowMail(shownAfter: 0, saves: [other])
+            _ = try await send(mail)
+            #expect(mail.trashed.isEmpty, "\(other)")
+        }
+    }
+
+    @Test func withoutAMarkNothingIsRemoved() async throws {
+        let mail = SlowMail(shownAfter: 0, saves: [copy("6", mark: nil)], mark: nil)
         _ = try await send(mail)
-        #expect(mail.trashed.isEmpty, "\(mail.trashed)")
+        #expect(mail.trashed.isEmpty)
+    }
+
+    @Test func theMarkIsReadFromTheHeaders() {
+        let headers = "Subject: X-Apple-Auto-Saved: 1\r\nX-Universally-Unique-Identifier: 7CC9\nX-Apple-Auto-Saved: 1"
+        #expect(AppleMail.header("x-universally-unique-identifier", in: headers) == "7CC9")
+        #expect(AppleMail.header("X-Apple-Auto-Saved", in: "Subject: X-Apple-Auto-Saved: 1") == nil)
     }
 
     @Test func nothingIsRemovedWhenItIsNotClearWhichOneIsTheCopy() async throws {
