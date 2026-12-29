@@ -313,8 +313,14 @@ extension ToolOrchestratorTests {
         let ending = await child.wait(until: .now + .seconds(15))
         #expect(ending == .exited(0))
         // Worked out before #expect: Xcode 16.4 gives up on the whole sum inside the macro.
-        let received: Int = child.output.count + child.errors.count
         let limit: Int = 32 * 1024 * 1024
+        var received: Int = child.output.count + child.errors.count
+        // On a busy Mac the last bytes can be read after wait() returns.
+        let settled = ContinuousClock.now + .seconds(10)
+        while received < limit, ContinuousClock.now < settled {
+            try await Task.sleep(for: .milliseconds(25))
+            received = child.output.count + child.errors.count
+        }
         #expect(received == limit)
     }
 }

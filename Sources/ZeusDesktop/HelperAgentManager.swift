@@ -165,16 +165,16 @@ public enum HelperAgentManager {
     }
 
     /// Adds what is still to be put right, from the preferences the app, CLI and helper share.
-    /// A helper that answers reports its own restore failures and borrowed shortcuts.
+    /// A helper that answers reports its own borrowed shortcuts, but may not know of a restore that failed without it.
     static func addingRecovery(to status: HelperAgentStatus, from borrower: SystemShortcutBorrower) -> HelperAgentStatus {
         var result = status
         result.reloadPending = borrower.reloadPending
-        guard !status.reachable else { return result }
-        result.borrowedShortcuts = borrower.activeBorrowed()
         if borrower.restoreFailed {
             result.restoreFailed = true
             result.lastError = SystemShortcutBorrower.restoreFailure
         }
+        guard !status.reachable else { return result }
+        result.borrowedShortcuts = borrower.activeBorrowed()
         return result
     }
 

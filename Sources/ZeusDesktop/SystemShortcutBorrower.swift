@@ -129,14 +129,18 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
     public func restoreChecked(reload: Bool = true) -> [HelperBorrowedShortcut]? {
         lock.lock()
         defer { lock.unlock() }
+        guard let fd = acquirePreferences() else {
+            recordRestore(failed: true)
+            return nil
+        }
+        defer { close(fd) }
+        // Recorded under the lock, so it cannot replace the result of a later sync.
         let restored = restoreLocked(reload: reload)
         recordRestore(failed: restored == nil)
         return restored
     }
 
     private func restoreLocked(reload: Bool) -> [HelperBorrowedShortcut]? {
-        guard let fd = acquirePreferences() else { return nil }
-        defer { close(fd) }
         var raw = rawHotKeysLocked()
         let active = readBorrowedLocked()
         var changed = false

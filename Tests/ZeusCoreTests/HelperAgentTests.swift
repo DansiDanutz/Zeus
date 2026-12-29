@@ -617,3 +617,53 @@ extension HelperAgentTests {
         #expect(!working.reloadPending)
     }
 }
+
+/// Notes whether the shortcut lock was held when a failed restore was recorded.
+private final class LockWatchingDefaults: UserDefaults, @unchecked Sendable {
+    private(set) var recordedUnderLock: Bool?
+
+    override func set(_ value: Bool, forKey defaultName: String) {
+        if defaultName == "shortcutRestoreFailed" {
+            let lock = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Caches/dev.danslab.zeus.shortcuts.lock")
+            let fd = open(lock.path, O_RDWR | O_CLOEXEC)
+            recordedUnderLock = flock(fd, LOCK_EX | LOCK_NB) != 0
+            close(fd)
+        }
+        super.set(value, forKey: defaultName)
+    }
+}
+
+extension HelperAgentTests {
+    @Test func savedRestoreFailureShowsWhenTheHelperAnswersAgain() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let borrower = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, checkedReload: { false })
+        _ = borrower.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        #expect(borrower.restoreChecked() == nil)
+
+        let answering = HelperAgentStatus(serviceState: .enabled, reachable: true)
+        let status = HelperAgentManager.addingRecovery(to: answering, from: borrower)
+        #expect(status.restoreFailed)
+        #expect(status.lastError == SystemShortcutBorrower.restoreFailure)
+        #expect(status.borrowedShortcuts.isEmpty, "a helper that answers reports its own borrowed shortcuts")
+    }
+
+    @Test func restoreFailureIsRecordedBeforeTheLockIsReleased() throws {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let state = try #require(LockWatchingDefaults(suiteName: temp.stateSuite))
+        let borrower = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: state, checkedReload: { false })
+        _ = borrower.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        #expect(borrower.restoreChecked() == nil)
+        #expect(state.recordedUnderLock == true)
+    }
+}
