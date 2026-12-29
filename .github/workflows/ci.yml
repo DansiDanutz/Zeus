@@ -12,8 +12,12 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: zeus-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-test-eval:
+  preflight:
     runs-on: macos-15
     timeout-minutes: 60
 
@@ -53,8 +57,41 @@ jobs:
           grep -q 'Refusing silent ad-hoc signing' scripts/build-app.sh
           ! ./scripts/build-app.sh --notarize --allow-adhoc 2>/dev/null
 
+  offline:
+    needs: preflight
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Swift build
         run: swift build
+
+      - name: Run offline Skydive eval harness
+        run: .build/debug/zeus eval
+
+      - name: Run offline Act & Guide demos
+        run: |
+          .build/debug/zeus demo
+          .build/debug/zeus demo --mode guide
+
+      - name: Run offline speed benchmark gate
+        run: .build/debug/zeus bench --trials 3
+
+  tests:
+    needs: preflight
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Run Swift Testing suite
         run: ./scripts/test-in-groups.sh
@@ -69,22 +106,39 @@ jobs:
           ZEUS_FUZZ_ROUNDS: "25000"
         run: |
           swift test --disable-xctest --sanitize=thread --filter 'StabilityFuzzTests|DesktopStability26Tests|LaneRegressionTests|LiveHardeningV25Tests'
-          for i in {1..10}; do
+          for _ in {1..10}; do
             swift test --skip-build --disable-xctest --sanitize=thread --filter 'DesktopStability26Tests|LaneRegressionTests|LiveHardeningV25Tests'
           done
 
-      - name: Run offline Skydive eval harness
-        run: .build/debug/zeus eval
+  package:
+    needs: preflight
+    runs-on: macos-15
+    timeout-minutes: 60
 
-      - name: Run offline Act & Guide demos
-        run: |
-          .build/debug/zeus demo
-          .build/debug/zeus demo --mode guide
-
-      - name: Run offline speed benchmark gate
-        run: .build/debug/zeus bench --trials 3
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Build and verify the assembled app without installing
         run: |
           ZEUS_SIGN_IDENTITY=- ./scripts/build-app.sh --no-install --allow-adhoc
           ./scripts/smoke-package.sh
+
+  # Preserve the protected check even if a prerequisite fails or is skipped.
+  build-test-eval:
+    if: always()
+    needs: [preflight, offline, tests, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          OFFLINE: ${{ needs.offline.result }}
+          TESTS: ${{ needs.tests.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          echo "preflight=$PREFLIGHT offline=$OFFLINE tests=$TESTS package=$PACKAGE"
+          [[ "$PREFLIGHT" == success && "$OFFLINE" == success && "$TESTS" == success && "$PACKAGE" == success ]]
