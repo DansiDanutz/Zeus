@@ -22,20 +22,21 @@ public struct MarkedMessage: Sendable, Equatable {
 enum LeftoverCopy {
     /// The person does not have to wait for it, and what comes out of it changes nothing about the message that was sent.
     static func removeLater(_ mail: any MailMessaging, ofSent ids: Set<String>, waits: [Duration]) {
+        Task.detached(priority: .utility) { await remove(mail, ofSent: ids, waits: waits) }
+    }
+
+    static func remove(_ mail: any MailMessaging, ofSent ids: Set<String>, waits: [Duration]) async {
         // With several new ones, it is not clear which of them was sent now.
-        guard ids.count == 1, let id = ids.first else { return }
-        Task.detached(priority: .utility) {
-            guard let sent = try? await mail.sentMessage(id: id) else { return }
-            for wait in waits {
-                do { try await Task.sleep(for: wait) } catch { return }
-                // A draft that cannot be read could be a second one that fits.
-                guard let drafts = try? await mail.markedDrafts(subject: sent.draft.subject) else { continue }
-                let related = drafts.filter { $0.mark == sent.mark }
-                guard let copy = related.first else { continue }
-                // Tried once only. Afterwards, what was read here is out of date.
-                if related.count == 1, copy.isAutosaved, isSame(copy.draft, sent.draft) { _ = try? await mail.trashUnchanged(copy) }
-                return
-            }
+        guard ids.count == 1, let id = ids.first, let sent = try? await mail.sentMessage(id: id) else { return }
+        for wait in waits {
+            do { try await Task.sleep(for: wait) } catch { return }
+            // A draft that cannot be read could be a second one that fits.
+            guard let drafts = try? await mail.markedDrafts(subject: sent.draft.subject) else { continue }
+            let related = drafts.filter { $0.mark == sent.mark }
+            guard let copy = related.first else { continue }
+            // Tried once only. Afterwards, what was read here is out of date.
+            if related.count == 1, copy.isAutosaved, isSame(copy.draft, sent.draft) { _ = try? await mail.trashUnchanged(copy) }
+            return
         }
     }
 

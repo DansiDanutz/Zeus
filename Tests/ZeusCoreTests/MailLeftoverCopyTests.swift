@@ -69,14 +69,27 @@ private final class Drafts: MailMessaging {
 
 @Suite("The copy Mail leaves in Drafts")
 struct MailLeftoverCopyTests {
-    /// Sends one message, and returns when Zeus has stopped looking for a copy.
-    private func trashed(_ mail: Drafts) async throws -> [String] {
-        let desk = MailDraftCapability(mail: mail, waits: [], copyWaits: Array(repeating: .milliseconds(1), count: 5))
+    /// Looks for the copy of a sent message, and returns when Zeus has stopped looking.
+    private func trashed(_ mail: Drafts, ofSent ids: Set<String> = ["1"]) async throws -> [String] {
+        await LeftoverCopy.remove(mail, ofSent: ids, waits: Array(repeating: .milliseconds(1), count: 5))
+        return mail.state.withLock { $0.trashed }
+    }
+
+    @Test func sendingAMessageAlsoRemovesItsCopy() async throws {
+        let mail = Drafts([message("6")])
+        let desk = MailDraftCapability(mail: mail, waits: [], copyWaits: [.milliseconds(1)])
         let proposal = try await desk.propose(NativeCommand(operation: "send_message", fields: ["to": "ana@example.com", "subject": "Offer", "body": "Yes, gladly"]))
         let check = try await proposal.check(try await proposal.apply())
-        #expect(check.missing.isEmpty, "The message was sent, whatever happens to a copy")
-        try await Task.sleep(for: .milliseconds(400))
-        return mail.state.withLock { $0.trashed }
+        #expect(check.missing.isEmpty)
+        // It goes on by itself after the answer, on a busy Mac with a delay.
+        for _ in 0..<1000 where mail.state.withLock({ $0.trashed.isEmpty }) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(mail.state.withLock { $0.trashed } == ["6"])
+    }
+
+    @Test func aMessageThatWasSentStaysConfirmedWhenItsCopyCannotBeRead() async throws {
+        let desk = MailDraftCapability(mail: Drafts([message("6")], isReadable: false), waits: [], copyWaits: [.milliseconds(1)])
+        let proposal = try await desk.propose(NativeCommand(operation: "send_message", fields: ["to": "ana@example.com", "subject": "Offer", "body": "Yes, gladly"]))
+        #expect(try await proposal.check(try await proposal.apply()).missing.isEmpty)
     }
 
     @Test(arguments: [1, 4])
@@ -104,6 +117,7 @@ struct MailLeftoverCopyTests {
         #expect(try await trashed(Drafts([message("6"), message("7", isAutosaved: false)])).isEmpty, "Somebody saved it on their own as well")
         #expect(try await trashed(Drafts([message("6")], isReadable: false)).isEmpty)
         #expect(try await trashed(Drafts([message("6")], sent: nil)).isEmpty)
+        #expect(try await trashed(Drafts([message("6")]), ofSent: ["1", "2"]).isEmpty, "Two new messages in Sent")
     }
 
     // MARK: - Between reading and removing it
