@@ -1636,7 +1636,8 @@ struct ZeusCLI {
                 }
             } else {
                 print("ZeusHelper is not reachable on \(ZeusHelperConstants.machServiceName).")
-                print("Launch Zeus.app once to register the helper, or run `zeus helper sync` after it is installed.")
+                print(HelperAgentStatus(serviceState: HelperAgentManager.serviceState(), reachable: false).summaryText)
+                print("Open Zeus or run `zeus helper sync` to start it again.")
                 if SystemShortcutBorrower().restoreFailed { print("  Note:               \(SystemShortcutBorrower.restoreFailure)") }
             }
 
@@ -1716,6 +1717,7 @@ struct ZeusCLI {
         case "unregister":
             if let error = HelperAgentManager.unregister() {
                 print(error)
+                exit(1)
             } else {
                 print("ZeusHelper unregistered; borrowed shortcuts restored.")
             }

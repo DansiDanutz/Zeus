@@ -1,4 +1,4 @@
-# Zeus 3.0.1
+# Zeus 3.0.2
 
 - [Web pages without the screen](WEB_PAGES.md)
 - [Calendar, Contacts, Mail, files and documents without a window](MAC_WITHOUT_WINDOWS.md)

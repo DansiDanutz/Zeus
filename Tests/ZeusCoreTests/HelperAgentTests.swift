@@ -376,7 +376,7 @@ struct HelperAgentTests {
         )
         #expect(failedRestartFallback.reachable == false)
         #expect(failedRestartFallback.hasRegisteredHotkeys == false)
-        #expect(failedRestartFallback.lastError?.contains("in-process hotkeys") == true)
+        #expect(failedRestartFallback.lastError?.contains("Login Items") == true, "It says what to do")
     }
 }
 

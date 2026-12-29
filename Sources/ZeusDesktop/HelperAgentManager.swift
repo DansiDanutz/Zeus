@@ -1,8 +1,7 @@
 import Foundation
-import ServiceManagement
 import ZeusCore
 
-public enum HelperServiceState: String, Sendable, Equatable {
+public enum HelperServiceState: String, Codable, Sendable, Equatable {
     case notRegistered
     case enabled
     case requiresApproval
@@ -51,6 +50,11 @@ public struct HelperAgentStatus: Sendable, Equatable {
         reachable && HelperAgentManager.shouldUpgradeHelper(runningVersion: helperVersion)
     }
 
+    /// The helper is set up but silent. Starting it again may help.
+    public var canRestart: Bool {
+        !reachable && (serviceState == .enabled || serviceState == .notRegistered || serviceState == .unavailable)
+    }
+
     public var restoreFailed = false
     /// macOS has not confirmed the last shortcut change, so it can be tried again.
     public var reloadPending = false
@@ -94,12 +98,13 @@ public enum HelperAgentManager {
     /// The `.app` bundle hosting the current process. Falls back to walking up
     /// from the executable for nested CLI binaries (`Zeus.app/Contents/Helpers/zeus`).
     public static func hostAppBundleURL() -> URL? {
-        if Bundle.main.bundleURL.pathExtension == "app" {
-            return Bundle.main.bundleURL
-        }
-        var cursor = URL(fileURLWithPath: CommandLine.arguments[0])
-            .resolvingSymlinksInPath()
-            .deletingLastPathComponent()
+        hostApp(bundle: Bundle.main.bundleURL, program: Bundle.main.executableURL)
+    }
+
+    /// `program` is where the running program is. What was typed to start it can be just "zeus".
+    static func hostApp(bundle: URL, program: URL?) -> URL? {
+        if bundle.pathExtension == "app" { return bundle }
+        guard var cursor = program?.resolvingSymlinksInPath().deletingLastPathComponent() else { return nil }
         for _ in 0..<6 {
             if cursor.pathExtension == "app" { return cursor }
             let parent = cursor.deletingLastPathComponent()
@@ -116,33 +121,8 @@ public enum HelperAgentManager {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    public static func service() -> SMAppService {
-        SMAppService.agent(plistName: ZeusHelperConstants.launchAgentPlistName)
-    }
-
     public static func serviceState() -> HelperServiceState {
-        guard embeddedPlistURL() != nil else { return .notFound }
-        switch service().status {
-        case .enabled: return .enabled
-        case .requiresApproval: return .requiresApproval
-        // SMAppService reports `.notFound` until an embedded agent is registered
-        // for the first time, so both states mean "needs registration" here.
-        case .notFound, .notRegistered: return .notRegistered
-        @unknown default: return .unavailable
-        }
-    }
-
-    @discardableResult
-    public static func registerIfEmbedded() -> String? {
-        guard embeddedPlistURL() != nil else { return nil }
-        let service = service()
-        guard service.status == .notRegistered || service.status == .notFound else { return nil }
-        do {
-            try service.register()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        HelperService.perform(.state).state
     }
 
     @discardableResult
@@ -152,12 +132,7 @@ public enum HelperAgentManager {
         }
         // Return any borrowed macOS shortcuts before the agent goes away.
         if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
-        do {
-            try service().unregister()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        return HelperService.perform(.unregister).error
     }
 
     public static func status(timeout: TimeInterval = 1.5) -> HelperAgentStatus {
@@ -221,34 +196,7 @@ public enum HelperAgentManager {
         // Release macOS shortcuts before the old helper can disappear. The replacement
         // borrows them again only after it answers and receives a fresh sync.
         if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
-        let svc = service()
-        if svc.status == .enabled || svc.status == .requiresApproval {
-            try? svc.unregister()
-        }
-        var registrationError: String?
-        do {
-            try svc.register()
-        } catch {
-            registrationError = error.localizedDescription
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["kickstart", "-k", "gui/\(geteuid())/\(ZeusHelperConstants.machServiceName)"]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            let deadline = Date().addingTimeInterval(2.0)
-            while process.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            if process.isRunning {
-                process.terminate()
-            }
-        } catch {
-            // Best-effort kickstart; SMAppService registration above handles cold launches.
-        }
-        return registrationError
+        return HelperService.perform(.relaunch).error
     }
 
     static func syncReplacement(status: HelperResponse?, sync: () -> HelperResponse?) -> HelperResponse? {
@@ -283,11 +231,10 @@ public enum HelperAgentManager {
             let status = HelperAgentStatus(serviceState: serviceState(), reachable: false, lastError: error)
             return addingRecovery(to: status, from: SystemShortcutBorrower())
         }
-        return syncShortcuts(
-            voiceHotkey: voiceHotkey,
-            commandHotkey: commandHotkey,
-            borrowSystemConflicts: borrowSystemConflicts
-        )
+        // It was started again just now, so once more would not help.
+        let status = requestSync(voiceHotkey: voiceHotkey, commandHotkey: commandHotkey,
+                                 borrowSystemConflicts: borrowSystemConflicts, chance: nil)
+        return addingRecovery(to: status, from: SystemShortcutBorrower())
     }
 
     /// Ensures the helper is registered, syncs the configured shortcuts, and
@@ -298,14 +245,15 @@ public enum HelperAgentManager {
         borrowSystemConflicts: Bool
     ) -> HelperAgentStatus {
         let status = requestSync(voiceHotkey: voiceHotkey, commandHotkey: commandHotkey,
-                                 borrowSystemConflicts: borrowSystemConflicts)
+                                 borrowSystemConflicts: borrowSystemConflicts, chance: HelperRecovery.once)
         return addingRecovery(to: status, from: SystemShortcutBorrower())
     }
 
     private static func requestSync(
         voiceHotkey: String,
         commandHotkey: String,
-        borrowSystemConflicts: Bool
+        borrowSystemConflicts: Bool,
+        chance: HelperRecoveryChance?
     ) -> HelperAgentStatus {
         let client = ZeusHelperClient()
         let request = HelperSyncRequest(
@@ -335,33 +283,21 @@ public enum HelperAgentManager {
             return makeStatus(response: response, state: serviceState(), reachable: true)
         }
 
-        var registrationError: String?
-        if embeddedPlistURL() != nil {
-            let service = service()
-            if service.status == .notRegistered || service.status == .notFound {
-                do {
-                    try service.register()
-                } catch {
-                    registrationError = error.localizedDescription
-                }
+        let recovery = HelperRecovery(
+            state: serviceState,
+            register: { HelperService.perform(.register).error },
+            relaunch: relaunchEmbeddedAgent,
+            ask: { limit in
+                let deadline = Date().addingTimeInterval(limit)
+                repeat {
+                    if let response = client.sync(request, timeout: 0.8) { return response }
+                    Thread.sleep(forTimeInterval: 0.15)
+                } while Date() < deadline
+                return nil
             }
-        }
-
-        let deadline = Date().addingTimeInterval(2.0)
-        repeat {
-            if let response = client.sync(request, timeout: 0.8) {
-                return makeStatus(response: response, state: serviceState(), reachable: true)
-            }
-            Thread.sleep(forTimeInterval: 0.15)
-        } while Date() < deadline
-
-        let state = serviceState()
-        return HelperAgentStatus(
-            serviceState: state,
-            reachable: false,
-            lastError: registrationError ?? unreachableMessage(state),
-            updatedAt: Date()
         )
+        let (answer, error) = recovery.run(chance: chance)
+        return resolvePostRestartStatus(latestResponse: answer, serviceState: serviceState(), registrationError: error)
     }
 
     public static func restoreBorrowed() -> HelperAgentStatus {
@@ -428,7 +364,7 @@ public enum HelperAgentManager {
         case .notFound:
             return "Helper not embedded in this build; using in-process hotkeys"
         case .enabled:
-            return "Helper is registered but did not respond; using in-process hotkeys"
+            return "The shortcut helper does not start. Shortcuts work while Zeus is open. Restart it in Zeus Settings, or switch Zeus off and on in System Settings → General → Login Items."
         case .unavailable:
             return "Helper is unavailable; using in-process hotkeys"
         }

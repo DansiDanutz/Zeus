@@ -11,6 +11,10 @@ struct ZeusAppMain {
     @MainActor
     static func main() {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
+        if let reply = HelperService.reply(to: rawArgs) {
+            print(reply)
+            exit(0)
+        }
         let args = Set(rawArgs)
         if args.contains("--smoke-test") {
             let skipKeychain = args.contains("--skip-keychain")
