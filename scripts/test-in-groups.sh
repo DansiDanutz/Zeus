@@ -14,6 +14,10 @@ options=(--enable-swift-testing --disable-xctest --enable-code-coverage)
 
 jobs="${ZEUS_BUILD_JOBS:-1}"
 swift build --build-tests --enable-code-coverage -j "$jobs" -Xswiftc -disable-batch-mode || exit 1
+# Browser tests also need the CLI on a clean runner with no prior debug build.
+if [[ ! -x .build/debug/zeus ]]; then
+    swift build --product zeus --enable-code-coverage -j "$jobs" -Xswiftc -disable-batch-mode || exit 1
+fi
 report="$(swift test --show-codecov-path)"
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
