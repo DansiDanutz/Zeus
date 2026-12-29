@@ -106,6 +106,7 @@ public actor AgentSession {
     private let appExistsProvider: @Sendable (String) -> Bool
     private let calculatorDisplayReader: @Sendable (Int32) -> [String]
     private let mailDraftReader: @Sendable (Int32) -> MailDraftFields?
+    private let composeWindowReader: @Sendable (Int32) -> Bool?
     private let unsavedEditReader: @Sendable (String, Int32) -> Bool
     private let savedEntryReader: @Sendable (String) -> [String]?
     private let windowTextReader: @Sendable (Int32) -> WindowText
@@ -257,6 +258,7 @@ public actor AgentSession {
         appExistsProvider: @escaping @Sendable (String) -> Bool = { FastCommandRouter.defaultAppExists($0) },
         calculatorDisplayReader: @escaping @Sendable (Int32) -> [String] = { CalculatorCheck.display(pid: $0) },
         mailDraftReader: @escaping @Sendable (Int32) -> MailDraftFields? = { AccessibilityInspector.mailDraftFields(pid: $0) },
+        composeWindowReader: @escaping @Sendable (Int32) -> Bool? = { AccessibilityInspector.isMailComposeWindow(pid: $0) },
         unsavedEditReader: @escaping @Sendable (String, Int32) -> Bool = { AccessibilityInspector.hasUnsavedEdit(bundleID: $0, pid: $1) },
         savedEntryReader: @escaping @Sendable (String) -> [String]? = { AccessibilityInspector.shownEntries(bundleID: $0) },
         windowTextReader: @escaping @Sendable (Int32) -> WindowText = { AccessibilityInspector.windowText(pid: $0) },
@@ -369,6 +371,7 @@ public actor AgentSession {
         self.appExistsProvider = appExistsProvider
         self.calculatorDisplayReader = calculatorDisplayReader
         self.mailDraftReader = mailDraftReader
+        self.composeWindowReader = composeWindowReader
         self.unsavedEditReader = unsavedEditReader
         self.savedEntryReader = savedEntryReader
         self.windowTextReader = windowTextReader
@@ -1292,8 +1295,9 @@ public actor AgentSession {
     private var isDraftReadNow = false
 
     /// Whether a message window is in front, and the keyboard is not in a search field.
+    /// When Mail does not answer it counts as one: a message written twice is worse than looking again.
     func isWritingMail(in context: WindowContextSnapshot) -> Bool {
-        mailDraftReader(context.frontmostPID) != nil && context.focusedRole != "AXSearchField" && !searchFieldReader(context.frontmostPID)
+        composeWindowReader(context.frontmostPID) != false && context.focusedRole != "AXSearchField" && !searchFieldReader(context.frontmostPID)
     }
 
     /// What is wrong with the draft in front, compared with the request.

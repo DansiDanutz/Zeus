@@ -73,6 +73,23 @@ public protocol MailMessaging: MailDrafting {
     func sendDraft(id: String) async throws -> String
     /// The ids of the latest sent messages with this subject. With recipients, only those that went to the first of them.
     func sentMessages(subject: String, to: [String]) async throws -> Set<String>
+    /// The drafts with this subject that Mail saved by itself.
+    func autosavedDrafts(subject: String) async throws -> [AutosavedDraft]
+    /// Moves one draft to the Trash.
+    func trashDraft(id: String) async throws
+}
+
+extension MailMessaging {
+    public func autosavedDrafts(subject: String) async throws -> [AutosavedDraft] { [] }
+    public func trashDraft(id: String) async throws {}
+}
+
+/// A copy in Drafts that Mail saved by itself.
+public struct AutosavedDraft: Sendable, Equatable {
+    public let id: String
+    public let draft: MailDraft
+
+    public init(id: String, draft: MailDraft) { (self.id, self.draft) = (id, draft) }
 }
 
 public typealias MailCapability = MailDraftCapability
@@ -95,10 +112,18 @@ public struct MailDraftCapability: NativeCapability {
 
     /// How long it waits between looks into Sent.
     private let waits: [Duration]
+    /// How long it waits between looks for the copy Mail leaves in Drafts.
+    private let copyWaits: [Duration]
 
-    public init(mail: any MailDrafting = AppleMail(), waits: [Duration] = [.seconds(1), .seconds(2), .seconds(3), .seconds(4)]) {
+    /// Sent of a Gmail account showed a message only 10 to 20 seconds after it went out.
+    static let sentWaits: [Duration] = [1, 2, 3, 4, 5, 5, 5, 5].map { .seconds($0) }
+    /// Mail saves its copy up to 30 seconds after the message was made.
+    static let autosaveWaits: [Duration] = [0, 5, 10, 10, 10].map { .seconds($0) }
+
+    public init(mail: any MailDrafting = AppleMail(), waits: [Duration]? = nil, copyWaits: [Duration]? = nil) {
         self.mail = mail
-        self.waits = waits
+        self.waits = waits ?? Self.sentWaits
+        self.copyWaits = copyWaits ?? Self.autosaveWaits
     }
 
     public func bundleID(for operation: NativeCommand.Operation) -> String? { AppleMail.bundleID }
@@ -221,6 +246,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let original = try await messaging.readMessage(id: id, mailbox: nil) else {
             throw NativeFailure.notFound("There is no message with id \(id).")
         }
+        guard original.mailbox != AppleMail.draftsName else { throw NativeFailure.refused("This is a draft, so there is nothing to reply to.") }
         let replyAll = command.isOn("all")
         let sendNow = command["send"] == nil ? true : command.isOn("send")
         let sent = SentBefore(waits: waits)
@@ -257,7 +283,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let messaging = mail as? any MailMessaging else {
             throw NativeFailure.refused("This mail backend supports drafts only.")
         }
-        let sent = SentBefore(waits: waits)
+        let sent = SentBefore(waits: waits), copy = LeftoverCopy(waits: copyWaits)
         let hasComposeFields = command["to"] != nil || command["subject"] != nil || command["body"] != nil
         if let id = command["id"], !hasComposeFields {
             guard written.contains(id), let found = try await mail.draft(id) else {
@@ -273,10 +299,12 @@ public struct MailDraftCapability: NativeCapability {
                 seesEarlier: false,
                 apply: {
                     await sent.look(messaging, subject: found.subject, to: found.to)
+                    await copy.look(messaging, for: found)
                     return try await messaging.sendDraft(id: id)
                 },
                 check: { made in
                     let verified = await sent.hasNew(messaging)
+                    if verified { await copy.removeLater(messaging) }
                     return NativeCheck(
                         observed: "mail sent to \(found.to.joined(separator: ", ")) (\"\(found.subject)\")",
                         missing: verified ? [] : ["confirmation in Sent mailbox"],
@@ -309,10 +337,12 @@ public struct MailDraftCapability: NativeCapability {
             seesEarlier: false,
             apply: {
                 await sent.look(messaging, subject: wanted.subject, to: wanted.to)
+                await copy.look(messaging, for: wanted)
                 return try await messaging.sendMessage(wanted)
             },
             check: { made in
                 let verified = await sent.hasNew(messaging)
+                if verified { await copy.removeLater(messaging) }
                 return NativeCheck(
                     observed: "mail sent to \(wanted.to.joined(separator: ", ")) (\"\(wanted.subject)\")",
                     missing: verified ? [] : ["confirmation in Sent mailbox"],
@@ -323,7 +353,7 @@ public struct MailDraftCapability: NativeCapability {
     }
 
     /// A signature may stand below, and Mail ends lines in its own way.
-    private static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    fileprivate static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
     private static func addresses(_ command: NativeCommand, _ field: String) throws -> [String] {
         let parts = (command[field] ?? "").split(whereSeparator: { ",;\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -364,9 +394,49 @@ private actor SentBefore {
     }
 }
 
+/// Mail saves a message it is sending as a draft, sometimes only after it went out, and then forgets that copy.
+/// It is only removed when the message is in Sent: otherwise it could be the only one.
+private actor LeftoverCopy {
+    private let waits: [Duration]
+    private var message: MailDraft?, earlier: Set<String>?
+
+    init(waits: [Duration]) { self.waits = waits }
+
+    /// What was in Drafts before is never touched.
+    func look(_ mail: any MailMessaging, for message: MailDraft) async {
+        self.message = message
+        earlier = (try? await mail.autosavedDrafts(subject: message.subject)).map { Set($0.map(\.id)) }
+    }
+
+    /// The person does not have to wait for it.
+    func removeLater(_ mail: any MailMessaging) {
+        guard let message, let earlier else { return }
+        let waits = waits
+        Task.detached(priority: .utility) {
+            for wait in waits {
+                do { try await Task.sleep(for: wait) } catch { return }
+                guard let found = try? await mail.autosavedDrafts(subject: message.subject) else { continue }
+                let copies = found.filter { !earlier.contains($0.id) && Self.isCopy($0.draft, of: message) }
+                guard let copy = copies.first else { continue }
+                // With several, one of them may be the person's.
+                if copies.count == 1 { try? await mail.trashDraft(id: copy.id) }
+                return
+            }
+        }
+    }
+
+    /// A signature may stand below the text.
+    private static func isCopy(_ saved: MailDraft, of message: MailDraft) -> Bool {
+        func same(_ one: [String], _ other: [String]) -> Bool { one.map { $0.lowercased() }.sorted() == other.map { $0.lowercased() }.sorted() }
+        return saved.subject == message.subject && same(saved.to, message.to) && same(saved.cc, message.cc)
+            && MailDraftCapability.plain(saved.body).hasPrefix(MailDraftCapability.plain(message.body))
+    }
+}
+
 /// Mail through its own scripting. The texts are passed as values and never become part of a script.
 public struct AppleMail: MailMessaging {
     static let bundleID = "com.apple.mail"
+    static let draftsName = "Drafts"
     public init() {}
 
     public func access() -> NativeAccess { Self.access(asking: false) }
@@ -511,15 +581,22 @@ public struct AppleMail: MailMessaging {
     on readMessageByID(theID, boxName)
         tell application id "com.apple.mail"
             set targetID to theID as integer
-            set boxes to {inbox, sent mailbox}
+            set boxes to {inbox, sent mailbox, drafts mailbox}
+            set boxNames to {"INBOX", "Sent", "Drafts"}
             if boxName is not "" and boxName is not "INBOX" and boxName is not "inbox" then
                 if boxName is "Sent" or boxName is "sent" then
                     set boxes to {sent mailbox, inbox}
+                    set boxNames to {"Sent", "INBOX"}
+                else if boxName is "Drafts" or boxName is "drafts" then
+                    set boxes to {drafts mailbox, inbox, sent mailbox}
+                    set boxNames to {"Drafts", "INBOX", "Sent"}
                 else
                     set boxes to {mailbox boxName, inbox, sent mailbox}
+                    set boxNames to {boxName, "INBOX", "Sent"}
                 end if
             end if
-            repeat with b in boxes
+            repeat with n from 1 to count of boxes
+                set b to item n of boxes
                 set found to (every message of b whose id is targetID)
                 if (count of found) > 0 then
                     set msg to item 1 of found
@@ -535,7 +612,7 @@ public struct AppleMail: MailMessaging {
                     try
                         set msgBody to content of msg as text
                     end try
-                    return {(id of msg) as text, name of b as text, sender of msg as text, toList, ccList, subject of msg as text, (date received of msg) as text, read status of msg, msgBody}
+                    return {(id of msg) as text, item n of boxNames, sender of msg as text, toList, ccList, subject of msg as text, (date received of msg) as text, read status of msg, msgBody}
                 end if
             end repeat
             return {}
@@ -595,6 +672,22 @@ public struct AppleMail: MailMessaging {
             return "sent"
         end tell
     end sendExistingDraft
+
+    on autosavedDrafts(theSubject)
+        tell application id "com.apple.mail"
+            set found to {}
+            repeat with msg in (get every message of drafts mailbox whose subject is theSubject)
+                if (all headers of msg) contains "X-Apple-Auto-Saved: 1" then
+                    set end of found to {(id of msg) as text, subject of msg, address of every to recipient of msg, address of every cc recipient of msg, (content of msg) as text}
+                end if
+            end repeat
+            return found
+        end tell
+    end autosavedDrafts
+
+    on trashDraft(theID)
+        tell application id "com.apple.mail" to delete (first message of drafts mailbox whose id is (theID as integer))
+    end trashDraft
 
     on sentWith(theSubject, firstRecipient)
         tell application id "com.apple.mail"
@@ -699,6 +792,21 @@ public struct AppleMail: MailMessaging {
     public func sentMessages(subject: String, to: [String]) async throws -> Set<String> {
         let found = try await Self.call("sentWith", [.text(subject.replacing(#/^(?:\s*Re:\s*)+/#.ignoresCase(), with: "")), .text(to.first ?? "")], changes: false)
         return Set(Self.texts(found))
+    }
+
+    public func autosavedDrafts(subject: String) async throws -> [AutosavedDraft] {
+        let found = try await Self.call("autosavedDrafts", [.text(subject)], changes: false)
+        guard found.numberOfItems > 0 else { return [] }
+        return (1...found.numberOfItems).compactMap { index in
+            guard let item = found.atIndex(index), item.numberOfItems >= 5, let id = item.atIndex(1)?.stringValue else { return nil }
+            return AutosavedDraft(id: id, draft: MailDraft(to: Self.texts(item.atIndex(3)), cc: Self.texts(item.atIndex(4)), subject: item.atIndex(2)?.stringValue ?? "",
+                                                           body: item.atIndex(5)?.stringValue ?? ""))
+        }
+    }
+
+    public func trashDraft(id: String) async throws {
+        guard Int(id) != nil else { throw NativeFailure.refused("Draft id must be numeric.") }
+        _ = try await Self.call("trashDraft", [.text(id)], changes: true)
     }
 
     public func create(_ draft: MailDraft) async throws -> String {
