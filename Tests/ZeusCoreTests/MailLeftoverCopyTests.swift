@@ -24,11 +24,10 @@ private final class Drafts: MailMessaging {
 
     let state: Mutex<State>
     private let sent: MarkedMessage?, isReadable: Bool, appearsAt: Int
-    /// What happens to the drafts after Zeus has read them.
-    private let meanwhile: @Sendable ([MarkedMessage]) -> [MarkedMessage]
+    /// What the drafts are after Zeus has read them. Nil when they stay the same.
+    private let meanwhile: [MarkedMessage]?
 
-    init(_ drafts: [MarkedMessage], sent: MarkedMessage? = message("1", isAutosaved: false), isReadable: Bool = true, appearsAt: Int = 1,
-         meanwhile: @escaping @Sendable ([MarkedMessage]) -> [MarkedMessage] = { $0 }) {
+    init(_ drafts: [MarkedMessage], sent: MarkedMessage? = message("1", isAutosaved: false), isReadable: Bool = true, appearsAt: Int = 1, meanwhile: [MarkedMessage]? = nil) {
         state = Mutex(State(drafts: drafts))
         (self.sent, self.isReadable, self.appearsAt, self.meanwhile) = (sent, isReadable, appearsAt, meanwhile)
     }
@@ -50,12 +49,13 @@ private final class Drafts: MailMessaging {
     func sentMessage(id: String) async throws -> MarkedMessage? { sent }
 
     func markedDrafts(subject: String) async throws -> [MarkedMessage] {
-        try state.withLock {
-            $0.reads += 1
+        try state.withLock { state in
+            state.reads += 1
             guard isReadable else { throw Unreadable() }
-            guard $0.reads >= appearsAt else { return [] }
-            defer { $0.drafts = meanwhile($0.drafts) }
-            return $0.drafts
+            guard state.reads >= appearsAt else { return [] }
+            let read = state.drafts
+            state.drafts = meanwhile ?? read
+            return read
         }
     }
 
@@ -89,7 +89,8 @@ struct MailLeftoverCopyTests {
     @Test func aMessageThatWasSentStaysConfirmedWhenItsCopyCannotBeRead() async throws {
         let desk = MailDraftCapability(mail: Drafts([message("6")], isReadable: false), waits: [], copyWaits: [.milliseconds(1)])
         let proposal = try await desk.propose(NativeCommand(operation: "send_message", fields: ["to": "ana@example.com", "subject": "Offer", "body": "Yes, gladly"]))
-        #expect(try await proposal.check(try await proposal.apply()).missing.isEmpty)
+        let check = try await proposal.check(try await proposal.apply())
+        #expect(check.missing.isEmpty)
     }
 
     @Test(arguments: [1, 4])
@@ -122,22 +123,22 @@ struct MailLeftoverCopyTests {
 
     // MARK: - Between reading and removing it
 
-    private static let changes: [@Sendable ([MarkedMessage]) -> [MarkedMessage]] = [
-        { _ in [message("6", body: "\nYes, gladly\n\nAna's signature\nAnd more")] },
-        { _ in [message("6", body: "\nYes, gladly \n\nAna's signature\n")] },
-        { _ in [message("6", to: ["ana@example.com", "bob@example.com"])] },
-        { _ in [message("6", cc: ["bob@example.com"])] },
-        { _ in [message("6", bcc: ["bob@example.com"])] },
-        { _ in [message("6", files: ["Plan.pdf", "Map.pdf"])] },
-        { _ in [message("6", files: [])] },
-        { _ in [message("6", files: ["plan.pdf"])] },
-        { _ in [message("6", subject: "offer")] },
-        { _ in [message("6", mark: otherMark)] },
-        { _ in [message("7")] },
-        { _ in [message("6", isAutosaved: false)] },
-        { _ in [message("6", headers: "Message-Id: <saved again>\nX-Universally-Unique-Identifier: \(sentMark)\nX-Apple-Auto-Saved: 1\n")] },
-        { _ in [] },
-        { $0 + [message("7")] },
+    private static let changes: [[MarkedMessage]] = [
+        [message("6", body: "\nYes, gladly\n\nAna's signature\nAnd more")],
+        [message("6", body: "\nYes, gladly \n\nAna's signature\n")],
+        [message("6", to: ["ana@example.com", "bob@example.com"])],
+        [message("6", cc: ["bob@example.com"])],
+        [message("6", bcc: ["bob@example.com"])],
+        [message("6", files: ["Plan.pdf", "Map.pdf"])],
+        [message("6", files: [])],
+        [message("6", files: ["plan.pdf"])],
+        [message("6", subject: "offer")],
+        [message("6", mark: otherMark)],
+        [message("7")],
+        [message("6", isAutosaved: false)],
+        [message("6", headers: "Message-Id: <saved again>\nX-Universally-Unique-Identifier: \(sentMark)\nX-Apple-Auto-Saved: 1\n")],
+        [],
+        [message("6"), message("7")],
     ]
 
     @Test(arguments: changes.indices)

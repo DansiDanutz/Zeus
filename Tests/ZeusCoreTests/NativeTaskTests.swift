@@ -311,7 +311,8 @@ struct NativeTaskTests {
         #expect(run.memorySections.first??.contains("WITHOUT A WINDOW") != true)
     }
 
-    @Test func mailsScriptIsOneThatMailUnderstands() throws {
+    /// On the main thread, like every use of AppleScript.
+    @MainActor @Test func mailsScriptIsOneThatMailUnderstands() throws {
         // Reads Mail's vocabulary only; Mail itself is not started or asked anything.
         let script = try #require(NSAppleScript(source: AppleMail.source))
         var problem: NSDictionary?
