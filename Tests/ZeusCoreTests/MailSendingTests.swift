@@ -100,7 +100,7 @@ struct MailSendingTests {
         #expect(mail.state.withLock { $0.sends } == 1)
     }
 
-    /// The real Sent mailbox needed more than 10 seconds.
+    /// The real Sent mailbox needed about 10 seconds.
     @Test func itWaitsLongEnoughForAGmailAccount() {
         let total = MailDraftCapability.sentWaits.reduce(.zero, +)
         #expect(total >= .seconds(25) && total <= .seconds(45))
@@ -139,6 +139,12 @@ struct MailSendingTests {
         #expect(reading.lines.contains("Text 9"), "\(reading)")
         await #expect(throws: NativeFailure.self) { try await desk.propose(NativeCommand(operation: "reply_message", fields: ["id": "9", "body": "Yes"])) }
         #expect(mail.state.withLock { $0.sends } == 0)
+    }
+
+    /// Going through a list that Mail has not handed over yet fails with -1700, but only once there is a message to compare.
+    @Test func listsAreReadFromMailBeforeTheyAreGoneThrough() {
+        let live = AppleMail.source.split(separator: "\n").filter { $0.contains(#/repeat with \w+ in \((?!get )/#) }
+        #expect(live.isEmpty, "\(live)")
     }
 
     /// `mailbox "Drafts"` is another mailbox than Mail's own Drafts, and mostly there is none.

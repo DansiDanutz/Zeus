@@ -115,7 +115,7 @@ public struct MailDraftCapability: NativeCapability {
     /// How long it waits between looks for the copy Mail leaves in Drafts.
     private let copyWaits: [Duration]
 
-    /// Sent of a Gmail account showed a message only 10 to 20 seconds after it went out.
+    /// A Gmail account needed about 10 seconds to show a message in Sent.
     static let sentWaits: [Duration] = [1, 2, 3, 4, 5, 5, 5, 5].map { .seconds($0) }
     /// Mail saves its copy up to 30 seconds after the message was made.
     static let autosaveWaits: [Duration] = [0, 5, 10, 10, 10].map { .seconds($0) }
@@ -701,7 +701,8 @@ public struct AppleMail: MailMessaging {
                         if firstRecipient is "" then
                             set end of found to (id of msg) as text
                         else
-                            repeat with addr in (address of every to recipient of msg)
+                            set addresses to address of every to recipient of msg
+                            repeat with addr in addresses
                                 if (contents of addr) contains firstRecipient then
                                     set end of found to (id of msg) as text
                                     exit repeat
