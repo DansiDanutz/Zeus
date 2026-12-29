@@ -287,6 +287,7 @@ public final class AppController: ObservableObject {
         reachable: false
     )
     @Published public var helperHotkeysActive: Bool = false
+    private let helperOperations = HelperOperationQueue()
     private var helperStatusGeneration: UInt64 = 0
     @Published public var remoteDesktopInfo: RemoteDesktopConnectionInfo?
     @Published public var remoteDesktopStatus: RemoteDesktopServer.Status?
@@ -1155,10 +1156,8 @@ public final class AppController: ObservableObject {
             apiKey: freeLLMKey
         )
         let helperGen = nextHelperStatusGeneration()
-        async let helperStatusTask = Task.detached(priority: .utility) {
-            HelperAgentManager.status()
-        }.value
-        let (ollama, lmStudio, freeLLM, helperStatus) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery, helperStatusTask)
+        let helperStatusTask = helperOperations.enqueue { HelperAgentManager.status() }
+        let (ollama, lmStudio, freeLLM, helperStatus) = await (ollamaDiscovery, lmStudioDiscovery, freeLLMDiscovery, helperStatusTask.value)
         ollamaReachable = ollama.reachable
         ollamaModels = ollama.models
         lmStudioReachable = lmStudio.reachable
@@ -1382,34 +1381,33 @@ public final class AppController: ObservableObject {
         helperHotkeysActive = status.reachable && status.hasRegisteredHotkeys
     }
 
+    private func scheduleHelperOperation(_ operation: @escaping @Sendable () -> HelperAgentStatus) {
+        let generation = nextHelperStatusGeneration()
+        let task = helperOperations.enqueue(operation)
+        Task { [weak self] in
+            let status = await task.value
+            self?.applyHelperAgentStatus(status, generation: generation)
+        }
+    }
+
     /// Syncs configured shortcuts with the XPC helper and borrows conflicting
     /// Spotlight/input-source shortcuts when enabled in config.
     public func syncHelperAgent() {
         let voice = config.voiceHotkey
         let command = config.commandHotkey
         let borrow = config.borrowSystemShortcuts
-        let helperGen = nextHelperStatusGeneration()
-        Task { [weak self] in
-            let status = await Task.detached(priority: .utility) {
-                HelperAgentManager.syncShortcuts(
-                    voiceHotkey: voice,
-                    commandHotkey: command,
-                    borrowSystemConflicts: borrow
-                )
-            }.value
-            guard let self else { return }
-            self.applyHelperAgentStatus(status, generation: helperGen)
+        scheduleHelperOperation {
+            HelperAgentManager.syncShortcuts(
+                voiceHotkey: voice,
+                commandHotkey: command,
+                borrowSystemConflicts: borrow
+            )
         }
     }
 
     public func refreshHelperAgentStatus() {
-        let helperGen = nextHelperStatusGeneration()
-        Task { [weak self] in
-            let status = await Task.detached(priority: .utility) {
-                HelperAgentManager.status()
-            }.value
-            guard let self else { return }
-            self.applyHelperAgentStatus(status, generation: helperGen)
+        scheduleHelperOperation {
+            HelperAgentManager.status()
         }
     }
 
@@ -1417,17 +1415,12 @@ public final class AppController: ObservableObject {
         let voice = config.voiceHotkey
         let command = config.commandHotkey
         let borrow = config.borrowSystemShortcuts
-        let helperGen = nextHelperStatusGeneration()
-        Task { [weak self] in
-            let status = await Task.detached(priority: .utility) {
-                HelperAgentManager.restartHelper(
-                    voiceHotkey: voice,
-                    commandHotkey: command,
-                    borrowSystemConflicts: borrow
-                )
-            }.value
-            guard let self else { return }
-            self.applyHelperAgentStatus(status, generation: helperGen)
+        scheduleHelperOperation {
+            HelperAgentManager.restartHelper(
+                voiceHotkey: voice,
+                commandHotkey: command,
+                borrowSystemConflicts: borrow
+            )
         }
     }
 
@@ -1436,13 +1429,8 @@ public final class AppController: ObservableObject {
     public func restoreBorrowedShortcuts() {
         config.borrowSystemShortcuts = false
         saveConfig()
-        let helperGen = nextHelperStatusGeneration()
-        Task { [weak self] in
-            let status = await Task.detached(priority: .utility) {
-                HelperAgentManager.restoreBorrowed()
-            }.value
-            guard let self else { return }
-            self.applyHelperAgentStatus(status, generation: helperGen)
+        scheduleHelperOperation {
+            HelperAgentManager.restoreBorrowed()
         }
     }
 
@@ -4623,5 +4611,21 @@ public final class AppController: ObservableObject {
         if stepLogs.count > 40 {
             stepLogs.removeFirst(stepLogs.count - 40)
         }
+    }
+}
+
+/// Enqueue synchronously on the main actor so a later restore runs after any upgrade sync.
+@MainActor
+final class HelperOperationQueue {
+    private var tail: Task<HelperAgentStatus, Never>?
+
+    func enqueue(_ operation: @escaping @Sendable () -> HelperAgentStatus) -> Task<HelperAgentStatus, Never> {
+        let previous = tail
+        let next = Task.detached(priority: .utility) {
+            _ = await previous?.value
+            return operation()
+        }
+        tail = next
+        return next
     }
 }

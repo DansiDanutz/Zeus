@@ -45,6 +45,24 @@ struct NativeTaskTests {
         #expect(!run.succeeded && run.hints.contains { $0.contains("16:00") }, "\(run)")
     }
 
+    @Test(arguments: [
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "5 January 2027 at 05:00 and ends at 05:30", true),
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "5 January 2027 at 05:30 and ends at 06:00", false),
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "6 January 2027 at 05:00 and ends at 05:30", false),
+        ("move the event \"Test\" from 15:00 to 15:30 to 16:00", "5 January 2027 at 16:00 and ends at 16:30", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 16:00 and ends at 17:00", false),
+        ("move the event \"Test\" on 5 January 2027 from three to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 o'clock to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from half past three to 4pm to 5pm", "5 January 2027 at 16:00 and ends at 17:00", false),
+        ("move the event \"Test\" from 5 January 2027 to 6 January 2027 to 05:00", "6 January 2027 at 05:00 and ends at 05:30", true),
+    ])
+    func aNewTimeRangeAfterADateStartsAtItsFirstTime(request: String, saved: String, fits: Bool) {
+        let shown = "Test. Starts on \(saved)."
+        let result = SavedEntryCheck.check(request: request, corrections: [], typed: [shown], shown: [shown], bundleID: "com.apple.iCal")
+        #expect((result == .right) == fits, "\(result)")
+    }
+
     @Test func whatCalendarSavedDifferentlyIsNotCalledDone() async throws {
         let run = try await run(dentist, CalendarCapability(store: FakeCalendar(.changedOnSaving)), maxSteps: 3, calls: [.turn([add(), .done("Added.")]), .done("Added.")])
         #expect(!run.succeeded && run.outcome?.summary.contains("start is not what was asked for") == true, "\(run)")
@@ -139,6 +157,85 @@ struct NativeTaskTests {
         let mail = FakeMail(.lostAnswer)
         let run = try await run("Write a Mail draft to ana@example.com with the subject \"Lease\"", MailDraftCapability(mail: mail), calls: [draft("ana@example.com"), draft("ana@example.com"), .done("Ready.")])
         #expect(mail.drafts.count == 1 && run.outcome?.status == .unverified, "\(run)")
+    }
+
+    @Test func repeatingAFinishedDraftEndsTheTaskInsteadOfUsingUpItsSteps() async throws {
+        let mail = FakeMail()
+        let run = try await run("Write a draft to ana@example.com with the subject \"Lease\"", MailDraftCapability(mail: mail), maxSteps: 12, calls: Array(repeating: draft("ana@example.com"), count: 12))
+        #expect(mail.drafts.count == 1, "\(run)")
+        #expect(run.succeeded && run.outcome?.status == .verified, "\(run)")
+        #expect(run.outcome?.summary.contains("ana@example.com") == true, "\(run)")
+        #expect(run.hints.contains { $0.contains("call done") }, "\(run.hints)")
+        #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) == 2)
+    }
+
+    @Test(arguments: [
+        "Create a Mail draft to ana@example.com with the subject \"Lease\", then send it",
+        "Write a draft to ana@example.com and print the invoice",
+        "Write a draft to ana@example.com. Rename the file on the Desktop",
+        "Scrie o ciornă pentru ana@example.com și trimite-o",
+    ])
+    func repeatingOnePartDoesNotEndATaskWithMoreParts(goal: String) async throws {
+        let mail = FakeMail()
+        let run = try await run(goal, MailDraftCapability(mail: mail), maxSteps: 8, calls: Array(repeating: draft("ana@example.com"), count: 8))
+        #expect(mail.drafts.count == 1, "\(run)")
+        #expect(run.outcome?.status != .verified, "\(run)")
+        #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) > 2, "it goes on planning")
+    }
+
+    @Test(arguments: [
+        ("Write an email draft in Mail to ana@example.com with the subject \"Lease\" and the text \"Hello Ana\". Save it as a draft only. Do not send it.", true),
+        ("Draft an email to ana@example.com and bob@example.com with the subject \"Lease\"", true),
+        ("Write a draft to ana@example.com and a note to Bob", false),
+        ("Write two drafts to ana@example.com", false),
+        ("Write a draft to ana@example.com. Do not send it, print it", false),
+        ("Create a draft to send to ana@example.com", false),
+    ])
+    func onlyAPlainSingleRequestIsKnownToBeComplete(goal: String, isSingle: Bool) {
+        #expect(NativeWork.isOneChange(goal) == isSingle)
+    }
+
+    @Test func theAddressOfAFinishedMessageCanBeSearchedFor() async throws {
+        let found = try await ScriptedRun(goal: "Write a draft to ana@example.com, then search Mail for ana@example.com", app: "com.apple.mail", typesInSearch: true,
+                                          desk: NativeDesk([MailDraftCapability(mail: FakeMail())]))
+            .start([draft("ana@example.com"), .type("ana@example.com"), .done("Saved.")])
+        #expect(found.operations.contains { $0.contains("ana@example.com") }, "\(found.operations)")
+    }
+
+    @Test func theSameTextCanBeTypedElsewhereInMail() async throws {
+        let renamed = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\", then rename the mailbox Old to Lease", FakeMail(), [draft("ana@example.com"), .type("Lease"), .done("Saved.")])
+        #expect(renamed.operations.contains { $0.contains("Lease") }, "\(renamed.operations)")
+    }
+
+    /// With `open`, a window for a new message is in front.
+    private func mailInFront(_ goal: String, _ mail: FakeMail, open: MailDraftFields? = nil, _ calls: [ScriptedCall]) async throws -> ScriptedRun.Outcome {
+        try await ScriptedRun(goal: goal, app: "com.apple.mail", draft: open, maxSteps: 9, desk: NativeDesk([MailDraftCapability(mail: mail)])).start(calls)
+    }
+
+    @Test func mailIsNotOpenedForAMessageThatIsWrittenDirectly() async throws {
+        let mail = FakeMail()
+        let run = try await mailInFront("Write a draft in Mail to ana@example.com with the subject \"Lease\"", mail, [.turn([.open("Mail"), .keys(["cmd", "n"])]), draft("ana@example.com"), .done("Saved.")])
+        #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
+        #expect(!run.operations.contains { $0.contains("Mail") || $0.contains("cmd") }, "\(run.operations)")
+        #expect(run.hints.contains { $0.contains("create_draft") }, "\(run.hints)")
+    }
+
+    @Test func aFinishedMessageIsNotTypedIntoAWindowAsWell() async throws {
+        let mail = FakeMail()
+        let run = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\"", mail, open: MailDraftFields(to: ["ana@example.com"], cc: [], bcc: [], subject: "Lease", attachments: nil), [draft("ana@example.com"), .turn([.type("ana@example.com"), .type("Lease")]), .type("Hello Ana"), .done("Saved.")])
+        #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
+        #expect(!run.operations.contains { $0.contains("ana@") || $0.contains("Lease") || $0.contains("Hello") }, "\(run.operations)")
+    }
+
+    @Test func otherWorkInMailGoesOn() async throws {
+        // Asked for a second time, Mail is opened. Text that is not in the message is typed.
+        let opened = try await ScriptedRun(goal: "Write a draft in Mail to ana@example.com", desk: NativeDesk([MailDraftCapability(mail: FakeMail())]))
+            .start([.open("Mail"), .open("Mail"), draft("ana@example.com"), .done("Saved.")])
+        #expect(opened.operations.contains { $0.contains("Mail") }, "\(opened.operations)")
+        let typed = try await mailInFront("Write a draft to ana@example.com, then search Mail for invoices", FakeMail(), [draft("ana@example.com"), .type("invoices"), .done("Saved.")])
+        #expect(typed.operations.contains { $0.contains("invoices") }, "\(typed.operations)")
+        let looking = try await mailInFront("Open Mail", FakeMail(), [.open("Mail"), .done("Open.")])
+        #expect(!looking.hints.contains { $0.contains("create_draft") }, "\(looking.hints)")
     }
 
     @Test func deniedAccessToMailAndContactsWritesNothing() async throws {

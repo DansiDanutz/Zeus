@@ -1291,6 +1291,11 @@ public actor AgentSession {
     /// The latest attempt to read it worked.
     private var isDraftReadNow = false
 
+    /// Whether a message window is in front, and the keyboard is not in a search field.
+    func isWritingMail(in context: WindowContextSnapshot) -> Bool {
+        mailDraftReader(context.frontmostPID) != nil && context.focusedRole != "AXSearchField" && !searchFieldReader(context.frontmostPID)
+    }
+
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
         let visible = plannerVisible(context)
@@ -4398,7 +4403,9 @@ public actor AgentSession {
                 var nativeStep: NativeStep?
                 var orchestrateCommand: OrchestrateCommand?
                 var settled: (record: String, verdict: String, hint: String)?
-                if case let .page(command) = action {
+                if let hint = mailWindowHint(action, in: axSnapshot.windowContext) {
+                    settled = ("not needed: \(action.summary)", "rejected", hint)
+                } else if case let .page(command) = action {
                     switch await resolvePage(command) {
                     case let .step(step): (pageStep, action) = (step, .page(step.described))
                     case let .moved(note): settled = (command.summary, "executed", note)
@@ -4411,6 +4418,7 @@ public actor AgentSession {
                         settled = (command.summary, "executed", note)
                         evidence.recordReading(native.readings.last?.files ?? [], step: step)
                     case let .refused(reason): settled = ("not possible: \(command.summary)", "rejected", reason)
+                    case let .finished(report): action = .done(summary: report)
                     }
                 } else if case let .orchestrate(command) = action {
                     if !isOrchestratorAvailable {

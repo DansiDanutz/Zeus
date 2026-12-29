@@ -5,8 +5,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-# Suites by the start of their name; whatever no group names runs last, so no test is ever left out.
-groups=('[AB]' '[C-K]' '[L-Q]' 'S[a-k]' 'S[l-z]')
+# Tests by suite or method prefix; whatever no group names runs last, so no test is ever left out.
+# ToolOrchestratorTests deliberately blocks workers while measuring process deadlines.
+# Mock Codex startup runs several subprocesses within the same 10-second turn budget.
+groups=('[AB]' '[C-K]' '[L-Q]' 'S[a-k]' 'S[l-z]' 'ToolOrchestratorTests' 'ZeroGapV24Tests/warmCodex')
 module='^ZeusCoreTests\.'
 options=(--enable-swift-testing --disable-xctest --enable-code-coverage)
 

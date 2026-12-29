@@ -51,7 +51,16 @@ public struct HelperAgentStatus: Sendable, Equatable {
         reachable && HelperAgentManager.shouldUpgradeHelper(runningVersion: helperVersion)
     }
 
+    public var restoreFailed = false
+    /// macOS has not confirmed the last shortcut change, so it can be tried again.
+    public var reloadPending = false
+    public var canRestoreShortcuts: Bool {
+        restoreFailed || reloadPending || !borrowedShortcuts.isEmpty
+    }
+
     public var summaryText: String {
+        if restoreFailed { return lastError ?? SystemShortcutBorrower.restoreFailure }
+        if reachable, !hasRegisteredHotkeys, let lastError { return lastError }
         if reachable {
             let voice = registeredVoiceHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
             let command = registeredCommandHotkey.map { ShortcutSpec(shortcut: $0)?.displaySymbol ?? $0 } ?? "off"
@@ -142,7 +151,7 @@ public enum HelperAgentManager {
             return "ZeusHelper is not embedded in this build"
         }
         // Return any borrowed macOS shortcuts before the agent goes away.
-        _ = restoreBorrowed()
+        if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
         do {
             try service().unregister()
             return nil
@@ -152,6 +161,37 @@ public enum HelperAgentManager {
     }
 
     public static func status(timeout: TimeInterval = 1.5) -> HelperAgentStatus {
+        addingRecovery(to: currentStatus(timeout: timeout), from: SystemShortcutBorrower())
+    }
+
+    /// Adds what is still to be put right, from the preferences the app, CLI and helper share.
+    /// A helper that answers reports its own borrowed shortcuts, but may not know of a restore that failed without it.
+    static func addingRecovery(to status: HelperAgentStatus, from borrower: SystemShortcutBorrower) -> HelperAgentStatus {
+        var result = status
+        result.reloadPending = borrower.reloadPending
+        if borrower.restoreFailed {
+            result.restoreFailed = true
+            result.lastError = SystemShortcutBorrower.restoreFailure
+        }
+        guard !status.reachable else { return result }
+        result.borrowedShortcuts = borrower.activeBorrowed()
+        return result
+    }
+
+    /// The same for the helper's own answer, which the command line prints.
+    public static func addingRecovery(to response: HelperResponse, from borrower: SystemShortcutBorrower = SystemShortcutBorrower()) -> HelperResponse {
+        guard borrower.restoreFailed else { return response }
+        var result = response
+        (result.ok, result.message) = (false, SystemShortcutBorrower.restoreFailure)
+        return result
+    }
+
+    /// What the command line reports when the helper does not answer.
+    public static func noAnswer(from borrower: SystemShortcutBorrower = SystemShortcutBorrower()) -> HelperResponse {
+        .failure("helper not reachable" + (borrower.restoreFailed ? ". \(SystemShortcutBorrower.restoreFailure)" : ""))
+    }
+
+    private static func currentStatus(timeout: TimeInterval) -> HelperAgentStatus {
         let state = serviceState()
         if let response = ZeusHelperClient().status(timeout: timeout) {
             return makeStatus(response: response, state: serviceState(), reachable: true)
@@ -178,6 +218,9 @@ public enum HelperAgentManager {
     @discardableResult
     private static func relaunchEmbeddedAgent() -> String? {
         guard embeddedPlistURL() != nil else { return nil }
+        // Release macOS shortcuts before the old helper can disappear. The replacement
+        // borrows them again only after it answers and receives a fresh sync.
+        if restoreBorrowed().restoreFailed { return SystemShortcutBorrower.restoreFailure }
         let svc = service()
         if svc.status == .enabled || svc.status == .requiresApproval {
             try? svc.unregister()
@@ -208,6 +251,12 @@ public enum HelperAgentManager {
         return registrationError
     }
 
+    static func syncReplacement(status: HelperResponse?, sync: () -> HelperResponse?) -> HelperResponse? {
+        guard let status, status.helperVersion == zeusVersion,
+              let reply = sync(), reply.helperVersion == zeusVersion, reply.ok else { return nil }
+        return reply
+    }
+
     public static func resolvePostRestartStatus(
         latestResponse: HelperResponse?,
         serviceState: HelperServiceState,
@@ -230,8 +279,9 @@ public enum HelperAgentManager {
         commandHotkey: String,
         borrowSystemConflicts: Bool
     ) -> HelperAgentStatus {
-        if embeddedPlistURL() != nil {
-            _ = relaunchEmbeddedAgent()
+        if embeddedPlistURL() != nil, let error = relaunchEmbeddedAgent() {
+            let status = HelperAgentStatus(serviceState: serviceState(), reachable: false, lastError: error)
+            return addingRecovery(to: status, from: SystemShortcutBorrower())
         }
         return syncShortcuts(
             voiceHotkey: voiceHotkey,
@@ -247,6 +297,16 @@ public enum HelperAgentManager {
         commandHotkey: String,
         borrowSystemConflicts: Bool
     ) -> HelperAgentStatus {
+        let status = requestSync(voiceHotkey: voiceHotkey, commandHotkey: commandHotkey,
+                                 borrowSystemConflicts: borrowSystemConflicts)
+        return addingRecovery(to: status, from: SystemShortcutBorrower())
+    }
+
+    private static func requestSync(
+        voiceHotkey: String,
+        commandHotkey: String,
+        borrowSystemConflicts: Bool
+    ) -> HelperAgentStatus {
         let client = ZeusHelperClient()
         let request = HelperSyncRequest(
             voiceHotkey: ShortcutNormalizer.normalizeShortcut(voiceHotkey),
@@ -257,19 +317,17 @@ public enum HelperAgentManager {
         if let response = client.sync(request, timeout: 1.0) {
             if shouldUpgradeHelper(runningVersion: response.helperVersion), embeddedPlistURL() != nil {
                 let registrationError = relaunchEmbeddedAgent()
-                var latestResponse: HelperResponse? = nil
                 let upgradeDeadline = Date().addingTimeInterval(2.5)
                 repeat {
                     Thread.sleep(forTimeInterval: 0.15)
-                    if let refreshed = client.sync(request, timeout: 0.8) {
-                        latestResponse = refreshed
-                        if !shouldUpgradeHelper(runningVersion: refreshed.helperVersion) {
-                            return makeStatus(response: refreshed, state: serviceState(), reachable: true)
-                        }
+                    if let refreshed = syncReplacement(status: client.status(timeout: 0.8), sync: {
+                        client.sync(request, timeout: 0.8)
+                    }) {
+                        return makeStatus(response: refreshed, state: serviceState(), reachable: true)
                     }
                 } while Date() < upgradeDeadline
                 return resolvePostRestartStatus(
-                    latestResponse: latestResponse,
+                    latestResponse: nil,
                     serviceState: serviceState(),
                     registrationError: registrationError
                 )
@@ -309,9 +367,16 @@ public enum HelperAgentManager {
     public static func restoreBorrowed() -> HelperAgentStatus {
         let client = ZeusHelperClient()
         if let response = client.restoreBorrowed(timeout: 1.5) {
-            return makeStatus(response: response, state: serviceState(), reachable: true)
+            var status = makeStatus(response: response, state: serviceState(), reachable: true)
+            status.restoreFailed = !response.ok
+            return status
         }
-        let restored = SystemShortcutBorrower().restoreAll(reload: true)
+        guard let restored = restoreLocally(defaults: UserDefaults(suiteName: ZeusHelperConstants.sharedDefaultsSuite),
+                                      borrower: SystemShortcutBorrower()) else {
+            var status = HelperAgentStatus(serviceState: serviceState(), reachable: false, lastError: SystemShortcutBorrower.restoreFailure)
+            status.restoreFailed = true
+            return status
+        }
         let state = serviceState()
         return HelperAgentStatus(
             serviceState: state,
@@ -323,12 +388,23 @@ public enum HelperAgentManager {
         )
     }
 
+    public static func restoreLocally(defaults: UserDefaults?, borrower: SystemShortcutBorrower) -> [HelperBorrowedShortcut]? {
+        guard let defaults else { return nil }
+        // Only the helper owns the saved hotkeys. A CLI sync may be updating them now.
+        defaults.set(true, forKey: ZeusHelperConstants.borrowingSuspendedKey)
+        guard defaults.synchronize() else {
+            borrower.recordRestore(failed: true)
+            return nil
+        }
+        return borrower.restoreChecked()
+    }
+
     private static func makeStatus(
         response: HelperResponse,
         state: HelperServiceState,
         reachable: Bool
     ) -> HelperAgentStatus {
-        HelperAgentStatus(
+        var status = HelperAgentStatus(
             serviceState: state,
             reachable: reachable,
             helperVersion: response.helperVersion,
@@ -339,6 +415,8 @@ public enum HelperAgentManager {
             lastError: response.ok ? nil : response.message,
             updatedAt: Date()
         )
+        status.restoreFailed = !response.ok && response.message == SystemShortcutBorrower.restoreFailure
+        return status
     }
 
     private static func unreachableMessage(_ state: HelperServiceState) -> String {
@@ -354,5 +432,34 @@ public enum HelperAgentManager {
         case .unavailable:
             return "Helper is unavailable; using in-process hotkeys"
         }
+    }
+}
+
+/// Main-thread state for the helper. A requested shortcut is not a registration.
+package struct HelperShortcutState {
+    package private(set) var generation: UInt64 = 0
+    package private(set) var status = HelperResponse(ok: true)
+    private var hotkeyRejected = false
+
+    /// The sync failed, or macOS refused a requested shortcut. Both may work a moment later at startup.
+    package var needsReplay: Bool { !status.ok || hotkeyRejected }
+
+    package init() {}
+
+    package mutating func supersedeReplay() { generation &+= 1 }
+
+    package func retryDelay(for token: UInt64, attempt: Int) -> TimeInterval? {
+        guard token == generation, attempt < 2 else { return nil }
+        return attempt == 0 ? 0.5 : 2
+    }
+
+    package mutating func failed(_ message: String) {
+        status = .failure(message)
+        hotkeyRejected = false
+    }
+
+    package mutating func registered(voice: String?, command: String?, rejected: Bool = false) {
+        hotkeyRejected = rejected
+        status = HelperResponse(ok: true, registeredVoiceHotkey: voice, registeredCommandHotkey: command)
     }
 }

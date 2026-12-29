@@ -9,6 +9,8 @@ extension AgentSession {
         /// It only looked, or found that nothing has to be done.
         case found(String)
         case refused(String)
+        /// Everything was done and checked, and the planner only repeats it.
+        case finished(String)
     }
 
     func nativeSection() -> String? {
@@ -20,6 +22,25 @@ extension AgentSession {
             readings: native.readings,
             forceEmailOperations: effectiveMandate?.allows(.email) == true
         )
+    }
+
+    /// A message that is written directly and also in Mail's window exists twice, or is sent twice.
+    /// Returns what the planner should do instead of this step.
+    func mailWindowHint(_ action: DesktopAction, in context: WindowContextSnapshot) -> String? {
+        let front = context.frontmostBundleID
+        guard !isGuiding, let mail = nativeDesk.capability(for: .createDraft), mail.access(for: .createDraft) == .allowed else { return nil }
+        switch action {
+        case let .typeText(text, _), let .paste(text):
+            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text), isWritingMail(in: context) else { return nil }
+            return "This message was already written and checked with mac. Do not write it in a window as well. If nothing else is left to do, call done."
+        case let .openApp(name) where name.lowercased() == "mail": break
+        case let .hotkey(keys) where front == MailDraftCheck.bundleID && Set(keys.map { $0.lowercased() }) == ["cmd", "n"]: break
+        default: return nil
+        }
+        guard !native.remindedOfMail, native.changes.isEmpty, goal.lowercased().contains(#/\b(?:draft|compose|write|send|reply|respond)\b/#) else { return nil }
+        native.remindedOfMail = true
+        return "Mail's window is not needed: mac create_draft, send_message and reply_message do this directly and check the result. "
+            + "Use the one that fits the request now. Open Mail only for what mac cannot do."
     }
 
     /// Looks something up, or finds out what exactly a change would do. Changes nothing.
@@ -36,7 +57,10 @@ extension AgentSession {
                 return .found("Looked up: \(reading.heading), \(reading.lines.count) line(s). They are listed under [FOUND BY mac].")
             }
             let proposal = try await capability.propose(command)
-            if native.isFinished(proposal.key) { return .refused("This was already done in this task, and checked. Do not do it again.") }
+            if native.isFinished(proposal.key) {
+                if let report = native.reportAfterRepeat(requests: [goal] + correctionsSoFar) { return .finished(report) }
+                return .refused("This was already done in this task, and checked. Do not do it again, also not in a window. If nothing else is left to do, call done.")
+            }
             if native.isUncertain(command), !proposal.seesEarlier {
                 return .refused("This may already have been done, and Zeus cannot tell. Do not do it again. Call done and say what the person should look at.")
             }

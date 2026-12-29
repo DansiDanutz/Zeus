@@ -4,7 +4,7 @@ import Testing
 @testable import ZeusCore
 @testable import ZeusDesktop
 
-@Suite("Tools that Zeus hands work to")
+@Suite("Tools that Zeus hands work to", .serialized)
 struct ToolOrchestratorTests {
     private let folder: URL
 
@@ -101,6 +101,26 @@ struct ToolOrchestratorTests {
         #expect(result.ok && result.output == "ok")
     }
 
+    @Test func timeoutStopsChildrenWhileTheWaiterIsBusy() async throws {
+        defer { clean() }
+        let mark = folder.appendingPathComponent("late").path
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "(sleep 1; touch late); true"],
+                                folder: folder.path, environment: ["PATH": "/bin:/usr/bin"])
+        try child.start()
+        defer { child.end() }
+        child.closeInput()
+        var first = true
+        let ending = await child.wait(until: .now + .milliseconds(300)) {
+            if first {
+                first = false
+                usleep(1_500_000)
+            }
+            return false
+        }
+        #expect(ending == .timedOut)
+        #expect(!FileManager.default.fileExists(atPath: mark))
+    }
+
     @Test func whatTakesTooLongIsEndedWithEverythingItStarted() async throws {
         defer { clean() }
         let mark = folder.appendingPathComponent("late").path
@@ -190,5 +210,117 @@ struct ToolOrchestratorTests {
     private func verdict(_ action: DesktopAction) -> SafetyVerdict {
         let terminal = WindowContextSnapshot(frontmostAppName: "Terminal", frontmostBundleID: "com.apple.Terminal", windowTitle: "zsh")
         return SafetyGate.evaluate(action: action, context: terminal, reviewMode: .never, allowDestructiveInNeverMode: true, executorPolicyMode: true)
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func bufferedReplySurvivesDelayedWaiter() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo answer; sleep 5"],
+                                folder: folder.path, environment: [:])
+        let deadline = ContinuousClock.now + .seconds(1)
+        try child.start(outputDeadline: deadline)
+        defer { child.end() }
+        var first = true
+        let result = await child.wait(until: deadline) {
+            if first { first = false; usleep(1_400_000) }
+            return child.output == Data("answer\n".utf8)
+        }
+        #expect(result == nil)
+    }
+
+    @Test func lateOutputCannotCompleteAnMCPReply() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/echo", arguments: ["late"], folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now - .seconds(1))
+        defer { child.end() }
+        let result = await child.wait(until: .now + .seconds(5))
+        #expect(result == .exited(0))
+        #expect(child.output.isEmpty)
+    }
+
+    @Test func cancellationPrecedesTimeoutDuringBusyWait() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sleep", arguments: ["5"], folder: folder.path, environment: [:])
+        try child.start()
+        defer { child.end() }
+        let task = Task {
+            await child.wait(until: .now + .milliseconds(500)) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                usleep(900_000)
+                return false
+            }
+        }
+        let result = await task.value
+        #expect(result == .cancelled)
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func completedReplySurvivesCancellation() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo answer; sleep 5"],
+                                folder: folder.path, environment: [:])
+        let deadline = ContinuousClock.now + .seconds(3)
+        try child.start(outputDeadline: deadline)
+        defer { child.end() }
+        let task = Task {
+            await child.wait(until: deadline) {
+                guard child.output == Data("answer\n".utf8) else { return false }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return true
+            }
+        }
+        let result = await task.value
+        #expect(result == nil)
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func deadlineKeepsOnlyBytesAlreadyInThePipe() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo early; /bin/sleep 1; echo late"],
+                                folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now + .milliseconds(500))
+        defer { child.end() }
+        // No waiter reads stdout until after both writes.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(!child.isRunning)
+        #expect(child.output == Data("early\n".utf8))
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func largeReplyDrainsWithoutAWaitingTask() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "/usr/bin/head -c 1048576 /dev/zero; echo end"],
+                                folder: folder.path, environment: [:])
+        try child.start(outputDeadline: .now + .seconds(1))
+        defer { child.end() }
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(child.output.count == 1048580)
+        #expect(child.output.suffix(4) == Data("end\n".utf8))
+    }
+}
+
+extension ToolOrchestratorTests {
+    @Test func stdoutAndStderrShareOneExactLimit() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo x >&2; /usr/bin/head -c 33554433 /dev/zero"],
+                                folder: folder.path, environment: [:])
+        try child.start()
+        defer { child.end() }
+        let ending = await child.wait(until: .now + .seconds(15))
+        #expect(ending == .exited(0))
+        // Worked out before #expect: Xcode 16.4 gives up on the whole sum inside the macro.
+        let limit: Int = 32 * 1024 * 1024
+        var received: Int = child.output.count + child.errors.count
+        // On a busy Mac the last bytes can be read after wait() returns.
+        let settled = ContinuousClock.now + .seconds(10)
+        while received < limit, ContinuousClock.now < settled {
+            try await Task.sleep(for: .milliseconds(25))
+            received = child.output.count + child.errors.count
+        }
+        #expect(received == limit)
     }
 }

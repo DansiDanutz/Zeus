@@ -1,4 +1,4 @@
-# Zeus 3.0 (not released)
+# Zeus 3.0.0
 
 - [Web pages without the screen](WEB_PAGES.md)
 - [Calendar, Contacts, Mail, files and documents without a window](MAC_WITHOUT_WINDOWS.md)
@@ -10,7 +10,7 @@ Every task ends with one status, the same in the app, the command line and MCP (
 
 | Status | Meaning |
 |---|---|
-| `verified` | Zeus changed something and read everything it changed again |
+| `verified` | Zeus checked the recorded changes. For outgoing mail, see [Sent matching limits](MAC_WITHOUT_WINDOWS.md#mail-drafts-and-confirmation). |
 | `finished` | Done, or answered. Not everything was read again |
 | `unverified` | It may or may not have been done. Look before you try again. `mayHaveBeenSent` is set when something may have been sent |
 | `incomplete`, `failed`, `cancelled` | Not done, with the reason |
@@ -37,10 +37,11 @@ Steps in web pages and steps without a window are planned each time. They are no
 | | State |
 |---|---|
 | Dexter | off until you switch it on; never tried with a real model |
-| Calendar, Reminders, Contacts in the signed app | need two entitlements, see [here](MAC_WITHOUT_WINDOWS.md#permissions) |
+| Calendar, Reminders, Contacts in the signed app | require user permission, see [here](MAC_WITHOUT_WINDOWS.md#permissions) |
 | Safari without the screen | missing, see [here](WEB_PAGES.md#safari-what-is-missing) |
 | Your own Chrome, Edge, Brave, Vivaldi | set up, but not yet tried live |
-| Calendar, Contacts and Mail with real data | not tried |
+| Calendar and Mail with real data | adding, finding and changing an event, reading Inbox and saving a draft were [tried once each](MAC_WITHOUT_WINDOWS.md#not-tested) |
+| Contacts, Reminders, sending mail and replying with real data | not tried |
 | Tasks planned by a real AI with these features | not measured |
 
 ## Benchmark

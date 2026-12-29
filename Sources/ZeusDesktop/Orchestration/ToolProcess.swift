@@ -11,6 +11,31 @@ final class ToolProcess: @unchecked Sendable {
         var output = Data()
         var errors = Data()
         var openPipes = 2
+        var ending: Ending?
+        var replyPipe: FileHandle?
+
+        var replyDeadline: ContinuousClock.Instant?
+        var replyBuffer = [UInt8]()
+
+        // The pipe reader and waiter share one buffer. Check the clock under the
+        // same lock as the read, even when the termination timer is delayed.
+        mutating func readReply(finish: Bool = false) {
+            guard let replyPipe, let replyDeadline else { return }
+            defer { if finish { self.replyPipe = nil } }
+            guard ContinuousClock.now < replyDeadline else {
+                self.replyPipe = nil
+                return
+            }
+            let count = replyBuffer.withUnsafeMutableBytes { buffer in
+                Darwin.read(replyPipe.fileDescriptor, buffer.baseAddress, buffer.count)
+            }
+            if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
+                self.replyPipe = nil
+            } else if count > 0 {
+                let room = max(0, ToolProcess.mostBytes - output.count - errors.count)
+                output.append(contentsOf: replyBuffer.prefix(min(count, room)))
+            }
+        }
     }
 
     /// More than this is never kept, so a program that prints forever cannot fill the memory.
@@ -33,16 +58,37 @@ final class ToolProcess: @unchecked Sendable {
             ?? FileManager.default.homeDirectoryForCurrentUser
     }
 
-    var output: Data { state.withLock { $0.output } }
+    var output: Data { state.withLock { $0.readReply(); return $0.output } }
     var errors: Data { state.withLock { $0.errors } }
     var isRunning: Bool { process.isRunning }
 
-    func start() throws {
+    func start(outputDeadline: ContinuousClock.Instant? = nil) throws {
         let output = Pipe(), errors = Pipe()
         (process.standardOutput, process.standardError, process.standardInput) = (output, errors, input)
         // A program that ended already must surface as a write error, not as SIGPIPE ending Zeus.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        collect(output) { $0.output.append($1) }
+        if let outputDeadline {
+            let handle = output.fileHandleForReading
+            let fd = handle.fileDescriptor
+            guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != -1 else {
+                throw POSIXError(.EIO)
+            }
+            state.withLock {
+                $0.openPipes -= 1
+                $0.replyPipe = handle
+                $0.replyDeadline = outputDeadline
+                $0.replyBuffer = [UInt8](repeating: 0, count: 256 * 1024)
+            }
+            handle.readabilityHandler = { [weak self] handle in
+                let reading = self?.state.withLock { state in
+                    state.readReply()
+                    return state.replyPipe != nil
+                }
+                if reading != true { handle.readabilityHandler = nil }
+            }
+        } else {
+            collect(output) { $0.output.append($1) }
+        }
         collect(errors) { $0.errors.append($1) }
         do { try ChildProcesses.shared.run(process) } catch {
             for pipe in [output, errors] { pipe.fileHandleForReading.readabilityHandler = nil }
@@ -58,7 +104,10 @@ final class ToolProcess: @unchecked Sendable {
                 self?.state.withLock { $0.openPipes -= 1 }
                 return
             }
-            state.withLock { if $0.output.count + $0.errors.count < Self.mostBytes { add(&$0, data) } }
+            state.withLock { state in
+                let room = max(0, Self.mostBytes - state.output.count - state.errors.count)
+                if room > 0 { add(&state, data.prefix(room)) }
+            }
         }
     }
 
@@ -75,11 +124,37 @@ final class ToolProcess: @unchecked Sendable {
 
     /// Waits until `isEnough` or the program ends. Nil when it was enough.
     func wait(until deadline: ContinuousClock.Instant, isEnough: () -> Bool = { false }) async -> Ending? {
+        await withTaskCancellationHandler {
+            await poll(until: deadline, isEnough: isEnough)
+        } onCancel: {
+            self.end(reason: .cancelled)
+        }
+    }
+
+    private static func dispatchTime(_ deadline: ContinuousClock.Instant) -> DispatchTime {
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        return .now() + max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+    }
+
+    private func poll(until deadline: ContinuousClock.Instant, isEnough: () -> Bool) async -> Ending? {
+        // The cooperative executor can stall for seconds while the child keeps running.
+        // Each MCP exchange shares the same absolute deadline.
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: Self.dispatchTime(deadline))
+        timer.setEventHandler { [weak self] in self?.end(reason: .timedOut) }
+        timer.resume()
+        defer { timer.cancel() }
         while true {
-            if isEnough() { return nil }
-            guard process.isRunning else { break }
+            let enough = isEnough()
+            let ending = state.withLock { $0.ending }
+            if enough { return nil }
+            if ending == .cancelled { return isEnough() ? nil : .cancelled }
+            if ending == nil, !process.isRunning { break }
+            if ending == .timedOut || ContinuousClock.now >= deadline {
+                // A reply may have arrived between the first read and the timer firing.
+                return isEnough() ? nil : .timedOut
+            }
             if Task.isCancelled { return .cancelled }
-            if ContinuousClock.now >= deadline { return .timedOut }
             try? await Task.sleep(for: Self.pollInterval)
         }
         ChildProcesses.shared.forget(process)
@@ -87,11 +162,19 @@ final class ToolProcess: @unchecked Sendable {
         while state.withLock({ $0.openPipes > 0 }), ContinuousClock.now < drained, !Task.isCancelled {
             try? await Task.sleep(for: Self.pollInterval)
         }
-        return isEnough() ? nil : .exited(process.terminationStatus)
+        let ending = state.withLock { $0.ending }
+        return isEnough() ? nil : (ending ?? .exited(process.terminationStatus))
     }
 
     /// Ends the program together with everything it started. Each one has a group of its own.
-    func end() {
+    func end(reason: Ending = .cancelled) {
+        let shouldEnd = state.withLock { state in
+            guard state.ending == nil, reason != .timedOut || process.isRunning else { return false }
+            state.readReply(finish: true)
+            state.ending = reason
+            return true
+        }
+        guard shouldEnd else { return }
         let group = process.processIdentifier
         if process.isRunning, group > 0, getpgid(group) == group {
             kill(-group, SIGTERM)

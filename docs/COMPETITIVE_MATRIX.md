@@ -1,5 +1,7 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
+**Zeus v3.0.0** adds background Chromium tasks, native Mac and document operations, and multi-day missions. See [supported capabilities and benchmark limitations](v3/README.md).
+
 ## Zeus v2.7.33 Sees the whole window, and more commands without an AI
 
 **Zeus v2.9.0** repeats a task that worked twice without asking the AI at each step, uses the menu commands of any app, and brings guides for coding and video tools. It also marks a control only on a fresh picture, finds a scene in a video from stills of the whole file and leaves privacy questions of macOS to the person.

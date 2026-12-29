@@ -4,11 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
-Zeus 3.0 in development. See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.
+## [3.0.0] — Background browser tasks, native Mac operations and missions
+
+See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.
 
 - **Works in web pages while you work elsewhere.** A small extension for Chrome, Edge, Brave, Vivaldi and Chromium reads and fills in the sites you allow, without the pointer, the keyboard or a window in front. Passwords, codes and card numbers stay with you.
 - **Calendar, reminders, Mail drafts, files and documents without a window.** Zeus adds and changes them directly and reads the result again. It reads PDF, Word, Excel, PowerPoint and CSV files, and changes cells and words in the simple ones. What is replaced goes to the Trash.
-- **Says exactly how a task ended.** "Done and checked" only when everything that was changed was read again. When something may have been sent, Zeus says so and does not call it a failure.
+- **Says exactly how a task ended.** For outgoing mail, “Done and checked” means a [matching Sent item](docs/v3/MAC_WITHOUT_WINDOWS.md#mail-drafts-and-confirmation) appeared. It cannot prove delivery. When something may have been sent, Zeus says so and does not call it a failure.
 - **An order is sent once.** When the page does not answer, Zeus looks for a confirmation and never presses again by itself, also in live voice.
 - **Presses the order button, not Return.** Return often does nothing, and then nobody can tell whether the form was sent.
 - **Looks again just before each click.** When another control, window or screen is there by then, nothing is clicked.
