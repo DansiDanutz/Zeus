@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.1] — Mail fixes
+
+- **A sent mail is confirmed more reliably.** Zeus now looks into Sent for about 30 seconds instead of 10, because a Gmail account can take longer to show a message. It still says "Not confirmed" when the message does not turn up, and it never sends it again by itself.
+- **A message in Drafts can be opened by its id.** Zeus looked for a mailbox named "Drafts" instead of Mail's own Drafts. A draft can be read this way, not answered.
+- **No copy of a sent message stays in Drafts.** Mail can save a message as a draft just after it went out. Once the message is in Sent, Zeus moves that one copy to the Trash. Drafts that were there before, or that differ in any way, are not touched.
+- **A finished message is not typed again into a message window that Zeus cannot read.** Until now this only worked when Mail let Zeus read the recipients and the subject.
+
 ## [3.0.0] — Background browser tasks, native Mac operations and missions
 
 See [docs/v3](docs/v3/README.md) for the setup, the limits and what is not proven yet.

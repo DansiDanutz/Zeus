@@ -21,6 +21,10 @@ Zeus can edit or send an ordinary draft by ID while it is open if Zeus created i
 
 For a new message, Zeus checks for a new Sent item matching the subject and first To recipient. For a reply, it checks the subject alone. Both subject and recipient checks use case-insensitive substring matching, so even xfoo@example.com can match foo@example.com. Even “Done and checked” cannot identify the exact message or prove delivery. Check Sent before retrying.
 
+Zeus looks into Sent for about 30 seconds. Mail can save a copy of a new message in Drafts just after it went out. When the message is in Sent, Zeus looks for such a copy for up to 35 more seconds and moves it to the Trash. It has to be saved by Mail itself, new since the message was sent, and have the same subject, To, Cc and text. If several fit, or Zeus is closed before then, the copy stays.
+
+Zeus can read a message in Drafts by its ID, but cannot reply to it.
+
 ## Rules
 
 - What a change replaces goes to the Trash: replaced files, and the old version of a document that is changed in place.
@@ -44,6 +48,6 @@ The release includes both entitlements. You still control access in System Setti
 
 ## Not tested
 
-Reminders, Contacts, sending mail and replying with a person's real data. Automated tests use stand-ins that can lose answers, refuse access or save something else.
+Reminders and Contacts with a person's real data. Automated tests use stand-ins that can lose answers, refuse access or save something else.
 
-With one person's real Calendar and Mail, on macOS 27.3.1, these were tried once each: adding, finding and changing an event, listing the newest message in Inbox, and saving a draft.
+With one person's real Calendar and Mail, on macOS 27.3.1, these were tried with one account: adding, finding and changing an event, listing the newest message in Inbox, saving a draft, sending a message and replying to it.
