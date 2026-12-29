@@ -562,7 +562,7 @@ public struct SettingsView: View {
                     Text(controller.helperAgentStatus.summaryText)
                         .font(.system(size: 11))
                         .foregroundStyle(ZeusTheme.textSecondary)
-                        .lineLimit(2)
+                        .lineLimit(4)
                     Spacer()
                     if controller.helperAgentStatus.isVersionStale {
                         Button("Update helper") {
@@ -570,6 +570,12 @@ public struct SettingsView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(ZeusTheme.electricGold)
+                        .controlSize(.small)
+                    }
+                    if controller.helperAgentStatus.canRestart {
+                        Button("Restart helper") {
+                            controller.restartHelperAgent()
+                        }
                         .controlSize(.small)
                     }
                     Button("Refresh") {

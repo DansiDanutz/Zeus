@@ -1,4 +1,4 @@
-# Zeus 3.0.0
+# Zeus 3.0.2
 
 - [Web pages without the screen](WEB_PAGES.md)
 - [Calendar, Contacts, Mail, files and documents without a window](MAC_WITHOUT_WINDOWS.md)
@@ -40,8 +40,8 @@ Steps in web pages and steps without a window are planned each time. They are no
 | Calendar, Reminders, Contacts in the signed app | require user permission, see [here](MAC_WITHOUT_WINDOWS.md#permissions) |
 | Safari without the screen | missing, see [here](WEB_PAGES.md#safari-what-is-missing) |
 | Your own Chrome, Edge, Brave, Vivaldi | set up, but not yet tried live |
-| Calendar and Mail with real data | adding, finding and changing an event, reading Inbox and saving a draft were [tried once each](MAC_WITHOUT_WINDOWS.md#not-tested) |
-| Contacts, Reminders, sending mail and replying with real data | not tried |
+| Calendar and Mail with real data | adding, finding and changing an event, reading Inbox, saving a draft, sending and replying were [tried with one account](MAC_WITHOUT_WINDOWS.md#not-tested) |
+| Contacts and Reminders with real data | not tried |
 | Tasks planned by a real AI with these features | not measured |
 
 ## Benchmark

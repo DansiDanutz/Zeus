@@ -1,6 +1,6 @@
 # Competitive Matrix & 4-Auditor Independent Baseline
 
-**Zeus v3.0.0** adds background Chromium tasks, native Mac and document operations, and multi-day missions. See [supported capabilities and benchmark limitations](v3/README.md).
+**Zeus v3.0.2** adds background Chromium tasks, native Mac and document operations, and multi-day missions. See [supported capabilities and benchmark limitations](v3/README.md).
 
 ## Zeus v2.7.33 Sees the whole window, and more commands without an AI
 

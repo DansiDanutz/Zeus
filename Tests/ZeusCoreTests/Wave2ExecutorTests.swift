@@ -296,7 +296,8 @@ struct Wave2ExecutorTests {
         #expect(decoded.autoMatchMandates == true)
     }
 
-    @Test func appleMailScriptCompilesCleanly() {
+    /// AppleScript only works on the main thread. Elsewhere it also disturbs scripts that run at the same time.
+    @MainActor @Test func appleMailScriptCompilesCleanly() {
         var errorInfo: NSDictionary?
         let script = NSAppleScript(source: AppleMail.source)
         #expect(script != nil)
