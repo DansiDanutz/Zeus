@@ -73,6 +73,17 @@ public protocol MailMessaging: MailDrafting {
     func sendDraft(id: String) async throws -> String
     /// The ids of the latest sent messages with this subject. With recipients, only those that went to the first of them.
     func sentMessages(subject: String, to: [String]) async throws -> Set<String>
+    /// All drafts with this subject. Throws when one of them cannot be read completely.
+    func markedDrafts(subject: String) async throws -> [MarkedMessage]
+    func sentMessage(id: String) async throws -> MarkedMessage?
+    /// Moves this draft to the Trash if it is still exactly the same and the only one with its mark. Says whether it did.
+    func trashUnchanged(_ copy: MarkedMessage) async throws -> Bool
+}
+
+extension MailMessaging {
+    public func markedDrafts(subject: String) async throws -> [MarkedMessage] { [] }
+    public func sentMessage(id: String) async throws -> MarkedMessage? { nil }
+    public func trashUnchanged(_ copy: MarkedMessage) async throws -> Bool { false }
 }
 
 public typealias MailCapability = MailDraftCapability
@@ -95,10 +106,18 @@ public struct MailDraftCapability: NativeCapability {
 
     /// How long it waits between looks into Sent.
     private let waits: [Duration]
+    /// How long it waits between looks for the copy Mail leaves in Drafts.
+    private let copyWaits: [Duration]
 
-    public init(mail: any MailDrafting = AppleMail(), waits: [Duration] = [.seconds(1), .seconds(2), .seconds(3), .seconds(4)]) {
+    /// A Gmail account needed about 10 seconds to show a message in Sent.
+    static let sentWaits: [Duration] = [1, 2, 3, 4, 5, 5, 5, 5].map { .seconds($0) }
+    /// Mail saves its copy up to 30 seconds after the message was made.
+    static let autosaveWaits: [Duration] = [0, 5, 10, 10, 10].map { .seconds($0) }
+
+    public init(mail: any MailDrafting = AppleMail(), waits: [Duration]? = nil, copyWaits: [Duration]? = nil) {
         self.mail = mail
-        self.waits = waits
+        self.waits = waits ?? Self.sentWaits
+        self.copyWaits = copyWaits ?? Self.autosaveWaits
     }
 
     public func bundleID(for operation: NativeCommand.Operation) -> String? { AppleMail.bundleID }
@@ -221,6 +240,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let original = try await messaging.readMessage(id: id, mailbox: nil) else {
             throw NativeFailure.notFound("There is no message with id \(id).")
         }
+        guard original.mailbox != AppleMail.draftsName else { throw NativeFailure.refused("This is a draft, so there is nothing to reply to.") }
         let replyAll = command.isOn("all")
         let sendNow = command["send"] == nil ? true : command.isOn("send")
         let sent = SentBefore(waits: waits)
@@ -241,10 +261,10 @@ public struct MailDraftCapability: NativeCapability {
             },
             check: { made in
                 if sendNow {
-                    let verified = await sent.hasNew(messaging)
+                    let new = await sent.new(messaging)
                     return NativeCheck(
                         observed: "reply sent to \(original.sender) (\"\(original.subject)\")",
-                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                         note: "id: \(made)"
                     )
                 }
@@ -257,7 +277,7 @@ public struct MailDraftCapability: NativeCapability {
         guard let messaging = mail as? any MailMessaging else {
             throw NativeFailure.refused("This mail backend supports drafts only.")
         }
-        let sent = SentBefore(waits: waits)
+        let sent = SentBefore(waits: waits), copyWaits = copyWaits
         let hasComposeFields = command["to"] != nil || command["subject"] != nil || command["body"] != nil
         if let id = command["id"], !hasComposeFields {
             guard written.contains(id), let found = try await mail.draft(id) else {
@@ -276,10 +296,11 @@ public struct MailDraftCapability: NativeCapability {
                     return try await messaging.sendDraft(id: id)
                 },
                 check: { made in
-                    let verified = await sent.hasNew(messaging)
+                    let new = await sent.new(messaging)
+                    LeftoverCopy.removeLater(messaging, ofSent: new, waits: copyWaits)
                     return NativeCheck(
                         observed: "mail sent to \(found.to.joined(separator: ", ")) (\"\(found.subject)\")",
-                        missing: verified ? [] : ["confirmation in Sent mailbox"],
+                        missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                         note: "id: \(made)"
                     )
                 }
@@ -312,10 +333,11 @@ public struct MailDraftCapability: NativeCapability {
                 return try await messaging.sendMessage(wanted)
             },
             check: { made in
-                let verified = await sent.hasNew(messaging)
+                let new = await sent.new(messaging)
+                LeftoverCopy.removeLater(messaging, ofSent: new, waits: copyWaits)
                 return NativeCheck(
                     observed: "mail sent to \(wanted.to.joined(separator: ", ")) (\"\(wanted.subject)\")",
-                    missing: verified ? [] : ["confirmation in Sent mailbox"],
+                    missing: new.isEmpty ? ["confirmation in Sent mailbox"] : [],
                     note: "id: \(made)"
                 )
             }
@@ -353,20 +375,21 @@ private actor SentBefore {
         earlier = try? await mail.sentMessages(subject: subject, to: to)
     }
 
-    /// Mail needs a few seconds to hand a message over.
-    func hasNew(_ mail: any MailMessaging) async -> Bool {
-        guard let earlier else { return false }
+    /// The ids of what came to Sent since then. Mail needs a few seconds to hand a message over.
+    func new(_ mail: any MailMessaging) async -> Set<String> {
+        guard let earlier else { return [] }
         for wait in [.zero] + waits {
-            if wait > .zero { do { try await Task.sleep(for: wait) } catch { return false } }
-            if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return true }
+            if wait > .zero { do { try await Task.sleep(for: wait) } catch { return [] } }
+            if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return now.subtracting(earlier) }
         }
-        return false
+        return []
     }
 }
 
 /// Mail through its own scripting. The texts are passed as values and never become part of a script.
 public struct AppleMail: MailMessaging {
     static let bundleID = "com.apple.mail"
+    static let draftsName = "Drafts"
     public init() {}
 
     public func access() -> NativeAccess { Self.access(asking: false) }
@@ -511,15 +534,22 @@ public struct AppleMail: MailMessaging {
     on readMessageByID(theID, boxName)
         tell application id "com.apple.mail"
             set targetID to theID as integer
-            set boxes to {inbox, sent mailbox}
+            set boxes to {inbox, sent mailbox, drafts mailbox}
+            set boxNames to {"INBOX", "Sent", "Drafts"}
             if boxName is not "" and boxName is not "INBOX" and boxName is not "inbox" then
                 if boxName is "Sent" or boxName is "sent" then
                     set boxes to {sent mailbox, inbox}
+                    set boxNames to {"Sent", "INBOX"}
+                else if boxName is "Drafts" or boxName is "drafts" then
+                    set boxes to {drafts mailbox, inbox, sent mailbox}
+                    set boxNames to {"Drafts", "INBOX", "Sent"}
                 else
                     set boxes to {mailbox boxName, inbox, sent mailbox}
+                    set boxNames to {boxName, "INBOX", "Sent"}
                 end if
             end if
-            repeat with b in boxes
+            repeat with n from 1 to count of boxes
+                set b to item n of boxes
                 set found to (every message of b whose id is targetID)
                 if (count of found) > 0 then
                     set msg to item 1 of found
@@ -535,7 +565,7 @@ public struct AppleMail: MailMessaging {
                     try
                         set msgBody to content of msg as text
                     end try
-                    return {(id of msg) as text, name of b as text, sender of msg as text, toList, ccList, subject of msg as text, (date received of msg) as text, read status of msg, msgBody}
+                    return {(id of msg) as text, item n of boxNames, sender of msg as text, toList, ccList, subject of msg as text, (date received of msg) as text, read status of msg, msgBody}
                 end if
             end repeat
             return {}
@@ -596,6 +626,63 @@ public struct AppleMail: MailMessaging {
         end tell
     end sendExistingDraft
 
+    on draftsWith(theSubject)
+        tell application id "com.apple.mail"
+            set found to {}
+            repeat with msg in (get every message of drafts mailbox whose subject is theSubject)
+                set end of found to my details(contents of msg)
+            end repeat
+            return found
+        end tell
+    end draftsWith
+
+    on sentMessage(theID)
+        tell application id "com.apple.mail"
+            set found to (get every message of sent mailbox whose id is (theID as integer))
+            if found is {} then return {}
+            return my details(item 1 of found)
+        end tell
+    end sentMessage
+
+    on details(msg)
+        tell application id "com.apple.mail"
+            return {(id of msg) as text, subject of msg, address of every to recipient of msg, address of every cc recipient of msg, address of every bcc recipient of msg, (content of msg) as text, name of every mail attachment of msg, all headers of msg}
+        end tell
+    end details
+
+    on placeOfUnchanged(found, expected, theMark)
+        set place to 0
+        considering case, diacriticals, hyphens, punctuation and white space
+            repeat with n from 1 to count of found
+                if (item 8 of item n of found) contains theMark then
+                    if place is not 0 then return 0
+                    set place to n
+                end if
+            end repeat
+            if place is 0 then return 0
+            if (item place of found) is not expected then return 0
+        end considering
+        return place
+    end placeOfUnchanged
+
+    on trashUnchanged(expected, theMark)
+        tell application id "com.apple.mail"
+            set theSubject to item 2 of expected
+            repeat with w in (get every outgoing message)
+                if (visible of w) and (subject of w) is theSubject then return "kept"
+            end repeat
+            set candidates to (get every message of drafts mailbox whose subject is theSubject)
+            set found to {}
+            repeat with msg in candidates
+                set end of found to my details(contents of msg)
+            end repeat
+            set place to my placeOfUnchanged(found, expected, theMark)
+            if place is 0 then return "kept"
+            delete (item place of candidates)
+            return "trashed"
+        end tell
+    end trashUnchanged
+
     on sentWith(theSubject, firstRecipient)
         tell application id "com.apple.mail"
             set found to {}
@@ -608,7 +695,8 @@ public struct AppleMail: MailMessaging {
                         if firstRecipient is "" then
                             set end of found to (id of msg) as text
                         else
-                            repeat with addr in (address of every to recipient of msg)
+                            set addresses to address of every to recipient of msg
+                            repeat with addr in addresses
                                 if (contents of addr) contains firstRecipient then
                                     set end of found to (id of msg) as text
                                     exit repeat
@@ -732,7 +820,7 @@ public struct AppleMail: MailMessaging {
 
     // MARK: - Scripting
 
-    enum Value { case text(String), list([String]) }
+    indirect enum Value { case text(String), list([String]), items([Value]) }
 
     private static func texts(_ list: NSAppleEventDescriptor?) -> [String] {
         guard let list, list.numberOfItems > 0 else { return [] }
@@ -742,14 +830,15 @@ public struct AppleMail: MailMessaging {
     private static func descriptor(_ value: Value) -> NSAppleEventDescriptor {
         switch value {
         case let .text(text): return NSAppleEventDescriptor(string: text)
-        case let .list(texts):
+        case let .list(texts): return descriptor(.items(texts.map(Value.text)))
+        case let .items(values):
             let list = NSAppleEventDescriptor.list()
-            texts.enumerated().forEach { list.insert(NSAppleEventDescriptor(string: $0.element), at: $0.offset + 1) }
+            values.enumerated().forEach { list.insert(descriptor($0.element), at: $0.offset + 1) }
             return list
         }
     }
 
-    private static func call(_ handler: String, _ values: [Value], changes: Bool) async throws -> NSAppleEventDescriptor {
+    static func call(_ handler: String, _ values: [Value], changes: Bool) async throws -> NSAppleEventDescriptor {
         let answer = await MainActor.run { () -> Answer in
             guard let script = NSAppleScript(source: source) else { return Answer(error: "Mail's scripting is not available.", number: 0) }
             // 'ascr', 'psbr' and 'snam': the call of a handler with its name.

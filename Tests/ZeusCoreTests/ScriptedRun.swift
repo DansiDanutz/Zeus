@@ -163,6 +163,8 @@ struct ScriptedRun {
     var entries: [String]?
     var unsaved = false
     var draft: MailDraftFields?
+    /// A window for a new message is in front, also when `draft` cannot be read. Nil when Mail does not answer.
+    var isComposing: (@Sendable () -> Bool?)?
     var steer: String?
     var moreCorrections: [String] = []
     var movingScreen = false
@@ -254,7 +256,7 @@ struct ScriptedRun {
                     frontmostAppName: "App", frontmostBundleID: appAtStep?(step) ?? app, windowTitle: titleNow?() ?? title, focusedRole: focusedRole, focusedValuePreview: preview, focusedElementLabel: focusedLabelNow?() ?? "", frontmostPID: frontPID, windowNumber: windowNow?() ?? 9), elements: elementsNow?() ?? elements)
             }, ocrProvider: { _, _ in [] }, sessionsDirectory: root.appendingPathComponent("sessions"),
             learningStore: memory,
-            appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
+            appExistsProvider: { [installed] in installed.contains($0) }, mailDraftReader: { _ in draft }, composeWindowReader: { [isComposing] _ in isComposing.map { $0() } ?? (draft != nil) }, unsavedEditReader: { [unsavedApps] app, _ in unsaved || unsavedApps.contains(app) }, savedEntryReader: { _ in entries },
             windowTextReader: { _ in page(planner.index.withLock { $0 }) },
             windowBehindReader: { [behind] in behind?($1) }, offScreenReader: offScreen, pageRevealer: { [revealed] element, _ in revealed(element) }, privacyPromptReader: asksPrivacy, videoStillsMaker: { [stills] _ in stills }, windowFrameReader: { [windowFrame, windowFrameNow] _ in windowFrameNow?() ?? windowFrame }, displayReader: { [displayNow] in displayNow?() }, longestTask: longestTask,
             browserLink: browser ?? NoBrowserLink(), nativeDesk: desk, activeMandate: mandate, mandateStore: mandateStore, menuReader: { [menu, menuNow] _ in menuNow?() ?? menu }, wholeMenuReader: { [menu, menuNow, readsWholeMenu] _ in readsWholeMenu ? menuNow?() ?? menu : nil }, menuTitleReader: { [menuTitles] _ in menuTitles }, openMenuReader: { [openMenu] _ in openMenu }, menuPresser: { [pressesMenu] path, _ in pressesMenu(path) }, fileInFrontReader: { [showsAFile] _ in showsAFile },

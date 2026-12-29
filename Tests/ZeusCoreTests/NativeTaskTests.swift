@@ -227,6 +227,17 @@ struct NativeTaskTests {
         #expect(!run.operations.contains { $0.contains("ana@") || $0.contains("Lease") || $0.contains("Hello") }, "\(run.operations)")
     }
 
+    /// Mail does not always let Zeus read the fields, or does not answer at all.
+    @Test(arguments: [true, nil] as [Bool?])
+    func aFinishedMessageIsNotTypedIntoAWindowThatCannotBeRead(isComposing: Bool?) async throws {
+        let mail = FakeMail()
+        let run = try await ScriptedRun(goal: "Write a draft to ana@example.com with the subject \"Lease\"", app: "com.apple.mail", isComposing: { isComposing }, maxSteps: 9,
+                                        desk: NativeDesk([MailDraftCapability(mail: mail)]))
+            .start([draft("ana@example.com"), .type("Lease"), .done("Saved.")])
+        #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
+        #expect(!run.operations.contains { $0.contains("Lease") }, "\(run.operations)")
+    }
+
     @Test func otherWorkInMailGoesOn() async throws {
         // Asked for a second time, Mail is opened. Text that is not in the message is typed.
         let opened = try await ScriptedRun(goal: "Write a draft in Mail to ana@example.com", desk: NativeDesk([MailDraftCapability(mail: FakeMail())]))
@@ -300,7 +311,8 @@ struct NativeTaskTests {
         #expect(run.memorySections.first??.contains("WITHOUT A WINDOW") != true)
     }
 
-    @Test func mailsScriptIsOneThatMailUnderstands() throws {
+    /// On the main thread, like every use of AppleScript.
+    @MainActor @Test func mailsScriptIsOneThatMailUnderstands() throws {
         // Reads Mail's vocabulary only; Mail itself is not started or asked anything.
         let script = try #require(NSAppleScript(source: AppleMail.source))
         var problem: NSDictionary?

@@ -874,6 +874,16 @@ public enum AccessibilityInspector {
         "Mail.toField": "To", "Mail.ccField": "Cc", "Mail.bccField": "Bcc", "Mail.subjectField": "Subject",
     ]
 
+    /// Whether the window in front is one for writing a message, also when its fields cannot be read. Nil when Mail does not answer.
+    public static func isMailComposeWindow(pid: Int32) -> Bool? {
+        guard canInspect(pid: pid) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        let (window, status) = copyElementResult(app, attribute: "AXFocusedWindow")
+        guard let window else { return status == .noValue ? false : nil }
+        guard let parts = copyElementArray(window, attribute: "AXChildren") else { return nil }
+        return parts.contains { copyString($0, attribute: "AXIdentifier").map { mailFieldNames[$0] != nil } ?? false }
+    }
+
     /// The header of the Mail draft in front, or nil when no compose window is.
     public static func mailDraftFields(pid: Int32) -> MailDraftFields? {
         guard canInspect(pid: pid) else { return nil }
