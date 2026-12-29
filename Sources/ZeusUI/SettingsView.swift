@@ -580,7 +580,7 @@ public struct SettingsView: View {
                         controller.restoreBorrowedShortcuts()
                     }
                     .controlSize(.small)
-                    .disabled(!controller.config.borrowSystemShortcuts && controller.helperAgentStatus.borrowedShortcuts.isEmpty)
+                    .disabled(!controller.config.borrowSystemShortcuts && !controller.helperAgentStatus.canRestoreShortcuts)
                 }
 
                 let borrowedIDs = Set(controller.helperAgentStatus.borrowedShortcuts.map(\.symbolID))

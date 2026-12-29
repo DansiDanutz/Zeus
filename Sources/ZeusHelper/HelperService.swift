@@ -12,8 +12,8 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
 
 
     private var currentRequest: HelperSyncRequest?
-    private var registeredVoiceHotkey: String?
-    private var registeredCommandHotkey: String?
+    private var shortcuts = HelperShortcutState()
+    private var restoreFailed = false
     private var pendingAction: HelperHotkeyAction?
 
     override init() {
@@ -38,20 +38,26 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             replyEncoded(.failure("Invalid helper sync request"), to: reply)
             return
         }
-        let response = onMain { applySyncLocked(decoded) }
+        let response = onMain {
+            shortcuts.supersedeReplay()
+            return applySyncLocked(decoded)
+        }
         replyEncoded(response, to: reply)
     }
 
     func restoreBorrowed(_ reply: @escaping (Data) -> Void) {
         let response = onMain { () -> HelperResponse in
+            shortcuts.supersedeReplay()
             let restored = borrower.restoreChecked()
+            restoreFailed = restored == nil
             if var request = currentRequest {
                 request.borrowSystemConflicts = false
                 currentRequest = request
                 persist(request)
             }
-            guard let restored else { return HelperResponse.failure(SystemShortcutBorrower.restoreFailure) }
+            guard let restored else { return statusResponseLocked() }
             var status = statusResponseLocked()
+            status.ok = true // This response confirms restoration only, not a prior sync.
             status.message = restored.isEmpty
                 ? "No borrowed shortcuts to restore"
                 : "Restored \(restored.count) borrowed shortcut(s)"
@@ -77,15 +83,23 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
     /// Re-registers the last synced shortcuts when launchd restarts the helper,
     /// so the shortcut keeps working even while Zeus is not running.
     func restoreLastSessionHotkeys() {
-        onMain {
-            guard let request = loadLastRequest() else { return }
-            currentRequest = request
-            _ = applySyncLocked(request, replay: true)
+        onMain { replay(generation: shortcuts.generation, attempt: 0) }
+    }
+
+    private func replay(generation: UInt64, attempt: Int) {
+        guard generation == shortcuts.generation, let request = loadLastRequest() else { return }
+        guard !applySyncLocked(request, replay: true).ok,
+              let delay = shortcuts.retryDelay(for: generation, attempt: attempt) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.replay(generation: generation, attempt: attempt + 1)
         }
     }
 
     func shutdown() {
-        onMain { hotKeyCenter.shutdown() }
+        onMain {
+            shortcuts.supersedeReplay()
+            hotKeyCenter.shutdown()
+        }
     }
 
     // MARK: - Sync
@@ -118,7 +132,9 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             reload: true
         )
         guard outcome.applied else {
-            return .failure("Could not confirm the macOS shortcut update. Retry shortcut sync.")
+            hotKeyCenter.unregisterAll()
+            shortcuts.failed("Could not confirm the macOS shortcut update. Retry shortcut sync.")
+            return statusResponseLocked()
         }
         if !outcome.newlyBorrowed.isEmpty {
             let names = outcome.newlyBorrowed.map(\.name).joined(separator: ", ")
@@ -148,18 +164,13 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
             notes.append("macOS rejected command shortcut (status \(commandStatus))")
         }
 
-        registeredVoiceHotkey = voiceRegistered
-        registeredCommandHotkey = commandRegistered
-
-        return HelperResponse(
-            ok: true,
-            helperVersion: zeusVersion,
-            registeredVoiceHotkey: registeredVoiceHotkey,
-            registeredCommandHotkey: registeredCommandHotkey,
-            borrowedShortcuts: outcome.borrowed,
-            conflicts: outcome.conflicts,
-            message: notes.isEmpty ? nil : notes.joined(separator: "; ")
-        )
+        restoreFailed = false
+        shortcuts.registered(voice: voiceRegistered, command: commandRegistered)
+        var response = shortcuts.status
+        response.borrowedShortcuts = outcome.borrowed
+        response.conflicts = outcome.conflicts
+        response.message = notes.isEmpty ? nil : notes.joined(separator: "; ")
+        return response
     }
 
     private func statusResponseLocked() -> HelperResponse {
@@ -170,14 +181,14 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
                 commandHotkey: $0.commandHotkey
             )
         } ?? []
-        return HelperResponse(
-            ok: true,
-            helperVersion: zeusVersion,
-            registeredVoiceHotkey: registeredVoiceHotkey,
-            registeredCommandHotkey: registeredCommandHotkey,
-            borrowedShortcuts: borrower.activeBorrowed(),
-            conflicts: conflicts
-        )
+        var response = shortcuts.status
+        if restoreFailed {
+            response.ok = false
+            response.message = SystemShortcutBorrower.restoreFailure
+        }
+        response.borrowedShortcuts = borrower.activeBorrowed()
+        response.conflicts = conflicts
+        return response
     }
 
     private func loadLastRequest() -> HelperSyncRequest? {

@@ -104,7 +104,10 @@ final class ToolProcess: @unchecked Sendable {
                 self?.state.withLock { $0.openPipes -= 1 }
                 return
             }
-            state.withLock { if $0.output.count + $0.errors.count < Self.mostBytes { add(&$0, data) } }
+            state.withLock { state in
+                let room = max(0, Self.mostBytes - state.output.count - state.errors.count)
+                if room > 0 { add(&state, data.prefix(room)) }
+            }
         }
     }
 

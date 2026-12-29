@@ -56,9 +56,16 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
     // transaction across processes and refresh both suites after acquiring it.
     private func acquirePreferences() -> Int32? {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/dev.danslab.zeus.shortcuts.lock")
+        guard let fd = Self.lockPreferences(at: url) else { return nil }
+        stateDefaults?.synchronize()
+        defaults?.synchronize()
+        return fd
+    }
+
+    static func lockPreferences(at url: URL) -> Int32? {
         let fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return nil }
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + (Thread.isMainThread ? .milliseconds(100) : .seconds(3))
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
             guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else {
                 close(fd)
@@ -66,8 +73,6 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
             }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        stateDefaults?.synchronize()
-        defaults?.synchronize()
         return fd
     }
 

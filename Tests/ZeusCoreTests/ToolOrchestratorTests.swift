@@ -302,3 +302,16 @@ extension ToolOrchestratorTests {
         #expect(child.output.suffix(4) == Data("end\n".utf8))
     }
 }
+
+extension ToolOrchestratorTests {
+    @Test func stdoutAndStderrShareOneExactLimit() async throws {
+        defer { clean() }
+        let child = ToolProcess(executable: "/bin/sh", arguments: ["-c", "echo x >&2; /usr/bin/head -c 33554433 /dev/zero"],
+                                folder: folder.path, environment: [:])
+        try child.start()
+        defer { child.end() }
+        let ending = await child.wait(until: .now + .seconds(15))
+        #expect(ending == .exited(0))
+        #expect(child.output.count + child.errors.count == 32 * 1024 * 1024)
+    }
+}

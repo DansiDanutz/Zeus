@@ -52,6 +52,9 @@ public struct HelperAgentStatus: Sendable, Equatable {
     }
 
     public var restoreFailed = false
+    public var canRestoreShortcuts: Bool {
+        restoreFailed || !borrowedShortcuts.isEmpty
+    }
 
     public var summaryText: String {
         if restoreFailed { return lastError ?? SystemShortcutBorrower.restoreFailure }
@@ -163,6 +166,7 @@ public enum HelperAgentManager {
         return HelperAgentStatus(
             serviceState: state,
             reachable: false,
+            borrowedShortcuts: SystemShortcutBorrower().activeBorrowed(),
             lastError: unreachableMessage(state),
             updatedAt: Date()
         )
@@ -354,7 +358,7 @@ public enum HelperAgentManager {
         state: HelperServiceState,
         reachable: Bool
     ) -> HelperAgentStatus {
-        HelperAgentStatus(
+        var status = HelperAgentStatus(
             serviceState: state,
             reachable: reachable,
             helperVersion: response.helperVersion,
@@ -365,6 +369,8 @@ public enum HelperAgentManager {
             lastError: response.ok ? nil : response.message,
             updatedAt: Date()
         )
+        status.restoreFailed = !response.ok && response.message == SystemShortcutBorrower.restoreFailure
+        return status
     }
 
     private static func unreachableMessage(_ state: HelperServiceState) -> String {
@@ -380,5 +386,28 @@ public enum HelperAgentManager {
         case .unavailable:
             return "Helper is unavailable; using in-process hotkeys"
         }
+    }
+}
+
+/// Main-thread state for the helper. A requested shortcut is not a registration.
+package struct HelperShortcutState {
+    package private(set) var generation: UInt64 = 0
+    package private(set) var status = HelperResponse(ok: true)
+
+    package init() {}
+
+    package mutating func supersedeReplay() { generation &+= 1 }
+
+    package func retryDelay(for token: UInt64, attempt: Int) -> TimeInterval? {
+        guard token == generation, attempt < 2 else { return nil }
+        return attempt == 0 ? 0.5 : 2
+    }
+
+    package mutating func failed(_ message: String) {
+        status = .failure(message)
+    }
+
+    package mutating func registered(voice: String?, command: String?) {
+        status = HelperResponse(ok: true, registeredVoiceHotkey: voice, registeredCommandHotkey: command)
     }
 }

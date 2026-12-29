@@ -483,3 +483,51 @@ extension HelperAgentTests {
         #expect(enabledMap(temp.hotkeys)["60"] == true)
     }
 }
+
+extension HelperAgentTests {
+    @Test func restoreRemainsAvailableWithoutReportedHotkeys() {
+        for reachable in [true, false] {
+            var status = HelperAgentStatus(serviceState: .enabled, reachable: reachable)
+            #expect(!status.canRestoreShortcuts)
+            status.restoreFailed = true
+            #expect(status.canRestoreShortcuts)
+        }
+    }
+
+    @Test func startupRetryIsBoundedAndSupersededByNewWork() {
+        var state = HelperShortcutState()
+        let generation = state.generation
+        #expect(state.retryDelay(for: generation, attempt: 0) != nil)
+        #expect(state.retryDelay(for: generation, attempt: 1) != nil)
+        #expect(state.retryDelay(for: generation, attempt: 2) == nil)
+        state.supersedeReplay()
+        #expect(state.retryDelay(for: generation, attempt: 0) == nil)
+    }
+
+    @Test func failedSyncCannotAdvertiseOldRegistrationsOnRefresh() {
+        var state = HelperShortcutState()
+        state.registered(voice: "ctrl+space", command: "cmd+space")
+        #expect(state.status.hasRegisteredHotkeys)
+        state.failed("reload failed")
+        #expect(!state.status.ok)
+        #expect(!state.status.hasRegisteredHotkeys)
+        #expect(state.status.message == "reload failed")
+        state.registered(voice: "ctrl+k", command: nil)
+        #expect(state.status.ok)
+        #expect(state.status.registeredVoiceHotkey == "ctrl+k")
+    }
+}
+
+extension HelperAgentTests {
+    @MainActor @Test func busyLockDoesNotConsumeTheXPCBudget() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let held = try #require(SystemShortcutBorrower.lockPreferences(at: url))
+        defer { close(held) }
+        let start = ContinuousClock.now
+        let second = SystemShortcutBorrower.lockPreferences(at: url)
+        if let second { close(second) }
+        #expect(second == nil)
+        #expect(start.duration(to: .now) < .milliseconds(800))
+    }
+}
