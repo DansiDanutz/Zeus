@@ -50,6 +50,8 @@ struct NativeTaskTests {
         ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "5 January 2027 at 05:30 and ends at 06:00", false),
         ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "6 January 2027 at 05:00 and ends at 05:30", false),
         ("move the event \"Test\" from 15:00 to 15:30 to 16:00", "5 January 2027 at 16:00 and ends at 16:30", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 16:00 and ends at 17:00", false),
         ("move the event \"Test\" from 5 January 2027 to 6 January 2027 to 05:00", "6 January 2027 at 05:00 and ends at 05:30", true),
     ])
     func aNewTimeRangeAfterADateStartsAtItsFirstTime(request: String, saved: String, fits: Bool) {
@@ -162,6 +164,39 @@ struct NativeTaskTests {
         #expect(run.outcome?.summary.contains("ana@example.com") == true, "\(run)")
         #expect(run.hints.contains { $0.contains("call done") }, "\(run.hints)")
         #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) == 2)
+    }
+
+    @Test(arguments: [
+        "Create a Mail draft to ana@example.com with the subject \"Lease\", then send it",
+        "Write a draft to ana@example.com and print the invoice",
+        "Write a draft to ana@example.com. Rename the file on the Desktop",
+        "Scrie o ciornă pentru ana@example.com și trimite-o",
+    ])
+    func repeatingOnePartDoesNotEndATaskWithMoreParts(goal: String) async throws {
+        let mail = FakeMail()
+        let run = try await run(goal, MailDraftCapability(mail: mail), maxSteps: 8, calls: Array(repeating: draft("ana@example.com"), count: 8))
+        #expect(mail.drafts.count == 1, "\(run)")
+        #expect(run.outcome?.status != .verified, "\(run)")
+        #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) > 2, "it goes on planning")
+    }
+
+    @Test(arguments: [
+        ("Write an email draft in Mail to ana@example.com with the subject \"Lease\" and the text \"Hello Ana\". Save it as a draft only. Do not send it.", true),
+        ("Draft an email to ana@example.com and bob@example.com with the subject \"Lease\"", true),
+        ("Write a draft to ana@example.com and a note to Bob", false),
+        ("Write two drafts to ana@example.com", false),
+        ("Write a draft to ana@example.com. Do not send it, print it", false),
+        ("Create a draft to send to ana@example.com", false),
+    ])
+    func onlyAPlainSingleRequestIsKnownToBeComplete(goal: String, isSingle: Bool) {
+        #expect(NativeWork.isOneChange(goal) == isSingle)
+    }
+
+    @Test func theAddressOfAFinishedMessageCanBeSearchedFor() async throws {
+        let found = try await ScriptedRun(goal: "Write a draft to ana@example.com, then search Mail for ana@example.com", app: "com.apple.mail", typesInSearch: true,
+                                          desk: NativeDesk([MailDraftCapability(mail: FakeMail())]))
+            .start([draft("ana@example.com"), .type("ana@example.com"), .done("Saved.")])
+        #expect(found.operations.contains { $0.contains("ana@example.com") }, "\(found.operations)")
     }
 
     private func mailInFront(_ goal: String, _ mail: FakeMail, _ calls: [ScriptedCall]) async throws -> ScriptedRun.Outcome {

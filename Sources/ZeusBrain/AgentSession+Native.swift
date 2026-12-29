@@ -26,11 +26,12 @@ extension AgentSession {
 
     /// A message that is written directly and also in Mail's window exists twice, or is sent twice.
     /// Returns what the planner should do instead of this step.
-    func mailWindowHint(_ action: DesktopAction, front: String) -> String? {
+    func mailWindowHint(_ action: DesktopAction, in context: WindowContextSnapshot) -> String? {
+        let front = context.frontmostBundleID
         guard !isGuiding, let mail = nativeDesk.capability(for: .createDraft), mail.access(for: .createDraft) == .allowed else { return nil }
         switch action {
         case let .typeText(text, _), let .paste(text):
-            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text) else { return nil }
+            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text), !isSearching(in: context) else { return nil }
             return "This message was already written and checked with mac. Do not write it in a window as well. If nothing else is left to do, call done."
         case let .openApp(name) where name.lowercased() == "mail": break
         case let .hotkey(keys) where front == MailDraftCheck.bundleID && Set(keys.map { $0.lowercased() }) == ["cmd", "n"]: break
@@ -57,7 +58,7 @@ extension AgentSession {
             }
             let proposal = try await capability.propose(command)
             if native.isFinished(proposal.key) {
-                if let report = native.reportAfterRepeat() { return .finished(report) }
+                if let report = native.reportAfterRepeat(requests: [goal] + correctionsSoFar) { return .finished(report) }
                 return .refused("This was already done in this task, and checked. Do not do it again, also not in a window. If nothing else is left to do, call done.")
             }
             if native.isUncertain(command), !proposal.seesEarlier {

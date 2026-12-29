@@ -300,11 +300,12 @@ struct ZeusCLI {
                 print("    • \(conflict.message)")
             }
         }
-        if let helper = ZeusHelperClient().status(timeout: 0.6) {
+        if let helper = ZeusHelperClient().status(timeout: 0.6).map({ HelperAgentManager.addingRecovery(to: $0) }) {
             let borrowed = helper.borrowedShortcuts.isEmpty
                 ? ""
                 : " · borrowed \(helper.borrowedShortcuts.map(\.name).joined(separator: ", "))"
             print("  Shortcut Helper:   active (v\(helper.helperVersion), voice \(helper.registeredVoiceHotkey ?? "off"), command \(helper.registeredCommandHotkey ?? "off")\(borrowed))")
+            if !helper.ok, let message = helper.message { print("    ⚠ \(message)") }
         } else {
             print("  Shortcut Helper:   not running (in-process hotkeys; Zeus registers the helper automatically)")
         }
@@ -1602,7 +1603,7 @@ struct ZeusCLI {
 
         switch action {
         case "status", "ping":
-            let response = action == "ping" ? client.ping() : client.status()
+            let response = action == "ping" ? client.ping() : client.status().map { HelperAgentManager.addingRecovery(to: $0) }
             if jsonOutput {
                 if let response, let data = response.encoded(),
                    let text = String(data: data, encoding: .utf8) {

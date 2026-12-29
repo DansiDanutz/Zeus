@@ -178,6 +178,14 @@ public enum HelperAgentManager {
         return result
     }
 
+    /// The same for the helper's own answer, which the command line prints.
+    public static func addingRecovery(to response: HelperResponse, from borrower: SystemShortcutBorrower = SystemShortcutBorrower()) -> HelperResponse {
+        guard borrower.restoreFailed else { return response }
+        var result = response
+        (result.ok, result.message) = (false, SystemShortcutBorrower.restoreFailure)
+        return result
+    }
+
     private static func currentStatus(timeout: TimeInterval) -> HelperAgentStatus {
         let state = serviceState()
         if let response = ZeusHelperClient().status(timeout: timeout) {

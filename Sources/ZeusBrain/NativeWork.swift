@@ -39,11 +39,27 @@ struct NativeWork: Sendable {
     func isFinished(_ key: String) -> Bool { finished.contains(key) }
 
     /// The planner asks again for what is done and checked. After a few times it is not going to call done by itself,
-    /// and this returns what to report.
-    mutating func reportAfterRepeat() -> String? {
+    /// and this returns what to report. Nil while something else may be left to do.
+    mutating func reportAfterRepeat(requests: [String]) -> String? {
         repeats += 1
-        guard repeats > Self.mostRepeats else { return nil }
+        guard repeats > Self.mostRepeats, changes.count == 1, requests.count == 1, requests.allSatisfy(Self.isOneChange) else { return nil }
         return "Done and checked: \(changes.map(\.check.observed).filter { !$0.isEmpty }.joined(separator: "; "))."
+    }
+
+    /// Whether a request plainly asks for a single change, so that nothing is left once it is made.
+    /// Anything that is not understood counts as more, and the planner goes on.
+    static func isOneChange(_ request: String) -> Bool {
+        let quoted = #/"[^"\n]*"|“[^”\n]*”/#
+        let harmless = #/\b(?:do\s+not|don['’]t|never)\s+send(?:\s+it)?\b|\bwithout\s+sending(?:\s+it)?\b|\bsave\s+(?:it|this)(?:\s+as\s+a\s+draft)?(?:\s+only)?\b/#
+        let text = request.lowercased().replacing(quoted, with: "\"\"").replacing(harmless, with: " ")
+        let sentences = text.split(separator: #/[.;!?](?=\s|$)|\n/#).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard sentences.count == 1, let sentence = sentences.first,
+              sentence.contains(#/^(?:please\s+)?(?:write|create|draft|compose|make|add|save|send|move|change|update|rename)\b/#),
+              !sentence.contains(#/\b(?:then|also|after\w*|before|next|finally|plus|both|each|every|all|two|three|several|drafts|e?-?mails|messages|events|reminders|files)\b/#),
+              !sentence.contains(#/\s(?:send|forward|reply|print)\b/#) else { return false }
+        // What follows "and" or a comma is another address or a named part of the same thing.
+        let more = #/^\s*(?:(?:and|with|the|a|its)\s+)*(?:(?:subject|text|body|title)\s*:?\s*""|\S+@)/#
+        return sentence.matches(of: #/,|&|\band\b/#).allSatisfy { sentence[$0.range.upperBound...].contains(more) }
     }
 
     /// Whether this text is a part of a message that was already written and checked.

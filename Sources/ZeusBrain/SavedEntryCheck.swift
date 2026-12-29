@@ -101,7 +101,9 @@ enum SavedEntryCheck {
             // In "the event on 5 January to 05:00 to 05:30" the day only says which event it is.
             let before = RequestedDetails(String(text[..<first.range.lowerBound]), now: now)
             let begins = RequestedDetails(String(text[first.range.upperBound...].prefix(18)), now: now)
-            let isNewFirst = Move.isEmpty(before) || before.times.isEmpty && !begins.times.isEmpty && begins.days.isEmpty
+            // The first "to" of "from 3 to 4pm to 5pm" belongs to the old time.
+            let isInOldRange = text[..<first.range.lowerBound].contains(/(?i)\bfrom\s+\d{1,2}\s*$/)
+            let isNewFirst = !isInOldRange && (Move.isEmpty(before) || before.times.isEmpty && !begins.times.isEmpty && begins.days.isEmpty)
             let split = isNewFirst ? first : goals[goals.count / 2]
             let old = RequestedDetails(String(text[..<split.range.lowerBound]), now: now), new = RequestedDetails(String(text[split.range.lowerBound...]), now: now)
             var result = new

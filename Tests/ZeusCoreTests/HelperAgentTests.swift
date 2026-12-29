@@ -651,6 +651,13 @@ extension HelperAgentTests {
         #expect(status.restoreFailed)
         #expect(status.lastError == SystemShortcutBorrower.restoreFailure)
         #expect(status.borrowedShortcuts.isEmpty, "a helper that answers reports its own borrowed shortcuts")
+
+        // The command line prints the helper's answer.
+        let answer = HelperAgentManager.addingRecovery(to: HelperResponse(ok: true), from: borrower)
+        #expect(!answer.ok)
+        #expect(answer.message == SystemShortcutBorrower.restoreFailure)
+        borrower.recordRestore(failed: false)
+        #expect(HelperAgentManager.addingRecovery(to: HelperResponse(ok: true), from: borrower).ok)
     }
 
     @Test func restoreFailureIsRecordedBeforeTheLockIsReleased() throws {

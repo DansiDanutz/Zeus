@@ -1291,6 +1291,11 @@ public actor AgentSession {
     /// The latest attempt to read it worked.
     private var isDraftReadNow = false
 
+    /// Whether the keyboard is in a search field.
+    func isSearching(in context: WindowContextSnapshot) -> Bool {
+        context.focusedRole == "AXSearchField" || searchFieldReader(context.frontmostPID)
+    }
+
     /// What is wrong with the draft in front, compared with the request.
     private func mailDraftProblem(in context: WindowContextSnapshot, needsDraft: Bool, isFinished: Bool) -> MailDraftCheck.Problem? {
         let visible = plannerVisible(context)
@@ -4398,7 +4403,7 @@ public actor AgentSession {
                 var nativeStep: NativeStep?
                 var orchestrateCommand: OrchestrateCommand?
                 var settled: (record: String, verdict: String, hint: String)?
-                if let hint = mailWindowHint(action, front: axSnapshot.windowContext.frontmostBundleID) {
+                if let hint = mailWindowHint(action, in: axSnapshot.windowContext) {
                     settled = ("not needed: \(action.summary)", "rejected", hint)
                 } else if case let .page(command) = action {
                     switch await resolvePage(command) {
