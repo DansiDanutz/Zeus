@@ -4,6 +4,13 @@ All notable changes to Zeus are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.2] — Shortcut helper fixes
+
+- **A silent shortcut helper is started again.** macOS can list Zeus's helper as enabled without running it, and then the shortcuts only worked while Zeus was open. Zeus now registers it again by itself, once each time it is opened. If that does not help, Settings says what to do.
+- **Settings has a "Restart helper" button** when the helper does not answer. A helper that you switched off in Login Items stays off.
+- **The `zeus` command finds its app.** Started by its short name, it said "This build has no shortcut helper".
+- **`zeus helper unregister` works.** macOS refused it with "Invalid argument", because only the app's main program may do that. The command now asks the app, also to register the helper.
+
 ## [3.0.1] — Mail fixes
 
 - **A sent mail is confirmed.** In 3.0.0 every new message ended as "Not confirmed", also when it had gone out: comparing its recipient in Sent failed. Replies were not affected. Zeus also looks into Sent for about 30 seconds now instead of 10. It still says "Not confirmed" when the message does not turn up, and it never sends it again by itself.
