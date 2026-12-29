@@ -88,7 +88,8 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
 
     private func replay(generation: UInt64, attempt: Int) {
         guard generation == shortcuts.generation, let request = loadLastRequest() else { return }
-        guard !applySyncLocked(request, replay: true).ok,
+        _ = applySyncLocked(request, replay: true)
+        guard shortcuts.needsReplay,
               let delay = shortcuts.retryDelay(for: generation, attempt: attempt) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.replay(generation: generation, attempt: attempt + 1)
@@ -165,7 +166,8 @@ final class HelperService: NSObject, ZeusHelperXPCProtocol, @unchecked Sendable 
         }
 
         restoreFailed = false
-        shortcuts.registered(voice: voiceRegistered, command: commandRegistered)
+        shortcuts.registered(voice: voiceRegistered, command: commandRegistered,
+                             rejected: voiceStatus != noErr || commandStatus != noErr)
         var response = shortcuts.status
         response.borrowedShortcuts = outcome.borrowed
         response.conflicts = outcome.conflicts

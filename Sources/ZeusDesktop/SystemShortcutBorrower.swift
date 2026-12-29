@@ -35,6 +35,7 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
     private let stateDefaults: UserDefaults?
     private let reloader: @Sendable () -> Bool
     private static let pendingKey = "shortcutReloadPending"
+    private static let restoreFailedKey = "shortcutRestoreFailed"
     public static let restoreFailure = "Could not confirm macOS shortcut restoration. Retry Give them back."
     private let lock = NSLock()
 
@@ -86,6 +87,22 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
         return true
     }
 
+    /// macOS has not confirmed the last shortcut change. Kept until a reload succeeds.
+    public var reloadPending: Bool { stateDefaults?.bool(forKey: Self.pendingKey) == true }
+
+    /// The last attempt to give shortcuts back failed. Kept until a restore or a sync succeeds.
+    public var restoreFailed: Bool { stateDefaults?.bool(forKey: Self.restoreFailedKey) == true }
+
+    func recordRestore(failed: Bool) {
+        guard failed != restoreFailed else { return }
+        if failed {
+            stateDefaults?.set(true, forKey: Self.restoreFailedKey)
+        } else {
+            stateDefaults?.removeObject(forKey: Self.restoreFailedKey)
+        }
+        stateDefaults?.synchronize()
+    }
+
     public func activeBorrowed() -> [HelperBorrowedShortcut] {
         lock.lock()
         defer { lock.unlock() }
@@ -112,6 +129,12 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
     public func restoreChecked(reload: Bool = true) -> [HelperBorrowedShortcut]? {
         lock.lock()
         defer { lock.unlock() }
+        let restored = restoreLocked(reload: reload)
+        recordRestore(failed: restored == nil)
+        return restored
+    }
+
+    private func restoreLocked(reload: Bool) -> [HelperBorrowedShortcut]? {
         guard let fd = acquirePreferences() else { return nil }
         defer { close(fd) }
         var raw = rawHotKeysLocked()
@@ -237,6 +260,7 @@ public final class SystemShortcutBorrower: @unchecked Sendable {
             skippedSymbolIDs: skipped
         )
         outcome.applied = applyReload(changed: changed, reload: reload)
+        if reload, outcome.applied { recordRestore(failed: false) }
         return outcome
     }
 

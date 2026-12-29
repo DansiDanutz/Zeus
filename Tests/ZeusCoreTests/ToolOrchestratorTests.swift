@@ -312,6 +312,9 @@ extension ToolOrchestratorTests {
         defer { child.end() }
         let ending = await child.wait(until: .now + .seconds(15))
         #expect(ending == .exited(0))
-        #expect(child.output.count + child.errors.count == 32 * 1024 * 1024)
+        // Worked out before #expect: Xcode 16.4 gives up on the whole sum inside the macro.
+        let received: Int = child.output.count + child.errors.count
+        let limit: Int = 32 * 1024 * 1024
+        #expect(received == limit)
     }
 }

@@ -531,3 +531,89 @@ extension HelperAgentTests {
         #expect(start.duration(to: .now) < .milliseconds(800))
     }
 }
+
+extension HelperAgentTests {
+    @Test func rejectedHotkeyIsRetriedAtStartupWithoutFailingTheSync() {
+        var state = HelperShortcutState()
+        state.registered(voice: nil, command: "cmd+space", rejected: true)
+        #expect(state.status.ok)
+        #expect(state.needsReplay)
+        state.registered(voice: "ctrl+space", command: "cmd+space")
+        #expect(!state.needsReplay)
+        // A shortcut that is switched off is not a rejected one.
+        state.registered(voice: nil, command: nil)
+        #expect(!state.needsReplay)
+        state.failed("reload failed")
+        #expect(state.needsReplay)
+    }
+
+    @Test func failedLocalRestoreSurvivesRefreshUntilItSucceeds() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let failing = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, checkedReload: { false })
+        _ = failing.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        #expect(HelperAgentManager.restoreLocally(defaults: temp.state, borrower: failing) == nil)
+
+        let unreachable = HelperAgentStatus(serviceState: .enabled, reachable: false, lastError: "no answer")
+        let working = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: {})
+        for _ in 0..<2 {
+            let refreshed = HelperAgentManager.addingRecovery(to: unreachable, from: working)
+            #expect(refreshed.restoreFailed)
+            #expect(refreshed.lastError == SystemShortcutBorrower.restoreFailure)
+            #expect(refreshed.canRestoreShortcuts)
+        }
+
+        #expect(HelperAgentManager.restoreLocally(defaults: temp.state, borrower: working) != nil)
+        let recovered = HelperAgentManager.addingRecovery(to: unreachable, from: working)
+        #expect(!recovered.restoreFailed)
+        #expect(recovered.lastError == "no answer")
+        #expect(!recovered.canRestoreShortcuts)
+    }
+
+    @Test func pendingReloadCanBeRetriedWithBorrowingOff() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let failing = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, checkedReload: { false })
+        _ = failing.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        let off = failing.sync(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", borrowSystemConflicts: false)
+        #expect(!off.applied)
+        #expect(failing.activeBorrowed().isEmpty)
+
+        let reloads = ReloadCounter()
+        let working = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: { reloads.increment() })
+        for reachable in [true, false] {
+            let status = HelperAgentStatus(serviceState: .enabled, reachable: reachable)
+            #expect(HelperAgentManager.addingRecovery(to: status, from: working).canRestoreShortcuts)
+        }
+
+        #expect(working.restoreChecked() != nil)
+        #expect(reloads.value == 1)
+        let status = HelperAgentStatus(serviceState: .enabled, reachable: true)
+        #expect(!HelperAgentManager.addingRecovery(to: status, from: working).canRestoreShortcuts)
+    }
+
+    @Test func aLaterSyncClearsAFailedRestore() {
+        let temp = makeTempHelperDefaults()
+        defer {
+            temp.hotkeys.removePersistentDomain(forName: temp.hotkeySuite)
+            temp.state.removePersistentDomain(forName: temp.stateSuite)
+        }
+        seedSymbolicHotkeys(temp.hotkeys)
+        let failing = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, checkedReload: { false })
+        _ = failing.borrow(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", reload: false)
+        #expect(failing.restoreChecked() == nil)
+        #expect(failing.restoreFailed)
+        let working = SystemShortcutBorrower(defaults: temp.hotkeys, stateDefaults: temp.state, reloader: {})
+        #expect(working.sync(voiceHotkey: "ctrl+space", commandHotkey: "cmd+space", borrowSystemConflicts: false).applied)
+        #expect(!working.restoreFailed)
+        #expect(!working.reloadPending)
+    }
+}
