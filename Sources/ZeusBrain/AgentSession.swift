@@ -4411,6 +4411,7 @@ public actor AgentSession {
                         settled = (command.summary, "executed", note)
                         evidence.recordReading(native.readings.last?.files ?? [], step: step)
                     case let .refused(reason): settled = ("not possible: \(command.summary)", "rejected", reason)
+                    case let .finished(report): action = .done(summary: report)
                     }
                 } else if case let .orchestrate(command) = action {
                     if !isOrchestratorAvailable {

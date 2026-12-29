@@ -9,6 +9,8 @@ extension AgentSession {
         /// It only looked, or found that nothing has to be done.
         case found(String)
         case refused(String)
+        /// Everything was done and checked, and the planner only repeats it.
+        case finished(String)
     }
 
     func nativeSection() -> String? {
@@ -36,7 +38,10 @@ extension AgentSession {
                 return .found("Looked up: \(reading.heading), \(reading.lines.count) line(s). They are listed under [FOUND BY mac].")
             }
             let proposal = try await capability.propose(command)
-            if native.isFinished(proposal.key) { return .refused("This was already done in this task, and checked. Do not do it again.") }
+            if native.isFinished(proposal.key) {
+                if let report = native.reportAfterRepeat() { return .finished(report) }
+                return .refused("This was already done in this task, and checked. Do not do it again, also not in a window. If nothing else is left to do, call done.")
+            }
             if native.isUncertain(command), !proposal.seesEarlier {
                 return .refused("This may already have been done, and Zeus cannot tell. Do not do it again. Call done and say what the person should look at.")
             }

@@ -45,6 +45,19 @@ struct NativeTaskTests {
         #expect(!run.succeeded && run.hints.contains { $0.contains("16:00") }, "\(run)")
     }
 
+    @Test(arguments: [
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "5 January 2027 at 05:00 and ends at 05:30", true),
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "5 January 2027 at 05:30 and ends at 06:00", false),
+        ("change the event \"Test\" on 5 January 2027 to 05:00 to 05:30", "6 January 2027 at 05:00 and ends at 05:30", false),
+        ("move the event \"Test\" from 15:00 to 15:30 to 16:00", "5 January 2027 at 16:00 and ends at 16:30", true),
+        ("move the event \"Test\" from 5 January 2027 to 6 January 2027 to 05:00", "6 January 2027 at 05:00 and ends at 05:30", true),
+    ])
+    func aNewTimeRangeAfterADateStartsAtItsFirstTime(request: String, saved: String, fits: Bool) {
+        let shown = "Test. Starts on \(saved)."
+        let result = SavedEntryCheck.check(request: request, corrections: [], typed: [shown], shown: [shown], bundleID: "com.apple.iCal")
+        #expect((result == .right) == fits, "\(result)")
+    }
+
     @Test func whatCalendarSavedDifferentlyIsNotCalledDone() async throws {
         let run = try await run(dentist, CalendarCapability(store: FakeCalendar(.changedOnSaving)), maxSteps: 3, calls: [.turn([add(), .done("Added.")]), .done("Added.")])
         #expect(!run.succeeded && run.outcome?.summary.contains("start is not what was asked for") == true, "\(run)")
@@ -139,6 +152,16 @@ struct NativeTaskTests {
         let mail = FakeMail(.lostAnswer)
         let run = try await run("Write a Mail draft to ana@example.com with the subject \"Lease\"", MailDraftCapability(mail: mail), calls: [draft("ana@example.com"), draft("ana@example.com"), .done("Ready.")])
         #expect(mail.drafts.count == 1 && run.outcome?.status == .unverified, "\(run)")
+    }
+
+    @Test func repeatingAFinishedDraftEndsTheTaskInsteadOfUsingUpItsSteps() async throws {
+        let mail = FakeMail()
+        let run = try await run("Write a draft to ana@example.com with the subject \"Lease\"", MailDraftCapability(mail: mail), maxSteps: 12, calls: Array(repeating: draft("ana@example.com"), count: 12))
+        #expect(mail.drafts.count == 1, "\(run)")
+        #expect(run.succeeded && run.outcome?.status == .verified, "\(run)")
+        #expect(run.outcome?.summary.contains("ana@example.com") == true, "\(run)")
+        #expect(run.hints.contains { $0.contains("call done") }, "\(run.hints)")
+        #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) == 2)
     }
 
     @Test func deniedAccessToMailAndContactsWritesNothing() async throws {

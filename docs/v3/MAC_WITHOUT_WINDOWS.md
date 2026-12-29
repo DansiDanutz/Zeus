@@ -44,4 +44,6 @@ The release includes both entitlements. You still control access in System Setti
 
 ## Not tested
 
-The real Calendar, Reminders, Contacts and Mail of a person. Tests use stand-ins that can lose answers, refuse access or save something else. Mail's script was compiled but not run.
+Reminders, Contacts, sending mail and replying with a person's real data. Automated tests use stand-ins that can lose answers, refuse access or save something else.
+
+With one person's real Calendar and Mail, on macOS 27.3.1, these were tried once each: adding, finding and changing an event, listing the newest message in Inbox, and saving a draft.

@@ -17,7 +17,9 @@ struct NativeWork: Sendable {
     /// Changes of which nobody knows whether they were made.
     private(set) var uncertain: [NativeCommand] = []
     private var finished: Set<String> = []
+    private var repeats = 0
     private static let mostReadings = 4
+    private static let mostRepeats = 2
 
     mutating func add(_ reading: NativeReading) {
         readings = readings.filter { $0.heading != reading.heading }.suffix(Self.mostReadings - 1) + [reading]
@@ -33,6 +35,14 @@ struct NativeWork: Sendable {
 
     func isUncertain(_ command: NativeCommand) -> Bool { uncertain.contains { $0.isSame(as: command) } }
     func isFinished(_ key: String) -> Bool { finished.contains(key) }
+
+    /// The planner asks again for what is done and checked. After a few times it is not going to call done by itself,
+    /// and this returns what to report.
+    mutating func reportAfterRepeat() -> String? {
+        repeats += 1
+        guard repeats > Self.mostRepeats else { return nil }
+        return "Done and checked: \(changes.map(\.check.observed).filter { !$0.isEmpty }.joined(separator: "; "))."
+    }
 
     /// Everything that was read, for the search for hidden instructions.
     var words: [String] { readings.flatMap(\.lines) }
