@@ -52,6 +52,9 @@ struct NativeTaskTests {
         ("move the event \"Test\" from 15:00 to 15:30 to 16:00", "5 January 2027 at 16:00 and ends at 16:30", true),
         ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
         ("move the event \"Test\" on 5 January 2027 from 3 to 4pm to 5pm", "5 January 2027 at 16:00 and ends at 17:00", false),
+        ("move the event \"Test\" on 5 January 2027 from three to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from 3 o'clock to 4pm to 5pm", "5 January 2027 at 17:00 and ends at 18:00", true),
+        ("move the event \"Test\" on 5 January 2027 from half past three to 4pm to 5pm", "5 January 2027 at 16:00 and ends at 17:00", false),
         ("move the event \"Test\" from 5 January 2027 to 6 January 2027 to 05:00", "6 January 2027 at 05:00 and ends at 05:30", true),
     ])
     func aNewTimeRangeAfterADateStartsAtItsFirstTime(request: String, saved: String, fits: Bool) {
@@ -199,8 +202,14 @@ struct NativeTaskTests {
         #expect(found.operations.contains { $0.contains("ana@example.com") }, "\(found.operations)")
     }
 
-    private func mailInFront(_ goal: String, _ mail: FakeMail, _ calls: [ScriptedCall]) async throws -> ScriptedRun.Outcome {
-        try await ScriptedRun(goal: goal, app: "com.apple.mail", maxSteps: 9, desk: NativeDesk([MailDraftCapability(mail: mail)])).start(calls)
+    @Test func theSameTextCanBeTypedElsewhereInMail() async throws {
+        let renamed = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\", then rename the mailbox Old to Lease", FakeMail(), [draft("ana@example.com"), .type("Lease"), .done("Saved.")])
+        #expect(renamed.operations.contains { $0.contains("Lease") }, "\(renamed.operations)")
+    }
+
+    /// With `open`, a window for a new message is in front.
+    private func mailInFront(_ goal: String, _ mail: FakeMail, open: MailDraftFields? = nil, _ calls: [ScriptedCall]) async throws -> ScriptedRun.Outcome {
+        try await ScriptedRun(goal: goal, app: "com.apple.mail", draft: open, maxSteps: 9, desk: NativeDesk([MailDraftCapability(mail: mail)])).start(calls)
     }
 
     @Test func mailIsNotOpenedForAMessageThatIsWrittenDirectly() async throws {
@@ -213,7 +222,7 @@ struct NativeTaskTests {
 
     @Test func aFinishedMessageIsNotTypedIntoAWindowAsWell() async throws {
         let mail = FakeMail()
-        let run = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\"", mail, [draft("ana@example.com"), .turn([.type("ana@example.com"), .type("Lease")]), .type("Hello Ana"), .done("Saved.")])
+        let run = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\"", mail, open: MailDraftFields(to: ["ana@example.com"], cc: [], bcc: [], subject: "Lease", attachments: nil), [draft("ana@example.com"), .turn([.type("ana@example.com"), .type("Lease")]), .type("Hello Ana"), .done("Saved.")])
         #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
         #expect(!run.operations.contains { $0.contains("ana@") || $0.contains("Lease") || $0.contains("Hello") }, "\(run.operations)")
     }

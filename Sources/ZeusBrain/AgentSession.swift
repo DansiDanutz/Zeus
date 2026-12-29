@@ -1291,9 +1291,9 @@ public actor AgentSession {
     /// The latest attempt to read it worked.
     private var isDraftReadNow = false
 
-    /// Whether the keyboard is in a search field.
-    func isSearching(in context: WindowContextSnapshot) -> Bool {
-        context.focusedRole == "AXSearchField" || searchFieldReader(context.frontmostPID)
+    /// Whether a message window is in front, and the keyboard is not in a search field.
+    func isWritingMail(in context: WindowContextSnapshot) -> Bool {
+        mailDraftReader(context.frontmostPID) != nil && context.focusedRole != "AXSearchField" && !searchFieldReader(context.frontmostPID)
     }
 
     /// What is wrong with the draft in front, compared with the request.

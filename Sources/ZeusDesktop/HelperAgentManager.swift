@@ -186,6 +186,11 @@ public enum HelperAgentManager {
         return result
     }
 
+    /// What the command line reports when the helper does not answer.
+    public static func noAnswer(from borrower: SystemShortcutBorrower = SystemShortcutBorrower()) -> HelperResponse {
+        .failure("helper not reachable" + (borrower.restoreFailed ? ". \(SystemShortcutBorrower.restoreFailure)" : ""))
+    }
+
     private static func currentStatus(timeout: TimeInterval) -> HelperAgentStatus {
         let state = serviceState()
         if let response = ZeusHelperClient().status(timeout: timeout) {

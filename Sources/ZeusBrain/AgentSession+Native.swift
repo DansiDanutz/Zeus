@@ -31,7 +31,7 @@ extension AgentSession {
         guard !isGuiding, let mail = nativeDesk.capability(for: .createDraft), mail.access(for: .createDraft) == .allowed else { return nil }
         switch action {
         case let .typeText(text, _), let .paste(text):
-            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text), !isSearching(in: context) else { return nil }
+            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text), isWritingMail(in: context) else { return nil }
             return "This message was already written and checked with mac. Do not write it in a window as well. If nothing else is left to do, call done."
         case let .openApp(name) where name.lowercased() == "mail": break
         case let .hotkey(keys) where front == MailDraftCheck.bundleID && Set(keys.map { $0.lowercased() }) == ["cmd", "n"]: break

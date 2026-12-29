@@ -308,6 +308,7 @@ struct ZeusCLI {
             if !helper.ok, let message = helper.message { print("    ⚠ \(message)") }
         } else {
             print("  Shortcut Helper:   not running (in-process hotkeys; Zeus registers the helper automatically)")
+            if SystemShortcutBorrower().restoreFailed { print("    ⚠ \(SystemShortcutBorrower.restoreFailure)") }
         }
         print("  Local Ollama:      \(ollama.reachable ? "reachable (\(ollama.models.count) models)" : "offline")")
         for m in ollama.models.prefix(5) {
@@ -1609,7 +1610,7 @@ struct ZeusCLI {
                    let text = String(data: data, encoding: .utf8) {
                     print(text)
                 } else {
-                    print("{\"ok\":false,\"message\":\"helper not reachable\"}")
+                    print("{\"ok\":false,\"message\":\"\(HelperAgentManager.noAnswer().message ?? "helper not reachable")\"}")
                 }
             } else if let response {
                 print("ZeusHelper v\(response.helperVersion) — \(response.ok ? "active" : "error")")
@@ -1636,6 +1637,7 @@ struct ZeusCLI {
             } else {
                 print("ZeusHelper is not reachable on \(ZeusHelperConstants.machServiceName).")
                 print("Launch Zeus.app once to register the helper, or run `zeus helper sync` after it is installed.")
+                if SystemShortcutBorrower().restoreFailed { print("  Note:               \(SystemShortcutBorrower.restoreFailure)") }
             }
 
         case "sync":
@@ -1675,10 +1677,9 @@ struct ZeusCLI {
                 )
                 if status.reachable, let response = client.sync(request) {
                     reportSync(response)
-                } else if jsonOutput {
-                    print("{\"ok\":false,\"message\":\"helper not reachable\"}")
                 } else {
-                    print(status.summaryText)
+                    print(jsonOutput ? "{\"ok\":false,\"message\":\"helper not reachable\"}" : status.summaryText)
+                    exit(1)
                 }
             }
 

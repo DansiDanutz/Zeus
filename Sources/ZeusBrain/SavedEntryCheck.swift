@@ -102,7 +102,8 @@ enum SavedEntryCheck {
             let before = RequestedDetails(String(text[..<first.range.lowerBound]), now: now)
             let begins = RequestedDetails(String(text[first.range.upperBound...].prefix(18)), now: now)
             // The first "to" of "from 3 to 4pm to 5pm" belongs to the old time.
-            let isInOldRange = text[..<first.range.lowerBound].contains(/(?i)\bfrom\s+\d{1,2}\s*$/)
+            let isInOldRange = text[..<first.range.lowerBound].contains(
+                /(?i)\bfrom\s+(?:(?:half|(?:a\s+)?quarter)\s+(?:past|to)\s+)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)(?:\s+o['’]?clock)?\s*$/)
             let isNewFirst = !isInOldRange && (Move.isEmpty(before) || before.times.isEmpty && !begins.times.isEmpty && begins.days.isEmpty)
             let split = isNewFirst ? first : goals[goals.count / 2]
             let old = RequestedDetails(String(text[..<split.range.lowerBound]), now: now), new = RequestedDetails(String(text[split.range.lowerBound...]), now: now)

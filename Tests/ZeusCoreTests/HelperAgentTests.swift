@@ -656,8 +656,10 @@ extension HelperAgentTests {
         let answer = HelperAgentManager.addingRecovery(to: HelperResponse(ok: true), from: borrower)
         #expect(!answer.ok)
         #expect(answer.message == SystemShortcutBorrower.restoreFailure)
+        #expect(HelperAgentManager.noAnswer(from: borrower).message == "helper not reachable. \(SystemShortcutBorrower.restoreFailure)")
         borrower.recordRestore(failed: false)
         #expect(HelperAgentManager.addingRecovery(to: HelperResponse(ok: true), from: borrower).ok)
+        #expect(HelperAgentManager.noAnswer(from: borrower) == .failure("helper not reachable"))
     }
 
     @Test func restoreFailureIsRecordedBeforeTheLockIsReleased() throws {
