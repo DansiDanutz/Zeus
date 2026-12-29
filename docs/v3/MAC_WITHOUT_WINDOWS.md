@@ -21,7 +21,9 @@ Zeus can edit or send an ordinary draft by ID while it is open if Zeus created i
 
 For a new message, Zeus checks for a new Sent item matching the subject and first To recipient. For a reply, it checks the subject alone. Both subject and recipient checks use case-insensitive substring matching, so even xfoo@example.com can match foo@example.com. Even “Done and checked” cannot identify the exact message or prove delivery. Check Sent before retrying.
 
-Zeus looks into Sent for about 30 seconds. Mail can save a copy of a new message in Drafts just after it went out. When the message is in Sent, Zeus looks for such a copy for up to 35 more seconds and moves it to the Trash. It has to be saved by Mail itself, carry the same `X-Universally-Unique-Identifier` as the message in Sent, and have the same subject, To, Cc, Bcc, attachment names and whole text, apart from spacing and the case of addresses. If any of that differs or cannot be read, if several fit, or if Zeus is closed before then, the copy stays.
+Zeus looks into Sent for about 30 seconds. Mail can save a copy of a new message in Drafts just after it went out. When the message is in Sent, Zeus looks for such a copy for up to 35 more seconds and moves it to the Trash. It has to be saved by Mail itself, carry the same `X-Universally-Unique-Identifier` as the message in Sent, and have exactly the same subject, To, Cc, Bcc, attachment names and whole text, including spaces and the case of letters. If any of that differs or cannot be read, if several drafts carry that identifier, or if Zeus is closed before then, the copy stays.
+
+Right before it moves the copy, the same script reads the drafts again and compares everything, including all headers. If anything changed, or a message with that subject is open in a window, it moves nothing and does not try again. Mail offers no way to check and move a message in one step, so a change that Mail saves in the instant between the two cannot be noticed. The draft would then be in the Trash, not deleted. Attachments are compared by name and number, not by content.
 
 Zeus can read a message in Drafts by its ID, but cannot reply to it.
 

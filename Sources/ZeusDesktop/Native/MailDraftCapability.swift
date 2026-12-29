@@ -73,26 +73,17 @@ public protocol MailMessaging: MailDrafting {
     func sendDraft(id: String) async throws -> String
     /// The ids of the latest sent messages with this subject. With recipients, only those that went to the first of them.
     func sentMessages(subject: String, to: [String]) async throws -> Set<String>
-    /// The drafts with this subject that Mail saved by itself.
-    func autosavedDrafts(subject: String) async throws -> [MarkedMessage]
+    /// All drafts with this subject. Throws when one of them cannot be read completely.
+    func markedDrafts(subject: String) async throws -> [MarkedMessage]
     func sentMessage(id: String) async throws -> MarkedMessage?
-    /// Moves one draft to the Trash.
-    func trashDraft(id: String) async throws
+    /// Moves this draft to the Trash if it is still exactly the same and the only one with its mark. Says whether it did.
+    func trashUnchanged(_ copy: MarkedMessage) async throws -> Bool
 }
 
 extension MailMessaging {
-    public func autosavedDrafts(subject: String) async throws -> [MarkedMessage] { [] }
+    public func markedDrafts(subject: String) async throws -> [MarkedMessage] { [] }
     public func sentMessage(id: String) async throws -> MarkedMessage? { nil }
-    public func trashDraft(id: String) async throws {}
-}
-
-/// A message with the mark Mail gives it. A copy that Mail saves of a message has the same one, a message written separately has another.
-public struct MarkedMessage: Sendable, Equatable {
-    public let id: String
-    public let mark: String?
-    public let draft: MailDraft
-
-    public init(id: String, mark: String?, draft: MailDraft) { (self.id, self.mark, self.draft) = (id, mark, draft) }
+    public func trashUnchanged(_ copy: MarkedMessage) async throws -> Bool { false }
 }
 
 public typealias MailCapability = MailDraftCapability
@@ -354,7 +345,7 @@ public struct MailDraftCapability: NativeCapability {
     }
 
     /// A signature may stand below, and Mail ends lines in its own way.
-    fileprivate static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    private static func plain(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
     private static func addresses(_ command: NativeCommand, _ field: String) throws -> [String] {
         let parts = (command[field] ?? "").split(whereSeparator: { ",;\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -392,35 +383,6 @@ private actor SentBefore {
             if let now = try? await mail.sentMessages(subject: subject, to: to), !now.isSubset(of: earlier) { return now.subtracting(earlier) }
         }
         return []
-    }
-}
-
-/// Mail saves a message it is sending as a draft, sometimes only after it went out, and then forgets that copy.
-/// It is only removed when the message is in Sent: otherwise it could be the only one.
-private enum LeftoverCopy {
-    /// The person does not have to wait for it.
-    static func removeLater(_ mail: any MailMessaging, ofSent ids: Set<String>, waits: [Duration]) {
-        // With several new ones, it is not clear which of them was sent now.
-        guard ids.count == 1, let id = ids.first else { return }
-        Task.detached(priority: .utility) {
-            guard let sent = try? await mail.sentMessage(id: id), sent.mark != nil else { return }
-            for wait in waits {
-                do { try await Task.sleep(for: wait) } catch { return }
-                guard let found = try? await mail.autosavedDrafts(subject: sent.draft.subject) else { continue }
-                let copies = found.filter { $0.mark == sent.mark && Self.isSame($0.draft, sent.draft) }
-                guard let copy = copies.first else { continue }
-                if copies.count == 1 { try? await mail.trashDraft(id: copy.id) }
-                return
-            }
-        }
-    }
-
-    /// Somebody may have opened the copy and gone on writing in it.
-    private static func isSame(_ one: MailDraft, _ other: MailDraft) -> Bool {
-        func same(_ one: [String], _ other: [String]) -> Bool { one.map { $0.lowercased() }.sorted() == other.map { $0.lowercased() }.sorted() }
-        guard let files = one.attachments, let others = other.attachments else { return false }
-        return one.subject == other.subject && same(one.to, other.to) && same(one.cc, other.cc) && same(one.bcc, other.bcc) && same(files, others)
-            && MailDraftCapability.plain(one.body) == MailDraftCapability.plain(other.body)
     }
 }
 
@@ -664,7 +626,7 @@ public struct AppleMail: MailMessaging {
         end tell
     end sendExistingDraft
 
-    on autosavedDrafts(theSubject)
+    on draftsWith(theSubject)
         tell application id "com.apple.mail"
             set found to {}
             repeat with msg in (get every message of drafts mailbox whose subject is theSubject)
@@ -672,7 +634,7 @@ public struct AppleMail: MailMessaging {
             end repeat
             return found
         end tell
-    end autosavedDrafts
+    end draftsWith
 
     on sentMessage(theID)
         tell application id "com.apple.mail"
@@ -688,9 +650,38 @@ public struct AppleMail: MailMessaging {
         end tell
     end details
 
-    on trashDraft(theID)
-        tell application id "com.apple.mail" to delete (first message of drafts mailbox whose id is (theID as integer))
-    end trashDraft
+    on placeOfUnchanged(found, expected, theMark)
+        set place to 0
+        considering case, diacriticals, hyphens, punctuation and white space
+            repeat with n from 1 to count of found
+                if (item 8 of item n of found) contains theMark then
+                    if place is not 0 then return 0
+                    set place to n
+                end if
+            end repeat
+            if place is 0 then return 0
+            if (item place of found) is not expected then return 0
+        end considering
+        return place
+    end placeOfUnchanged
+
+    on trashUnchanged(expected, theMark)
+        tell application id "com.apple.mail"
+            set theSubject to item 2 of expected
+            repeat with w in (get every outgoing message)
+                if (visible of w) and (subject of w) is theSubject then return "kept"
+            end repeat
+            set candidates to (get every message of drafts mailbox whose subject is theSubject)
+            set found to {}
+            repeat with msg in candidates
+                set end of found to my details(contents of msg)
+            end repeat
+            set place to my placeOfUnchanged(found, expected, theMark)
+            if place is 0 then return "kept"
+            delete (item place of candidates)
+            return "trashed"
+        end tell
+    end trashUnchanged
 
     on sentWith(theSubject, firstRecipient)
         tell application id "com.apple.mail"
@@ -798,41 +789,6 @@ public struct AppleMail: MailMessaging {
         return Set(Self.texts(found))
     }
 
-    public func autosavedDrafts(subject: String) async throws -> [MarkedMessage] {
-        let found = try await Self.call("autosavedDrafts", [.text(subject)], changes: false)
-        guard found.numberOfItems > 0 else { return [] }
-        return (1...found.numberOfItems).compactMap { index in
-            guard let item = found.atIndex(index), Self.header("X-Apple-Auto-Saved", in: item.atIndex(8)?.stringValue ?? "") == "1" else { return nil }
-            return Self.marked(item)
-        }
-    }
-
-    public func sentMessage(id: String) async throws -> MarkedMessage? {
-        guard Int(id) != nil else { return nil }
-        return Self.marked(try await Self.call("sentMessage", [.text(id)], changes: false))
-    }
-
-    private static func marked(_ item: NSAppleEventDescriptor) -> MarkedMessage? {
-        guard item.numberOfItems >= 8, let id = item.atIndex(1)?.stringValue, let body = item.atIndex(6)?.stringValue else { return nil }
-        return MarkedMessage(id: id, mark: header("X-Universally-Unique-Identifier", in: item.atIndex(8)?.stringValue ?? ""),
-                             draft: MailDraft(to: texts(item.atIndex(3)), cc: texts(item.atIndex(4)), bcc: texts(item.atIndex(5)), subject: item.atIndex(2)?.stringValue ?? "",
-                                              body: body, attachments: texts(item.atIndex(7))))
-    }
-
-    static func header(_ name: String, in headers: String) -> String? {
-        headers.split(whereSeparator: \.isNewline).lazy
-            .compactMap { line -> String? in
-                guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == name.lowercased() else { return nil }
-                return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            }
-            .first { !$0.isEmpty }
-    }
-
-    public func trashDraft(id: String) async throws {
-        guard Int(id) != nil else { throw NativeFailure.refused("Draft id must be numeric.") }
-        _ = try await Self.call("trashDraft", [.text(id)], changes: true)
-    }
-
     public func create(_ draft: MailDraft) async throws -> String {
         let made = try await Self.call("createDraft", [.text(draft.subject), .text(draft.body), .list(draft.to), .list(draft.cc), .list(draft.bcc), .list(draft.attachments ?? [])], changes: true)
         guard let id = made.stringValue, !id.isEmpty else { throw NativeFailure.uncertain("Mail did not say whether the draft was made.") }
@@ -864,7 +820,7 @@ public struct AppleMail: MailMessaging {
 
     // MARK: - Scripting
 
-    enum Value { case text(String), list([String]) }
+    indirect enum Value { case text(String), list([String]), items([Value]) }
 
     private static func texts(_ list: NSAppleEventDescriptor?) -> [String] {
         guard let list, list.numberOfItems > 0 else { return [] }
@@ -874,14 +830,15 @@ public struct AppleMail: MailMessaging {
     private static func descriptor(_ value: Value) -> NSAppleEventDescriptor {
         switch value {
         case let .text(text): return NSAppleEventDescriptor(string: text)
-        case let .list(texts):
+        case let .list(texts): return descriptor(.items(texts.map(Value.text)))
+        case let .items(values):
             let list = NSAppleEventDescriptor.list()
-            texts.enumerated().forEach { list.insert(NSAppleEventDescriptor(string: $0.element), at: $0.offset + 1) }
+            values.enumerated().forEach { list.insert(descriptor($0.element), at: $0.offset + 1) }
             return list
         }
     }
 
-    private static func call(_ handler: String, _ values: [Value], changes: Bool) async throws -> NSAppleEventDescriptor {
+    static func call(_ handler: String, _ values: [Value], changes: Bool) async throws -> NSAppleEventDescriptor {
         let answer = await MainActor.run { () -> Answer in
             guard let script = NSAppleScript(source: source) else { return Answer(error: "Mail's scripting is not available.", number: 0) }
             // 'ascr', 'psbr' and 'snam': the call of a handler with its name.
