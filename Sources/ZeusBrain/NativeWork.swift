@@ -18,6 +18,8 @@ struct NativeWork: Sendable {
     private(set) var uncertain: [NativeCommand] = []
     private var finished: Set<String> = []
     private var repeats = 0
+    /// Whether the planner was told once that Mail's window is not needed to write a message.
+    var remindedOfMail = false
     private static let mostReadings = 4
     private static let mostRepeats = 2
 
@@ -42,6 +44,17 @@ struct NativeWork: Sendable {
         repeats += 1
         guard repeats > Self.mostRepeats else { return nil }
         return "Done and checked: \(changes.map(\.check.observed).filter { !$0.isEmpty }.joined(separator: "; "))."
+    }
+
+    /// Whether this text is a part of a message that was already written and checked.
+    func isInFinishedMessage(_ text: String) -> Bool {
+        let plain = { (text: String) in text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let typed = plain(text)
+        guard !typed.isEmpty else { return false }
+        return changes.contains { change in
+            guard [.createDraft, .updateDraft, .sendMessage, .replyMessage].contains(change.command.operation), change.check.problems.isEmpty else { return false }
+            return ["to", "cc", "bcc", "subject", "body"].contains { change.command[$0].map(plain) == typed }
+        }
     }
 
     /// Everything that was read, for the search for hidden instructions.

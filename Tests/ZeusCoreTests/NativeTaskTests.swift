@@ -164,6 +164,36 @@ struct NativeTaskTests {
         #expect((run.transcript?.steps.filter { $0.verdict == "rejected" }.count ?? 0) == 2)
     }
 
+    private func mailInFront(_ goal: String, _ mail: FakeMail, _ calls: [ScriptedCall]) async throws -> ScriptedRun.Outcome {
+        try await ScriptedRun(goal: goal, app: "com.apple.mail", maxSteps: 9, desk: NativeDesk([MailDraftCapability(mail: mail)])).start(calls)
+    }
+
+    @Test func mailIsNotOpenedForAMessageThatIsWrittenDirectly() async throws {
+        let mail = FakeMail()
+        let run = try await mailInFront("Write a draft in Mail to ana@example.com with the subject \"Lease\"", mail, [.turn([.open("Mail"), .keys(["cmd", "n"])]), draft("ana@example.com"), .done("Saved.")])
+        #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
+        #expect(!run.operations.contains { $0.contains("Mail") || $0.contains("cmd") }, "\(run.operations)")
+        #expect(run.hints.contains { $0.contains("create_draft") }, "\(run.hints)")
+    }
+
+    @Test func aFinishedMessageIsNotTypedIntoAWindowAsWell() async throws {
+        let mail = FakeMail()
+        let run = try await mailInFront("Write a draft to ana@example.com with the subject \"Lease\"", mail, [draft("ana@example.com"), .turn([.type("ana@example.com"), .type("Lease")]), .type("Hello Ana"), .done("Saved.")])
+        #expect(mail.drafts.count == 1 && run.succeeded, "\(run)")
+        #expect(!run.operations.contains { $0.contains("ana@") || $0.contains("Lease") || $0.contains("Hello") }, "\(run.operations)")
+    }
+
+    @Test func otherWorkInMailGoesOn() async throws {
+        // Asked for a second time, Mail is opened. Text that is not in the message is typed.
+        let opened = try await ScriptedRun(goal: "Write a draft in Mail to ana@example.com", desk: NativeDesk([MailDraftCapability(mail: FakeMail())]))
+            .start([.open("Mail"), .open("Mail"), draft("ana@example.com"), .done("Saved.")])
+        #expect(opened.operations.contains { $0.contains("Mail") }, "\(opened.operations)")
+        let typed = try await mailInFront("Write a draft to ana@example.com, then search Mail for invoices", FakeMail(), [draft("ana@example.com"), .type("invoices"), .done("Saved.")])
+        #expect(typed.operations.contains { $0.contains("invoices") }, "\(typed.operations)")
+        let looking = try await mailInFront("Open Mail", FakeMail(), [.open("Mail"), .done("Open.")])
+        #expect(!looking.hints.contains { $0.contains("create_draft") }, "\(looking.hints)")
+    }
+
     @Test func deniedAccessToMailAndContactsWritesNothing() async throws {
         let mail = FakeMail(.denied)
         let run = try await run("Write a Mail draft to Ana Pop", ContactsCapability(store: FakeContacts(people: [ana], isDenied: true)), MailDraftCapability(mail: mail), calls: [.mac("find_contacts", ["query": "Ana"]), draft("ana@example.com"), .done("Not completed: Zeus may not use Mail.")])

@@ -24,6 +24,24 @@ extension AgentSession {
         )
     }
 
+    /// A message that is written directly and also in Mail's window exists twice, or is sent twice.
+    /// Returns what the planner should do instead of this step.
+    func mailWindowHint(_ action: DesktopAction, front: String) -> String? {
+        guard !isGuiding, let mail = nativeDesk.capability(for: .createDraft), mail.access(for: .createDraft) == .allowed else { return nil }
+        switch action {
+        case let .typeText(text, _), let .paste(text):
+            guard front == MailDraftCheck.bundleID, native.isInFinishedMessage(text) else { return nil }
+            return "This message was already written and checked with mac. Do not write it in a window as well. If nothing else is left to do, call done."
+        case let .openApp(name) where name.lowercased() == "mail": break
+        case let .hotkey(keys) where front == MailDraftCheck.bundleID && Set(keys.map { $0.lowercased() }) == ["cmd", "n"]: break
+        default: return nil
+        }
+        guard !native.remindedOfMail, native.changes.isEmpty, goal.lowercased().contains(#/\b(?:draft|compose|write|send|reply|respond)\b/#) else { return nil }
+        native.remindedOfMail = true
+        return "Mail's window is not needed: mac create_draft, send_message and reply_message do this directly and check the result. "
+            + "Use the one that fits the request now. Open Mail only for what mac cannot do."
+    }
+
     /// Looks something up, or finds out what exactly a change would do. Changes nothing.
     func resolveNative(_ command: NativeCommand) async -> NativeResolution {
         guard !isGuiding else { return .refused("In guide mode only the person changes things.") }

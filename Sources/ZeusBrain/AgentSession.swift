@@ -4398,7 +4398,9 @@ public actor AgentSession {
                 var nativeStep: NativeStep?
                 var orchestrateCommand: OrchestrateCommand?
                 var settled: (record: String, verdict: String, hint: String)?
-                if case let .page(command) = action {
+                if let hint = mailWindowHint(action, front: axSnapshot.windowContext.frontmostBundleID) {
+                    settled = ("not needed: \(action.summary)", "rejected", hint)
+                } else if case let .page(command) = action {
                     switch await resolvePage(command) {
                     case let .step(step): (pageStep, action) = (step, .page(step.described))
                     case let .moved(note): settled = (command.summary, "executed", note)
