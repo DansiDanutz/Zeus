@@ -47,6 +47,33 @@ if [[ "$NOTARIZE" -eq 1 && "$ALLOW_ADHOC" -eq 1 ]]; then
   exit 1
 fi
 
+check_install_version() {
+  [[ -e "$INSTALL_APP" || -L "$INSTALL_APP" ]] || return 0
+  python3 - "$INSTALL_APP/Contents/Info.plist" "$VERSION_STR" <<'PYVERSION'
+import plistlib
+import re
+import sys
+
+def version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", value):
+        raise ValueError(f"invalid version: {value!r}")
+    return tuple(map(int, value.split(".")))
+
+try:
+    with open(sys.argv[1], "rb") as info:
+        installed = plistlib.load(info)["CFBundleShortVersionString"]
+    candidate = sys.argv[2]
+    if version(candidate) < version(installed):
+        sys.exit(f"Refusing Zeus downgrade from {installed} to {candidate}. Use make app for a build without installation.")
+except (OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException) as error:
+    sys.exit(f"Cannot verify Zeus version. Installation stopped: {error}")
+PYVERSION
+}
+
+if [[ "$NO_INSTALL" -eq 0 ]]; then
+  check_install_version
+fi
+
 cd "$ROOT_DIR"
 
 if command -v danslab-workflow >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/danslab-workflow" ]]; then
@@ -343,6 +370,11 @@ if [[ "$NO_INSTALL" -eq 0 && -d "$INSTALL_ROOT" && -w "$INSTALL_ROOT" ]]; then
   trap cleanup_staging EXIT
   ditto "$APP_BUNDLE" "$STAGING_APP"
   codesign --verify --deep --strict --verbose=2 "$STAGING_APP"
+  # Serialize the final check and swap across concurrent builds.
+  zmodload zsh/system
+  : >> "$INSTALL_ROOT/.zeus-install.lock"
+  zsystem flock -t 30 -f install_lock "$INSTALL_ROOT/.zeus-install.lock"
+  check_install_version
   if [[ -e "$INSTALL_APP" || -L "$INSTALL_APP" ]]; then
     mv "$INSTALL_APP" "$BACKUP_APP"
   fi
